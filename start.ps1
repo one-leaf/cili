@@ -28,22 +28,30 @@ $TectonicVersion = "0.17.0"
 $HarmonyFontZip = "HarmonyOS-Sans.zip"
 $HarmonyFontDir = "HarmonyOS Sans"
 $HarmonyFontSubDir = "HarmonyOS_Sans_SC"
+# 固定版本包的字节数：下载后核对，拒收镜像返回的门户/错误 HTML 页或串包
+$PythonEmbedSize = 11249023
+$GitSize = 58960208
+$PwshSize = 115330228
+$TectonicSize = 21060223
 $PythonUrl = "https://mirrors.huaweicloud.com/python/$PythonVersion/python-$PythonVersion-embed-amd64.zip"
 $GitUrl = @(
     "https://mirrors.huaweicloud.com/git-for-windows/v$GitVersion.windows.$GitBuild/PortableGit-$GitVersion.$GitBuild-64-bit.7z.exe",
-    "https://mirrors.tuna.tsinghua.edu.cn/github-release/git-for-windows/git/LatestRelease/PortableGit-$GitVersion.$GitBuild-64-bit.7z.exe"
+    "https://github.com/git-for-windows/git/releases/download/v$GitVersion.windows.$GitBuild/PortableGit-$GitVersion.$GitBuild-64-bit.7z.exe"
 )
 $PwshUrl = @(
-    "https://github.com/PowerShell/PowerShell/releases/download/v$PwshVersion/PowerShell-$PwshVersion-win-x64.zip",
+    "https://mirrors.tuna.tsinghua.edu.cn/github-release/PowerShell/PowerShell/LatestRelease/PowerShell-$PwshVersion-win-x64.zip",
+    "https://mirrors.nju.edu.cn/github-release/PowerShell/PowerShell/LatestRelease/PowerShell-$PwshVersion-win-x64.zip",
+    "https://mirrors.bfsu.edu.cn/github-release/PowerShell/PowerShell/LatestRelease/PowerShell-$PwshVersion-win-x64.zip",
     "https://gh-proxy.com/https://github.com/PowerShell/PowerShell/releases/download/v$PwshVersion/PowerShell-$PwshVersion-win-x64.zip",
     "https://ghfast.top/https://github.com/PowerShell/PowerShell/releases/download/v$PwshVersion/PowerShell-$PwshVersion-win-x64.zip",
-    "https://ghproxy.net/https://github.com/PowerShell/PowerShell/releases/download/v$PwshVersion/PowerShell-$PwshVersion-win-x64.zip"
+    "https://ghproxy.net/https://github.com/PowerShell/PowerShell/releases/download/v$PwshVersion/PowerShell-$PwshVersion-win-x64.zip",
+    "https://github.com/PowerShell/PowerShell/releases/download/v$PwshVersion/PowerShell-$PwshVersion-win-x64.zip"
 )
 $TectonicUrl = @(
-    "https://github.com/tectonic-typesetting/tectonic/releases/download/tectonic@$TectonicVersion/tectonic-$TectonicVersion-x86_64-pc-windows-msvc.zip",
     "https://ghproxy.net/https://github.com/tectonic-typesetting/tectonic/releases/download/tectonic@$TectonicVersion/tectonic-$TectonicVersion-x86_64-pc-windows-msvc.zip",
     "https://ghfast.top/https://github.com/tectonic-typesetting/tectonic/releases/download/tectonic@$TectonicVersion/tectonic-$TectonicVersion-x86_64-pc-windows-msvc.zip",
-    "https://gh-proxy.com/https://github.com/tectonic-typesetting/tectonic/releases/download/tectonic@$TectonicVersion/tectonic-$TectonicVersion-x86_64-pc-windows-msvc.zip"
+    "https://gh-proxy.com/https://github.com/tectonic-typesetting/tectonic/releases/download/tectonic@$TectonicVersion/tectonic-$TectonicVersion-x86_64-pc-windows-msvc.zip",
+    "https://github.com/tectonic-typesetting/tectonic/releases/download/tectonic@$TectonicVersion/tectonic-$TectonicVersion-x86_64-pc-windows-msvc.zip"
 )
 $HarmonyFontUrl = "https://developer.huawei.com/images/download/general/HarmonyOS-Sans.zip"
 
@@ -154,7 +162,7 @@ function Install-Pwsh {
     New-Item -ItemType Directory -Path $PwshDir -Force | Out-Null
 
     $archivePath = Join-Path $DepsDir "pwsh.zip"
-    Download-File -Url $PwshUrl -OutputPath $archivePath
+    Download-File -Url $PwshUrl -OutputPath $archivePath -ExpectedSize $PwshSize
 
     Write-Status "Extracting PowerShell..."
     Expand-Archive -Path $archivePath -DestinationPath $PwshDir -Force
@@ -232,7 +240,8 @@ function Test-Tectonic {
 function Download-File {
     param(
         [string[]]$Url,
-        [string]$OutputPath
+        [string]$OutputPath,
+        [long]$ExpectedSize = 0
     )
 
     # Ensure TLS 1.2+ is enabled
@@ -249,12 +258,15 @@ function Download-File {
             Write-Status "To: $OutputPath" "Yellow"
 
             Start-BitsTransfer -Source $currentUrl -Destination $OutputPath -DisplayName "Downloading" -ErrorAction Stop
-            if ((Test-Path $OutputPath) -and ((Get-Item $OutputPath).Length -gt 0)) {
-                $fileSize = (Get-Item $OutputPath).Length
+            # 体积核对：固定版本包按字节数精确校验；未给期望值时至少 1MB，拒收门户/错误 HTML 页
+            $fileSize = 0
+            if (Test-Path $OutputPath) { $fileSize = (Get-Item $OutputPath).Length }
+            if ($ExpectedSize -gt 0) { $sizeOk = ($fileSize -eq $ExpectedSize) } else { $sizeOk = ($fileSize -ge 1MB) }
+            if ($sizeOk) {
                 Write-Status "Download complete ($([math]::Round($fileSize / 1MB, 2)) MB)" "Green"
                 return
             }
-            Write-Status "Download failed (empty file), trying next mirror..." "Yellow"
+            Write-Status "Download failed (size $fileSize, expected $ExpectedSize), trying next mirror..." "Yellow"
             Remove-Item $OutputPath -Force -ErrorAction SilentlyContinue
         } catch {
             Write-Status "Download error: $($_.Exception.Message)" "Yellow"
@@ -272,7 +284,7 @@ function Install-GitBash {
 
     # Download 7z.exe self-extracting package
     $archivePath = Join-Path $DepsDir "PortableGit.7z.exe"
-    Download-File -Url $GitUrl -OutputPath $archivePath
+    Download-File -Url $GitUrl -OutputPath $archivePath -ExpectedSize $GitSize
 
     # Extract (7z.exe self-extractor supports -o parameter)
     Write-Status "Extracting Git Bash..."
@@ -307,7 +319,7 @@ function Install-Python {
 
     # Download embeddable zip
     $archivePath = Join-Path $DepsDir "python-embed.zip"
-    Download-File -Url $PythonUrl -OutputPath $archivePath
+    Download-File -Url $PythonUrl -OutputPath $archivePath -ExpectedSize $PythonEmbedSize
 
     # Extract
     Write-Status "Extracting Python..."
@@ -360,7 +372,7 @@ function Install-Tectonic {
 
     # Download zip
     $archivePath = Join-Path $TectonicDir "tectonic.zip"
-    Download-File -Url $TectonicUrl -OutputPath $archivePath
+    Download-File -Url $TectonicUrl -OutputPath $archivePath -ExpectedSize $TectonicSize
 
     # Extract
     Write-Status "Extracting Tectonic..."

@@ -62,20 +62,20 @@ UPGRADE_ZIP_NAME = "cili-update.zip"
 
 
 
-# 代码包镜像 URL（与 scripts/upgrade.ps1 一致）
+# 代码包镜像 URL（与 scripts/upgrade.ps1 一致）：代理镜像优先，GitHub 直连兜底
 MIRROR_URLS = {
-    "github": "https://github.com/one-leaf/cili/archive/refs/heads/main.zip",
     "ghproxy": "https://ghproxy.net/https://github.com/one-leaf/cili/archive/refs/heads/main.zip",
     "ghfast": "https://ghfast.top/https://github.com/one-leaf/cili/archive/refs/heads/main.zip",
     "gh-proxy": "https://gh-proxy.com/https://github.com/one-leaf/cili/archive/refs/heads/main.zip",
+    "github": "https://github.com/one-leaf/cili/archive/refs/heads/main.zip",
 }
 
-# 版本文件 URL（raw 直连 + 国内镜像回退）
+# 版本文件 URL：代理镜像优先，raw 直连兜底
 VERSION_URLS = [
-    "https://raw.githubusercontent.com/one-leaf/cili/main/web/static/version.json",
     "https://ghproxy.net/https://raw.githubusercontent.com/one-leaf/cili/main/web/static/version.json",
     "https://ghfast.top/https://raw.githubusercontent.com/one-leaf/cili/main/web/static/version.json",
     "https://gh-proxy.com/https://raw.githubusercontent.com/one-leaf/cili/main/web/static/version.json",
+    "https://raw.githubusercontent.com/one-leaf/cili/main/web/static/version.json",
 ]
 
 # 升级时排除的顶层目录（用户数据与版本控制目录不覆盖）

@@ -34,10 +34,10 @@ $destZip = Join-Path $ProjectRoot "cili-update.zip"
 Import-Module BitsTransfer -ErrorAction SilentlyContinue
 
 $urls = @(
-    'https://github.com/one-leaf/cili/archive/refs/heads/main.zip',
     'https://ghfast.top/https://github.com/one-leaf/cili/archive/refs/heads/main.zip',
     'https://ghproxy.net/https://github.com/one-leaf/cili/archive/refs/heads/main.zip',
-    'https://gh-proxy.com/https://github.com/one-leaf/cili/archive/refs/heads/main.zip'
+    'https://gh-proxy.com/https://github.com/one-leaf/cili/archive/refs/heads/main.zip',
+    'https://github.com/one-leaf/cili/archive/refs/heads/main.zip'
 )
 
 $downloaded = $false

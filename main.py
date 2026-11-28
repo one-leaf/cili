@@ -74,12 +74,24 @@ _DEPS_PWSH_DIR = os.path.join(_DEPS_DIR, "pwsh")
 _DEPS_PWSH = os.path.join(_DEPS_PWSH_DIR, "pwsh.exe")
 _PWSH_VERSION = "7.7.0"
 _PWSH_ZIP = f"PowerShell-{_PWSH_VERSION}-win-x64.zip"
+_PWSH_GITHUB_URL = (
+    f"https://github.com/PowerShell/PowerShell/releases/download/v{_PWSH_VERSION}/{_PWSH_ZIP}"
+)
+# 国内镜像优先（清华/南大/北外 github-release 镜像，文件与 GitHub 资产字节一致），
+# 代理链次之，GitHub 直连兜底。镜像只同步最新版本，版本漂移时该 URL 快速 404，轮到下一个源。
 _PWSH_URLS = [
-    f"https://github.com/PowerShell/PowerShell/releases/download/v{_PWSH_VERSION}/{_PWSH_ZIP}",
-    f"https://gh-proxy.com/https://github.com/PowerShell/PowerShell/releases/download/v{_PWSH_VERSION}/{_PWSH_ZIP}",
-    f"https://ghfast.top/https://github.com/PowerShell/PowerShell/releases/download/v{_PWSH_VERSION}/{_PWSH_ZIP}",
-    f"https://ghproxy.net/https://github.com/PowerShell/PowerShell/releases/download/v{_PWSH_VERSION}/{_PWSH_ZIP}",
+    f"https://mirrors.tuna.tsinghua.edu.cn/github-release/PowerShell/PowerShell/LatestRelease/{_PWSH_ZIP}",
+    f"https://mirrors.nju.edu.cn/github-release/PowerShell/PowerShell/LatestRelease/{_PWSH_ZIP}",
+    f"https://mirrors.bfsu.edu.cn/github-release/PowerShell/PowerShell/LatestRelease/{_PWSH_ZIP}",
+    f"https://gh-proxy.com/{_PWSH_GITHUB_URL}",
+    f"https://ghfast.top/{_PWSH_GITHUB_URL}",
+    f"https://ghproxy.net/{_PWSH_GITHUB_URL}",
+    _PWSH_GITHUB_URL,
 ]
+# 固定版本依赖包的字节数：下载后核对，拒收镜像返回的门户/错误 HTML 页或串包
+_PWSH_SIZE = 115_330_228
+_PYTHON_EMBED_VERSION = "3.11.9"
+_PYTHON_EMBED_SIZE = 11_249_023
 
 # Runtime Python directory (always use data/deps/python, embeddable mode)
 _DEPS_PYTHON_DIR = os.path.join(_DEPS_DIR, "python")
@@ -596,13 +608,17 @@ def _install_deps_python() -> bool:
     os.makedirs(_DEPS_PYTHON_DIR, exist_ok=True)
 
     # Download embeddable Python
-    python_version = "3.11.9"
+    python_version = _PYTHON_EMBED_VERSION
     url = f"https://mirrors.huaweicloud.com/python/{python_version}/python-{python_version}-embed-amd64.zip"
     zip_path = os.path.join(_DEPS_DIR, "python-embed.zip")
 
     try:
         if not _download_file(url, zip_path, timeout=300):
             print("[setup] Error: download failed")
+            return False
+        if os.path.getsize(zip_path) != _PYTHON_EMBED_SIZE:
+            print("[setup] Error: embeddable Python zip size mismatch")
+            os.remove(zip_path)
             return False
     except Exception as e:
         print(f"[setup] Error: download failed: {e}")
@@ -1330,7 +1346,7 @@ def _ensure_pwsh() -> bool:
 
 
 def _install_pwsh() -> bool:
-    """下载并解压 Portable PowerShell 7 到 data/deps/pwsh（GitHub 优先，镜像回退）。"""
+    """下载并解压 Portable PowerShell 7 到 data/deps/pwsh（国内镜像优先，直连兜底）。"""
     print(f"[setup] Downloading portable PowerShell {_PWSH_VERSION}...")
     os.makedirs(_DEPS_PWSH_DIR, exist_ok=True)
     zip_path = os.path.join(_DEPS_DIR, "pwsh.zip")
@@ -1341,7 +1357,7 @@ def _install_pwsh() -> bool:
             if os.path.exists(zip_path):
                 os.remove(zip_path)
             if (_download_file(url, zip_path, timeout=300)
-                    and os.path.getsize(zip_path) > 1024 * 1024):
+                    and os.path.getsize(zip_path) == _PWSH_SIZE):
                 downloaded = True
                 break
         except Exception as e:
