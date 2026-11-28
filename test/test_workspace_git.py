@@ -11,12 +11,16 @@ import pytest
 
 from core.workspace_git import (
     _CREDENTIALS_FILENAME,
+    _build_commit_message,
     _clean_remote_url,
     _credentials_path,
     _find_git,
     _git_cmd,
     _git_net_cmd,
+    _looks_like_secret,
+    _sanitize_gitignore,
     _write_credentials_file,
+    auto_commit_workspace,
 )
 
 TOKEN = "ghp_AbCdEf1234567890"
@@ -139,3 +143,168 @@ class TestRemoteUrlHasNoToken:
         assert proc.returncode == 0, proc.stderr
         assert "username=user" in proc.stdout
         assert f"password={TOKEN}" in proc.stdout
+
+
+class TestBuildCommitMessage:
+    """提交信息 = 用户原话 + 会话 ID + 变更统计，不调用模型。"""
+
+    def test_uses_user_text_as_subject(self):
+        msg = _build_commit_message("改一下登录页", "s-123", "1 file changed, 2 insertions(+)")
+        lines = msg.splitlines()
+        assert lines[0] == "改一下登录页"
+        assert "Session: s-123" in lines
+        assert "Files: 1 file changed, 2 insertions(+)" in lines
+
+    def test_truncates_long_text(self):
+        msg = _build_commit_message("啊" * 100, "", "")
+        assert msg.splitlines()[0] == "啊" * 71 + "…"
+
+    def test_collapses_whitespace(self):
+        msg = _build_commit_message("  第一行\n\n第二行  ", "", "")
+        assert msg.splitlines()[0] == "第一行 第二行"
+
+    def test_empty_text_falls_back(self):
+        assert _build_commit_message("  \n ", "", "") == "自动提交"
+
+
+class TestLooksLikeSecret:
+    def test_matches_common_credential_names(self):
+        for path in (".env", ".env.local", "config/credentials.json", "a/b/secrets.json",
+                     "server.pem", "id_rsa", ".npmrc", "cert.p12"):
+            assert _looks_like_secret(path), path
+
+    def test_ignores_regular_files(self):
+        for path in ("notes.md", ".env.example", ".env.dist", "id_ed25519.pub",
+                     "src/main.py", "docs/setting.json"):
+            assert not _looks_like_secret(path), path
+
+
+@pytest.fixture
+def commit_repo(git_repo):
+    """带本地 user 配置和初始提交的仓库，可直接 commit/reset。"""
+    _git_cmd(git_repo, ["config", "user.email", "test@example.com"])
+    _git_cmd(git_repo, ["config", "user.name", "test"])
+    _git_cmd(git_repo, ["commit", "--allow-empty", "-q", "-m", "init"])
+    return git_repo
+
+
+def _bind_workspace(monkeypatch, repo, meta=None):
+    import core.workspace_git as ws_git
+
+    monkeypatch.setattr(ws_git, "_get_workspace_dir", lambda uuid: repo)
+    monkeypatch.setattr(ws_git, "get_workspace_meta", lambda uuid: dict(meta or {}))
+
+
+class TestAutoCommit:
+    def _write_session(self, repo):
+        session_dir = repo / ".cili" / "sessions" / "s1"
+        session_dir.mkdir(parents=True)
+        (session_dir / "messages.jsonl").write_text("{}\n", encoding="utf-8")
+
+    def test_local_session_only_skips(self, commit_repo, monkeypatch):
+        """本地模式纯对话只改会话记录 → 不产生提交，也不留在暂存区。"""
+        # 先让 .gitignore 就位并入库，避免首次自动提交顺手补它
+        _sanitize_gitignore(commit_repo)
+        _git_cmd(commit_repo, ["add", ".gitignore"])
+        _git_cmd(commit_repo, ["commit", "-q", "-m", "gitignore"])
+        self._write_session(commit_repo)
+        _bind_workspace(monkeypatch, commit_repo)
+
+        ok, msg = auto_commit_workspace("uuid", "s1", user_text="你好")
+
+        assert ok is True
+        assert "跳过提交" in msg
+        count = _git_cmd(commit_repo, ["rev-list", "--count", "HEAD"]).stdout.strip()
+        assert count == "2"
+        assert _git_cmd(commit_repo, ["diff", "--cached", "--name-only"]).stdout.strip() == ""
+
+    def test_local_file_change_commits_with_user_text(self, commit_repo, monkeypatch):
+        (commit_repo / "notes.md").write_text("hi", encoding="utf-8")
+        self._write_session(commit_repo)
+        _bind_workspace(monkeypatch, commit_repo)
+
+        ok, msg = auto_commit_workspace("uuid", "s1", user_text="写个笔记")
+
+        assert ok is True
+        assert msg == "写个笔记"
+        assert _git_cmd(commit_repo, ["log", "-1", "--pretty=%s"]).stdout.strip() == "写个笔记"
+        body = _git_cmd(commit_repo, ["log", "-1", "--pretty=%b"]).stdout
+        assert "Session: s1" in body
+        assert "Files:" in body
+
+    def test_remote_commits_session_only(self, commit_repo, monkeypatch):
+        """配了远程仓库时保留每回合提交（会话数据需要同步）。"""
+        self._write_session(commit_repo)
+        _bind_workspace(
+            monkeypatch, commit_repo,
+            {"git_remote_url": "https://example.invalid/repo.git"},
+        )
+
+        ok, msg = auto_commit_workspace("uuid", "s1", user_text="继续")
+
+        assert ok is True
+        assert msg == "继续"
+        assert _git_cmd(commit_repo, ["log", "-1", "--pretty=%s"]).stdout.strip() == "继续"
+
+
+class TestSanitizeGitignore:
+    def test_adds_secret_entries_and_keeps_custom(self, git_repo):
+        path = git_repo / ".gitignore"
+        path.write_text(".cili/\n.custom-rule\n", encoding="utf-8")
+
+        _sanitize_gitignore(git_repo)
+
+        lines = {line.strip() for line in path.read_text(encoding="utf-8").splitlines()}
+        assert ".cili/" not in lines
+        assert ".custom-rule" in lines
+        for entry in (".cili/tmp/", ".env.*", "!.env.example",
+                      "credentials.json", "*.pem", "id_rsa*"):
+            assert entry in lines
+        # 敏感词规则按用户要求照常纳入 Git
+        assert ".cili/sensitive_words.json" not in lines
+
+    def test_existing_repo_gets_gitignore_entries_on_commit(self, commit_repo, monkeypatch):
+        """老工作区升级后不必打开设置页：首次自动提交就补齐忽略项。"""
+        (commit_repo / ".gitignore").write_text(".custom\n", encoding="utf-8")
+        (commit_repo / "notes.md").write_text("hi", encoding="utf-8")
+        _bind_workspace(monkeypatch, commit_repo)
+
+        ok, _msg = auto_commit_workspace("uuid", "s1", user_text="改笔记")
+
+        assert ok is True
+        text = (commit_repo / ".gitignore").read_text(encoding="utf-8")
+        assert ".env.*" in text
+        assert "credentials.json" in text
+        assert ".custom" in text
+
+    def test_existing_repo_without_identity_still_commits(
+        self, git_repo, monkeypatch, tmp_path,
+    ):
+        """用户自带仓库/便携 git 没有全局身份 → 补本地兜底后照常提交。"""
+        empty_cfg = tmp_path / "empty-gitconfig"
+        empty_cfg.write_text("", encoding="utf-8")
+        monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(empty_cfg))
+        monkeypatch.setenv("GIT_CONFIG_SYSTEM", str(empty_cfg))
+        (git_repo / "notes.md").write_text("hi", encoding="utf-8")
+        _bind_workspace(monkeypatch, git_repo)
+
+        ok, msg = auto_commit_workspace("uuid", "s1", user_text="写笔记")
+
+        assert ok is True
+        assert msg == "写笔记"
+        assert _git_cmd(git_repo, ["log", "-1", "--pretty=%s"]).stdout.strip() == "写笔记"
+
+
+class TestSanitizeGitignoreOrder:
+    def test_negation_wins_over_env_glob(self, git_repo):
+        """旧文件里先写了 !.env.example：重排后模板文件仍不被忽略。"""
+        path = git_repo / ".gitignore"
+        path.write_text("!.env.example\ncustom\n", encoding="utf-8")
+
+        _sanitize_gitignore(git_repo)
+
+        def check(name):
+            return _git_cmd(git_repo, ["check-ignore", "-q", name]).returncode
+
+        assert check(".env.example") == 1  # 未被忽略
+        assert check(".env.local") == 0    # 被忽略

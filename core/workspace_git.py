@@ -2,8 +2,8 @@
 
 为工作区目录提供 Git 版本控制功能：
 - 初始化 Git 仓库（创建 .gitignore）
-- 自动提交变更（对话结束后触发）
-- 使用 LLM 生成提交摘要
+- 自动提交变更（回合结束后触发）
+- 提交信息使用用户原话，不调用模型
 """
 
 from __future__ import annotations
@@ -19,13 +19,9 @@ from urllib.parse import quote, urlparse, urlunparse
 from core.config import (
     PROJECT_ROOT,
     find_workspace_entry,
-    get_workspace_data_dir,
     get_workspace_meta,
-    load_config,
 )
 from core.fs_utils import ensure_gitignore_entries
-from core.llm import create_llm_client
-from core.llm.types import Message, TextBlock
 
 logger = logging.getLogger(__name__)
 
@@ -74,6 +70,25 @@ $RECYCLE.BIN/
 .env
 .env.local
 .env.*.local
+.env.*
+!.env.example
+!.env.sample
+!.env.template
+!.env.dist
+!.env.defaults
+
+# 凭据 / 私钥
+credentials.json
+secrets.json
+.npmrc
+.pypirc
+.netrc
+*.pem
+*.key
+*.p12
+*.pfx
+id_rsa*
+id_ed25519*
 
 # Python
 __pycache__/
@@ -115,6 +130,24 @@ target/
 *.obj
 *.pdb
 """
+
+# 已有仓库补写 .gitignore 时追加的条目（与 _GITIGNORE_CONTENT 对应）
+_IGNORE_ENTRIES = (
+    ".cili/tmp/", ".cili/cache/", ".cili/runtime/",
+    ".env.*", "!.env.example", "!.env.sample", "!.env.template",
+    "!.env.dist", "!.env.defaults",
+    "credentials.json", "secrets.json",
+    ".npmrc", ".pypirc", ".netrc",
+    "*.pem", "*.key", "*.p12", "*.pfx",
+    "id_rsa*", "id_ed25519*",
+)
+
+# 疑似凭据文件名：提交前只告警，不阻断
+_SECRET_PREFIXES = (
+    ".env", "credentials.json", "secrets.json", ".npmrc", ".pypirc", ".netrc",
+    "id_rsa", "id_ed25519",
+)
+_SECRET_SUFFIXES = (".pem", ".key", ".p12", ".pfx")
 
 
 def _find_git() -> str | None:
@@ -160,12 +193,26 @@ def _get_workspace_dir(workspace_uuid: str) -> Path | None:
 
 
 def _sanitize_gitignore(workspace_dir: Path) -> None:
-    """确保 .cili 纳入追踪，仅 .cili/tmp、.cili/cache、.cili/runtime 保留本机。"""
+    """校正已有仓库：.cili 纳入追踪，补齐忽略项（临时目录、凭据文件）。
+
+    先移除再追加受管条目：保证 `.env.*` 一定排在 `!.env.example` 之前
+    （gitignore 后匹配者生效），否则旧文件里残留的否定规则会失效。
+    """
     ensure_gitignore_entries(
         workspace_dir,
-        remove=(".cili", ".cili/"),
-        add=(".cili/tmp/", ".cili/cache/", ".cili/runtime/"),
+        base_text=_GITIGNORE_CONTENT,
+        remove=(".cili", ".cili/", *_IGNORE_ENTRIES),
+        add=_IGNORE_ENTRIES,
     )
+
+
+def ensure_workspace_gitignore(workspace_uuid: str) -> bool:
+    """为已有仓库补写 .gitignore（不初始化仓库）；无仓库时返回 False。"""
+    workspace_dir = _get_workspace_dir(workspace_uuid)
+    if not workspace_dir or not (workspace_dir / ".git").is_dir():
+        return False
+    _sanitize_gitignore(workspace_dir)
+    return True
 
 def ensure_git_exclude(workspace_uuid: str, entries: tuple[str, ...] = ()) -> bool:
     """把本地排除项写进 .git/info/exclude（不进入提交历史）。"""
@@ -239,12 +286,12 @@ def init_workspace_git(workspace_uuid: str) -> tuple[bool, str]:
         _git_cmd(workspace_dir, ["config", "user.email", "cili@localhost"])
         _git_cmd(workspace_dir, ["config", "user.name", "cili"])
 
-        # 创建/校正 .gitignore（.cili 纳入追踪；tmp 与敏感词规则忽略）
+        # 创建/校正 .gitignore（.cili 纳入追踪；临时目录与常见凭据文件忽略）
         ensure_gitignore_entries(
             workspace_dir,
             base_text=_GITIGNORE_CONTENT,
             remove=(".cili", ".cili/"),
-            add=(".cili/tmp/", ".cili/cache/", ".cili/runtime/"),
+            add=_IGNORE_ENTRIES,
         )
 
         # 初始提交（添加 .gitignore）
@@ -259,55 +306,71 @@ def init_workspace_git(workspace_uuid: str) -> tuple[bool, str]:
         return False, f"初始化失败: {e}"
 
 
-def _generate_commit_summary(diff_stat: str, workspace_uuid: str = "") -> str:
-    """使用 LLM 生成提交摘要。
+_COMMIT_SUBJECT_MAX = 72
 
-    Args:
-        diff_stat: git diff --stat 输出
-        workspace_uuid: 用于加载工作区敏感词规则（上行替换）
 
-    Returns:
-        提交摘要字符串，失败时返回默认摘要
+def _build_commit_message(user_text: str, session_id: str, diff_stat: str) -> str:
+    """用用户原话作为提交信息，不调用模型。
+
+    subject 取用户输入（空白折叠、超长截断）；body 附会话 ID 与变更统计，
+    便于按请求回溯/恢复。
     """
-    if not diff_stat.strip():
-        return "自动提交"
+    text = " ".join((user_text or "").split())
+    if len(text) > _COMMIT_SUBJECT_MAX:
+        text = text[: _COMMIT_SUBJECT_MAX - 1] + "…"
+    lines = [text or "自动提交"]
+    if session_id:
+        lines.extend(["", f"Session: {session_id}"])
+    stat_lines = diff_stat.strip().splitlines()
+    if stat_lines:
+        lines.append(f"Files: {stat_lines[-1].strip()}")
+    return "\n".join(lines)
 
-    client = None
-    try:
-        config = load_config()
-        # model_for_role 自带回退（未知角色回退 master）；lite_model 属性随两级配置重构移除
-        model = config.model_for_role("lite")
-        sensitive_dir = get_workspace_data_dir(workspace_uuid) if workspace_uuid else None
-        client = create_llm_client(model, sensitive_dir=sensitive_dir)
 
-        prompt = f"""根据以下文件变更统计，生成一行简洁的中文提交摘要（不超过 50 字）：
+_ENV_TEMPLATES = (
+    ".env.example", ".env.sample", ".env.template", ".env.dist", ".env.defaults",
+)
 
-{diff_stat}
 
-只返回摘要文本，不要其他内容。"""
+def _looks_like_secret(path: str) -> bool:
+    name = path.replace("\\", "/").rsplit("/", 1)[-1].lower()
+    if name in _ENV_TEMPLATES or name.endswith(".pub"):
+        return False
+    return name.startswith(_SECRET_PREFIXES) or name.endswith(_SECRET_SUFFIXES)
 
-        response = client.chat([
-            Message(role="user", content=[TextBlock(text=prompt)])
-        ], max_tokens=100)
 
-        summary = response.get_text().strip()
-        # 清理可能的引号包裹
-        if summary.startswith(("\"", "'", "\"")) and summary.endswith(("\"", "'", "\"")):
-            summary = summary[1:-1]
-        # 限制长度
-        if len(summary) > 60:
-            summary = summary[:57] + "..."
-        return summary or "自动提交"
+def _staged_paths(workspace_dir: Path) -> list[str]:
+    result = _git_cmd(workspace_dir, ["diff", "--cached", "--name-only", "-z"])
+    if result.returncode != 0:
+        return []
+    return [name for name in result.stdout.split("\0") if name]
 
-    except Exception as e:
-        logger.warning(f"[workspace-git] 生成提交摘要失败: {e}")
-        return "自动提交"
-    finally:
-        if client is not None:
-            try:
-                client.close()
-            except Exception:
-                pass
+
+def _only_session_changes(paths: list[str]) -> bool:
+    """本地模式：只有 .cili/sessions 变更时不算有意义的版本变更。"""
+    return bool(paths) and all(path.startswith(".cili/sessions/") for path in paths)
+
+
+def _warn_if_staged_secrets(paths: list[str]) -> None:
+    hits = [path for path in paths if _looks_like_secret(path)]
+    if hits:
+        logger.warning(
+            "[workspace-git] 提交包含疑似凭据文件: %s", ", ".join(hits[:10])
+        )
+
+
+def _ensure_commit_identity(workspace_dir: Path) -> None:
+    """已有仓库可能没有 user 配置（便携 git 无全局配置）→ 补本地兜底。
+
+    `init_workspace_git` 只在新仓库分支写 user.name/email；用户自带的仓库
+    或老工作区可能缺配置，导致每次 `git commit` 都以 128 失败且只在日志里。
+    """
+    email = _git_cmd(workspace_dir, ["config", "user.email"], timeout=10).stdout.strip()
+    name = _git_cmd(workspace_dir, ["config", "user.name"], timeout=10).stdout.strip()
+    if not email:
+        _git_cmd(workspace_dir, ["config", "user.email", "cili@localhost"], timeout=10)
+    if not name:
+        _git_cmd(workspace_dir, ["config", "user.name", "cili"], timeout=10)
 
 
 _GIT_LOCKS: dict[str, threading.RLock] = {}
@@ -319,23 +382,28 @@ def _workspace_lock(workspace_uuid: str) -> threading.RLock:
         return _GIT_LOCKS.setdefault(workspace_uuid, threading.RLock())
 
 
-def auto_commit_workspace(workspace_uuid: str, session_id: str = "", sync_remote: bool = False) -> tuple[bool, str]:
+def auto_commit_workspace(workspace_uuid: str, session_id: str = "",
+                          sync_remote: bool = False, user_text: str = "") -> tuple[bool, str]:
     with _workspace_lock(workspace_uuid):
         return _auto_commit_workspace_locked(
-            workspace_uuid, session_id, sync_remote
+            workspace_uuid, session_id, sync_remote, user_text
         )
 
 
-def _auto_commit_workspace_locked(workspace_uuid: str, session_id: str = "", sync_remote: bool = False) -> tuple[bool, str]:
+def _auto_commit_workspace_locked(workspace_uuid: str, session_id: str = "",
+                                  sync_remote: bool = False,
+                                  user_text: str = "") -> tuple[bool, str]:
     """自动提交工作区变更。
 
-    检查是否有文件变更，如有则使用 LLM 生成摘要并提交。
+    检查是否有文件变更，有则用用户原话作提交信息并提交。
+    本地模式下只有会话记录变更时跳过（避免纯对话产生大量无意义提交）。
     如果 sync_remote=True 且配置了远程仓库，自动拉取、推送并解决冲突。
 
     Args:
         workspace_uuid: 工作区 UUID
-        session_id: 当前会话 ID（用于日志）
+        session_id: 当前会话 ID（写入提交信息 body）
         sync_remote: 是否同步远程仓库（拉取+推送+自动解决冲突）
+        user_text: 本回合用户输入，作为提交信息 subject
 
     Returns:
         (success, message)
@@ -351,6 +419,9 @@ def _auto_commit_workspace_locked(workspace_uuid: str, session_id: str = "", syn
             ok, msg = init_workspace_git(workspace_uuid)
             if not ok:
                 return False, msg
+        else:
+            # 老工作区/用户自带仓库：升级后自动补齐忽略项
+            _sanitize_gitignore(workspace_dir)
 
         # 添加所有变更
         result = _git_cmd(workspace_dir, ["add", "-A"])
@@ -363,39 +434,49 @@ def _auto_commit_workspace_locked(workspace_uuid: str, session_id: str = "", syn
         if not diff_stat:
             return True, "无变更"
 
-        # 生成提交摘要
-        summary = _generate_commit_summary(diff_stat, workspace_uuid)
-        if session_id:
-            summary = f"{summary} (session: {session_id[:8]})"
+        ws_config = get_workspace_meta(workspace_uuid) or {}
+        staged = _staged_paths(workspace_dir)
+        # 本地模式：纯对话只改会话记录，不值得进版本历史；配了远程则保留
+        # 每回合提交，会话数据需要同步到其他设备。
+        if not ws_config.get("git_remote_url") and _only_session_changes(staged):
+            # 不提交也别把会话流水留在暂存区，避免后续手动 commit 顺带带上
+            if _git_cmd(workspace_dir, ["rev-parse", "--verify", "HEAD"], timeout=10).returncode == 0:
+                _git_cmd(workspace_dir, ["reset", "-q", "--", ".cili/sessions"])
+            else:
+                _git_cmd(workspace_dir, ["rm", "-r", "--cached", "-q",
+                                         "--ignore-unmatch", "--", ".cili/sessions"])
+            return True, "仅会话记录变更，跳过提交"
+
+        _warn_if_staged_secrets(staged)
+        _ensure_commit_identity(workspace_dir)
+        summary = _build_commit_message(user_text, session_id, diff_stat)
 
         # 执行提交
         result = _git_cmd(workspace_dir, ["commit", "-q", "-m", summary])
         if result.returncode != 0:
             return False, f"git commit 失败: {result.stderr.strip()}"
 
-        logger.info(f"[workspace-git] 自动提交成功: {workspace_uuid} - {summary}")
+        subject = summary.splitlines()[0]
+        logger.info(f"[workspace-git] 自动提交成功: {workspace_uuid} - {subject}")
 
         # 如果配置了远程仓库且需要同步
-        if sync_remote:
-            from core.config import get_workspace_meta
-            ws_config = get_workspace_meta(workspace_uuid) or {}
-            if ws_config.get("git_remote_url"):
-                if str(ws_config.get("git_sync_mode") or "") == "remote_wins":
-                    sync_ok, sync_msg = sync_remote_wins(
-                        workspace_uuid,
-                        str(ws_config.get("git_branch") or "main"),
-                    )
-                else:
-                    sync_ok, sync_msg = _sync_with_remote(
-                        workspace_uuid, workspace_dir
-                    )
-                if sync_ok:
-                    return True, f"{summary}; {sync_msg}"
-                else:
-                    logger.warning(f"[workspace-git] 远程同步失败: {sync_msg}")
-                    return True, f"{summary}; 但远程同步失败: {sync_msg}"
+        if sync_remote and ws_config.get("git_remote_url"):
+            if str(ws_config.get("git_sync_mode") or "") == "remote_wins":
+                sync_ok, sync_msg = sync_remote_wins(
+                    workspace_uuid,
+                    str(ws_config.get("git_branch") or "main"),
+                )
+            else:
+                sync_ok, sync_msg = _sync_with_remote(
+                    workspace_uuid, workspace_dir
+                )
+            if sync_ok:
+                return True, f"{subject}; {sync_msg}"
+            else:
+                logger.warning(f"[workspace-git] 远程同步失败: {sync_msg}")
+                return True, f"{subject}; 但远程同步失败: {sync_msg}"
 
-        return True, summary
+        return True, subject
 
     except Exception as e:
         logger.error(f"[workspace-git] 自动提交失败: {e}")

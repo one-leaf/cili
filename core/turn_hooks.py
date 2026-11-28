@@ -43,11 +43,19 @@ def _schedule_git_commit(runner: SessionRunner) -> None:
             return
         import threading
 
+        from core.session import recent_user_texts
         from core.workspace_git import auto_commit_workspace
+        # 提交信息用本回合用户原话：可回溯、零成本，不调用模型
+        texts = recent_user_texts(
+            getattr(getattr(runner, "session", None), "messages", []) or [],
+            limit=1,
+            max_chars=200,
+        )
+        user_text = texts[-1] if texts else ""
         threading.Thread(
             target=auto_commit_workspace,
             args=(runner.workspace_uuid, runner.current_session_id or ""),
-            kwargs={"sync_remote": True},
+            kwargs={"sync_remote": True, "user_text": user_text},
             daemon=True,
         ).start()
     except Exception:

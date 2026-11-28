@@ -347,13 +347,19 @@ async def update_git_settings(workspace_uuid: str, request: GitSettingsRequest):
     if not save_workspace_meta(workspace_uuid, config):
         raise HTTPException(status_code=500, detail="Failed to save config")
 
-    # 如果启用且未初始化，自动初始化 Git 仓库
+    # 如果启用且未初始化，自动初始化 Git 仓库；已有仓库补齐 .gitignore
     init_result = None
     if request.git_enabled:
-        from core.workspace_git import init_workspace_git, is_git_initialized
+        from core.workspace_git import (
+            ensure_workspace_gitignore,
+            init_workspace_git,
+            is_git_initialized,
+        )
         if not await asyncio.to_thread(is_git_initialized, workspace_uuid):
             ok, msg = await asyncio.to_thread(init_workspace_git, workspace_uuid)
             init_result = {"success": ok, "message": msg}
+        else:
+            await asyncio.to_thread(ensure_workspace_gitignore, workspace_uuid)
 
     # 设置远程仓库（三个字段任一变化则更新）
     remote_result = None
