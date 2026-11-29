@@ -85,6 +85,11 @@
 
 安全区：工作区目录 + 系统临时目录（`os_temp_root`），由 `PathPolicy.is_inside` 判断。
 
+**内置技能脚本豁免**：`python(action="execute_file")` 的脚本位于 `core/skills/`（随 cili 分发、只读、
+经过审查）时不走读侧门与 python 判定门，直接执行；工作区技能（`{workspace}/.cili/skills`）可能来自
+第三方，仍走完整门控。青少年模式下内置脚本仍可执行，但写/删目标额外走路径门（受保护路径硬禁）；
+`core/` 自身代码在青少年模式下也始终可读（应用资源，不是用户数据）。
+
 ## 六、运行时装配
 
 `core/security/runtime.py::build_permission_stack` 是唯一构造点（SessionRunner 初始化与配置热重载共用）：

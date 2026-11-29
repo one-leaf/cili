@@ -150,15 +150,31 @@ class TestPrompts:
         assert "- rule A" in prompt
         assert "- rule C" in prompt
 
-    def test_memory_index_budget(self, tmp_path):
-        """MEMORY.md 超过预算时按完整行截断并提示 memory find。"""
+    def test_memory_index_lists_titles_without_descriptions(self, tmp_path):
+        """系统提示只注入标题 + name，description 走 memory find。"""
+        from core.memory_store import MemoryStore
         from core.prompt_sections import _build_memory_sections
+
         mem = tmp_path / "memory"
         (mem / "entries").mkdir(parents=True)
-        (mem / "MEMORY.md").write_text(
-            "# Memory Index\n" + "\n".join(f"- entry {i} " + "x" * 200 for i in range(80)),
-            encoding="utf-8",
-        )
+        store = MemoryStore(str(mem))
+        store.store(type_="fact", name="cred", title="凭据明文", description="SECRET_DESC", content="body")
+
+        text = "\n".join(_build_memory_sections(str(mem)))
+        assert "凭据明文" in text and "(`cred`)" in text
+        assert "SECRET_DESC" not in text
+
+    def test_memory_index_budget(self, tmp_path):
+        """标题清单超过预算时按完整行截断并提示 memory find。"""
+        from core.memory_store import MemoryStore
+        from core.prompt_sections import _build_memory_sections
+
+        mem = tmp_path / "memory"
+        (mem / "entries").mkdir(parents=True)
+        store = MemoryStore(str(mem))
+        for i in range(80):
+            store.store(type_="fact", name=f"entry-{i}", title="x" * 160, content="body")
+
         text = "\n".join(_build_memory_sections(str(mem)))
         assert "Index truncated" in text
         assert len(text) < 10_000
@@ -263,13 +279,13 @@ class TestSkillTool:
     """Tests for core/tools/skill.py — 统一 SkillTool + frontmatter roles 过滤。"""
 
     def test_list_skills_master(self):
-        """master 可见全部 master-only skills 与 file-processing（三角色可见）。"""
+        """master 可见全部 master-only skills 与 file-parsing（三角色可见）。"""
         from core.skills_catalog import list_skills
         ids = {s["id"] for s in list_skills("master")}
         assert "grilling" in ids
         assert "code-review" in ids
-        assert "file-processing" in ids
-        assert "context-bounded-processing" not in ids  # worker-only
+        assert "file-parsing" in ids
+        assert "chunked-processing" not in ids  # worker-only
 
     def test_skill_files_are_lowercase(self):
         """内置技能文件名保持小写 ``skill.md``（仓库约定）。
@@ -300,14 +316,14 @@ class TestSkillTool:
         from core.skills_catalog import list_skills
 
         skills = {s["id"]: s["description"] for s in list_skills("master")}
-        assert "mermaid-diagram" in skills and "tikz-diagram" in skills
+        assert "mermaid" in skills and "tikz" in skills
 
         def triggers(desc: str) -> set[str]:
             m = re.search(r'Use when 用户说"([^"]+)"', desc)
             return {t.strip() for t in m.group(1).split("/")} if m else set()
 
-        mermaid = triggers(skills["mermaid-diagram"])
-        tikz = triggers(skills["tikz-diagram"])
+        mermaid = triggers(skills["mermaid"])
+        tikz = triggers(skills["tikz"])
 
         assert not (mermaid & tikz), f"触发词重叠: {sorted(mermaid & tikz)}"
         # 通用流程图/架构图归 mermaid（唯一命中 → 必然出 SVG）
@@ -317,20 +333,20 @@ class TestSkillTool:
         assert "TikZ" in tikz and "PGFplots" in tikz
 
     def test_list_skills_worker(self):
-        """worker 可见 worker-only 与 file-processing，看不到 master-only。"""
+        """worker 可见 worker-only 与 file-parsing，看不到 master-only。"""
         from core.skills_catalog import list_skills
         ids = {s["id"] for s in list_skills("worker")}
-        assert "context-bounded-processing" in ids
-        assert "file-processing" in ids
+        assert "chunked-processing" in ids
+        assert "file-parsing" in ids
         assert "grilling" not in ids
 
     def test_list_skills_lite(self):
-        """lite 只见 file-processing（roles 含 lite），其余均不可见。"""
+        """lite 只见 file-parsing（roles 含 lite），其余均不可见。"""
         from core.skills_catalog import list_skills
         ids = {s["id"] for s in list_skills("lite")}
-        assert "file-processing" in ids
+        assert "file-parsing" in ids
         assert "grilling" not in ids
-        assert "context-bounded-processing" not in ids
+        assert "chunked-processing" not in ids
 
     def test_skill_creator_visible_to_master_only(self):
         """skill-creator 只对 master 可见，worker/lite 不引导自建技能。"""
@@ -341,46 +357,51 @@ class TestSkillTool:
         assert "skill-creator" not in {s["id"] for s in list_skills("lite")}
 
     def test_winops_skill_visibility(self):
-        """win-ops 对 master/worker 可见，对 lite 不可见（roles: [master, worker]）。"""
+        """windows-health 对 master/worker 可见，对 lite 不可见（roles: [master, worker]）。"""
         from core.skills_catalog import list_skills
 
         master_ids = {s["id"] for s in list_skills("master")}
         worker_ids = {s["id"] for s in list_skills("worker")}
         lite_ids = {s["id"] for s in list_skills("lite")}
-        assert "win-ops" in master_ids
-        assert "win-ops" in worker_ids
-        assert "win-ops" not in lite_ids
+        assert "windows-health" in master_ids
+        assert "windows-health" in worker_ids
+        assert "windows-health" not in lite_ids
 
         # frontmatter 解析完整性
-        winops = next(s for s in list_skills("master") if s["id"] == "win-ops")
+        winops = next(s for s in list_skills("master") if s["id"] == "windows-health")
         assert winops["name"] == "电脑体检"
         assert "体检" in winops["description"]
         assert "网速" in winops["description"]
 
     def test_skill_subfile_read(self):
-        """skill 子文件渐进式读取：references/*.md 可读，路径穿越/非 .md 被拒。"""
+        """skill 子文件：任意文本文件可读（含脚本）；路径穿越/绝对路径拒绝。"""
         from core.tools.skill import SkillTool
 
         tool = SkillTool(role="master")
         # 正常读取
-        r = tool.execute(action="read", skill_id="win-ops", file="references/repair.md")
+        r = tool.execute(action="read", skill_id="windows-health", file="references/repair.md")
         assert not r.error and "Authorization tiers" in r.output
-        r = tool.execute(action="read", skill_id="win-ops", file="references/collection.md")
+        r = tool.execute(action="read", skill_id="windows-health", file="references/collection.md")
         assert not r.error and "Batch 1" in r.output
+        # 非 .md（Python 脚本）也可读
+        r = tool.execute(action="read", skill_id="training-material", file="scripts/render_mindmap.py")
+        assert not r.error and "plan JSON" in r.output
         # 不带 file 仍返回 skill.md 全文（前置 base directory 行）
-        r = tool.execute(action="read", skill_id="win-ops")
+        r = tool.execute(action="read", skill_id="windows-health")
         assert not r.error and "Base directory for this skill:" in r.output
         assert "---" in r.output
-        # 路径穿越与非 .md 拒绝
-        for bad in ["../config.py", "a/../../b.md", "notes.txt", "/etc/passwd", "\\repair.md"]:
-            r = tool.execute(action="read", skill_id="win-ops", file=bad)
+        # 路径穿越与绝对路径拒绝
+        for bad in ["../config.py", "a/../../b.md", "/etc/passwd", "\\repair.md"]:
+            r = tool.execute(action="read", skill_id="windows-health", file=bad)
             assert r.error, f"should reject: {bad!r}"
         # 不存在的子文件报错而非抛异常
-        r = tool.execute(action="read", skill_id="win-ops", file="references/nope.md")
+        r = tool.execute(action="read", skill_id="windows-health", file="references/nope.md")
+        assert r.error
+        r = tool.execute(action="read", skill_id="windows-health", file="notes.txt")
         assert r.error
         # 不可见角色的技能连子文件一起拒绝
         tool_lite = SkillTool(role="lite")
-        r = tool_lite.execute(action="read", skill_id="win-ops", file="references/repair.md")
+        r = tool_lite.execute(action="read", skill_id="windows-health", file="references/repair.md")
         assert r.error
 
     def test_skill_base_dir_and_when_to_use(self, monkeypatch, tmp_path):
@@ -396,6 +417,8 @@ class TestSkillTool:
             encoding="utf-8",
         )
         (d / "references" / "sub.md").write_text("sub-content", encoding="utf-8")
+        (d / "scripts").mkdir()
+        (d / "scripts" / "run.py").write_text("print('script-content')", encoding="utf-8")
         import core.skills_catalog as catalog_mod
         monkeypatch.setattr(catalog_mod, "SKILLS_DIR", str(tmp_path))
 
@@ -410,6 +433,9 @@ class TestSkillTool:
         r = tool.execute(action="read", skill_id="demo", file="references/sub.md")
         assert not r.error and r.output.startswith("Base directory for this skill:")
         assert "sub-content" in r.output
+        # 脚本类文件同样可读
+        r = tool.execute(action="read", skill_id="demo", file="scripts/run.py")
+        assert not r.error and "script-content" in r.output
         # list 输出含 when_to_use
         r = tool.execute(action="list")
         assert "Use when: 触发条件Y" in r.output
@@ -498,7 +524,7 @@ class TestSkillTool:
         """worker 角色看不到 master-only 技能，能读 worker 技能。"""
         from core.tools.skill import SkillTool
         tool = SkillTool(role="worker", cwd=".", workspace_uuid="test")
-        ok = tool.execute(action="read", skill_id="context-bounded-processing")
+        ok = tool.execute(action="read", skill_id="chunked-processing")
         assert not ok.error
         denied = tool.execute(action="read", skill_id="grilling")
         assert denied.error

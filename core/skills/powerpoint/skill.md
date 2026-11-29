@@ -18,7 +18,7 @@ office2pdf tool    → export PDF via PowerPoint/WPS COM (cached; macros disable
 pdftoppm           → render PDF pages to images for visual self-check
 ```
 
-**Local environment**: `python-pptx` / `markitdown` installed; PowerPoint COM available; LibreOffice unavailable → PDF export goes through COM. Parsing-library selection details follow the `file-processing` skill.
+**Local environment**: `python-pptx` / `markitdown` installed; PowerPoint COM available; LibreOffice unavailable → PDF export goes through COM. Parsing-library selection details follow the `file-parsing` skill.
 
 ## Task → Approach
 

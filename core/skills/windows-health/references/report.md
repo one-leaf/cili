@@ -1,4 +1,4 @@
-# Report (win-ops)
+# Report (windows-health)
 
 Read this before rendering the report.
 

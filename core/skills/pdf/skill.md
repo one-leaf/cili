@@ -21,7 +21,7 @@ texlive poppler CLI   → pdftotext/pdftoppm/pdfimages/pdfunite/pdfseparate (on 
 Office COM (pwsh)     → convert Word/Excel/PPT to PDF (see word/excel/powerpoint skills)
 ```
 
-**Local environment**: `pdf2markdown` (online), `fitz`/`pdfplumber`/`PyPDF2`/`reportlab`/`pypdfium2` installed; `latex` tool available (xelatex/pdflatex/tectonic); texlive poppler tools on PATH. Parsing-library selection details follow the `file-processing` skill.
+**Local environment**: `pdf2markdown` (online), `fitz`/`pdfplumber`/`PyPDF2`/`reportlab`/`pypdfium2` installed; `latex` tool available (xelatex/pdflatex/tectonic); texlive poppler tools on PATH. Parsing-library selection details follow the `file-parsing` skill.
 
 ## Task → Approach
 
@@ -36,7 +36,7 @@ Office COM (pwsh)     → convert Word/Excel/PPT to PDF (see word/excel/powerpoi
 | OCR scanned docs into searchable text | `pdf2markdown` tool (online); or `fitz` render + `pytesseract` |
 | Create formal PDFs | `latex` tool (reports/papers/formulas); `reportlab` (simple programmatic) |
 | Fill PDF forms | `PyPDF2` write field values |
-| PDF to Word | pdf2markdown → .md → python-docx (see file-processing §23) |
+| PDF to Word | pdf2markdown → .md → python-docx (see file-parsing §23) |
 
 ## Reading & Text Extraction
 
@@ -48,7 +48,7 @@ for page in doc:                      # process page by page to avoid loading ev
 ```
 
 - Metadata/page count: `doc.page_count`, `doc.metadata`.
-- Long documents: write the full text to a temp file, then read it in segments (see file-processing §22).
+- Long documents: write the full text to a temp file, then read it in segments (see file-parsing §22).
 - Quick plain text: CLI `pdftotext -layout f.pdf out.txt`.
 - Render pages to images: `fitz` `page.get_pixmap()` or CLI `pdftoppm -jpeg -r 150 f.pdf page`.
 
@@ -72,7 +72,7 @@ For complex tables or no text layer, hand off to the `pdf2markdown` tool (strong
 
 ## Creating PDFs
 
-**Formal reports/papers/formulas → `latex` tool**: write a `.tex` (Chinese uses `ctexart`; compile with `xelatex`) → `latex(action='compile', tex_file='report.tex')`. TOC/references need multiple compile passes. See the template in file-processing §25.
+**Formal reports/papers/formulas → `latex` tool**: write a `.tex` (Chinese uses `ctexart`; compile with `xelatex`) → `latex(action='compile', tex_file='report.tex')`. TOC/references need multiple compile passes. See the template in file-parsing §25.
 
 **Programmatic simple PDFs → `reportlab`**:
 

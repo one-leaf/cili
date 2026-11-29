@@ -1,4 +1,4 @@
-# Diagram pattern library (tikz-diagram)
+# Diagram pattern library (tikz)
 
 Complete, compilable examples. Read this when the requested diagram matches one of the patterns.
 

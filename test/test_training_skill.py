@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-SCRIPTS = Path(__file__).resolve().parents[1] / "core" / "skills" / "training" / "scripts"
+SCRIPTS = Path(__file__).resolve().parents[1] / "core" / "skills" / "training-material" / "scripts"
 
 
 def _load(name: str):
@@ -198,10 +198,10 @@ class TestSkillLayout:
             assert (skill_dir / ref).is_file(), ref
             assert ref in text, ref
 
-    def test_catalog_lists_training_for_master(self):
+    def test_catalog_lists_training_material_for_master(self):
         from core import skills_catalog
 
         by_id = {s["id"]: s for s in skills_catalog.list_all_skills()}
-        assert by_id["training"]["source"] == "builtin"
-        assert by_id["training"]["roles"] == ["master", "worker"]
-        assert "training" in {s["id"] for s in skills_catalog.list_skills("master")}
+        assert by_id["training-material"]["source"] == "builtin"
+        assert by_id["training-material"]["roles"] == ["master", "worker"]
+        assert "training-material" in {s["id"] for s in skills_catalog.list_skills("master")}

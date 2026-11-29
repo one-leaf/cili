@@ -1,4 +1,4 @@
-# Collection batches (win-ops)
+# Collection batches (windows-health)
 
 Read this before collecting. Run everything through the `pwsh` tool (**never** invoke powershell from bash — Git Bash rewrites `/xxx` flags into local paths). One pwsh call per block; batches 1/3 can be sent in parallel. Fast set budget: ~1-2 minutes total.
 

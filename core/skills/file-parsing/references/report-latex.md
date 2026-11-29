@@ -1,4 +1,4 @@
-# Report generation — LaTeX preferred (file-processing)
+# Report generation — LaTeX preferred (file-parsing)
 
 When the user requests generating a report, document, or publication, **prioritize LaTeX output**.
 

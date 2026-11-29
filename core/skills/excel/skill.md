@@ -16,12 +16,12 @@ openpyxl           → structural ops: cells, formulas, styles, merges, column w
 Formulas first     → anything computable in the deliverable is an Excel formula (=SUM etc.), never hardcoded results
 Excel COM (pwsh)   → recalculate formulas, legacy .xls/.xlsb compat
 office2pdf tool    → export PDF via Excel/WPS COM (cached; print layout)
-pdf2markdown tool  → parsing table/formula-dense documents (see file-processing skill)
+pdf2markdown tool  → parsing table/formula-dense documents (see file-parsing skill)
 ```
 
 **Core principle — formulas first**: a delivered `.xlsx` should be "alive" — totals, shares, growth rates, and averages are all written as formulas referencing source cells, so Excel recalculates automatically when source data changes. Hardcoding computed results is wrong.
 
-**Local environment**: `openpyxl` / `pandas` / `xlrd` installed; `pyxlsb` not installed (pip install it before using `.xlsb`); Excel COM available; LibreOffice unavailable → formula recalculation and PDF export go through COM. Parsing-library selection details follow the `file-processing` skill.
+**Local environment**: `openpyxl` / `pandas` / `xlrd` installed; `pyxlsb` not installed (pip install it before using `.xlsb`); Excel COM available; LibreOffice unavailable → formula recalculation and PDF export go through COM. Parsing-library selection details follow the `file-parsing` skill.
 
 ## Task → Approach
 

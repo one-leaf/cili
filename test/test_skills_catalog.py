@@ -265,12 +265,12 @@ class TestSearch:
     def test_search_matches_name_and_ranks_it_higher(self, roots):
         builtin, _ = roots
         _write_skill(builtin, "courseware", name="课件生成", description="做课件、复习课件")
-        _write_skill(builtin, "training", name="培训材料生成", description="培训材料与课件")
+        _write_skill(builtin, "training-material", name="培训材料生成", description="培训材料与课件")
 
         hits = catalog.search_skills("master", "课件")
         # 名字命中排在前面；描述里提到课件的技能仍可见
         assert hits[0]["id"] == "courseware"
-        assert {s["id"] for s in hits} == {"courseware", "training"}
+        assert {s["id"] for s in hits} == {"courseware", "training-material"}
 
     def test_search_splits_cjk_long_query(self, roots):
         builtin, _ = roots

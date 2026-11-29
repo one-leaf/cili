@@ -1,4 +1,4 @@
-# Dependency installation (file-processing)
+# Dependency installation (file-parsing)
 
 ## Installation command
 

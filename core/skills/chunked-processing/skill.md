@@ -14,7 +14,7 @@ Context-bounded processing MUST be implemented as a **resumable stateful workflo
 - Batch database results that need semantic processing
 - Any task where the total data exceeds what can fit in one LLM call
 
-> **Not for large-document translation** (docx/xlsx/pdf/doc/xls) — use the `translate-large-document` skill instead (per-block Lite sub-agents + merge). This in-context loop is for summarization, extraction, analysis, and other bounded processing.
+> **Not for large-document translation** (docx/xlsx/pdf/doc/xls) — use the `document-translation` skill instead (per-block Lite sub-agents + merge). This in-context loop is for summarization, extraction, analysis, and other bounded processing.
 
 The agent calls tools step by step — Python for state management and file splitting, `read` + in-context processing for each chunk — rather than expecting a single Python call to complete the entire task.
 

@@ -1,4 +1,4 @@
-# Evaluation rules (win-ops)
+# Evaluation rules (windows-health)
 
 Read this after collection, before writing the report.
 

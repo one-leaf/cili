@@ -1,4 +1,4 @@
-# Reference implementation (context-bounded-processing)
+# Reference implementation (chunked-processing)
 
 Read this when actually building the init/process/merge loop. **The agent orchestrates; Python manages state:**
 

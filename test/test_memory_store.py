@@ -75,8 +75,23 @@ class TestStore:
             store.store(type_="bogus", title="X", content="Y")
 
     def test_store_validates_description_length(self, store):
+        # Agent Skill / 记忆统一按 1024 字符上限
         with pytest.raises(ValueError):
-            store.store(type_="fact", title="X", content="Y", description="a" * 201)
+            store.store(type_="fact", title="X", content="Y", description="a" * 1025)
+        result = store.store(type_="fact", title="Y", content="Z", description="b" * 1024)
+        fm, _ = store.peek(result["name"])
+        assert len(fm["description"]) == 1024
+
+    def test_index_truncates_long_description(self, store, tmp_path):
+        """索引只展示前 200 字符，完整描述仍保存在条目里。"""
+        description = "描" * 300
+        result = store.store(type_="fact", title="长描述", content="body", description=description)
+        name = result["name"]
+        index = (tmp_path / "memory" / "MEMORY.md").read_text(encoding="utf-8")
+        assert "描" * 200 in index and "描" * 201 not in index
+        assert "…" in index
+        fm, _ = store.peek(name)
+        assert fm["description"] == description
 
     def test_store_name_validation(self, store):
         """拒绝路径穿越 / 非 ASCII / UUID 样式的 name。"""
@@ -187,7 +202,7 @@ class TestMutation:
     def test_update_description_too_long(self, store):
         store.store(type_="fact", name="up", title="Old", content="v1")
         with pytest.raises(ValueError):
-            store.update("up", description="b" * 201)
+            store.update("up", description="b" * 1025)
 
     def test_update_missing_raises(self, store):
         with pytest.raises(ValueError):

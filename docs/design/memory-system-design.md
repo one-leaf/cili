@@ -12,7 +12,7 @@
 
 ```
 {workspace_dir}/.cili/memory/
-  MEMORY.md                 索引（文件维护上限 200 行 / 25KB；注入另按 8K 字符预算截断）
+  MEMORY.md                 索引（人类可读，维护上限 200 行 / 25KB；不注入系统提示）
   entries/{type}/{name}.md  条目（YAML frontmatter + 正文）
   archive/{type}/{name}.md  归档条目
   journal.jsonl             摄入日志（append-only）
@@ -21,6 +21,8 @@
 
 - `type`：`fact / preference / skill / reference`；`source`：`session / user / web / file / python / derived`。
 - 状态：`active / stale(30 天) / archived(90 天)`；名称经 `validate_name` 校验。
+- `description` 存储上限 1024 字符；MEMORY.md 索引里每条只展示前 200 字符（超出加 `…`），
+  完整描述仍可通过 `memory(action="find")` / `read` 取到，避免长描述挤掉索引条目。
 - 写入统一原子写，按目录加锁；frontmatter 字段顺序固定（`_FM_ORDER`）。
 - 旧版本遗留的 `memory/.git` 由 `cleanup_all_memory_git` 尽力清理（升级时）。
 
@@ -46,7 +48,8 @@
 
 ## 五、读路径
 
-- system prompt 注入：偏好条目前 N 条 + `MEMORY.md` 索引（按 8K 字符预算、完整行截断，截断处提示用 `memory find`；索引前附类型计数）+ `summary.md` 摘要。实现见 `prompt_sections._build_memory_sections`。
+- system prompt 注入：偏好条目前 N 条 + 记忆条目标题清单（`title` + `name`，按 8K 字符预算、完整行截断，截断处提示用 `memory find`；清单前附类型计数）+ `summary.md` 摘要。
+  `description` 不进常驻提示（上限 1024 字符），按需用 `memory(action="find")` 检索；`MEMORY.md` 只给人和工具读。实现见 `prompt_sections._build_memory_sections`。
 - 工具检索：`memory(action="find", query=...)` 关键词匹配条目（`MemoryStore.find`）；索引未覆盖的旧条目靠它检索。
 - 会话搜索工具 `session_search` 不读记忆，属会话历史。
 
@@ -61,4 +64,4 @@
 - 开关：工作区 `memory_enabled`（记忆管理页或 `PUT …/memory/settings`）。
 - 模型：提取/整合使用角色 `lite` 模型（`config.model_for_role("lite")`）。
 - 索引文件上限：`INDEX_MAX_LINES` / `INDEX_MAX_BYTES`（MemoryStore 维护 MEMORY.md 本身）。
-- 索引注入预算：`prompt_sections._MEMORY_INDEX_MAX_CHARS`（默认 8K 字符，按完整行截断）。
+- 标题清单注入预算：`prompt_sections._MEMORY_INDEX_MAX_CHARS`（默认 8K 字符，按完整行截断）；单条标题展示上限 `_MEMORY_TITLE_MAX_CHARS`。

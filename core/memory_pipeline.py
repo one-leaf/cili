@@ -114,7 +114,7 @@ EXTRACTION_SYSTEM_PROMPT = (
     "- reference: a lead to an external source (doc, URL, article).\n"
     "Rules:\n"
     "- Extract only NEW durable information present in these turns. If nothing worth keeping, return {\"memories\": []}.\n"
-    "- title: short human-readable phrase. description: one sentence (<=200 chars) — the primary retrieval signal.\n"
+    f"- title: short human-readable phrase. description: one sentence (<= {MAX_DESCRIPTION_LEN} chars) — the primary retrieval signal.\n"
     "- content: complete Markdown body, not truncated.\n"
     "- refs: source references such as file:/web:/session:.\n"
     f"{_WHAT_NOT_TO_SAVE}\n"

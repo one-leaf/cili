@@ -1,4 +1,4 @@
-# Full set (win-ops, optional — not run by default)
+# Full set (windows-health, optional — not run by default)
 
 Run only when the user asks for depth or the fast report flags "dig deeper"; state each item's cost:
 

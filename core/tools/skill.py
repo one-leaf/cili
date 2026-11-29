@@ -38,14 +38,14 @@ class SkillTool(Tool):
             },
             "skill_id": {
                 "type": "string",
-                "description": "Skill directory name (e.g., 'large-file-processing'). Required for 'read' action.",
+                "description": "Skill directory name (e.g., 'pdf'). Required for 'read' action.",
             },
             "file": {
                 "type": "string",
                 "description": (
-                    "Optional sub-file path relative to the skill directory (e.g. 'references/repair.md') "
-                    "for progressive disclosure — read only the phase you need. Without it, 'read' returns "
-                    "the full skill.md. Only .md files inside the skill directory are allowed."
+                    "Optional sub-file path relative to the skill directory (e.g. 'references/repair.md', "
+                    "'scripts/render.py') for progressive disclosure — read only the file you need. "
+                    "Without it, 'read' returns the full skill.md. Any UTF-8 text file inside the skill directory is allowed."
                 ),
             },
         },
@@ -63,7 +63,7 @@ class SkillTool(Tool):
             "- **list**: Browse every available skill with descriptions (use when search finds nothing).\n"
             "- **read**: Read full skill content by skill_id.\n\n"
             "**Workflow:** skill(action='search', query='课件') → pick a match → skill(action='read', skill_id='...') → follow instructions. "
-            "Large skills split procedures into `references/*.md` sub-files; read one at the phase that needs it, never preload all sub-files."
+            "Large skills split procedures into `references/*.md` or `scripts/*`; read one at the phase that needs it, never preload everything."
         )
 
     def execute(self, action: str = "search", skill_id: str | None = None,
@@ -154,13 +154,13 @@ class SkillTool(Tool):
     def _read_sub_file(skill_dir: str, skill_id: str, file: str, header: str = "") -> ToolResult:
         """读取技能目录内的子文件（渐进式披露）。
 
-        仅允许相对 .md 路径：禁绝对路径、反斜杠、``..`` 与隐藏文件，
-        越界一律拒绝（fail-closed）。
+        允许任意 UTF-8 文本文件（.md / .py / .json / 模板等）；仍禁绝对路径、
+        反斜杠、``..`` 与隐藏文件，越界一律拒绝（fail-closed）。
         """
-        if not re.match(r'^[a-zA-Z0-9_][a-zA-Z0-9\-/]*\.md$', file) or '..' in file:
+        if not re.match(r'^[a-zA-Z0-9_][a-zA-Z0-9._\-/]*$', file) or '..' in file:
             return ToolResult(
                 f"Error: invalid sub-file path '{file}' "
-                f"(relative .md path inside the skill directory only)",
+                f"(relative path inside the skill directory only)",
                 error=True,
             )
         path = os.path.join(skill_dir, *file.split("/"))

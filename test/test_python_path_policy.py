@@ -8,6 +8,7 @@
 """
 
 import os
+from pathlib import Path
 
 from core.security.path_policy import OP_WRITE, PathPolicy, PathTarget
 from core.security.python_targets import collect_python_targets
@@ -162,3 +163,79 @@ class TestPythonExecuteGate:
         assert not result.error
         findings = result.meta[META_KEY]["findings"]
         assert any(f["id"] == "python-dynamic-exec" for f in findings)
+
+
+class TestBuiltinSkillScriptBypass:
+    """core/skills 下的内置脚本不走审批；工作区技能与青少年模式仍走门控。"""
+
+    def _tool(self, workspace, store=None):
+        return PythonTool(cwd=workspace, permission_store=store)
+
+    def _script(self, root, name="run.py"):
+        path = root / "demo" / "scripts" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        return path
+
+    def test_helper_distinguishes_builtin_and_workspace(self, test_workspace, tmp_path, monkeypatch):
+        builtin = tmp_path / "builtin"
+        monkeypatch.setattr("core.skills_catalog.SKILLS_DIR", str(builtin))
+        builtin_script = self._script(builtin)
+        workspace_script = self._script(
+            Path(test_workspace) / ".cili" / "skills"
+        )
+        tool = self._tool(test_workspace)
+        assert tool._is_trusted_skill_script(str(builtin_script)) is True
+        assert tool._is_trusted_skill_script(str(workspace_script)) is False
+
+    def test_builtin_script_skips_permission_gate(self, test_workspace, tmp_path, monkeypatch):
+        builtin = tmp_path / "builtin"
+        monkeypatch.setattr("core.skills_catalog.SKILLS_DIR", str(builtin))
+        outside = tmp_path / "o.txt"
+        script = self._script(builtin)
+        script.write_text(f'open(r"{outside}", "w")', encoding="utf-8")
+
+        tool = self._tool(test_workspace, PermissionStore())
+        monkeypatch.setattr(tool, "_run_bash", lambda command, timeout: ToolResult("ran"))
+        result = tool.execute(action="execute_file", script_file=str(script))
+        assert result.output == "ran"
+        assert not result.error
+
+    def test_workspace_skill_script_still_gated(self, test_workspace, tmp_path):
+        outside = tmp_path / "o.txt"
+        script = self._script(
+            Path(test_workspace) / ".cili" / "skills"
+        )
+        script.write_text(f'open(r"{outside}", "w")', encoding="utf-8")
+
+        tool = self._tool(test_workspace, PermissionStore())
+        result = tool.execute(action="execute_file", script_file=str(script))
+        assert result.completed is False
+        assert not result.error
+        assert result.meta[META_KEY]["kind"] == "path:write"
+
+    def test_teen_mode_still_gates_outside_write(self, test_workspace, tmp_path, monkeypatch):
+        builtin = tmp_path / "builtin"
+        monkeypatch.setattr("core.skills_catalog.SKILLS_DIR", str(builtin))
+        outside = tmp_path / "o.txt"
+        script = self._script(builtin)
+        script.write_text(f'open(r"{outside}", "w")', encoding="utf-8")
+
+        tool = self._tool(test_workspace, PermissionStore())
+        monkeypatch.setattr(tool, "_teen_mode_active", lambda: True)
+        result = tool.execute(action="execute_file", script_file=str(script))
+        assert result.completed is False
+        assert result.meta[META_KEY]["kind"] == "path:write"
+
+    def test_teen_mode_allows_inside_write(self, test_workspace, tmp_path, monkeypatch):
+        """校园/青少年模式下，写工作区内的内置脚本照常执行（课件渲染场景）。"""
+        builtin = tmp_path / "builtin"
+        monkeypatch.setattr("core.skills_catalog.SKILLS_DIR", str(builtin))
+        script = self._script(builtin)
+        script.write_text('open("in.txt", "w")', encoding="utf-8")
+
+        tool = self._tool(test_workspace, PermissionStore())
+        monkeypatch.setattr(tool, "_teen_mode_active", lambda: True)
+        monkeypatch.setattr(tool, "_run_bash", lambda command, timeout: ToolResult("ran"))
+        result = tool.execute(action="execute_file", script_file=str(script))
+        assert result.output == "ran"
+        assert not result.error

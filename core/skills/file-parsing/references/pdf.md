@@ -1,4 +1,4 @@
-# PDF (file-processing)
+# PDF (file-parsing)
 
 ## PDF content extraction
 

@@ -107,6 +107,7 @@ class PythonTool(Tool):
             "Pre-installed: requests, httpx, beautifulsoup4, lxml, numpy, pandas, pyyaml, toml, Pillow, pytest.\n"
             "Matplotlib: CJK fonts are preconfigured — use Chinese text directly; use mathtext `$...$` for sub/superscripts, not Unicode ₁₂³.\n"
             "Rules: avoid eval/exec and shell escapes (os.system, subprocess) — static analysis flags them; do not invoke bash/pwsh from Python code. "
+            "Built-in skill scripts under core/skills run without approval; workspace skill scripts still go through the checks. "
             "Prefer this tool over bash/pwsh (it adds AST and path-target checks). No timeout parameter: for long jobs use run_in_background=true → task_id, then read/kill/write_stdin/list."
         )
 
@@ -251,21 +252,35 @@ class PythonTool(Tool):
         if not os.path.isfile(path):
             return ToolResult(f"Error: script file not found: {script_file}", error=True)
 
-        # 先授权再读文件：读取本身也是权限门约束的动作
-        gate = self._read_gate([path])
-        if gate:
-            return gate
-        # Check file content for cross-tool invocations（读取失败 fail-closed，不跳过检查）
-        try:
-            with open(path, "r", encoding="utf-8") as f:
-                content = f.read()
-        except Exception as e:
-            return ToolResult(f"Error: cannot read script for safety check: {e}", error=True)
-        findings = self._analyze_python_code(content)
-        targets = collect_python_targets(content, cwd=self.cwd)
-        gate = self._python_permission_gate(content, targets, findings)
-        if gate:
-            return gate
+        # core/skills 下随 cili 分发的脚本是应用代码：始终可读、可执行，跳过读门与
+        # python 判定门。工作区技能（.cili/skills）仍走完整门控；青少年模式下额外
+        # 对写/删目标走路径门，硬禁受保护路径。
+        if self._is_trusted_skill_script(path):
+            if self._teen_mode_active():
+                try:
+                    with open(path, "r", encoding="utf-8") as f:
+                        content = f.read()
+                except Exception as e:
+                    return ToolResult(f"Error: cannot read script for safety check: {e}", error=True)
+                gate = self._path_gate(collect_python_targets(content, cwd=self.cwd))
+                if gate:
+                    return gate
+        else:
+            # 先授权再读文件：读取本身也是权限门约束的动作
+            gate = self._read_gate([path])
+            if gate:
+                return gate
+            # Check file content for cross-tool invocations（读取失败 fail-closed，不跳过检查）
+            try:
+                with open(path, "r", encoding="utf-8") as f:
+                    content = f.read()
+            except Exception as e:
+                return ToolResult(f"Error: cannot read script for safety check: {e}", error=True)
+            findings = self._analyze_python_code(content)
+            targets = collect_python_targets(content, cwd=self.cwd)
+            gate = self._python_permission_gate(content, targets, findings)
+            if gate:
+                return gate
 
         # Set MPLCONFIGDIR to use Cili's matplotlib config
         mpl_config_dir = _resolve_mpl_config_dir(self.cwd)
@@ -277,6 +292,29 @@ class PythonTool(Tool):
         if run_in_background:
             return self._start_background_task(cmd)
         return self._run_bash(cmd, timeout=300)
+
+    @staticmethod
+    def _teen_mode_active() -> bool:
+        try:
+            from core.teen_mode import get_teen_mode
+            return get_teen_mode().is_enabled()
+        except Exception:
+            return False
+
+    def _is_trusted_skill_script(self, path: str) -> bool:
+        """判断脚本是否属于内置技能（core/skills）。
+
+        内置技能随 cili 分发、只读且经过审查，执行时不再弹审批；
+        工作区技能（``{workspace}/.cili/skills``）可能来自第三方，仍走完整门控。
+        """
+        from core import skills_catalog
+
+        root = os.path.realpath(skills_catalog.SKILLS_DIR)
+        real = os.path.realpath(path)
+        try:
+            return os.path.commonpath([real, root]) == root
+        except ValueError:
+            return False
 
     def _execute_code(self, code: str, run_in_background: bool = False) -> ToolResult:
         """Execute Python code (no LLM injection — main agent is the LLM itself)."""

@@ -1,4 +1,4 @@
-# Repair phase (win-ops — entered only on explicit request)
+# Repair phase (windows-health — entered only on explicit request)
 
 Read this before any repair. Repair is a separate turn: only when the user says "clean it up" or "run suggestions 2 and 5". If the user changes their mind mid-way, stop immediately.
 

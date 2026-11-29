@@ -728,6 +728,11 @@ def teen_read_allowed(resolved: str, *, is_inside) -> bool:
     policy_cfg = tm.policy()
     if not policy_cfg.get("deny_read_outside") or tm.is_unlocked():
         return True
+    # cili 自身代码（core/ 下的技能脚本、模板与提示词）是应用资源，不是用户数据
+    from core.config import PROJECT_ROOT
+    from core.fs_utils import is_path_within
+    if is_path_within(resolved, str(PROJECT_ROOT / "core")):
+        return True
     return bool(is_inside(resolved))
 
 

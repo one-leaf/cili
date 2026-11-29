@@ -32,12 +32,15 @@ STATUS_ACTIVE = "active"
 STATUS_STALE = "stale"
 STATUS_ARCHIVED = "archived"
 
-# description 长度上限（memory_pipeline 也复用，勿单独改）
-MAX_DESCRIPTION_LEN = 200
+# description 存储上限（memory_pipeline 也复用，勿单独改）
+MAX_DESCRIPTION_LEN = 1024
 
 # 老化阈值（天）
 STALE_AFTER_DAYS = 30
 ARCHIVE_AFTER_DAYS = 90
+
+# MEMORY.md 索引展示截断：description 可能很长，索引只放开头，避免挤掉条目
+INDEX_DESCRIPTION_MAX_LEN = 200
 
 # MEMORY.md 常驻注入上限（行数 / 字节双截断）
 INDEX_MAX_LINES = 200
@@ -712,6 +715,8 @@ class MemoryStore:
         for fm in entries:
             title = _fm_scalar(fm.get("title") or fm.get("name"))
             desc = _fm_scalar(fm.get("description") or "")
+            if len(desc) > INDEX_DESCRIPTION_MAX_LEN:
+                desc = desc[:INDEX_DESCRIPTION_MAX_LEN].rstrip() + "…"
             lines.append(f"- [{title}](entries/{fm.get('type')}/{fm.get('name')}.md) — {desc}")
         if len(lines) > INDEX_MAX_LINES:
             lines = lines[:INDEX_MAX_LINES]

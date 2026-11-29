@@ -212,12 +212,13 @@ def build_environment_context(workspace_uuid: str = "", cwd: str = "", *,
     return "\n".join(parts)
 
 
-# ─── 记忆注入（v3 三层：preference 常驻 + MEMORY.md 索引 + summary.md 摘要）────────
+# ─── 记忆注入（v3 三层：preference 常驻 + 条目标题清单 + summary.md 摘要）────────
 
 # 记忆注入限额：控制 system prompt 体积，避免无限膨胀
 _MEMORY_PREFERENCE_CAP = 10  # 最多注入 10 条 preference
 _MEMORY_SUMMARY_MAX_CHARS = 2 * 1024  # summary.md 最多截取 2048 个字符（中文时约 6KB）
-_MEMORY_INDEX_MAX_CHARS = 8 * 1024  # MEMORY.md 索引注入预算（按完整行截断）
+_MEMORY_INDEX_MAX_CHARS = 8 * 1024  # 标题清单注入预算（按完整行截断）
+_MEMORY_TITLE_MAX_CHARS = 120  # 单条标题展示上限，避免一条长标题占满预算
 
 
 def _build_memory_sections(memory_dir: str, workspace_uuid: str = "") -> list[str]:
@@ -240,9 +241,11 @@ def _build_memory_sections(memory_dir: str, workspace_uuid: str = "") -> list[st
 
         from core.memory_paths import read_text as read_memory_text
 
-        index_text = read_memory_text(memory_dir, "MEMORY.md").strip()
-        if index_text:
-            lines.append("### Memory Index (descriptions of all entries)")
+        # 只注入标题 + name：description 可能很长（上限 1024），放进常驻提示
+        # 会挤掉条目；按需用 memory(action="find") 取描述、read 取全文。
+        entries = store.list()
+        if entries:
+            lines.append("### Memory Index (titles only)")
             try:
                 by_type = store.stat().get("by_type", {})
                 counts = " / ".join(
@@ -252,6 +255,13 @@ def _build_memory_sections(memory_dir: str, workspace_uuid: str = "") -> list[st
                 lines.append(f"Entries: {counts}")
             except Exception:
                 pass
+            entry_lines = []
+            for entry in entries:
+                title = str(entry.get("title") or entry["name"]).strip()
+                if len(title) > _MEMORY_TITLE_MAX_CHARS:
+                    title = title[:_MEMORY_TITLE_MAX_CHARS].rstrip() + "…"
+                entry_lines.append(f"- {title} (`{entry['name']}`)")
+            index_text = "\n".join(entry_lines)
             truncated = len(index_text) > _MEMORY_INDEX_MAX_CHARS
             if truncated:
                 cut = index_text[:_MEMORY_INDEX_MAX_CHARS]

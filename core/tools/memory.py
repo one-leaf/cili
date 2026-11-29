@@ -12,6 +12,7 @@ from typing import Any
 from core.config import get_workspace_data_dir
 from core.memory_journal import Journal
 from core.memory_store import (
+    MAX_DESCRIPTION_LEN,
     MEMORY_TYPES,
     SOURCES,
     MemoryStore,
@@ -93,7 +94,7 @@ class MemoryTool(Tool):
             },
             "description": {
                 "type": "string",
-                "description": "One-sentence description (<=200 chars). The primary retrieval signal used by find and the index."
+                "description": f"One-sentence description (<= {MAX_DESCRIPTION_LEN} chars). The primary retrieval signal used by find and the index."
             },
             "content": {
                 "type": "string",

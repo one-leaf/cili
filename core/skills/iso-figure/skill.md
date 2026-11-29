@@ -22,7 +22,7 @@ Deliver **one offline HTML page** whose figure explains an idea as a real physic
 | `$SKILL_DIR/assets/three.min.js` | Three.js r149 UMD (classic script; works from `file://`, no build) |
 | `$SKILL_DIR/assets/iso-kit.js` | IsoKit: orthographic iso camera, four-tone shader, edges, parts, fit, damp, orbit, pick, capture |
 | `$SKILL_DIR/assets/template.html` | Working single-page card template — start from this |
-| `$SKILL_DIR/examples/isometric-house.html` | Reference figure: cutaway house, click lifts roof, theme toggle |
+| `$SKILL_DIR/references/isometric-house.html` | Reference figure: cutaway house, click lifts roof, theme toggle |
 
 First step every time: copy the two scripts next to the output page, then copy `template.html` to the output path and edit it.
 

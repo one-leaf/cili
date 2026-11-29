@@ -374,3 +374,17 @@ class TestModuleSingleton:
         # 必须注入临时单例：直连真实状态文件的话，开发机若开着青少年模式
         # （data/cili/teen_mode.json enabled=true）此测试就会假失败
         guard_or_raise("session_delete", hard=True)  # 未开启不抛
+
+
+class TestTeenReadScope:
+    def test_outside_denied_but_cili_core_allowed(self, teen):
+        """青少年模式：工作区外拒绝，但 cili 自身代码（core/）始终可读。"""
+        from core.config import PROJECT_ROOT
+        from core.teen_mode import teen_read_allowed
+
+        teen.enable("parent123")
+        not_inside = lambda _path: False
+        assert teen_read_allowed(str(PROJECT_ROOT.parent / "user-file.txt"), is_inside=not_inside) is False
+        assert teen_read_allowed(
+            str(PROJECT_ROOT / "core" / "skills" / "pdf" / "skill.md"), is_inside=not_inside
+        ) is True

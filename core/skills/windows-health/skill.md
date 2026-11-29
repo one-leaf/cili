@@ -4,7 +4,7 @@ description: Windows 电脑体检与优化：只读收集系统信息、磁盘�
 roles: [master, worker]
 ---
 
-# Windows Health Check (win-ops)
+# Windows Health Check (windows-health)
 
 Run a **read-only health check** on the current Windows machine and produce a Markdown report. Enter the repair phase only after the user has seen the report and explicitly asks for it.
 

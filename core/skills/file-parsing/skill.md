@@ -241,7 +241,7 @@ The goal is not:
 
 The goal is:
 
-> **"Use the most appropriate mature library for the requested file-processing task, and install the required dependency when it is missing."**
+> **"Use the most appropriate mature library for the requested file-parsing task, and install the required dependency when it is missing."**
 
 Dependency installation is preferable to silently degrading parsing quality.
 

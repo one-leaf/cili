@@ -15,12 +15,12 @@ python-docx high-level API  → 80% of tasks: read, edit, create (paragraphs/hea
 unpack → edit XML → repack   → precise structural ops: revisions, comments, merged cells, image refs, custom XML
 office2pdf tool              → .doc/.docx → PDF via Office/WPS COM (cached; macros disabled)
 pwsh + Word COM              → .doc→.docx lossless conversion
-pdf2markdown tool            → complex tables/formulas/scanned-doc parsing (see file-processing skill)
+pdf2markdown tool            → complex tables/formulas/scanned-doc parsing (see file-parsing skill)
 ```
 
 **Key structure**: after unzipping, `word/document.xml` is the body, `word/media/` holds images, `[Content_Types].xml` declares media types, and `word/_rels/document.xml.rels` records resource relationships such as images.
 
-**Local environment**: `python-docx` installed; Word COM available; LibreOffice / pandoc not on PATH. Parsing-library selection details follow the `file-processing` skill.
+**Local environment**: `python-docx` installed; Word COM available; LibreOffice / pandoc not on PATH. Parsing-library selection details follow the `file-parsing` skill.
 
 ## Task → Approach
 
@@ -47,7 +47,7 @@ for t in doc.tables:
 ```
 
 - TOC/heading levels: check `p.style.name` (`Heading 1`/`Heading 2`…).
-- Long documents: avoid printing everything at once; read in segments, and for oversized content write to a temp file and read it in chunks (see file-processing skill).
+- Long documents: avoid printing everything at once; read in segments, and for oversized content write to a temp file and read it in chunks (see file-parsing skill).
 
 ## Creating
 

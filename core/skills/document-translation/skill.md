@@ -8,7 +8,7 @@ roles: [master]
 
 Translate a large or multi-format document by splitting it into ~5K-character blocks, grouping the blocks into batches, delegating each batch to a **Lite** sub-agent that loops over its blocks internally, and merging the results back into the original format.
 
-Follow the `file-processing` skill for all format conversion mechanics (pdf2markdown, python-docx, openpyxl, LibreOffice / Office COM).
+Follow the `file-parsing` skill for all format conversion mechanics (pdf2markdown, python-docx, openpyxl, LibreOffice / Office COM).
 
 > **Batch, don't spawn per block.** One `agent` call per block burns the master's tool-call budget (264 blocks → 264 calls) and hits `max_iterations` on large files. A Lite sub-agent has a ~200-call budget (and `python` for progress state), so it can process ~40 blocks in one delegation. 264 blocks → ~7 Lite delegations.
 
@@ -92,7 +92,7 @@ Use the `python` tool. **Always modify the ORIGINAL file in place** — open it,
 
   Save as `{output}.docx`.
 - **xlsx**: load the original with openpyxl; write each translated text back to cell `[[r,c]]`, preserving layout and formulas; save as `{output}.xlsx`.
-- **md**: concatenate `result_*.txt` in order → `{output}.md`; then convert `.md` → `.docx` (python-docx, per `file-processing` skill).
+- **md**: concatenate `result_*.txt` in order → `{output}.md`; then convert `.md` → `.docx` (python-docx, per `file-parsing` skill).
 
 Mark the final todo item `completed` and report the output path.
 

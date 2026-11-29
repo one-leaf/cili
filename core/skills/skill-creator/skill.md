@@ -1,6 +1,6 @@
 ---
 name: 技能创建
-description: 在当前工作区创建或修改技能（.cili/skills/{id}/skill.md）：确认触发场景与步骤，写 frontmatter 和可执行正文，按需拆 references/scripts/assets。Use when 用户说"创建一个技能 / 把这个流程存成技能 / 写 SKILL.md / 以后都这么做 / 让 AI 记住这个做法"。
+description: 在当前工作区创建或修改技能（.cili/skills/{id}/skill.md）：确认触发场景与步骤，写 frontmatter 和可执行正文，按需拆成 references、scripts、assets 等资源目录。Use when 用户说"创建一个技能 / 把这个流程存成技能 / 写 SKILL.md / 以后都这么做 / 让 AI 记住这个做法"。
 roles: [master]
 ---
 
@@ -63,14 +63,15 @@ description 不是产品介绍，是给模型看的路由表：技能不常驻�
    - 建议显式写 `roles: [master, worker]`，只给真正需要的角色；缺省 = 全部角色可见。
    - `description` 按上面的「description 设计」写，一行写完；需要多行时用 `>` 折行。
    - 正文直接给可执行步骤，每步带完成标准；不要写背景介绍。
-4. **按需拆分资源**：
-   - 大段流程 / 分阶段细则 → `references/*.md`，在正文标出「什么时候读哪个」。
-   - 可复用的辅助操作 → `scripts/`，正文说明用 `bash` 或 `python` 工具运行。
-   - 模板、素材 → `assets/`。
+4. **按需拆分资源**（目录规范）：
+   - `scripts/`：可执行代码（Python/shell），文件名用 snake_case（如 `render_html.py`）；正文写清用 `bash` / `python` 工具怎么运行，路径写成 `$SKILL_DIR/scripts/<name>.py`。可执行代码不要放进 `references/`。
+   - `references/`：只读说明、清单、示例（`.md`，示例也可以是 `.html` 等静态文件）；正文标出「什么时候读哪个」。
+   - `assets/`：生成物要用的静态资源（字体、JS 库、模板 HTML）。
+   - `templates/`：按版本存放渲染版式（`templates/<name>-v1/…`），只由 `scripts/` 读取，模型不直接改。
 5. **冲突检查**：同 id 已存在于工作区时，先问用户是否覆盖；内置有同名技能时，说明「会覆盖内置技能」并等用户确认。不要静默替换。
 6. **自检**：
    - frontmatter 能被解析（`---` 行首、`name`/`description` 非空）。
-   - id 合法；相对引用（`references/...`、`scripts/...`）真实存在。
+   - id 合法；正文引用的 `references/...`、`scripts/...`、`assets/...`、`templates/...` 路径真实存在，脚本路径与 `$SKILL_DIR` 拼接正确。
    - 正文没有把密钥、令牌、个人隐私写进去。
 7. **告知用户**：技能已保存，下一回合生效；给出验证方式（新会话里用 `skill` 工具 `list`，或直接说触发词）。
 
