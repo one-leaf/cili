@@ -12,7 +12,7 @@
 
 ```
 {workspace_dir}/.cili/memory/
-  MEMORY.md                 索引（人类可读，维护上限 200 行 / 25KB；不注入系统提示）
+  MEMORY.md                 索引（人类可读，维护上限 200 行 / 32KB；不注入系统提示）
   entries/{type}/{name}.md  条目（YAML frontmatter + 正文）
   archive/{type}/{name}.md  归档条目
   journal.jsonl             摄入日志（append-only）

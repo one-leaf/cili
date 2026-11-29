@@ -37,7 +37,7 @@ class MemoryTool(Tool):
         "reference (external source leads). Each entry lives at entries/{type}/{name}.md "
         "with a globally-unique kebab-case 'name' (slug) as its locator. "
         "Use 'find' to list matching entries by frontmatter keyword, then 'read' to fetch "
-        "the full body of an entry (increments its usage count)."
+        "the full body of an entry (marks it as used; usage is counted at most once per day)."
     )
     parameters = {
         "type": "object",
@@ -47,7 +47,9 @@ class MemoryTool(Tool):
                 "enum": ["store", "find", "read", "update", "delete", "list", "stat",
                          "consolidate", "archive", "restore"],
                 "description": (
-                    "Operation type. store: create/replace an entry; find: list matching "
+                    "Operation type. store: create an entry, or merge into an existing "
+                    "same-name entry (only passed fields are overwritten; omitted fields "
+                    "keep their old values and are listed as 'Preserved'); find: list matching "
                     "entries by keyword; read: read an entry's full body; update: replace "
                     "content/metadata; delete: remove an entry; list: enumerate entries; "
                     "stat: memory statistics; consolidate: turn pending journal records "
@@ -94,11 +96,15 @@ class MemoryTool(Tool):
             },
             "description": {
                 "type": "string",
-                "description": f"One-sentence description (<= {MAX_DESCRIPTION_LEN} chars). The primary retrieval signal used by find and the index."
+                "description": f"One-sentence description (<= {MAX_DESCRIPTION_LEN} chars). The primary retrieval signal used by find and the index. Omit on store to keep the existing description."
             },
             "content": {
                 "type": "string",
-                "description": "Entry body (Markdown). Required for store; optional for update. Must be complete, not truncated."
+                "description": (
+                    "Entry body (Markdown). Required when creating a new entry. For an "
+                    "existing same-name entry, omit to keep the old body (pass \"\" to clear). "
+                    "Must be complete, not truncated."
+                )
             },
             "tags": {
                 "type": "array",

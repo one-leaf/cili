@@ -418,7 +418,7 @@ class MemoryStore:
             raise ValueError(f"description must be {MAX_DESCRIPTION_LEN} characters or less")
 
         name_param = (name or "").strip().lower()
-        title_given = bool((title or "").strip())
+        title_given = title is not None
         title = (title or "").strip() or name_param
         with self._lock:
             name, existing = self._resolve_store_target(type_, name_param, title)
@@ -542,16 +542,23 @@ class MemoryStore:
         return [self._public(fm) for fm in sliced]
 
     def read(self, name: str) -> tuple[dict, str]:
-        """读条目全文，递增 usage_count / last_used。返回 (fm, body)。"""
+        """读条目全文，返回 (fm, body)。
+
+        使用计数按天节流：同一天内重复读同一条目不再写盘（否则"只读"操作会每次
+        改写 frontmatter 的 usage_count / mtime）。跨天首次读取仍 +1 并刷新
+        last_used——archive_stale 靠它判断"最近是否还在用"。
+        """
         with self._lock:
             found = self._locate(name)
             if not found:
                 raise ValueError(f"no memory entry named '{name}'")
             path, fm, body = found
-            fm["usage_count"] = int(fm.get("usage_count", 0)) + 1
-            fm["last_used"] = now_str()
-            fm.pop("_body", None)
-            self._save_file(path, fm, body)
+            today = datetime.now().strftime("%Y-%m-%d")
+            if not str(fm.get("last_used") or "").startswith(today):
+                fm["usage_count"] = int(fm.get("usage_count", 0)) + 1
+                fm["last_used"] = now_str()
+                fm.pop("_body", None)
+                self._save_file(path, fm, body)
         return self._public(fm), body
 
     def peek(self, name: str) -> tuple[dict, str]:
@@ -753,13 +760,13 @@ class MemoryStore:
     # ── MEMORY.md 索引 ──
 
     def _rebuild_index(self) -> None:
-        """按 updated 倒序重建索引；200 行 / 25KB 双截断。"""
+        """按 updated 倒序重建索引；200 行 / 32KB 双截断。"""
         entries = [fm for fm in self._iter_entries() if fm.get("status") != STATUS_ARCHIVED]
         entries.sort(key=lambda e: str(e.get("updated", "")), reverse=True)
         lines = [
             "# Memory Index",
             "<!-- cili 记忆索引：MemoryStore 自动维护，请勿手改 -->",
-            "<!-- 常驻注入预算：≤200 行 / 25KB，按 updated 倒序 -->",
+            "<!-- 常驻注入预算：≤200 行 / 32KB，按 updated 倒序 -->",
             "",
         ]
         for fm in entries:

@@ -21,6 +21,38 @@ from core.tools.permission import (
 from test.test_approval_timeout import FakeSession, _approval_messages  # noqa: F401 —— 共享测试桩
 
 
+def test_resolved_permission_result_emits_final_only():
+    """权限占位解析后只补发最终结果；等待审批的留给审批卡。"""
+    from types import SimpleNamespace
+
+    from core.session_runner_runtime.loop import Loop
+
+    calls = []
+    runner = SimpleNamespace(
+        sink=SimpleNamespace(on_tool_result=lambda *a: calls.append(a)))
+
+    denied = {
+        "tool_use_id": "t1", "is_error": True,
+        "content": "该操作被权限黑名单拒绝",
+        "_meta": {"tool_name": "bash", "permission_resolved": True},
+    }
+    Loop._emit_resolved_permission_result(runner, denied)
+    assert calls == [("bash", "该操作被权限黑名单拒绝", True, "t1")]
+    assert "permission_resolved" not in denied["_meta"]
+
+    pending = {
+        "tool_use_id": "t2", "is_error": True,
+        "content": "该操作需要用户确认，正在询问用户...",
+        "_meta": {
+            "tool_name": "bash", "permission_resolved": True,
+            "awaiting_approval": True,
+        },
+    }
+    Loop._emit_resolved_permission_result(runner, pending)
+    assert len(calls) == 1
+    assert "permission_resolved" not in pending["_meta"]
+
+
 class TestRunnerEndToEnd:
     @staticmethod
     def _card(runner, monkeypatch, *, timeout_seconds: int = 120) -> dict:

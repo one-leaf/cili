@@ -376,8 +376,12 @@ class CronTool(Tool):
             if item.get("description"):
                 lines.append(f"  {item['description']}")
             lines.append(f"  Schedule: {item.get('schedule_summary')}")
+            if item.get("enabled", True):
+                next_label = state.get('next_run') or '-'
+            else:
+                next_label = '- (disabled, 不会触发)'
             lines.append(
-                f"  Next: {state.get('next_run') or '-'} | "
+                f"  Next: {next_label} | "
                 f"Last: {state.get('last_status') or '-'} "
                 f"({state.get('last_run') or '-'}) | "
                 f"runs={state.get('run_count', 0)} remaining={state.get('remaining')}"

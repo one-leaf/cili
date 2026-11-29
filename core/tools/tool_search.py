@@ -27,6 +27,8 @@ class ToolSearchTool(Tool):
     name = "tool_search"
     description = (
         "Search tools by keyword and return their full schemas.\n"
+        "Multiple keywords are OR'ed: any matching keyword qualifies, and tools matching "
+        "more keywords rank higher.\n"
         "Deferred tools are activated on demand; already-active tools are returned too.\n"
         "Use this to discover a tool before calling it, or to remind yourself of a tool's parameters."
     )
@@ -48,7 +50,10 @@ class ToolSearchTool(Tool):
             "properties": {
                 "query": {
                     "type": "string",
-                    "description": "Keyword to search for (matched against tool name, search aliases, and description).",
+                    "description": (
+                        "Keyword to search for (matched against tool name, search aliases, "
+                        "and description). Space-separated keywords are OR'ed."
+                    ),
                 },
                 "max_results": {
                     "type": "integer",
@@ -63,15 +68,15 @@ class ToolSearchTool(Tool):
         if not query:
             return ToolResult("Error: query is required", error=True)
 
-        # 多词查询按空白/下划线/连字符拆成 term，每个 term 都必须命中 name /
-        # search_keywords / description 之一（AND）；中文长词再按 2 字切块，
-        # 例如“新增提单”拆成“新增”+“提单”，避免整串子串匹配不到。
+        # 多词查询按空白/下划线/连字符拆成 term，任一 term 命中 name /
+        # search_keywords / description 即可（OR，命中越多排序越靠前）；中文长词
+        # 再按 2 字切块，例如“新增提单”拆成“新增”+“提单”，避免整串子串匹配不到。
         terms = [t for t in re.split(r"[\s_\-/]+", query.lower()) if t]
         if not terms:
             return ToolResult("Error: query is required", error=True)
 
         tools = self.searchable_tools or self.deferred_tools
-        scored: list[tuple[int, Tool]] = []
+        scored: list[tuple[int, int, Tool]] = []
 
         def _score(tok: str, name_lower: str, name_parts: list[str],
                    keywords: str, desc_first_line: str, desc: str) -> int:
@@ -111,16 +116,15 @@ class ToolSearchTool(Tool):
                         ]
                         if all(s > 0 for s in chunk_scores):
                             score = sum(chunk_scores) + 5
-                if not score:
-                    break
-                term_scores.append(score)
+                if score:
+                    term_scores.append(score)
 
-            if len(term_scores) == len(terms):
-                scored.append((sum(term_scores), tool))
+            if term_scores:
+                scored.append((len(term_scores), sum(term_scores), tool))
 
-        # Sort by score descending
-        scored.sort(key=lambda x: -x[0])
-        matches = [tool for _, tool in scored[:max_results]]
+        # 命中关键词越多越靠前，其次按单工具得分
+        scored.sort(key=lambda x: (-x[0], -x[1]))
+        matches = [tool for _, _, tool in scored[:max_results]]
 
         if not matches:
             available = [t.name for t in tools]

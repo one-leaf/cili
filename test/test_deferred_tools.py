@@ -195,7 +195,7 @@ class TestToolSearchExecute:
         assert result.error
 
     def test_search_multiword_query(self):
-        """多词查询按 token AND 匹配：'cron schedule' 命中 cron（旧版整串子串匹配不到）。"""
+        """多词查询按 token OR 匹配：'cron schedule' 命中 cron（任一关键词即可）。"""
         runner = _make_master_runner()
         ts = get_tool_by_name(runner.tools, "tool_search")
 
@@ -221,13 +221,39 @@ class TestToolSearchExecute:
         assert not result.error
         assert "message_bus" in result.output
 
-    def test_search_multiword_requires_all_tokens(self):
-        """AND 语义：'cron browser' 无工具同时命中两个 token → 无匹配。"""
+    def test_search_multiword_or_semantics(self):
+        """OR 语义：'cron browser' 命中任一关键词的工具（cron 与 browser 都在结果里）。"""
         runner = _make_master_runner()
         ts = get_tool_by_name(runner.tools, "tool_search")
 
         result = ts.execute(query="cron browser")
-        assert "No tools matched" in result.output
+        assert not result.error
+        assert "cron" in result.output
+        assert "browser" in result.output
+
+    def test_search_multiword_prefers_more_matches(self):
+        """命中更多关键词的工具排在单关键词工具前面。"""
+        from core.tools.base import Tool
+
+        class Alpha(Tool):
+            name = "alpha"
+            description = "alpha helper"
+            parameters = {"type": "object", "properties": {}}
+
+        class Beta(Tool):
+            name = "beta"
+            description = "beta helper"
+            parameters = {"type": "object", "properties": {}}
+
+        class Both(Tool):
+            name = "both"
+            description = "alpha beta helper"
+            parameters = {"type": "object", "properties": {}}
+
+        ts = ToolSearchTool()
+        ts.deferred_tools = [Alpha(), Beta(), Both()]
+        output = ts.execute(query="alpha beta").output
+        assert output.index("### both") < output.index("### alpha")
 
     def test_search_by_chinese_alias(self):
         """中文别名命中：定时任务→cron、浏览器→browser、临时文件→temp。"""

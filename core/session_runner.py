@@ -1494,6 +1494,8 @@ class SessionRunner(BaseSessionRunner):
             result["_meta"].pop(META_KEY, None)
             result["_meta"].pop("completed", None)
             result["_meta"].pop("ask_user_completed", None)
+            # executor 已抑制该占位的 on_tool_result，批循环据此补发最终结果
+            result["_meta"]["permission_resolved"] = True
 
     def _wrapup_timeout_summary(self) -> str:
         """额度耗尽时兜底生成一次执行总结。

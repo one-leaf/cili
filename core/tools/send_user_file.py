@@ -160,9 +160,10 @@ class SendUserFileTool(Tool):
             )
 
         if problems:
+            reason = problems[0] if len(problems) == 1 else f"{len(problems)} files could not be queued"
+            detail = "\n- " + "\n- ".join(problems) if len(problems) > 1 else ""
             return ToolResult(
-                "Error: nothing was queued. Deliver fewer files, or offer the rest in "
-                "a later turn.\n- " + "\n- ".join(problems),
+                f"Error: {reason} — nothing was queued.{detail}",
                 error=True,
             )
 

@@ -47,6 +47,7 @@ from core.session import INTERNAL_META_FIELDS as INTERNAL_META
 from core.session import generate_short_id
 from core.tool_limits import LARGE_OUTPUT_EXTERNALIZE_BYTES
 from core.tools.base import Tool, ToolResult
+from core.tools.permission import META_KEY as PERMISSION_META_KEY
 
 logger = logging.getLogger(__name__)
 
@@ -436,8 +437,15 @@ class TurnExecutor:
         status = "失败" if result.error else "完成"
         logger.debug(f"[工具结果] {name} {status} ({elapsed:.2f}s)")
 
-        # Notify callback
-        self.runner.sink.on_tool_result(name, output_preview, result.error, tool_use_id)
+        # Notify callback。权限门占位不在这里发：此刻判定结果未知，循环在
+        # _resolve_permission_results 之后补发最终结果（ask 由审批卡代表）。
+        permission_placeholder = (
+            result.completed is False
+            and result.meta is not None
+            and PERMISSION_META_KEY in result.meta
+        )
+        if not permission_placeholder:
+            self.runner.sink.on_tool_result(name, output_preview, result.error, tool_use_id)
 
         # Build _meta with internal fields
         file_size = len(result.output.encode('utf-8', errors='replace'))
@@ -583,6 +591,9 @@ class TurnExecutor:
         # Add any extra meta from tool result
         if result.meta:
             meta.update(result.meta)
+        # 子代理/工作流结果由运行记录提供真实耗时；工具调用耗时不能覆盖卡片时长
+        if "exec_id" in meta and "duration_ms" not in (result.meta or {}):
+            meta.pop("duration_ms", None)
 
         # Build result dict (Anthropic format)
         # 内联 content 仅适用于纯文本结果：多模态结果（含图片）必须留空，

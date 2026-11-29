@@ -523,22 +523,28 @@ class Loop:
         # lite 判定分派（autonomous 无询问通道：allow 落盘并重执行，ask/deny 拒绝）
         self._resolve_permission_results(runner, results, tool_calls, has_channel=False)
 
+        tripped = False
         for result in results:
             # 安全网：正常流程下 META_KEY 已被分派消费；此处兜底降级
             runner._downgrade_permission_result(result)
+            self._emit_resolved_permission_result(runner, result)
             runner.add_message("user", [result])
 
+            # 熔断后继续把本批结果发完/落完，避免尾部 tool_use 悬挂无结果；
+            # 但不再更新失败计数（成功结果不能把已触发的熔断冲掉）。
+            if tripped:
+                continue
             if result.get("is_error"):
                 state["consecutive_failures"] += 1
                 if (
                     policy.max_consecutive_failures is not None
                     and state["consecutive_failures"] >= policy.max_consecutive_failures
                 ):
-                    return True
+                    tripped = True
             else:
                 state["consecutive_failures"] = 0
         runner._save_progress(n, phase=phase)
-        return False
+        return tripped
 
     # ── lite 判定分派（设计 §3.1 ②③） ─────────────────────────────
 
@@ -567,6 +573,8 @@ class Loop:
             meta = result.get("_meta") or {}
             if META_KEY not in meta:
                 continue
+            # 占位的 tool_result 事件已在 executor 抑制；解析完由批循环补发最终结果
+            meta["permission_resolved"] = True
             permission = meta.pop(META_KEY)
             meta.pop("completed", None)
             meta.pop("ask_user_completed", None)
@@ -688,6 +696,8 @@ class Loop:
                         nmeta.pop("ask_user_completed", None)
                         new_result["is_error"] = True
                         new_result["content"] = "判定放行后重执行仍被拦截，已终止自动重试。"
+                        # 该结果同样是未发出的占位，由批循环补发
+                        nmeta["permission_resolved"] = True
                     results[idx] = new_result
             elif decision.decision == "ask" and has_channel:
                 permission["summary"] = decision.summary
@@ -708,6 +718,29 @@ class Loop:
                     result["content"] = judge_deny_text(permission, decision.summary,
                                                         decision.reason, decision.alternative)
         return ask_permission
+
+    @staticmethod
+    def _emit_resolved_permission_result(runner, result: dict) -> None:
+        """权限占位解析后的补发：ask 留给审批卡，其余发最终结果。
+
+        executor 对权限门占位抑制了 on_tool_result（当时判定未知），否则前端会
+        先收到「等待权限判定」再没有后续，deny 时看不到任何结果。
+        """
+        meta = result.get("_meta") or {}
+        if not meta.pop("permission_resolved", False):
+            return
+        if meta.get("awaiting_approval"):
+            return
+        content = result.get("content")
+        text = content if isinstance(content, str) else ""
+        if len(text) > 500:
+            text = text[:500] + f"\n... ({len(text)} chars total)"
+        runner.sink.on_tool_result(
+            str(meta.get("tool_name") or ""),
+            text,
+            bool(result.get("is_error")),
+            str(result.get("tool_use_id") or ""),
+        )
 
     def _interactive_tool_batch(self, tool_calls: list, state: dict[str, Any]) -> bool:
         """interactive 工具批：判定分派 + 占位标注 + 批后合成 ask_user 卡。
@@ -741,6 +774,7 @@ class Loop:
                 # 模型自发的 ask_user/session 占位：正常等待，不叠加审批卡
                 state["wait_for_external"] = True
                 state["external_already"] = True
+            self._emit_resolved_permission_result(runner, result)
             runner.add_message("user", [result])
             runner._sync_to_session()
 

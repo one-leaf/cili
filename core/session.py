@@ -84,6 +84,8 @@ INTERNAL_META_FIELDS = frozenset({
     "replacements", "num_results", "num_hits", "num_sessions", "pages",
     # 审批等待中：工具结果气泡由审批卡代替，前端据此隐藏
     "awaiting_approval",
+    # 权限占位解析标记（批循环补发结果后即消费）
+    "permission_resolved",
 })
 # 兼容旧名（模块内引用）
 _INTERNAL_META_FIELDS = INTERNAL_META_FIELDS

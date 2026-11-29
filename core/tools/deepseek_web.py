@@ -255,7 +255,7 @@ class DeepSeekWebSearchTool(_ServerToolBase):
             parts.append("Summary:\n" + summary)
         return ToolResult(
             _wrap_untrusted("\n\n".join(parts)),
-            meta={"num_results": len(hits)},
+            meta={"num_results": len(seen)},
         )
 
 

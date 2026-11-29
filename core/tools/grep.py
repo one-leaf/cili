@@ -453,9 +453,10 @@ class GrepTool(Tool):
             tail = line.rsplit(":", 1)
             if len(tail) == 2 and tail[1].strip().isdigit():
                 num_matches += int(tail[1])
-        # 只有 selected 里的文件被实际统计，标题的口径与 num_matches 保持一致
+        # 只统计真正产出计数行的文件（读不了/二进制文件会输出被丢弃的诊断），
+        # 与 num_matches 同一口径
         return ToolResult(
-            output, meta={"num_files": len(selected), "num_matches": num_matches}
+            output, meta={"num_files": len(output_lines), "num_matches": num_matches}
         )
 
     def _content_mode(

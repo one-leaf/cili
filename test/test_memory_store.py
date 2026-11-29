@@ -138,10 +138,13 @@ class TestStore:
             description="旧描述", content="旧正文", tags=["old"],
         )
         store.store(
-            type_="fact", name="clear-fields", description="", content="", tags=[],
+            type_="fact", name="clear-fields", title="",
+            description="", content="", tags=[],
             preserve_missing=True,
         )
         fm, body = store.peek("clear-fields")
+        # 显式空标题回退到 name（只有未传 None 才保留旧标题）
+        assert fm["title"] == "clear-fields"
         assert fm["description"] == ""
         assert not fm.get("tags")
         assert body.strip() == ""
@@ -196,6 +199,22 @@ class TestFindRead:
         # read 后再 peek：不递增
         fm2, _ = store.peek("counter")
         assert fm2["usage_count"] == 1
+
+    def test_read_usage_throttled_per_day(self, store):
+        """同一天重复 read 不再写盘/累加；跨天后首次 read 才 +1。"""
+        store.store(type_="fact", name="daily", title="D", content="body")
+        store.read("daily")
+        store.read("daily")
+        fm, _ = store.peek("daily")
+        assert fm["usage_count"] == 1
+
+        path = store._entry_path("fact", "daily")
+        fm, body = store._load_file(path)
+        yesterday = dt.datetime.now() - dt.timedelta(days=1)
+        fm["last_used"] = yesterday.strftime("%Y-%m-%d %H:%M:%S")
+        store._save_file(path, fm, body)
+
+        assert store.read("daily")[0]["usage_count"] == 2
 
     def test_find_excludes_archived(self, store):
         store.store(type_="fact", name="gone", title="Gone Entry", content="x")
