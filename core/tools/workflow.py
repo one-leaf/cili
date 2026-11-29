@@ -16,7 +16,11 @@ from typing import Any
 
 from core.session import session_key
 from core.tools.base import Tool, ToolResult
-from core.workflows.model import WorkflowInputRequiredError, WorkflowValidationError
+from core.workflows.model import (
+    WorkflowInputRequiredError,
+    WorkflowValidationError,
+    input_fields,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -39,7 +43,10 @@ class WorkflowTool(Tool):
         "- run_step: re-run one step (params step, workflow_id); requires a previous full run; "
         "downstream steps and summary are NOT re-run.\n"
         "- send_to_user: send per-step result files to the current chat.\n\n"
-        "input_defs: [{key, label, type: \"text\"|\"textarea\", required?, default?, description?}].\n"
+        "input_schema: JSON Schema form (type=\"object\", properties + required). "
+        "Field types: string (format \"textarea\" | \"date\" | \"date-time\", or enum for a dropdown), "
+        "array (items.enum for multi-select), boolean, integer, number. "
+        "Property keys: type/title/description/default/enum/format/items; default must match the type.\n"
         "steps: [{id?, name, requirement, sources: [index|step_id], executor?: \"worker\"|\"lite\", reads?: [path], outputs?: [path]}].\n"
         "- sources are 0-based earlier steps or step ids; each source must be earlier; they only select upstream artifacts (no shared conversation).\n"
         "- executor defaults to worker; lite for small read/summarize steps.\n"
@@ -79,26 +86,22 @@ class WorkflowTool(Tool):
                     "description": "Run id for get_run.",
                 },
                 "inputs": {
-                    "type": ["object", "array"],
-                    "description": "run: {key: value}; create/update: input definitions array.",
+                    "type": "object",
+                    "description": "run: {key: value}; value types follow input_schema "
+                                   "(string/number/boolean/array).",
                 },
                 "name": {"type": "string", "description": "Workflow name (create/update)."},
                 "description": {"type": "string", "description": "Workflow description (create/update)."},
-                "input_defs": {
-                    "type": "array",
-                    "description": "Full input-definition array (create/update/update_inputs).",
-                    "items": {
-                        "type": "object",
-                        "properties": {
-                            "key": {"type": "string"},
-                            "label": {"type": "string"},
-                            "type": {"type": "string", "enum": ["text", "textarea"]},
-                            "required": {"type": "boolean"},
-                            "default": {"type": "string"},
-                            "description": {"type": "string"},
-                        },
-                        "required": ["key", "label"],
-                    },
+                "input_schema": {
+                    "type": "object",
+                    "description": (
+                        "Input form definition (create/update/update_inputs): a JSON Schema "
+                        "object with type=\"object\", properties and an optional required "
+                        "array. Each property may set type/title/description/default/enum/"
+                        "format/items. string: format textarea/date/date-time, or enum for a "
+                        "dropdown. array: items={type:\"string\", enum:[...]} for multi-select. "
+                        "Also supports boolean/integer/number."
+                    ),
                 },
                 "steps": {
                     "type": "array",
@@ -140,7 +143,7 @@ class WorkflowTool(Tool):
                 steps: list[dict[str, Any]] | None = None,
                 workflow_id: str | None = None,
                 inputs: Any = None,
-                input_defs: list[dict[str, Any]] | None = None,
+                input_schema: dict[str, Any] | None = None,
                 run_id: str | None = None,
                 step: Any = None,
                 **kwargs) -> ToolResult:
@@ -156,13 +159,10 @@ class WorkflowTool(Tool):
         try:
             if action == "list":
                 return self._list()
-            defs = input_defs
-            if defs is None and isinstance(inputs, list):
-                defs = inputs
             if action == "create":
                 if panel is None:
                     return ToolResult("Error: create 仅在工作流面板会话可用", error=True)
-                return self._create(panel_id, name, description, steps, defs)
+                return self._create(panel_id, name, description, steps, input_schema)
             if not workflow_id:
                 return ToolResult("Error: 需要 workflow_id；可先用 workflow.list 查看", error=True)
             if action == "get":
@@ -170,13 +170,13 @@ class WorkflowTool(Tool):
             if action == "update":
                 if panel is None:
                     return ToolResult("Error: update 仅在工作流面板会话可用", error=True)
-                return self._update(workflow_id, name, description, steps, defs)
+                return self._update(workflow_id, name, description, steps, input_schema)
             if action == "update_inputs":
                 if panel is None:
                     return ToolResult("Error: update_inputs 仅在工作流面板会话可用", error=True)
-                if defs is None:
-                    return ToolResult("Error: update_inputs 需要 input_defs 数组", error=True)
-                return self._update(workflow_id, None, None, None, defs)
+                if input_schema is None:
+                    return ToolResult("Error: update_inputs 需要 input_schema 对象", error=True)
+                return self._update(workflow_id, None, None, None, input_schema)
             if action == "run":
                 return self._run(workflow_id, inputs)
             if action == "run_step":
@@ -225,13 +225,14 @@ class WorkflowTool(Tool):
                 "name": wf.get("name"),
                 "description": wf.get("description") or "",
                 "status": st.get("status"),
-                "inputs": wf.get("inputs") or [],
+                "input_fields": input_fields(wf.get("inputs")),
                 "steps": len(wf.get("steps") or []),
             })
         return ToolResult(json.dumps({"workflows": out}, ensure_ascii=False),
                           completed=True)
 
-    def _create(self, workflow_id: str, name, description, steps, inputs=None) -> ToolResult:
+    def _create(self, workflow_id: str, name, description, steps,
+                input_schema=None) -> ToolResult:
         service, store = _svc()
         if workflow_id:
             return ToolResult("Error: 当前会话已绑定工作流，不能重复创建", error=True)
@@ -239,8 +240,8 @@ class WorkflowTool(Tool):
             return ToolResult("Error: create 需要 name 与 steps", error=True)
         self._teen_guard()
         payload = {"name": name, "description": description or "", "steps": steps}
-        if inputs is not None:
-            payload["inputs"] = inputs
+        if input_schema is not None:
+            payload["inputs"] = input_schema
         workflow = service.create_workflow(self.workspace_uuid, payload)
         state = store.load_state(self.workspace_uuid, workflow.id)
         session = self.session
@@ -256,7 +257,8 @@ class WorkflowTool(Tool):
         store.save_state(self.workspace_uuid, workflow.id, state)
         return ToolResult(json.dumps({
             "ok": True, "workflow_id": workflow.id, "name": workflow.name,
-            "inputs": [i.to_dict() for i in workflow.inputs],
+            "inputs": workflow.inputs,
+            "input_fields": input_fields(workflow.inputs),
             "steps": [{"id": s.id, "name": s.name, "sources": s.sources}
                          for s in workflow.steps],
         }, ensure_ascii=False), completed=True)
@@ -282,19 +284,20 @@ class WorkflowTool(Tool):
             },
         }, ensure_ascii=False), completed=True)
 
-    def _update(self, workflow_id: str, name, description, steps, inputs=None) -> ToolResult:
+    def _update(self, workflow_id: str, name, description, steps,
+                input_schema=None) -> ToolResult:
         service, _store = _svc()
         self._teen_guard()
         old = service.get_workflow(self.workspace_uuid, workflow_id)
         payload = {"name": old.name, "description": old.description,
-                   "inputs": [i.to_dict() for i in old.inputs],
+                   "inputs": old.inputs,
                    "steps": [s.to_dict() for s in old.steps]}
         if name is not None:
             payload["name"] = name
         if description is not None:
             payload["description"] = description
-        if inputs is not None:
-            payload["inputs"] = inputs
+        if input_schema is not None:
+            payload["inputs"] = input_schema
         if steps is not None:
             payload["steps"] = steps
         workflow = service.update_workflow(self.workspace_uuid, workflow_id, payload)
@@ -471,6 +474,8 @@ def _diff(old, new) -> str:
         parts.append(f"工作流名：{old.name} → {new.name}")
     if old.description != new.description:
         parts.append("描述已更新")
+    if old.inputs != new.inputs:
+        parts.append("运行参数已更新")
     added = [n for n in new_names if n not in old_names]
     removed = [n for n in old_names if n not in new_names]
     if added:

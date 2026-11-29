@@ -22,7 +22,7 @@
 | `id` | 8 位小写十六进制（`secrets.token_hex(4)`，与 workspace/会话同算法） |
 | `name` | 必填，≤50 字 |
 | `description` | ≤2000 字 |
-| `inputs` | ≤20 项，`key` 匹配 `[A-Za-z_][A-Za-z0-9_]{0,39}` 且唯一 |
+| `inputs` | JSON Schema 表单对象（`type=object`），properties ≤20 项、key 匹配 `[A-Za-z_][A-Za-z0-9_]{0,39}` |
 | `steps` | 1–20 步 |
 | `hidden` | 侧栏隐藏，与会话 `hidden` 同语义 |
 
@@ -37,10 +37,23 @@
 | `reads` | 显式读取的产物路径；缺省读上游 `result.md` |
 | `outputs` | 显式声明的产物路径；与默认 `steps/{n}/result.md` 一起做存在性检查 |
 
-### WorkflowInput
+### inputs（JSON Schema 表单）
 
-`key / label / type(text|textarea) / required / default / description`。运行前由面板表单或普通会话收集，
-`validate_run_inputs` 校验必填、默认值、长度（单值 ≤4000），缺失时抛 `WorkflowInputRequiredError`。
+`inputs` 直接存 JSON Schema 对象：`{type:"object", properties:{...}, required:[...]}`。
+支持字段类型（对齐 MCP elicitation 子集）：
+
+| type | 表单控件 | 额外约束 |
+|---|---|---|
+| `string` | 文本框 | `format` 可为 `textarea`（多行）、`date`、`date-time`；带 `enum` 时为下拉 |
+| `array` | 多选复选框 | `items` 必须是 `{type:"string", enum:[...]}` |
+| `boolean` | 开关 | — |
+| `integer` / `number` | 数字输入 | `default` 必须同类型 |
+
+每项可带 `title`（显示名，缺省用 key）、`description`、`default`（类型必须匹配，
+字符串下拉的默认值必须在 enum 内）；字符串/数字单值 ≤4000 字。
+运行前由面板表单或普通会话收集，`validate_run_inputs` 按 schema 校验并归一化
+（布尔/数字保留原生类型，多选保留数组），缺失时抛 `WorkflowInputRequiredError`，
+`input_fields()` 提供渲染/提示用的扁平字段列表。
 
 ### WorkflowState / StepState
 

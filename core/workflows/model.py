@@ -10,9 +10,12 @@
 
 from __future__ import annotations
 
+import math
 import re
 import secrets
 from dataclasses import dataclass, field
+from datetime import date as _date
+from datetime import datetime as _datetime
 from typing import Any
 
 from core.time_utils import now_str
@@ -25,8 +28,21 @@ MAX_REQ = 8000
 MAX_HISTORY = 20
 MAX_WORKFLOW_INPUTS = 20
 MAX_INPUT_VALUE = 4000
-INPUT_TYPES = {"text", "textarea"}
+MAX_INPUT_TITLE = 60
+MAX_INPUT_DESC = 500
+MAX_INPUT_ENUM = 50
+MAX_INPUT_ENUM_LEN = 200
+# 工作流 inputs 使用 JSON Schema 表单子集（对齐 MCP elicitation 的字段类型）：
+#   string（format: textarea/date/date-time，或 enum 下拉）、array（items.enum 多选）、
+#   boolean、integer、number；required 为顶层 key 数组。
+INPUT_SCHEMA_TYPES = {"string", "integer", "number", "boolean", "array"}
+STRING_FORMATS = {"textarea", "date", "date-time"}
+_PROPERTY_KEYS = {"type", "title", "description", "default", "enum", "format", "items"}
+_ITEMS_KEYS = {"type", "enum"}
 _INPUT_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_DATETIME_RE = re.compile(
+    r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2})?(Z|[+-]\d{2}:\d{2})?$")
 
 WORKFLOW_STATUSES = {"idle", "running", "completed", "failed", "stopped", "interrupted"}
 STEP_STATUSES = {"pending", "running", "done", "failed", "stopped", "interrupted"}
@@ -99,62 +115,247 @@ class WorkflowStep:
         }
 
 
-@dataclass
-class WorkflowInput:
-    key: str
-    label: str
-    type: str = "text"
-    required: bool = False
-    default: str = ""
-    description: str = ""
+def _enum_values(raw: Any, *, field_name: str) -> list[str]:
+    if not isinstance(raw, list) or not raw:
+        raise WorkflowValidationError(f"{field_name} 的 enum 必须是非空数组")
+    if len(raw) > MAX_INPUT_ENUM:
+        raise WorkflowValidationError(f"{field_name} 的 enum 最多 {MAX_INPUT_ENUM} 项")
+    out: list[str] = []
+    for item in raw:
+        if not isinstance(item, str) or not item.strip():
+            raise WorkflowValidationError(f"{field_name} 的 enum 只能是非空字符串")
+        text = item.strip()
+        if len(text) > MAX_INPUT_ENUM_LEN:
+            raise WorkflowValidationError(
+                f"{field_name} 的 enum 单项不能超过 {MAX_INPUT_ENUM_LEN} 字")
+        if text in out:
+            raise WorkflowValidationError(f"{field_name} 的 enum 重复：{text}")
+        out.append(text)
+    return out
 
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "key": self.key,
-            "label": self.label,
-            "type": self.type,
-            "required": self.required,
-            "default": self.default,
-            "description": self.description,
+
+def _check_date_value(value: str, *, field_name: str, with_time: bool) -> None:
+    if with_time:
+        if not _DATETIME_RE.match(value):
+            raise WorkflowValidationError(
+                f"{field_name} 必须是 YYYY-MM-DDTHH:MM[:SS] 格式的日期时间")
+        try:
+            _datetime.fromisoformat(value.replace("Z", "+00:00"))
+        except ValueError as exc:
+            raise WorkflowValidationError(f"{field_name} 不是合法日期时间") from exc
+        return
+    if not _DATE_RE.match(value):
+        raise WorkflowValidationError(f"{field_name} 必须是 YYYY-MM-DD 格式的日期")
+    try:
+        _date.fromisoformat(value)
+    except ValueError as exc:
+        raise WorkflowValidationError(f"{field_name} 不是合法日期") from exc
+
+
+def _parse_input_property(key: str, raw: Any) -> dict[str, Any]:
+    field_name = f"输入项 {key}"
+    if not isinstance(raw, dict):
+        raise WorkflowValidationError(f"{field_name} 必须是对象")
+    unknown = sorted(set(raw) - _PROPERTY_KEYS)
+    if unknown:
+        raise WorkflowValidationError(
+            f"{field_name} 含不支持的字段：{'、'.join(unknown)}"
+            "（仅支持 type/title/description/default/enum/format/items）")
+    ptype = raw.get("type")
+    if ptype not in INPUT_SCHEMA_TYPES:
+        raise WorkflowValidationError(
+            f"{field_name} 的 type 必须是 {'/'.join(sorted(INPUT_SCHEMA_TYPES))}")
+    out: dict[str, Any] = {"type": ptype}
+    title = _text(raw.get("title"), field_name=f"{field_name} 的标题",
+                  max_len=MAX_INPUT_TITLE, required=False)
+    if title:
+        out["title"] = title
+    description = _text(raw.get("description"), field_name=f"{field_name} 的说明",
+                        max_len=MAX_INPUT_DESC, required=False)
+    if description:
+        out["description"] = description
+    default = raw.get("default")
+
+    if ptype == "string":
+        fmt = raw.get("format")
+        if fmt is not None:
+            if fmt not in STRING_FORMATS:
+                raise WorkflowValidationError(
+                    f"{field_name} 的 format 必须是 {'/'.join(sorted(STRING_FORMATS))}")
+            out["format"] = fmt
+        enum_raw = raw.get("enum")
+        if enum_raw is not None:
+            if fmt is not None:
+                raise WorkflowValidationError(f"{field_name} 不能同时声明 enum 和 format")
+            out["enum"] = _enum_values(enum_raw, field_name=field_name)
+        if raw.get("items") is not None:
+            raise WorkflowValidationError(f"{field_name} 是 string，不支持 items")
+        if default is not None:
+            if not isinstance(default, str):
+                raise WorkflowValidationError(f"{field_name} 的 default 必须是字符串")
+            if len(default) > MAX_INPUT_VALUE:
+                raise WorkflowValidationError(
+                    f"{field_name} 的 default 不能超过 {MAX_INPUT_VALUE} 字")
+            if "enum" in out and default not in out["enum"]:
+                raise WorkflowValidationError(f"{field_name} 的 default 不在 enum 中")
+            if fmt == "date":
+                _check_date_value(default, field_name=f"{field_name} 的 default",
+                                  with_time=False)
+            elif fmt == "date-time":
+                _check_date_value(default, field_name=f"{field_name} 的 default",
+                                  with_time=True)
+            out["default"] = default
+        return out
+
+    if ptype == "array":
+        if raw.get("format") is not None or raw.get("enum") is not None:
+            raise WorkflowValidationError(f"{field_name} 是数组，选项请写在 items.enum")
+        items = raw.get("items")
+        if not isinstance(items, dict):
+            raise WorkflowValidationError(f"{field_name} 必须有 items 且声明 enum")
+        unknown_items = sorted(set(items) - _ITEMS_KEYS)
+        if unknown_items:
+            raise WorkflowValidationError(
+                f"{field_name} 的 items 含不支持的字段：{'、'.join(unknown_items)}")
+        if items.get("type") != "string":
+            raise WorkflowValidationError(f"{field_name} 的 items.type 必须是 string")
+        out["items"] = {
+            "type": "string",
+            "enum": _enum_values(items.get("enum"), field_name=field_name),
         }
+        if default is not None:
+            if not isinstance(default, list):
+                raise WorkflowValidationError(f"{field_name} 的 default 必须是数组")
+            values: list[str] = []
+            for item in default:
+                if not isinstance(item, str) or item not in out["items"]["enum"]:
+                    raise WorkflowValidationError(
+                        f"{field_name} 的 default 含不在 enum 中的值：{item!r}")
+                if item in values:
+                    raise WorkflowValidationError(f"{field_name} 的 default 有重复值：{item}")
+                values.append(item)
+            if values:
+                out["default"] = values
+        return out
+
+    if raw.get("format") is not None or raw.get("enum") is not None or raw.get("items") is not None:
+        raise WorkflowValidationError(f"{field_name}（{ptype}）不支持 format/enum/items")
+    if default is not None:
+        if ptype == "boolean":
+            if not isinstance(default, bool):
+                raise WorkflowValidationError(f"{field_name} 的 default 必须是布尔值")
+        elif ptype == "integer":
+            if isinstance(default, bool) or not isinstance(default, int):
+                raise WorkflowValidationError(f"{field_name} 的 default 必须是整数")
+        else:  # number
+            if isinstance(default, bool) or not isinstance(default, (int, float)):
+                raise WorkflowValidationError(f"{field_name} 的 default 必须是数字")
+            try:
+                finite = math.isfinite(float(default))
+            except OverflowError:
+                finite = False
+            if not finite:
+                raise WorkflowValidationError(f"{field_name} 的 default 必须是有限数字")
+        out["default"] = default
+    return out
 
 
-def _parse_inputs(value: Any) -> list[WorkflowInput]:
-    if value is None:
-        return []
-    if not isinstance(value, list):
-        raise WorkflowValidationError("inputs 必须是数组")
-    if len(value) > MAX_WORKFLOW_INPUTS:
+def _parse_inputs(value: Any) -> dict[str, Any]:
+    """归一化 inputs：JSON Schema 表单定义（旧数组格式不再支持）。"""
+    if value is None or value == {} or value == []:
+        return {}
+    if not isinstance(value, dict):
+        raise WorkflowValidationError(
+            "inputs 必须是 JSON Schema 对象（type=object，含 properties/required）；"
+            "旧的输入项数组格式已不再支持，请删除后重建工作流")
+    unknown = sorted(set(value) - {"type", "properties", "required"})
+    if unknown:
+        raise WorkflowValidationError(
+            f"inputs 含不支持的字段：{'、'.join(unknown)}（仅支持 type/properties/required）")
+    if value.get("type") != "object":
+        raise WorkflowValidationError("inputs 的 type 必须是 object")
+    raw_props = value.get("properties")
+    if raw_props is None:
+        raw_props = {}
+    if not isinstance(raw_props, dict):
+        raise WorkflowValidationError("inputs.properties 必须是对象")
+    if len(raw_props) > MAX_WORKFLOW_INPUTS:
         raise WorkflowValidationError(f"输入项最多 {MAX_WORKFLOW_INPUTS} 个")
-    out: list[WorkflowInput] = []
-    seen: set[str] = set()
-    for index, item in enumerate(value):
-        if not isinstance(item, dict):
-            raise WorkflowValidationError(f"输入项 {index + 1} 必须是对象")
-        key = str(item.get("key") or "").strip()
-        if not _INPUT_KEY_RE.match(key) or len(key) > 40:
+    properties: dict[str, Any] = {}
+    for key, raw in raw_props.items():
+        if not isinstance(key, str) or not _INPUT_KEY_RE.match(key) or len(key) > 40:
             raise WorkflowValidationError(
                 f"输入项 key 非法：{key!r}（字母/下划线开头，仅字母数字下划线，≤40 字）")
-        if key in seen:
-            raise WorkflowValidationError(f"输入项 key 重复：{key}")
-        seen.add(key)
-        label = _text(item.get("label"), field_name=f"输入项 {key} 的名称",
-                      max_len=60, required=True)
-        kind = str(item.get("type") or "text").strip().lower()
-        if kind not in INPUT_TYPES:
-            raise WorkflowValidationError(f"输入项 {key} 的 type 必须是 text 或 textarea")
-        default = _text(item.get("default"), field_name=f"输入项 {key} 的默认值",
-                        max_len=2000, required=False)
-        description = _text(item.get("description"),
-                            field_name=f"输入项 {key} 的说明",
-                            max_len=500, required=False)
-        raw_required = item.get("required", False)
-        if not isinstance(raw_required, bool):
-            raise WorkflowValidationError(f"输入项 {key} 的 required 必须是布尔值")
-        out.append(WorkflowInput(key=key, label=label, type=kind,
-                                 required=raw_required, default=default,
-                                 description=description))
+        properties[key] = _parse_input_property(key, raw)
+    raw_required = value.get("required")
+    if raw_required is None:
+        raw_required = []
+    if not isinstance(raw_required, list):
+        raise WorkflowValidationError("inputs.required 必须是数组")
+    required: list[str] = []
+    for item in raw_required:
+        if not isinstance(item, str) or item not in properties:
+            raise WorkflowValidationError(f"required 引用了未声明的输入项：{item!r}")
+        if item in required:
+            raise WorkflowValidationError(f"required 重复：{item}")
+        required.append(item)
+    schema: dict[str, Any] = {"type": "object", "properties": properties}
+    if required:
+        schema["required"] = required
+    return schema
+
+
+def _field_kind(prop: dict[str, Any]) -> str:
+    ptype = prop.get("type")
+    if ptype == "string":
+        fmt = prop.get("format")
+        if fmt == "textarea":
+            return "textarea"
+        if fmt == "date":
+            return "date"
+        if fmt == "date-time":
+            return "datetime"
+        if prop.get("enum"):
+            return "select"
+        return "text"
+    return {"array": "multi", "boolean": "boolean",
+            "integer": "integer", "number": "number"}.get(str(ptype), "text")
+
+
+def input_fields(schema: dict[str, Any] | None) -> list[dict[str, Any]]:
+    """把 JSON Schema 展开成渲染/提示用的字段列表。"""
+    if not isinstance(schema, dict):
+        return []
+    props = schema.get("properties")
+    if not isinstance(props, dict):
+        return []
+    required = set(schema.get("required") or [])
+    out: list[dict[str, Any]] = []
+    for key, prop in props.items():
+        if not isinstance(prop, dict):
+            continue
+        options = prop.get("enum")
+        if options is None and isinstance(prop.get("items"), dict):
+            options = prop["items"].get("enum")
+        out.append({
+            "key": key,
+            "label": prop.get("title") or key,
+            "kind": _field_kind(prop),
+            "required": key in required,
+            "description": prop.get("description") or "",
+            "default": prop.get("default"),
+            "enum": list(options or []),
+        })
     return out
+
+
+def format_input_value(value: Any) -> str:
+    """运行参数写入提示词/inputs.md 的可读文本。"""
+    if isinstance(value, bool):
+        return "是" if value else "否"
+    if isinstance(value, list):
+        return "、".join(str(item) for item in value)
+    return str(value)
 
 
 class WorkflowInputRequiredError(WorkflowValidationError):
@@ -166,24 +367,97 @@ class WorkflowInputRequiredError(WorkflowValidationError):
         super().__init__("缺少必填运行参数：" + labels)
 
 
-def validate_run_inputs(workflow: "Workflow", raw: Any) -> dict[str, str]:
-    """校验并归一化一次运行的输入；未声明的 key 忽略。"""
+def _is_empty_input(value: Any) -> bool:
+    return value is None or value == [] or (isinstance(value, str) and not value.strip())
+
+
+def _normalize_input_value(field: dict[str, Any], prop: dict[str, Any], raw: Any) -> Any:
+    label = f"输入项「{field['label']}」"
+    ptype = prop["type"]
+    if ptype == "string":
+        if isinstance(raw, bool) or not isinstance(raw, (str, int, float)):
+            raise WorkflowValidationError(f"{label}必须是文本")
+        text = str(raw).strip()
+        if len(text) > MAX_INPUT_VALUE:
+            raise WorkflowValidationError(f"{label}不能超过 {MAX_INPUT_VALUE} 字")
+        if "enum" in prop and text not in prop["enum"]:
+            raise WorkflowValidationError(f"{label}必须是以下之一：{'、'.join(prop['enum'])}")
+        if prop.get("format") == "date":
+            _check_date_value(text, field_name=label, with_time=False)
+        elif prop.get("format") == "date-time":
+            _check_date_value(text, field_name=label, with_time=True)
+        return text
+    if ptype == "array":
+        if not isinstance(raw, list):
+            raise WorkflowValidationError(f"{label}必须是数组")
+        options = prop["items"]["enum"]
+        values: list[str] = []
+        for item in raw:
+            if not isinstance(item, str) or item not in options:
+                raise WorkflowValidationError(f"{label}含有无效选项：{item!r}")
+            if item in values:
+                raise WorkflowValidationError(f"{label}有重复选项：{item}")
+            values.append(item)
+        return values
+    if ptype == "boolean":
+        if isinstance(raw, bool):
+            return raw
+        if isinstance(raw, str):
+            text = raw.strip().lower()
+            if text in ("true", "1", "是"):
+                return True
+            if text in ("false", "0", "否"):
+                return False
+        raise WorkflowValidationError(f"{label}必须是布尔值")
+    if ptype == "integer":
+        if isinstance(raw, bool):
+            raise WorkflowValidationError(f"{label}必须是整数")
+        if isinstance(raw, int):
+            return raw
+        if isinstance(raw, float) and raw.is_integer():
+            return int(raw)
+        if isinstance(raw, str):
+            try:
+                return int(raw.strip())
+            except ValueError:
+                pass
+        raise WorkflowValidationError(f"{label}必须是整数")
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        if isinstance(raw, str):
+            try:
+                raw = float(raw.strip())
+            except ValueError:
+                raise WorkflowValidationError(f"{label}必须是数字") from None
+        else:
+            raise WorkflowValidationError(f"{label}必须是数字")
+    try:
+        finite = math.isfinite(float(raw))
+    except OverflowError:
+        finite = False
+    if not finite:
+        raise WorkflowValidationError(f"{label}必须是有限数字")
+    return int(raw) if float(raw).is_integer() else float(raw)
+
+
+def validate_run_inputs(workflow: "Workflow", raw: Any) -> dict[str, Any]:
+    """按 inputs 的 JSON Schema 校验并归一化一次运行参数；未声明的 key 忽略。"""
     if raw is None:
         raw = {}
     if not isinstance(raw, dict):
         raise WorkflowValidationError("inputs 必须是对象")
-    values: dict[str, str] = {}
+    values: dict[str, Any] = {}
     missing: list[dict[str, Any]] = []
-    for spec in workflow.inputs:
-        value = raw.get(spec.key, None)
-        text = "" if value is None else str(value).strip()
-        if len(text) > MAX_INPUT_VALUE:
-            raise WorkflowValidationError(
-                f"输入项「{spec.label}」不能超过 {MAX_INPUT_VALUE} 字")
-        if spec.required and not text:
-            missing.append(spec.to_dict())
-        if text:
-            values[spec.key] = text
+    props = workflow.inputs.get("properties") if isinstance(workflow.inputs, dict) else {}
+    for spec in input_fields(workflow.inputs):
+        prop = props.get(spec["key"]) if isinstance(props, dict) else None
+        if not isinstance(prop, dict):
+            continue
+        value = raw.get(spec["key"])
+        if _is_empty_input(value):
+            if spec["required"]:
+                missing.append(spec)
+            continue
+        values[spec["key"]] = _normalize_input_value(spec, prop, value)
     if missing:
         raise WorkflowInputRequiredError(missing)
     return values
@@ -194,7 +468,7 @@ class Workflow:
     id: str
     name: str
     description: str = ""
-    inputs: list[WorkflowInput] = field(default_factory=list)
+    inputs: dict[str, Any] = field(default_factory=dict)
     steps: list[WorkflowStep] = field(default_factory=list)
     created_at: str = ""
     updated_at: str = ""
@@ -304,7 +578,7 @@ class Workflow:
             "id": self.id,
             "name": self.name,
             "description": self.description,
-            "inputs": [i.to_dict() for i in self.inputs],
+            "inputs": self.inputs,
             "steps": [s.to_dict() for s in self.steps],
             "created_at": self.created_at,
             "updated_at": self.updated_at,
@@ -404,7 +678,7 @@ class WorkflowState:
     panel_session_id: str = ""
     results_session_id: str = ""
     origin_session_id: str = ""
-    run_inputs: dict[str, str] = field(default_factory=dict)
+    run_inputs: dict[str, Any] = field(default_factory=dict)
     items: dict[str, StepState] = field(default_factory=dict)
     history: list[dict[str, Any]] = field(default_factory=list)
     version: int = 1
@@ -430,7 +704,7 @@ class WorkflowState:
             panel_session_id=str(data.get("panel_session_id") or ""),
             results_session_id=str(data.get("results_session_id") or ""),
             origin_session_id=str(data.get("origin_session_id") or ""),
-            run_inputs={str(k): str(v) for k, v in (data.get("run_inputs") or {}).items()}
+            run_inputs={str(k): v for k, v in (data.get("run_inputs") or {}).items()}
             if isinstance(data.get("run_inputs"), dict) else {},
             items=items,
             history=[dict(x) for x in history] if isinstance(history, list) else [],

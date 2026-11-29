@@ -319,7 +319,8 @@ def test_results_live_under_visible_workflows_dir(monkeypatch, tmp_path):
 def test_step_prompt_injects_run_inputs(monkeypatch, tmp_path):
     workflow = Workflow.from_dict({
         "name": "带参数",
-        "inputs": [{"key": "document_no", "label": "单据号", "required": True}],
+        "inputs": {"type": "object", "properties": {
+            "document_no": {"type": "string", "title": "单据号"}}, "required": ["document_no"]},
         "steps": [{"name": "a", "requirement": "处理单据", "sources": []}],
     })
     runner = WorkflowRunner(WS, workflow, WorkflowState(),
@@ -338,7 +339,8 @@ def test_step_prompt_injects_run_inputs(monkeypatch, tmp_path):
 def test_run_json_contains_inputs_and_origin(monkeypatch, tmp_path):
     workflow = Workflow.from_dict({
         "name": "参数",
-        "inputs": [{"key": "n", "label": "编号"}],
+        "inputs": {"type": "object", "properties": {
+            "n": {"type": "string", "title": "编号"}}},
         "steps": [{"name": "a", "requirement": "b"}],
     })
     state = WorkflowState(run_inputs={"n": "x"}, origin_session_id="chat1")

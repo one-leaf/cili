@@ -8,6 +8,12 @@ from core.workflows import store
 
 WS = "test"
 
+INPUT_SCHEMA = {
+    "type": "object",
+    "properties": {"document_no": {"type": "string", "title": "单据号"}},
+    "required": ["document_no"],
+}
+
 
 class FakeSession:
     def __init__(self, metadata=None, session_id="panel1"):
@@ -119,13 +125,14 @@ def test_status_reports_steps():
 def test_normal_chat_list_and_missing_inputs_are_structured():
     workflow = store.create_workflow(WS, {
         "name": "聊天运行",
-        "inputs": [{"key": "document_no", "label": "单据号", "required": True}],
+        "inputs": INPUT_SCHEMA,
         "steps": [{"name": "一", "requirement": "做事", "sources": []}],
     })
     tool = make_tool(FakeSession({}, session_id="chat1"))
 
     listed = json.loads(tool.execute(action="list").output)
-    assert any(item["id"] == workflow.id for item in listed["workflows"])
+    item = next(item for item in listed["workflows"] if item["id"] == workflow.id)
+    assert item["input_fields"][0]["key"] == "document_no"
 
     result = tool.execute(action="run", workflow_id=workflow.id, inputs={})
     assert result.is_error
@@ -143,18 +150,20 @@ def test_panel_create_and_update_inputs_definition():
     tool = make_tool(session)
     result = tool.execute(
         action="create", name="带输入", steps=[{"name": "a", "requirement": "b"}],
-        inputs=[{"key": "document_no", "label": "单据号", "required": True}],
+        input_schema=INPUT_SCHEMA,
     )
     assert not result.is_error
     workflow_id = json.loads(result.output)["workflow_id"]
     workflow = store.load_workflow(WS, workflow_id)
-    assert workflow.inputs[0].key == "document_no"
+    assert workflow.inputs == INPUT_SCHEMA
 
-    updated = tool.execute(action="update", inputs=[
-        {"key": "document_no", "label": "单据号", "required": False},
-    ])
+    optional_schema = {
+        "type": "object",
+        "properties": {"document_no": {"type": "string", "title": "单据号"}},
+    }
+    updated = tool.execute(action="update", input_schema=optional_schema)
     assert not updated.is_error
-    assert store.load_workflow(WS, workflow_id).inputs[0].required is False
+    assert store.load_workflow(WS, workflow_id).inputs == optional_schema
 
 
 def test_normal_chat_run_passes_inputs_and_origin(monkeypatch):
@@ -182,18 +191,23 @@ def test_normal_chat_run_passes_inputs_and_origin(monkeypatch):
 def test_update_inputs_action_replaces_definitions():
     workflow = store.create_workflow(WS, {
         "name": "输入维护",
-        "inputs": [{"key": "document_no", "label": "单据号", "required": True}],
+        "inputs": INPUT_SCHEMA,
         "steps": [{"name": "一", "requirement": "做事", "sources": []}],
     })
     tool = make_tool(FakeSession({"workflow_panel": {"workflow_id": workflow.id}}))
-    result = tool.execute(action="update_inputs", input_defs=[
-        {"key": "document_no", "label": "单据号", "required": False},
-        {"key": "date", "label": "日期", "required": True, "default": "今天"},
-    ])
+    result = tool.execute(action="update_inputs", input_schema={
+        "type": "object",
+        "properties": {
+            "document_no": {"type": "string", "title": "单据号"},
+            "day": {"type": "string", "format": "date", "title": "日期"},
+        },
+        "required": ["day"],
+    })
     assert not result.is_error
     updated = store.load_workflow(WS, workflow.id)
-    assert [i.key for i in updated.inputs] == ["document_no", "date"]
-    assert updated.inputs[1].required is True
+    assert list(updated.inputs["properties"]) == ["document_no", "day"]
+    assert updated.inputs["required"] == ["day"]
+    assert updated.inputs["properties"]["day"]["format"] == "date"
 
 
 def test_runs_get_run_and_delete_actions():

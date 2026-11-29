@@ -135,7 +135,8 @@ def test_run_requires_declared_inputs():
     from fastapi import HTTPException
     workflow = service.create_workflow(WS, {
         "name": "需要单据号",
-        "inputs": [{"key": "document_no", "label": "单据号", "required": True}],
+        "inputs": {"type": "object", "properties": {
+            "document_no": {"type": "string", "title": "单据号"}}, "required": ["document_no"]},
         "steps": [{"name": "一", "requirement": "做事", "sources": []}],
     })
     with pytest.raises(HTTPException) as exc:
@@ -152,7 +153,8 @@ def test_service_run_validates_and_passes_inputs(monkeypatch):
 
     workflow = service.create_workflow(WS, {
         "name": "运行参数",
-        "inputs": [{"key": "document_no", "label": "单据号", "required": True}],
+        "inputs": {"type": "object", "properties": {
+            "document_no": {"type": "string", "title": "单据号"}}, "required": ["document_no"]},
         "steps": [{"name": "一", "requirement": "做事", "sources": []}],
     })
     captured = {}

@@ -149,33 +149,109 @@ def test_step_state_keeps_executor_and_artifact():
     assert WorkflowState.from_dict(state.to_dict()).items["1a2b3c4d"].artifact == "steps/1/result.md"
 
 
-def test_inputs_definition_and_run_validation():
+INPUT_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "document_no": {"type": "string", "title": "单据号", "description": "例如 PO-1"},
+        "remark": {"type": "string", "format": "textarea", "title": "备注"},
+    },
+    "required": ["document_no"],
+}
+
+
+def test_inputs_schema_and_run_validation():
     from core.workflows.model import WorkflowInputRequiredError, validate_run_inputs
     workflow = Workflow.from_dict(payload(
-        inputs=[
-            {"key": "document_no", "label": "单据号", "required": True,
-             "description": "例如 PO-1"},
-            {"key": "remark", "label": "备注", "type": "textarea"},
-        ],
+        inputs=INPUT_SCHEMA,
         steps=[{"name": "x", "requirement": "y"}],
     ))
-    assert [i.key for i in workflow.inputs] == ["document_no", "remark"]
-    assert workflow.to_dict()["inputs"][0]["required"] is True
+    assert workflow.inputs == INPUT_SCHEMA
+    assert workflow.to_dict()["inputs"]["required"] == ["document_no"]
     with pytest.raises(WorkflowInputRequiredError) as exc:
         validate_run_inputs(workflow, {"remark": "hi"})
     assert exc.value.missing[0]["key"] == "document_no"
+    assert exc.value.missing[0]["label"] == "单据号"
     assert validate_run_inputs(workflow, {"document_no": " PO-1 ", "x": "ignored"}) == {
         "document_no": "PO-1"}
 
 
+def test_input_types_and_run_values():
+    from core.workflows.model import (
+        format_input_value,
+        input_fields,
+        validate_run_inputs,
+    )
+    schema = {
+        "type": "object",
+        "properties": {
+            "level": {"type": "string", "title": "级别", "enum": ["A", "B"]},
+            "tags": {"type": "array", "title": "标签",
+                     "items": {"type": "string", "enum": ["x", "y"]}},
+            "urgent": {"type": "boolean", "title": "加急"},
+            "count": {"type": "integer", "title": "数量", "default": 2},
+            "ratio": {"type": "number", "title": "比例"},
+            "day": {"type": "string", "format": "date", "title": "日期"},
+            "at": {"type": "string", "format": "date-time", "title": "时间"},
+        },
+    }
+    workflow = Workflow.from_dict(payload(inputs=schema, steps=[
+        {"name": "x", "requirement": "y"}]))
+    fields = input_fields(workflow.inputs)
+    assert [f["kind"] for f in fields] == [
+        "select", "multi", "boolean", "integer", "number", "date", "datetime"]
+    assert fields[3]["default"] == 2
+    assert validate_run_inputs(workflow, {
+        "level": "A", "tags": ["x", "y"], "urgent": False,
+        "count": "3", "ratio": "2.5", "day": "2026-11-29",
+    }) == {
+        "level": "A", "tags": ["x", "y"], "urgent": False,
+        "count": 3, "ratio": 2.5, "day": "2026-11-29",
+    }
+    assert format_input_value(False) == "否"
+    assert format_input_value(["x", "y"]) == "x、y"
+    with pytest.raises(WorkflowValidationError):
+        validate_run_inputs(workflow, {"level": "C"})
+    with pytest.raises(WorkflowValidationError):
+        validate_run_inputs(workflow, {"tags": ["z"]})
+    with pytest.raises(WorkflowValidationError):
+        validate_run_inputs(workflow, {"count": 1.5})
+    with pytest.raises(WorkflowValidationError):
+        validate_run_inputs(workflow, {"day": "2026/11/29"})
+    with pytest.raises(WorkflowValidationError):
+        validate_run_inputs(workflow, {"ratio": 10 ** 400})
+    assert validate_run_inputs(workflow, {
+        "at": "2026-11-29T10:00:45+08:00"}) == {
+        "at": "2026-11-29T10:00:45+08:00"}
+
+
+def test_empty_inputs_and_empty_schema_both_mean_no_fields():
+    steps = [{"name": "x", "requirement": "y"}]
+    assert Workflow.from_dict(payload(inputs=[], steps=steps)).inputs == {}
+    assert Workflow.from_dict(payload(inputs={}, steps=steps)).inputs == {}
+    schema = {"type": "object", "properties": {}}
+    assert Workflow.from_dict(payload(inputs=schema, steps=steps)).inputs == schema
+
+
 def test_invalid_inputs_rejected():
+    steps = [{"name": "x", "requirement": "y"}]
+    # 旧数组格式不再支持
     with pytest.raises(WorkflowValidationError):
-        Workflow.from_dict(payload(inputs=[{"key": "1bad", "label": "x"}],
-                                   steps=[{"name": "x", "requirement": "y"}]))
+        Workflow.from_dict(payload(inputs=[{"key": "a", "label": "A"}], steps=steps))
     with pytest.raises(WorkflowValidationError):
-        Workflow.from_dict(payload(inputs=[{"key": "a", "label": "x", "type": "select"}],
-                                   steps=[{"name": "x", "requirement": "y"}]))
+        Workflow.from_dict(payload(inputs={"type": "object", "properties": {
+            "a": {"type": "select"}}}, steps=steps))
     with pytest.raises(WorkflowValidationError):
-        Workflow.from_dict(payload(
-            inputs=[{"key": "a", "label": "A"}, {"key": "a", "label": "B"}],
-            steps=[{"name": "x", "requirement": "y"}]))
+        Workflow.from_dict(payload(inputs={"type": "object", "properties": {
+            "a": {"type": "string", "enum": ["x"], "default": "y"}}}, steps=steps))
+    with pytest.raises(WorkflowValidationError):
+        Workflow.from_dict(payload(inputs={"type": "object", "properties": {
+            "a": {"type": "string"}}, "required": ["b"]}, steps=steps))
+    with pytest.raises(WorkflowValidationError):
+        Workflow.from_dict(payload(inputs={"type": "object", "properties": {
+            "a": {"type": "string", "format": "email"}}}, steps=steps))
+    with pytest.raises(WorkflowValidationError):
+        Workflow.from_dict(payload(inputs={"type": "object", "properties": {
+            "a": {"type": "array"}}}, steps=steps))
+    with pytest.raises(WorkflowValidationError):
+        Workflow.from_dict(payload(inputs={"type": "object", "properties": {
+            "a": {"type": "number", "default": 10 ** 400}}}, steps=steps))

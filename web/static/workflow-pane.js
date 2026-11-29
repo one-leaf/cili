@@ -247,7 +247,7 @@
                 workflow: {
                     name: wf.name || 'workflow',
                     description: wf.description || '',
-                    inputs: wf.inputs || [],
+                    inputs: wf.inputs || {},
                     steps: wf.steps || [],
                 },
             };
@@ -282,7 +282,7 @@
                 body: JSON.stringify({
                     name: src.name,
                     description: src.description || '',
-                    inputs: src.inputs || [],
+                    inputs: src.inputs || {},
                     steps: src.steps,
                 }),
             });
@@ -581,8 +581,7 @@
             toast('工作流不存在或尚未加载');
             return;
         }
-        const specs = workflow.inputs || [];
-        if (!specs.length) {
+        if (!inputFields(workflow.inputs).length) {
             try { await launchRun(workflowId, {}); }
             catch (error) { toast('运行失败：' + error.message); }
             return;
@@ -590,21 +589,129 @@
         openRunForm(workflow, workflowId, item);
     }
 
+    // 把 JSON Schema 表单定义展开成渲染用字段（与后端 input_fields 对应）。
+    function inputFields(schema) {
+        const props = (schema && schema.type === 'object' && schema.properties) || {};
+        const required = new Set(Array.isArray(schema && schema.required) ? schema.required : []);
+        return Object.keys(props).map((key) => {
+            const prop = props[key] || {};
+            let kind = 'text';
+            let options = [];
+            if (prop.type === 'string') {
+                if (prop.format === 'textarea') kind = 'textarea';
+                else if (prop.format === 'date') kind = 'date';
+                else if (prop.format === 'date-time') kind = 'datetime';
+                else if (Array.isArray(prop.enum)) { kind = 'select'; options = prop.enum; }
+            } else if (prop.type === 'array') {
+                kind = 'multi';
+                options = (prop.items && prop.items.enum) || [];
+            } else if (prop.type === 'boolean') {
+                kind = 'boolean';
+            } else if (prop.type === 'integer') {
+                kind = 'integer';
+            } else if (prop.type === 'number') {
+                kind = 'number';
+            }
+            return {
+                key,
+                kind,
+                options,
+                label: prop.title || key,
+                required: required.has(key),
+                description: prop.description || '',
+                hasDefault: Object.prototype.hasOwnProperty.call(prop, 'default'),
+                defaultValue: prop.default,
+            };
+        });
+    }
+
+    function formatRunValue(value) {
+        if (Array.isArray(value)) return value.join('、');
+        if (typeof value === 'boolean') return value ? '是' : '否';
+        return String(value == null ? '' : value);
+    }
+
+    function runFieldValue(field, last) {
+        if (last && Object.prototype.hasOwnProperty.call(last, field.key)) {
+            return last[field.key];
+        }
+        if (field.hasDefault) return field.defaultValue;
+        if (field.kind === 'boolean') return false;
+        if (field.kind === 'multi') return [];
+        return '';
+    }
+
+    function renderRunField(field, last) {
+        const value = runFieldValue(field, last);
+        const label = `${esc(field.label)}${field.required ? ' *' : ''}`;
+        const hint = field.description
+            ? `<div class="wf-edit-hint">${esc(field.description)}</div>` : '';
+        let input = '';
+        if (field.kind === 'textarea') {
+            input = `<textarea class="wf-run-input" data-key="${esc(field.key)}" rows="3">${esc(value)}</textarea>`;
+        } else if (field.kind === 'date') {
+            input = `<input type="date" class="wf-run-input" data-key="${esc(field.key)}" value="${esc(value)}">`;
+        } else if (field.kind === 'datetime') {
+            const local = typeof value === 'string' ? value.slice(0, 16) : '';
+            const original = typeof value === 'string' && value
+                ? ` data-original="${esc(value)}"` : '';
+            input = `<input type="datetime-local" class="wf-run-input" data-key="${esc(field.key)}"${original} value="${esc(local)}">`;
+        } else if (field.kind === 'select') {
+            const options = ['<option value="">请选择</option>'].concat(
+                field.options.map((opt) => `<option value="${esc(opt)}"${opt === value ? ' selected' : ''}>${esc(opt)}</option>`));
+            input = `<select class="wf-run-input" data-key="${esc(field.key)}">${options.join('')}</select>`;
+        } else if (field.kind === 'multi') {
+            const picked = new Set(Array.isArray(value) ? value : []);
+            const boxes = field.options.map((opt) =>
+                `<label class="wf-run-check"><input type="checkbox" class="wf-run-multi" data-key="${esc(field.key)}" data-value="${esc(opt)}"${picked.has(opt) ? ' checked' : ''}> ${esc(opt)}</label>`);
+            input = `<div class="wf-run-checks">${boxes.join('')}</div>`;
+        } else if (field.kind === 'boolean') {
+            input = `<label class="wf-run-check"><input type="checkbox" class="wf-run-bool" data-key="${esc(field.key)}"${value === true ? ' checked' : ''}> 是</label>`;
+        } else if (field.kind === 'integer' || field.kind === 'number') {
+            const step = field.kind === 'integer' ? ' step="1"' : ' step="any"';
+            input = `<input type="number"${step} class="wf-run-input" data-key="${esc(field.key)}" value="${esc(value)}">`;
+        } else {
+            input = `<input type="text" class="wf-run-input" data-key="${esc(field.key)}" value="${esc(value)}" maxlength="4000">`;
+        }
+        return `<div class="wf-edit-field">${label}${hint}${input}</div>`;
+    }
+
+    function readRunField(modal, field) {
+        if (field.kind === 'multi') {
+            const boxes = modal.querySelectorAll(
+                `.wf-run-multi[data-key="${CSS.escape(field.key)}"]:checked`);
+            return Array.from(boxes).map((box) => box.dataset.value);
+        }
+        if (field.kind === 'boolean') {
+            const box = modal.querySelector(`.wf-run-bool[data-key="${CSS.escape(field.key)}"]`);
+            return !!(box && box.checked);
+        }
+        const input = modal.querySelector(`.wf-run-input[data-key="${CSS.escape(field.key)}"]`);
+        const raw = input ? String(input.value).trim() : '';
+        if (!raw) return '';
+        // datetime-local 只能显示到分钟；未改动时沿用原始完整值（保留秒/时区）。
+        if (field.kind === 'datetime' && input
+                && typeof input.dataset.original === 'string'
+                && raw === input.dataset.original.slice(0, 16)) {
+            return input.dataset.original;
+        }
+        if (field.kind === 'integer' || field.kind === 'number') {
+            const num = Number(raw);
+            if (!Number.isFinite(num) || (field.kind === 'integer' && !Number.isInteger(num))) {
+                throw new Error(`「${field.label}」必须是${field.kind === 'integer' ? '整数' : '数字'}`);
+            }
+            return num;
+        }
+        return raw;
+    }
+
     function openRunForm(workflow, workflowId, item) {
         const last = (state.currentWorkflowId === workflowId
             ? (state.currentState || {}).run_inputs
             : (item && item.state && item.state.run_inputs)) || {};
+        const fields = inputFields(workflow.inputs);
         const modal = document.createElement('div');
         modal.className = 'modal';
-        const fields = (workflow.inputs || []).map((spec) => {
-            const value = last[spec.key] !== undefined ? last[spec.key] : (spec.default || '');
-            const hint = spec.description
-                ? `<div class="wf-edit-hint">${esc(spec.description)}</div>` : '';
-            const input = spec.type === 'textarea'
-                ? `<textarea class="wf-run-input" data-key="${esc(spec.key)}" rows="3">${esc(value)}</textarea>`
-                : `<input type="text" class="wf-run-input" data-key="${esc(spec.key)}" value="${esc(value)}">`;
-            return `<label class="wf-edit-field">${esc(spec.label)}${spec.required ? ' *' : ''}${hint}${input}</label>`;
-        }).join('');
         modal.innerHTML = `
             <div class="modal-backdrop"></div>
             <div class="modal-content">
@@ -614,7 +721,7 @@
                 </div>
                 <div class="modal-body">
                     <div class="wf-edit-hint">「${esc(workflow.name)}」需要以下运行参数。</div>
-                    <div class="wf-run-form">${fields}</div>
+                    <div class="wf-run-form">${fields.map((f) => renderRunField(f, last)).join('')}</div>
                 </div>
                 <div class="modal-footer">
                     <span class="wf-edit-status"></span>
@@ -635,16 +742,24 @@
         modal.querySelector('.wf-run-cancel').addEventListener('click', close);
         modal.querySelector('.wf-run-start').addEventListener('click', async () => {
             const status = modal.querySelector('.wf-edit-status');
-            const values = {};
-            for (const spec of workflow.inputs) {
-                const field = modal.querySelector(`.wf-run-input[data-key="${spec.key}"]`);
-                const value = field ? field.value.trim() : '';
-                if (spec.required && !value) {
-                    status.textContent = `「${spec.label}」不能为空`;
-                    if (field) field.focus();
+            const values = Object.create(null);
+            for (const field of fields) {
+                let value;
+                try { value = readRunField(modal, field); }
+                catch (error) {
+                    status.textContent = error.message;
                     return;
                 }
-                if (value) values[spec.key] = value;
+                const empty = value === '' || value === null
+                    || (Array.isArray(value) && value.length === 0);
+                if (empty) {
+                    if (field.required) {
+                        status.textContent = `「${field.label}」不能为空`;
+                        return;
+                    }
+                    continue;
+                }
+                values[field.key] = value;
             }
             const btn = modal.querySelector('.wf-run-start');
             btn.disabled = true;
@@ -874,7 +989,7 @@
             await api(`/api/workspaces/${ws()}/workflows/${workflow.id}`, {
                 method: 'PUT',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ name: workflow.name, description: workflow.description, inputs: workflow.inputs || [], steps }),
+                body: JSON.stringify({ name: workflow.name, description: workflow.description, inputs: workflow.inputs || {}, steps }),
             });
             await open(workflow.id, state.activeTab);
             toast('步骤顺序已更新');
@@ -928,7 +1043,7 @@
                 const stepDefs = Array.isArray(run.steps) ? run.steps : [];
                 const inputs = run.run_inputs || {};
                 const inputLines = Object.keys(inputs).length
-                    ? Object.entries(inputs).map(([k, v]) => `<div><span class="wf-history-key">${esc(k)}</span>：${esc(v)}</div>`).join('')
+                    ? Object.entries(inputs).map(([k, v]) => `<div><span class="wf-history-key">${esc(k)}</span>：${esc(formatRunValue(v))}</div>`).join('')
                     : '<div class="wf-edit-hint">无运行参数</div>';
                 const stepLines = stepDefs.map((step, index) => {
                     const item = items[step.id] || {};
@@ -1037,11 +1152,11 @@
                     <label class="wf-edit-field">描述
                         <textarea class="wf-wf-desc" rows="3" maxlength="2000">${esc(workflow.description || '')}</textarea>
                     </label>
-                    <div class="wf-edit-field">运行参数
-                        <div class="wf-edit-hint">运行前需要用户填写；key 用字母/下划线开头。</div>
-                        <div class="wf-wf-inputs"></div>
-                        <button type="button" class="btn btn-small wf-wf-add-input">添加输入项</button>
-                    </div>
+                    <label class="wf-edit-field">运行参数（JSON Schema）
+                        <div class="wf-edit-hint">type=object，properties 定义字段，required 为必填 key 数组；
+                            支持 string（format: textarea/date/date-time 或 enum）、array（items.enum 多选）、boolean、integer、number。</div>
+                        <textarea class="wf-wf-inputs-json" rows="12" spellcheck="false">${esc(JSON.stringify(workflow.inputs || { type: 'object', properties: {} }, null, 2))}</textarea>
+                    </label>
                 </div>
                 <div class="modal-footer">
                     <span class="wf-edit-status"></span>
@@ -1051,31 +1166,6 @@
                     </span>
                 </div>
             </div>`;
-        const list = modal.querySelector('.wf-wf-inputs');
-        const addRow = (spec = {}) => {
-            const row = document.createElement('div');
-            row.className = 'wf-wf-input-item';
-            row.innerHTML = `
-                <div class="wf-wf-input-top">
-                    <input class="wf-wf-in-key" placeholder="key" maxlength="40" value="${esc(spec.key || '')}">
-                    <input class="wf-wf-in-label" placeholder="名称" maxlength="60" value="${esc(spec.label || '')}">
-                    <select class="wf-wf-in-type">
-                        <option value="text">单行</option>
-                        <option value="textarea">多行</option>
-                    </select>
-                    <label class="wf-wf-in-required"><input type="checkbox"> 必填</label>
-                    <button type="button" class="btn-icon-flat wf-wf-in-remove" title="删除">×</button>
-                </div>
-                <input class="wf-wf-in-default" placeholder="默认值（可选）" maxlength="2000" value="${esc(spec.default || '')}">
-                <input class="wf-wf-in-desc" placeholder="说明（可选）" maxlength="500" value="${esc(spec.description || '')}">
-            `;
-            row.querySelector('.wf-wf-in-type').value = spec.type === 'textarea' ? 'textarea' : 'text';
-            row.querySelector('.wf-wf-in-required input').checked = !!spec.required;
-            row.querySelector('.wf-wf-in-remove').addEventListener('click', () => row.remove());
-            list.appendChild(row);
-        };
-        (workflow.inputs || []).forEach(addRow);
-        modal.querySelector('.wf-wf-add-input').addEventListener('click', () => addRow());
         const close = () => {
             modal.remove();
             document.removeEventListener('keydown', onKey);
@@ -1089,19 +1179,12 @@
             const status = modal.querySelector('.wf-edit-status');
             const name = modal.querySelector('.wf-wf-name').value.trim();
             if (!name) { status.textContent = '名称不能为空'; return; }
-            const inputDefs = [];
-            for (const row of modal.querySelectorAll('.wf-wf-input-item')) {
-                const key = row.querySelector('.wf-wf-in-key').value.trim();
-                const label = row.querySelector('.wf-wf-in-label').value.trim();
-                if (!key && !label) continue;
-                inputDefs.push({
-                    key,
-                    label,
-                    type: row.querySelector('.wf-wf-in-type').value,
-                    required: row.querySelector('.wf-wf-in-required input').checked,
-                    default: row.querySelector('.wf-wf-in-default').value,
-                    description: row.querySelector('.wf-wf-in-desc').value.trim(),
-                });
+            let inputSchema;
+            try {
+                inputSchema = JSON.parse(modal.querySelector('.wf-wf-inputs-json').value || '{}');
+            } catch (error) {
+                status.textContent = '运行参数不是合法 JSON：' + (error.message || '解析失败');
+                return;
             }
             const btn = modal.querySelector('.wf-wf-save');
             btn.disabled = true;
@@ -1113,7 +1196,7 @@
                     body: JSON.stringify({
                         name,
                         description: modal.querySelector('.wf-wf-desc').value.trim(),
-                        inputs: inputDefs,
+                        inputs: inputSchema,
                         steps: workflow.steps,
                     }),
                 });
@@ -1205,7 +1288,7 @@
                 await api(`/api/workspaces/${ws()}/workflows/${workflow.id}`, {
                     method: 'PUT',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ name: workflow.name, description: workflow.description, inputs: workflow.inputs || [], steps }),
+                    body: JSON.stringify({ name: workflow.name, description: workflow.description, inputs: workflow.inputs || {}, steps }),
                 });
                 close();
                 await open(workflow.id, state.activeTab);

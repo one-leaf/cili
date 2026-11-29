@@ -287,11 +287,13 @@ def _gen_workflow_panel(runner) -> dict | None:
         f"描述：{workflow.description or '（无）'}",
         "运行输入项（运行前需用户填写）：",
     ]
-    if workflow.inputs:
-        for spec in workflow.inputs:
-            suffix = "，必填" if spec.required else "，可选"
-            hint = f"：{spec.description}" if spec.description else ""
-            lines.append(f"- {spec.label}（{spec.key}{suffix}）{hint}")
+    from core.workflows.model import input_fields
+    fields = input_fields(workflow.inputs)
+    if fields:
+        for field in fields:
+            suffix = "，必填" if field["required"] else "，可选"
+            hint = f"：{field['description']}" if field["description"] else ""
+            lines.append(f"- {field['label']}（{field['key']}{suffix}）{hint}")
     else:
         lines.append("- （无）")
     lines.append("步骤（序号 / 名称 / 来源 / 要求摘要）：")
@@ -310,8 +312,8 @@ def _gen_workflow_panel(runner) -> dict | None:
     lines.append("修改要求：只改用户指定的部分，其余保持原样；修改后简述变更。")
     lines.append("修改一律用 `workflow` 工具；禁止直接编辑 `.cili/workflows/` 下的文件"
                  "（不会同步面板与界面）。")
-    lines.append("修改输入项：调用 `workflow.update_inputs`，input_defs 传完整数组"
-                 "（key/label/type/required/default/description）。")
+    lines.append("修改输入项：调用 `workflow.update_inputs`，input_schema 传完整 JSON Schema"
+                 "（type=object，properties + required；字段类型与格式见工具说明）。")
     return {"role": "user", "content": "\n".join(lines)}
 
 

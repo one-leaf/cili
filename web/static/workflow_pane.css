@@ -291,6 +291,10 @@
 }
 
 .wf-edit-field input[type="text"],
+.wf-edit-field input[type="date"],
+.wf-edit-field input[type="datetime-local"],
+.wf-edit-field input[type="number"],
+.wf-edit-field select,
 .wf-edit-field textarea {
     display: block;
     width: 100%;
@@ -362,49 +366,27 @@
     max-height: 260px;
 }
 
-/* 工作流编辑：运行参数定义编辑器 */
-.wf-wf-inputs {
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-    margin: 8px 0;
-}
-.wf-wf-input-item {
-    border: 1px solid var(--border-color);
-    border-radius: 6px;
-    padding: 8px;
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-}
-.wf-wf-input-top {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    flex-wrap: wrap;
-}
-.wf-wf-input-item input,
-.wf-wf-input-item select {
-    padding: 5px 8px;
-    border: 1px solid var(--border-color);
-    border-radius: 5px;
-    background: var(--bg-color);
-    color: var(--text-color);
-    font: inherit;
+/* 工作流编辑：运行参数 JSON Schema 文本编辑 */
+.wf-wf-inputs-json {
+    font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
     font-size: 12px;
+    min-height: 220px;
 }
-.wf-wf-in-key { width: 120px; }
-.wf-wf-in-label { width: 160px; }
-.wf-wf-in-default,
-.wf-wf-in-desc { width: 100%; box-sizing: border-box; }
-.wf-wf-in-required {
+
+/* 运行表单：复选/多选 */
+.wf-run-checks {
     display: flex;
-    align-items: center;
+    flex-direction: column;
     gap: 4px;
-    font-size: 12px;
-    color: var(--text-secondary, #666);
+    margin-top: 6px;
 }
-.wf-wf-in-remove { margin-left: auto; }
+.wf-run-check {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 13px;
+    color: var(--text-color);
+}
 
 /* 运行历史弹框 */
 .wf-history-list {
