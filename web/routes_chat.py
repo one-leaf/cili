@@ -800,7 +800,8 @@ async def resume_mailbox(workspace_uuid: str, session_id: str):
                 # 恢复循环处理后台通知（不追加新用户消息）。
                 # 不传 sink：输出走 runner.default_sink（web 层绑定到 /api/events 全局流），
                 # 本端点只负责触发，不需要转发流。
-                runner.resume_from_notification()
+                # 显式声明 web：runner 池跨接口共享，不能沿用可能是 QQ/微信的上一次接口。
+                runner.resume_from_notification(interface="web")
             except Exception as e:
                 logger.error(f"Resume runner error: {e}")
             finally:

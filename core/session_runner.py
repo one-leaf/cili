@@ -197,6 +197,9 @@ class SessionRunner(BaseSessionRunner):
         # 本次 run/resume 的驱动接口（"web"/"qq"/None）。None 等价于「无接口专属工具」，
         # 由接口层在 run() 前设置；决定接口专属工具（``Tool.interface_scoped``）的可见性。
         self._turn_interface: str | None = None
+        # 最近一次声明过的接口：回合结束复位为 None 后，后台通知触发的恢复
+        # （无接口层请求在场）沿用它，否则接口专属工具在恢复回合里全部不可见。
+        self._last_turn_interface: str | None = None
         # 本次回合是否有接口专属 sink（请求级 SSE / IM 输出）。
         # 无专属 sink 的后台/自动恢复回合，出站文件由 default_sink 兜底交付。
         self._turn_has_custom_sink = False
@@ -604,6 +607,8 @@ class SessionRunner(BaseSessionRunner):
         随档案变化），再重建 ``tool_schemas``——schema 在重建时读工具描述，
         顺序反了会带上过期描述。
         """
+        if interface:
+            self._last_turn_interface = interface
         if interface == self._turn_interface:
             return
         self._turn_interface = interface
@@ -1253,16 +1258,21 @@ class SessionRunner(BaseSessionRunner):
             )
         return len(settled)
 
-    def _resume_loop(self, sink: OutputSink | None = None) -> None:
+    def _resume_loop(self, sink: OutputSink | None = None,
+                     interface: str | None = None) -> None:
         """共享恢复路径：重新进入 interactive 循环，不重置本轮迭代计数。
 
         后台完成回调来自 agent_tool/background 多个线程；非阻塞锁保证同一
         runner 同时只有一个恢复循环（原先 is_running() 的 check-then-act 有竞态）。
+        ``interface`` 非 None 时：拿到锁后声明驱动接口，循环结束再复位——
+        只有真正执行恢复的线程才动接口，抢锁失败直接返回、不干扰在跑的回合。
         """
         if not self._resume_lock.acquire(blocking=False):
             logger.warning(f"[SessionRunner:{self.role}] 恢复循环已在运行，忽略重复 resume")
             return
         try:
+            if interface:
+                self.set_turn_interface(interface)
             self._ensure_current_turn_id()
             self._stopped = False
             self._running = True
@@ -1279,17 +1289,34 @@ class SessionRunner(BaseSessionRunner):
                 # 落盘之后再通知，接入端重拉时才能拿到完整状态
                 self.sink.on_turn_complete()
         finally:
-            self._resume_lock.release()
+            try:
+                if interface:
+                    self.set_turn_interface(None)
+            finally:
+                self._resume_lock.release()
 
     def resume_after_ask_user(self, sink: OutputSink | None = None) -> None:
         """Resume session loop after ask_user tool result has been injected."""
         self._resume_loop(sink=sink)
 
-    def resume_from_notification(self, sink: OutputSink | None = None) -> None:
+    def _resume_interface(self) -> str | None:
+        """恢复回合沿用的驱动接口：当前已声明则不动（None），否则回退最近一次。
+
+        后台通知恢复没有接口层请求可依据；不沿用的话 ``interface_scoped``
+        工具（send_user_file 等）在恢复回合里全部不可见、能力段为空。
+        """
+        if self._turn_interface is not None:
+            return None
+        return self._last_turn_interface
+
+    def resume_from_notification(self, sink: OutputSink | None = None,
+                                 interface: str | None = None) -> None:
         """恢复 interactive 循环以处理待处理的后台通知（不追加新用户消息）。
 
         供接口层在后台子代理完成、master 空闲时继续循环（/resume 端点）。
         有未答复的 ask_user/审批占位时拒绝恢复：先让用户处理卡片。
+        ``interface``：接口层明确声明的驱动接口（如 Web 端点传 "web"）；
+        未传时沿用最近一次驱动接口（见 :meth:`_resume_interface`）。
         """
         try:
             from core.approval_cards import find_pending_ask_user
@@ -1298,7 +1325,7 @@ class SessionRunner(BaseSessionRunner):
                 return
         except Exception:  # noqa: BLE001
             logger.debug("[SessionRunner] 待答占位检查失败", exc_info=True)
-        self._resume_loop(sink=sink)
+        self._resume_loop(sink=sink, interface=interface or self._resume_interface())
 
     def _handle_background_session_complete(self, exec_id: str, status: str) -> None:
         """后台 session 完成后自动恢复 master 循环（如果 master 空闲）。
@@ -1330,7 +1357,7 @@ class SessionRunner(BaseSessionRunner):
             return
         # 使用 default_sink（发布到全局事件总线）
         logger.info(f"[SessionRunner:{self.role}] 后台 session {exec_id} 完成，自动恢复 master 循环")
-        self._resume_loop(sink=self.default_sink)
+        self._resume_loop(sink=self.default_sink, interface=self._resume_interface())
 
     def _image_history_mode(self) -> str:
         """当前图片历史策略：full | current_turn。"""

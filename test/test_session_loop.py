@@ -401,3 +401,56 @@ class TestTurnCompleteSignal:
             except RuntimeError:
                 pass
         assert done == [True]
+
+
+class TestResumeInterface:
+    """后台通知恢复必须沿用最近一次驱动接口。
+
+    回归（会话 22e50d0a）：子代理完成 → runner 自动恢复循环，但上一回合的
+    finally 已把 _turn_interface 复位成 None，恢复回合里 interface_scoped
+    工具（send_user_file 等）被门控拒掉、能力段也为空。
+    """
+
+    @staticmethod
+    def _capture(runner):
+        seen: dict = {}
+
+        def fake_run_interactive() -> None:
+            seen["interface"] = runner._turn_interface
+            seen["tools"] = {schema["name"] for schema in runner.tool_schemas}
+
+        return seen, fake_run_interactive
+
+    def test_restores_last_interface(self, runner):
+        seen, fake = self._capture(runner)
+        runner.set_turn_interface("web")
+        runner.set_turn_interface(None)
+        with patch.object(runner.loop, "run_interactive", side_effect=fake):
+            runner.resume_from_notification()
+        assert seen["interface"] == "web"
+        assert "send_user_file" in seen["tools"]
+        assert runner._turn_interface is None  # 恢复结束仍复位
+
+    def test_without_prior_interface_stays_silent(self, runner):
+        seen, fake = self._capture(runner)
+        with patch.object(runner.loop, "run_interactive", side_effect=fake):
+            runner.resume_from_notification()
+        assert seen["interface"] is None
+
+    def test_background_complete_restores_last_interface(self, runner, monkeypatch):
+        """主路径：子代理完成回调直接调 _resume_loop（不经 /mailbox/resume）。"""
+        seen, fake = self._capture(runner)
+        runner.set_turn_interface("web")
+        runner.set_turn_interface(None)
+
+        class _Bus:
+            @staticmethod
+            def has_unread(_session_id: str) -> bool:
+                return True
+
+        monkeypatch.setattr("core.agent_mailbox.get_agent_mailbox", lambda: _Bus())
+        with patch.object(runner.loop, "run_interactive", side_effect=fake):
+            runner._handle_background_session_complete("exec_x", "completed")
+        assert seen["interface"] == "web"
+        assert "send_user_file" in seen["tools"]
+        assert runner._turn_interface is None
