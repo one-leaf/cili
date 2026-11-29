@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>{{TITLE}}</title>
+<style>
+{{STYLE}}
+</style>
+</head>
+<body>
+
+<!-- ==================== 脑图视图 ==================== -->
+<div class="view" id="mapView">
+  <div class="map-topbar">
+    <div class="brand"><span class="brand-badge">{{BADGE}}</span>{{TITLE}} · 互动脑图</div>
+    <div class="hint"><span class="pulse"></span>点击任意节点，穿透查看详细讲解</div>
+  </div>
+
+  <div class="map-container">
+{{MAP}}
+  </div>
+
+  <div class="map-footer">💡 悬停节点高亮 · 点击任意节点进入详细讲解 · 按 ESC 返回脑图</div>
+</div>
+
+<!-- ==================== 详情视图 ==================== -->
+<div class="view" id="detailView">
+  <div class="detail-header">
+    <button class="back-btn" onclick="goBack()">← 返回脑图</button>
+    <div class="breadcrumb">脑图 / <span class="crumb-current" id="crumbPath">节点</span></div>
+    <div class="detail-nav">
+      <button class="nav-btn" id="prevBtn" onclick="navDetail(-1)">‹</button>
+      <span class="nav-index" id="navIndex">总览</span>
+      <button class="nav-btn" id="nextBtn" onclick="navDetail(1)">›</button>
+    </div>
+  </div>
+  <div class="detail-body" id="detailBody">
+{{DETAIL}}
+  </div>
+</div>
+
+<script>
+{{DATA}}
+</script>
+<script>
+{{SCRIPT}}
+</script>
+
+</body>
+</html>
