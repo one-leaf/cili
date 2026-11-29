@@ -1,8 +1,10 @@
-"""Skill tool - list and read built-in global skills.
+"""Skill tool - list and read skills.
 
-Skills live flat in core/skills/{name}/skill.md. Each skill's frontmatter
-declares its applicable roles via ``roles: [master, worker, lite]``; a skill
-without ``roles`` is visible to every role.
+Built-in skills live flat in core/skills/{name}/skill.md; workspace skills live
+in {workspace}/.cili/skills/{name}/skill.md and override same-id built-ins.
+Each skill's frontmatter declares its applicable roles via
+``roles: [master, worker, lite]``; a skill without ``roles`` is visible to every
+role.
 """
 
 from __future__ import annotations
@@ -15,7 +17,7 @@ from core.tools.base import Tool, ToolResult
 
 
 class SkillTool(Tool):
-    """Access built-in global skills. Parameterised by the agent role."""
+    """Access built-in and workspace skills. Parameterised by the agent role."""
 
     name = "skill"
     concurrency_safe = True
@@ -48,7 +50,7 @@ class SkillTool(Tool):
         super().__init__(**kwargs)
         self._role = role
         self.description = (
-            f"Access built-in skills for the {role} role. Match the task against the Available Skills section before starting.\n\n"
+            f"Access skills for the {role} role. Match the task against the Available Skills section before starting.\n\n"
             "## Actions:\n"
             "- **list**: Show all available skills with descriptions (use this FIRST to find matching skill)\n"
             "- **read**: Read full skill content by skill_id (after finding matching skill from list)\n\n"
@@ -73,13 +75,14 @@ class SkillTool(Tool):
         return getattr(self.interface_profile, "name", None)
 
     def _list_skills(self) -> ToolResult:
-        skills = skills_catalog.list_skills(self._role, self._interface)
+        skills = skills_catalog.list_skills(self._role, self._interface, self.workspace_uuid)
         if not skills:
             return ToolResult(f"No skills available for role '{self._role}'.")
 
         lines = [f"Available skills for {self._role} ({len(skills)}):", ""]
         for s in skills:
-            lines.append(f"  [{s['id']}] {s['name']}")
+            source = s.get("source", "builtin")
+            lines.append(f"  [{s['id']}] {s['name']} ({source})")
             if s["description"]:
                 lines.append(f"    {s['description']}")
             if s.get("when_to_use"):
@@ -89,9 +92,15 @@ class SkillTool(Tool):
         return ToolResult("\n".join(lines))
 
     def _read_skill(self, skill_id: str, file: str | None = None) -> ToolResult:
-        content = skills_catalog.read_skill(self._role, skill_id, self._interface)
-        if content is None:
-            available = [s["id"] for s in skills_catalog.list_skills(self._role, self._interface)]
+        resolved = skills_catalog.resolve_skill(
+            skill_id, self._role, self._interface, self.workspace_uuid
+        )
+        if resolved is None:
+            available = [
+                s["id"] for s in skills_catalog.list_skills(
+                    self._role, self._interface, self.workspace_uuid
+                )
+            ]
             return ToolResult(
                 f"Error: skill '{skill_id}' not found. "
                 f"Available: {', '.join(available) if available else 'none'}",
@@ -99,15 +108,16 @@ class SkillTool(Tool):
             )
         # 前置技能目录：agent 由此得知子文件与捆绑资源的落点，可用 read
         # 工具直接访问；正文里的 $SKILL_DIR 占位符一并替换。
-        skill_dir = os.path.join(skills_catalog.SKILLS_DIR, skill_id)
+        skill_dir = resolved["dir"]
         header = f"Base directory for this skill: {skill_dir}\n\n"
+        content = resolved["content"]
         content = content.replace("${SKILL_DIR}", skill_dir).replace("$SKILL_DIR", skill_dir)
         if not file:
             return ToolResult(header + content)
-        return self._read_sub_file(skill_id, file, header)
+        return self._read_sub_file(skill_dir, skill_id, file, header)
 
     @staticmethod
-    def _read_sub_file(skill_id: str, file: str, header: str = "") -> ToolResult:
+    def _read_sub_file(skill_dir: str, skill_id: str, file: str, header: str = "") -> ToolResult:
         """读取技能目录内的子文件（渐进式披露）。
 
         仅允许相对 .md 路径：禁绝对路径、反斜杠、``..`` 与隐藏文件，
@@ -119,7 +129,7 @@ class SkillTool(Tool):
                 f"(relative .md path inside the skill directory only)",
                 error=True,
             )
-        path = os.path.join(skills_catalog.SKILLS_DIR, skill_id, *file.split("/"))
+        path = os.path.join(skill_dir, *file.split("/"))
         if not os.path.isfile(path):
             return ToolResult(
                 f"Error: sub-file '{file}' not found in skill '{skill_id}'", error=True

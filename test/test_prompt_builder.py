@@ -270,12 +270,10 @@ class TestSkillTool:
         assert "context-bounded-processing" not in ids  # worker-only
 
     def test_skill_files_are_lowercase(self):
-        """技能文件名必须是小写 ``skill.md``。
+        """内置技能文件名保持小写 ``skill.md``（仓库约定）。
 
-        加载器只找小写（``core/tools/skill.py`` 里的 ``os.path.join(dir, "skill.md")``）。
-        在**大小写敏感**的文件系统上（Linux/macOS），`SKILL.md` 会被**静默跳过**——
-        技能不出现在列表里，也不报任何错，极难排查。Windows 大小写不敏感所以看不出来，
-        这个断言就是替代那条看不见的失败。
+        工作区技能兼容第三方常见的 ``SKILL.md``（``skills_catalog._skill_file``
+        两种都找），但内置目录跟随仓库约定统一小写，避免同一批技能出现两种写法。
         """
 
         offenders = []
@@ -332,6 +330,14 @@ class TestSkillTool:
         assert "file-processing" in ids
         assert "grilling" not in ids
         assert "context-bounded-processing" not in ids
+
+    def test_skill_creator_visible_to_master_only(self):
+        """skill-creator 只对 master 可见，worker/lite 不引导自建技能。"""
+        from core.skills_catalog import list_skills
+
+        assert "skill-creator" in {s["id"] for s in list_skills("master")}
+        assert "skill-creator" not in {s["id"] for s in list_skills("worker")}
+        assert "skill-creator" not in {s["id"] for s in list_skills("lite")}
 
     def test_winops_skill_visibility(self):
         """win-ops 对 master/worker 可见，对 lite 不可见（roles: [master, worker]）。"""
@@ -417,7 +423,7 @@ class TestSkillTool:
         assert "…" in section  # 2000 字符描述被截断
         assert "Use when: 触发条件Y" in section
 
-        def _many(role, interface=None):
+        def _many(role, interface=None, workspace_uuid=""):
             return [{"id": f"s{i}", "name": f"Skill{i}",
                      "description": "d" * 2000, "when_to_use": ""}
                     for i in range(30)]

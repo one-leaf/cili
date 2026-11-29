@@ -66,17 +66,21 @@ def _gen_skills(block: dict, runner) -> str:
     # 延迟导入：避免与 core.prompt_sections 的循环依赖
     from core.interface_profile import resolve_profile
     from core.prompt_sections import _build_skills_section
+    from core.skills_catalog import workspace_skills_fingerprint
     profile = resolve_profile(runner)
     profile_name = profile.name if profile else None
-    # interactive 每轮重建 system prompt；skills 段要扫目录并解析 18 个 skill.md，
-    # 按（角色，接口档案）缓存，接口切换时自然换 key。
+    workspace_uuid = getattr(runner, "workspace_uuid", "")
+    # interactive 每轮重建 system prompt；skills 段要扫目录并解析 skill.md。
+    # 缓存 key 带上工作区技能指纹：安装/删除/编辑工作区技能后指纹变化，
+    # 下一回合自动重建，不需要重启或显式清缓存。
     cache = getattr(runner, "_prompt_section_cache", None)
     if cache is None:
         cache = {}
         runner._prompt_section_cache = cache
-    key = f"skills:{runner.role}:{profile_name}"
+    fingerprint = workspace_skills_fingerprint(workspace_uuid)
+    key = f"skills:{runner.role}:{profile_name}:{fingerprint}"
     if key not in cache:
-        cache[key] = _build_skills_section(runner.role, profile_name)
+        cache[key] = _build_skills_section(runner.role, profile_name, workspace_uuid)
     return cache[key]
 
 

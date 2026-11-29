@@ -69,11 +69,15 @@ def _build_deferred_tools_section(deferred_tools: list) -> str:
     return "\n".join(lines)
 
 
-def _build_skills_section(role: str, interface: str | None = None) -> str:
+def _build_skills_section(role: str, interface: str | None = None,
+                          workspace_uuid: str = "") -> str:
     """按角色 + 接口可见技能生成技能列表段落（通用）。
 
     ``interface`` 为当前驱动接口（解析后的档案名）；None 表示未声明——
     声明了 ``interfaces`` 的技能在此情形一律不可见。
+
+    工作区技能（``{workspace}/.cili/skills``）优先于同名内置技能，条目
+    标注 ``(workspace)``，让模型知道这是本工作区安装的指令。
 
     预算控制：单条描述截断 ``_SKILL_DESC_MAX_CHARS``；整段超出
     ``_SKILLS_SECTION_BUDGET_CHARS`` 时降级为仅名称+id 清单，
@@ -81,19 +85,21 @@ def _build_skills_section(role: str, interface: str | None = None) -> str:
     """
     from core.skills_catalog import list_skills
 
-    skills = list_skills(role, interface)
+    skills = list_skills(role, interface, workspace_uuid)
     if not skills:
         return ""
 
     lines = [
         "## Available Skills", "",
-        "Built-in skills provide detailed instructions for common workflows.",
+        "Skills available in this workspace provide detailed instructions for common workflows.",
         "Use `skill(action='list')` to see all, `skill(action='read', skill_id='...')` to read full content.",
         "If a skill description matches the task, read it before implementing.",
     ]
 
     def _entry(s: dict, with_desc: bool) -> str:
         head = f"- **{s['name']}** (`{s['id']}`)"
+        if s.get("source") == "workspace":
+            head += " (workspace)"
         if not with_desc:
             return head
         desc = s.get("description", "")

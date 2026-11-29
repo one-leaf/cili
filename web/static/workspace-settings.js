@@ -195,6 +195,13 @@ function switchWorkspaceSettingsTab(tabName) {
         if (window.McpSettings) {
             window.McpSettings.init(currentWorkspace?.uuid || '');
         }
+    } else if (tabName === 'ws-skills') {
+        // 技能 tab：安装/删除即时生效，隐藏底部保存/删除
+        footerSaveBtn.style.display = 'none';
+        deleteBtn.style.display = 'none';
+        if (window.SkillSettings) {
+            window.SkillSettings.init(currentWorkspace?.uuid || '');
+        }
     } else if (tabName === 'ws-sensitive') {
         // 敏感词 tab：显示保存规则按钮（靠右），隐藏删除按钮
         footerSaveBtn.textContent = '保存规则';

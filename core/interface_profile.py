@@ -94,6 +94,11 @@ def get_profile(name: str | None) -> InterfaceProfile | None:
     return profile
 
 
+def registered_profile_names() -> frozenset[str]:
+    """已注册的接口名集合（技能 frontmatter 校验用）。"""
+    return frozenset(_PROFILES)
+
+
 # ─── agent 档案：autonomous 子代理（core 自带，不是客户端） ───────────
 
 AGENT_PROFILE = InterfaceProfile(

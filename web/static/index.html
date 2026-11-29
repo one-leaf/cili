@@ -1109,6 +1109,7 @@
                 <button class="settings-tab" data-tab="ws-textbooks" onclick="switchWorkspaceSettingsTab('ws-textbooks')">教材下载</button>
                 <button class="settings-tab" data-tab="ws-cron" onclick="switchWorkspaceSettingsTab('ws-cron')">定时任务</button>
                 <button class="settings-tab" data-tab="ws-mcp" onclick="switchWorkspaceSettingsTab('ws-mcp')">MCP 服务器</button>
+                <button class="settings-tab" data-tab="ws-skills" onclick="switchWorkspaceSettingsTab('ws-skills')">技能</button>
                 <button class="settings-tab" data-tab="ws-sensitive" onclick="switchWorkspaceSettingsTab('ws-sensitive')">敏感词</button>
             </div>
             <div class="modal-body">
@@ -1490,6 +1491,40 @@
                     </div>
                 </div>
 
+                <!-- Skills Tab（工作区） -->
+                <div class="tab-content" id="tab-ws-skills">
+                    <div class="settings-pane">
+                        <div class="pane-desc"><strong>技能</strong> — 工作区技能存放在 <code>.cili/skills/</code>，安装即生效、删除即移除；同名技能覆盖内置。添加支持 GitHub 仓库/子目录链接或任意 HTTP(S) ZIP 链接。</div>
+                        <div class="settings-actions" style="margin: 0 0 12px">
+                            <button id="skill-install-btn" class="btn-primary" type="button">添加技能</button>
+                            <button id="skill-ai-create-btn" class="btn-secondary" type="button">AI 创建技能</button>
+                            <button id="skill-refresh-btn" class="btn-secondary" type="button">刷新</button>
+                            <span id="skill-status" class="hint"></span>
+                        </div>
+
+                        <div class="settings-card" id="skill-install-card" hidden>
+                            <div class="settings-card-head"><span class="title">添加技能</span></div>
+                            <div class="setting-row">
+                                <label for="skill-address">地址</label>
+                                <div class="control">
+                                    <input type="text" id="skill-address" placeholder="https://github.com/owner/repo 或 ZIP 链接" spellcheck="false">
+                                    <div class="hint">支持 github.com/&lt;owner&gt;/&lt;repo&gt;、/tree/&lt;分支&gt;/&lt;子目录&gt;，或任意 HTTP(S) ZIP 链接</div>
+                                </div>
+                            </div>
+                            <div class="settings-actions">
+                                <button id="skill-preview-btn" class="btn-primary" type="button">解析</button>
+                                <button id="skill-cancel-btn" class="btn-secondary" type="button">取消</button>
+                                <span id="skill-preview-status" class="hint"></span>
+                            </div>
+                            <div id="skill-candidates"></div>
+                        </div>
+
+                        <div id="skill-workspace-list"></div>
+                        <div id="skill-builtin-list"></div>
+                        <div id="skill-detail"></div>
+                    </div>
+                </div>
+
                 <!-- 敏感词 Tab（工作区） -->
                 <div class="tab-content" id="tab-ws-sensitive">
                     <div class="settings-pane">
@@ -1711,6 +1746,7 @@
     <script src="/static/textbook-settings.js"></script>
     <script src="/static/workspace-wizard.js"></script>
     <script src="/static/mcp-settings.js"></script>
+    <script src="/static/skills-settings.js"></script>
     <script src="/static/sensitive-settings.js"></script>
     <script src="/static/workspace-settings.js"></script>
     <script src="/static/sidebar.js"></script>
