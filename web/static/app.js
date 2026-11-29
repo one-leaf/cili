@@ -197,7 +197,8 @@ function openSidebarViewMenu() {
         const step = e.key === 'ArrowDown' ? 1 : -1;
         items[(current + step + items.length) % items.length].focus();
     });
-    openAnchoredMenu(menu, trigger);
+    // 右对齐：菜单向左展开，窄侧栏下也不会越过侧栏边界跑到聊天区
+    openAnchoredMenu(menu, trigger, true);
     sidebarViewMenu = menu;
     trigger.setAttribute('aria-expanded', 'true');
     const activeItem = menu.querySelector('.sidebar-view-menu-item.active');
@@ -350,7 +351,11 @@ function setupEventListeners() {
     if (workspaceMenuBtn) {
         workspaceMenuBtn.addEventListener('click', toggleWorkspaceMenu);
         document.addEventListener('click', (e) => {
-            if (!e.target.closest('.workspace-menu-wrap')) closeWorkspaceMenu();
+            if (e.target.closest('.workspace-menu-wrap')) return;
+            const menu = document.getElementById('workspace-menu');
+            // 菜单打开后会移到 body（fixed 定位），不能再用 wrap 判断
+            if (menu && menu.contains(e.target)) return;
+            closeWorkspaceMenu();
         });
         document.addEventListener('keydown', (e) => {
             if (e.key === 'Escape') closeWorkspaceMenu();
@@ -626,6 +631,10 @@ function toggleWorkspaceMenu() {
     const open = menu.hidden;
     menu.hidden = !open;
     if (btn) btn.setAttribute('aria-expanded', String(open));
+    // 打开时改用 fixed 定位并右对齐，避免侧栏 overflow 裁切或菜单越界
+    if (open && btn && typeof openAnchoredMenu === 'function') {
+        openAnchoredMenu(menu, btn, true);
+    }
 }
 
 async function copyWorkspacePath() {

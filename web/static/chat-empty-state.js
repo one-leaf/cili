@@ -271,7 +271,8 @@ function initInputResize() {
 
 // 侧栏宽度拖拽调整（与输入框拖拽一致的交互：拖动调整、双击重置）
 const sidebarResizeHandle = document.querySelector('.sidebar-resize-handle');
-const SIDEBAR_MIN_WIDTH = 180;
+// 最小宽度要容纳 210px 的工作区菜单与 184px 的视图菜单；再窄会裁切菜单内容
+const SIDEBAR_MIN_WIDTH = 240;
 const SIDEBAR_MAX_WIDTH = 500;
 const SIDEBAR_DEFAULT_WIDTH = 270;
 const LEGACY_SIDEBAR_DEFAULT_WIDTH = 300;
@@ -285,6 +286,15 @@ function initSidebarResize() {
     if (!sidebarResizeHandle) return;
 
     let startX, startW, dragging = false;
+
+    function endDrag() {
+        if (!dragging) return;
+        dragging = false;
+        getSidebarEl().classList.remove('dragging');
+        sidebarResizeHandle.classList.remove('dragging');
+        document.body.style.cursor = '';
+        document.body.style.userSelect = '';
+    }
 
     sidebarResizeHandle.addEventListener('mousedown', (e) => {
         e.preventDefault();
@@ -300,19 +310,19 @@ function initSidebarResize() {
     document.addEventListener('mousemove', (e) => {
         if (!dragging) return;
         const delta = e.clientX - startX;
-        const newW = Math.min(SIDEBAR_MAX_WIDTH, Math.max(SIDEBAR_MIN_WIDTH, startW + delta));
+        const rawW = startW + delta;
+        if (rawW < SIDEBAR_MIN_WIDTH) {
+            // 继续向左拖过最小宽度：直接收起侧栏，避免菜单/下拉框被裁切
+            endDrag();
+            if (!getSidebarEl().classList.contains('collapsed')) toggleSidebar();
+            return;
+        }
+        const newW = Math.min(SIDEBAR_MAX_WIDTH, rawW);
         getSidebarEl().style.width = newW + 'px';
         localStorage.setItem(SIDEBAR_WIDTH_KEY, newW);
     });
 
-    document.addEventListener('mouseup', () => {
-        if (!dragging) return;
-        dragging = false;
-        getSidebarEl().classList.remove('dragging');
-        sidebarResizeHandle.classList.remove('dragging');
-        document.body.style.cursor = '';
-        document.body.style.userSelect = '';
-    });
+    document.addEventListener('mouseup', endDrag);
 
     // 双击重置默认宽度
     sidebarResizeHandle.addEventListener('dblclick', () => {

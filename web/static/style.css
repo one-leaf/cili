@@ -7058,7 +7058,9 @@ details.p-headers-panel .p-headers {
     top: calc(100% + 6px);
     right: 0;
     z-index: 40;
-    min-width: 210px;
+    /* 固定宽度：路径再长也只省略，不把菜单撑出侧栏/窗口 */
+    width: 230px;
+    max-width: calc(100vw - 12px);
     padding: 6px;
     background: var(--surface-card, #fff);
     border: 1px solid var(--border-card, #e5e6e9);
