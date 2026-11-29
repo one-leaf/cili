@@ -216,6 +216,23 @@
         return { icon: '⚙', label: name || '工具', detail: primitiveArgs(input) };
     }
 
+    // 工具的动作标签（不依赖 input）：工具调用标题的「前面部分」
+    function callLabel(name) {
+        if (typeof name === 'string' && name.startsWith('mcp__')) {
+            return 'MCP';
+        }
+        const fn = CALLS[name];
+        if (fn) {
+            try {
+                const display = fn({});
+                if (display && display.label) return String(display.label);
+            } catch (e) {
+                // 忽略，回退到工具名
+            }
+        }
+        return name || '工具';
+    }
+
     function fmtDuration(ms) {
         if (!isNum(ms) || ms < 1) return '';
         if (ms < 1000) return `${Math.round(ms)}ms`;
@@ -232,26 +249,28 @@
         const duration = fmtDuration(m.duration_ms);
 
         if (isError) {
+            const action = callLabel(name).replace(/^运行\s+/, '');
+            const label = action ? `${action} 失败` : '失败';
             const firstLine = typeof content === 'string' ? clip(content.split('\n')[0], 80) : '';
-            return { icon: '✗', label: '失败', detail: join(firstLine, duration) };
+            return { icon: '✗', label, detail: join(firstLine, duration) };
         }
 
         let detail = '';
         switch (name) {
             case 'read':
-                if (isNum(m.pages)) detail = `已读取 ${m.pages} 页`;
+                if (isNum(m.pages)) detail = `${m.pages} 页`;
                 else if (isNum(m.lines_shown)) {
-                    detail = `已读取 ${m.lines_shown} 行`;
+                    detail = `${m.lines_shown} 行`;
                     if (isNum(m.total_lines) && m.total_lines > m.lines_shown) {
                         detail += ` / 共 ${m.total_lines} 行`;
                     }
                 }
                 break;
             case 'write':
-                if (isNum(m.lines)) detail = `已写入 ${m.lines} 行`;
+                if (isNum(m.lines)) detail = `${m.lines} 行`;
                 break;
             case 'edit':
-                detail = isNum(m.replacements) ? `已替换 ${m.replacements} 处` : '已编辑';
+                if (isNum(m.replacements)) detail = `替换 ${m.replacements} 处`;
                 break;
             case 'grep':
                 if (isNum(m.num_matches)) {
@@ -270,8 +289,9 @@
                 break;
             case 'bash':
             case 'pwsh':
-                if (m.exit_code === 0) detail = '执行完成';
-                else if (isNum(m.exit_code)) detail = `退出码 ${m.exit_code}`;
+                if (isNum(m.exit_code) && m.exit_code !== 0) {
+                    detail = `退出码 ${m.exit_code}`;
+                }
                 break;
             case 'web_search':
             case 'deepseek_web_search':
@@ -281,7 +301,7 @@
                 if (isNum(m.num_hits)) detail = `${m.num_hits} 条命中`;
                 break;
             case 'send_user_file':
-                if (isNum(m.num_files)) detail = `已登记 ${m.num_files} 个文件`;
+                if (isNum(m.num_files)) detail = `${m.num_files} 个文件`;
                 break;
             case 'todo':
                 if (m.counts && isNum(m.counts.total)) {
@@ -293,7 +313,9 @@
                 break;
         }
 
-        return { icon: '✓', label: detail || '完成', detail: duration };
+        const action = callLabel(name).replace(/^运行\s+/, '');
+        const label = action ? `${action} 完成` : '完成';
+        return { icon: '✓', label, detail: join(detail, duration) };
     }
 
     // 审批等待中的工具结果：审批卡才是交互面，结果气泡不渲染，

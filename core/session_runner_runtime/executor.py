@@ -1722,10 +1722,15 @@ class TurnExecutor:
         text_parts: list[str] = []
         # 首 token 时刻（thinking/text 任一 delta 先到者），用于拆分预填充与生成时段
         first_delta_at: list[float | None] = [None]
+        # 思考耗时：首个 thinking delta → 首个 text delta（或流结束），供前端标题展示
+        first_thinking_at: list[float | None] = [None]
+        thinking_end_at: list[float | None] = [None]
 
         def on_text_delta(text: str):
             if first_delta_at[0] is None:
                 first_delta_at[0] = time.monotonic()
+            if first_thinking_at[0] is not None and thinking_end_at[0] is None:
+                thinking_end_at[0] = time.monotonic()
             text_parts.append(text)
             if text:
                 safe = text.encode("utf-8", errors="replace").decode("utf-8")
@@ -1734,6 +1739,8 @@ class TurnExecutor:
         def on_thinking_delta(thinking: str):
             if first_delta_at[0] is None:
                 first_delta_at[0] = time.monotonic()
+            if first_thinking_at[0] is None:
+                first_thinking_at[0] = time.monotonic()
             self.runner.sink.on_thinking(thinking)
 
         message_objects = self._prepare_messages_for_llm()
@@ -1748,6 +1755,8 @@ class TurnExecutor:
             try:
                 attempt_start = time.monotonic()
                 first_delta_at[0] = None
+                first_thinking_at[0] = None
+                thinking_end_at[0] = None
                 response = self.runner.client.chat_stream(
                     messages=message_objects,
                     system=system_prompt,
@@ -1757,6 +1766,11 @@ class TurnExecutor:
                     stop_check=lambda: self.runner._stopped,
                     session_id=self.runner.master_session_id,
                 )
+                if first_thinking_at[0] is not None:
+                    ended = thinking_end_at[0] or time.monotonic()
+                    response.thinking_duration_ms = max(
+                        0, int((ended - first_thinking_at[0]) * 1000)
+                    )
                 # 成功，跳出重试循环
                 break
             except InterruptedError:

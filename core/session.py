@@ -86,6 +86,8 @@ INTERNAL_META_FIELDS = frozenset({
     "awaiting_approval",
     # 权限占位解析标记（批循环补发结果后即消费）
     "permission_resolved",
+    # 本回合思考耗时（UI 展示，不下发模型）
+    "thinking_duration_ms",
 })
 # 兼容旧名（模块内引用）
 _INTERNAL_META_FIELDS = INTERNAL_META_FIELDS

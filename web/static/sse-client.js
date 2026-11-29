@@ -321,18 +321,17 @@ function _handleMasterResumeThinking(content) {
         }
     } else {
         _finalizeMasterResumeBlock();
-        _masterResumeOpenBlock = { kind: 'thinking', text: content, el: null };
+        _masterResumeOpenBlock = {
+            kind: 'thinking', text: content, el: null, startedAt: Date.now(),
+        };
         const div = addMessage('assistant', '');
         div.classList.add('thinking');
         const contentDiv = div.querySelector('.message-content');
-        const thinkTitle = document.createElement('div');
-        thinkTitle.className = 'think-title';
-        thinkTitle.textContent = '💭 思考过程';
-        contentDiv.appendChild(thinkTitle);
-        const thinkDiv = document.createElement('div');
-        thinkDiv.className = 'think-content';
-        thinkDiv.innerHTML = renderMarkdownWithLinks(content);
-        contentDiv.appendChild(thinkDiv);
+        mountThinkingBlock(contentDiv, {
+            label: '💭 思考中...',
+            html: renderMarkdownWithLinks(content),
+            expanded: true,
+        });
         _masterResumeOpenBlock.el = div;
     }
     scrollChatIfNearBottom();
@@ -376,6 +375,12 @@ function _handleMasterResumeToolResult(e) {
 }
 
 function _finalizeMasterResumeBlock() {
+    const block = _masterResumeOpenBlock;
+    if (block && block.kind === 'thinking' && block.el) {
+        const elapsed = block.startedAt ? Date.now() - block.startedAt : null;
+        setThinkingLabel(block.el, '💭 思考完成', elapsed);
+        setThinkingExpanded(block.el, false);
+    }
     _masterResumeOpenBlock = null;
 }
 

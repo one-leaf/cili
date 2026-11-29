@@ -65,6 +65,8 @@ ul, ol {
     --accent-error: #a94f48;
     --accent-warn: #bfa273;
     --accent-ink: #4f657c;
+    --accent-reply: #4f8a7a;  /* LLM 正式回复的左侧状态条（青绿，区别于工具调用） */
+    --accent-think: color-mix(in srgb, var(--accent-reply) 40%, var(--surface-card-quiet));  /* 思考过程：与卡片底色混合，明显更淡 */
     --accent-tint: #edeff2;
     /* 激活项文字色（会话/工作区）：对齐编辑器激活标签页标题色 */
     --tab-active-fg: #3b3b3b;
@@ -138,6 +140,8 @@ ul, ol {
     --accent-error: #c47b76;
     --accent-warn: #b59a6b;
     --accent-ink: #b9c9da;
+    --accent-reply: #8fc4b4;  /* LLM 正式回复的左侧状态条（青绿，区别于工具调用） */
+    --accent-think: color-mix(in srgb, var(--accent-reply) 40%, var(--surface-card-quiet));  /* 思考过程：与卡片底色混合，明显更淡 */
     --accent-tint: #32363d;
     /* 激活项文字色（会话/工作区）：对齐编辑器激活标签页标题色 */
     --tab-active-fg: #ffffff;
@@ -306,10 +310,6 @@ ul, ol {
 }
 
 /* Todo 列表 */
-[data-theme="dark"] .todo-list-container {
-    background-color: #27272a;
-    border-color: #3f3f46;
-}
 [data-theme="dark"] .todo-item.todo-in-progress {
     background-color: #3f3f46;
 }
@@ -1489,6 +1489,13 @@ body {
     overflow-y: auto;
 }
 
+/* 思考气泡与工具气泡同宽（固定 80%）；无操作条，不预留 28px 底部空间 */
+.message.thinking {
+    width: 80% !important;
+    max-width: 80% !important;
+    padding-bottom: 15px;
+}
+
 .message.tool:has(.ask-user-card) {
     max-height: none;
     overflow-y: visible;
@@ -1906,7 +1913,23 @@ html:not([data-theme="dark"]) .message.thinking {
     margin-bottom: 8px;
     font-weight: 600;
     font-style: italic;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    cursor: pointer;
+    user-select: none;
 }
+
+.think-title:hover { color: #4b5563; }
+
+/* 耗时与工具结果同款：非斜体、常规字重 */
+.think-duration {
+    font-style: normal;
+    font-weight: 400;
+}
+
+/* 思考详情复用 .tool-args 的原生 details 三角标与 summary 样式 */
+.think-details[open] .think-content { margin-top: 6px; }
 
 .think-content {
     font-size: 13px;
@@ -2709,8 +2732,8 @@ html:not([data-theme="dark"]) .message.thinking {
     border-radius: 6px;
     padding: 0;
     margin: 8px 0;
-    width: 100% !important;
-    max-width: 100% !important;
+    /* 不强制整行：沿用 .message 的 fit-content / max-width:80%，
+       展开后的工具条与消息气泡同宽 */
 }
 
 /* 子代理卡是纯折叠容器：抵消 .message.assistant 的底部 15px 内边距，
@@ -2871,24 +2894,25 @@ html:not([data-theme="dark"]) .message.thinking {
     border-left-color: #fbbf24;
 }
 
+/* 工具回复不加左侧状态条（主聊天区与子代理卡一致） */
 .sa-msg.tool-result {
     background-color: #e8f5e9;
-    border-left: 3px solid #4caf50;
+    border-left: none;
 }
 
 [data-theme="dark"] .sa-msg.tool-result {
     background-color: #1c1917;
-    border-left-color: #4ade80;
+    border-left: none;
 }
 
 /* 错误工具结果：沿用主聊天区的错误配色，不再显示成成功绿 */
 .sa-msg.tool-result.tool-error {
     background-color: var(--tool-error-bg);
-    border-left-color: #dc3545;
+    border-left: none;
 }
 
 [data-theme="dark"] .sa-msg.tool-result.tool-error {
-    border-left-color: #f87171;
+    border-left: none;
 }
 
 .sa-msg pre {
@@ -2910,13 +2934,19 @@ html:not([data-theme="dark"]) .message.thinking {
 /* ===== Todo List Styles ===== */
 /* TodoWrite UI styles */
 
+/* 与普通助手消息气泡一致：左侧对齐、内容自适应宽度（上限同气泡的 80%）。
+   在聊天区顶部插入，视觉上就是一条常驻的助手气泡。 */
 .todo-list-container {
-    background-color: #ffffff;
-    border: 1px solid #e1e4e8;
+    background-color: var(--assistant-message-bg);
+    border: 1px solid var(--border-card);
+    border-left: 2px solid var(--accent-call);
     border-radius: 8px;
-    margin: 12px 16px;
-    padding: 12px 16px;
-    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
+    margin: 0 0 20px 0;
+    padding: 15px 15px 15px 14px;
+    max-width: 80%;
+    width: fit-content;
+    min-width: 0;
+    overflow-wrap: break-word;
 }
 
 .todo-header {
@@ -6117,6 +6147,11 @@ details.p-headers-panel .p-headers {
     background-color: var(--assistant-message-bg);
     border: 1px solid var(--border-card);
 }
+/* LLM 正式回复：2px 左侧状态条（--accent-reply 青绿，与工具调用的 --accent-call 区分） */
+:root .message.assistant:not(.tool):not(.thinking):not(.session-card) {
+    border-left: 2px solid var(--accent-reply);
+    padding-left: 14px;
+}
 [data-theme="dark"] .message.assistant .message-content {
     background: transparent;
 }
@@ -6125,6 +6160,12 @@ details.p-headers-panel .p-headers {
 :root .message.thinking {
     background-color: var(--surface-card-quiet);
     border: 1px dashed var(--border-card-dashed);
+}
+/* 左侧状态条：带上 html 选择器压过上方浅色主题的 border-color 硬编码 */
+:root .message.thinking,
+html:not([data-theme="dark"]) .message.thinking {
+    border-left: 2px solid var(--accent-think);
+    padding-left: 14px;
 }
 :root .think-title { color: var(--text-meta); }
 :root .think-content { color: #4f5560; }
@@ -6153,15 +6194,18 @@ details.p-headers-panel .p-headers {
     background-color: var(--surface-card);
     border-color: var(--border-card);
 }
+/* 工具错误是工具回复：不加左侧状态条，与普通结果卡一致 */
 :root .message.tool.tool-error {
     background-color: var(--surface-error);
     border-color: var(--border-error);
-    border-left-color: var(--accent-error);
+    border-left: 1px solid var(--border-error);
+    padding-left: 15px;
 }
 [data-theme="dark"] .message.tool.tool-error {
     background-color: var(--surface-error);
     border-color: var(--border-error);
-    border-left-color: var(--accent-error);
+    border-left: 1px solid var(--border-error);
+    padding-left: 15px;
 }
 :root .message.tool.tool-error .tool-title { color: #a94f48; }
 [data-theme="dark"] .message.tool.tool-error .tool-title { color: #c47b76; }
