@@ -687,8 +687,9 @@ function prependMessages(messages) {
 
             toolResultBlocks.forEach(block => {
                 if (block._meta && block._meta.exec_id) {
-                    // 已依附在 tool_use 位置的卡片：不再在 tool_result 位置重复
-                    if (anchoredCalls.has(block.tool_use_id)) return;
+                    // 历史分页里 tool_use 一律渲染成普通工具气泡、不挂依附卡，
+                    // 所以这里要照常渲染子代理卡片（renderMessages 的
+                    // anchoredCalls 去重只属于整段重渲染路径）。
                     const execId = block._meta.exec_id;
                     const isCompleted = block._meta.completed === true;
                     const saMsg = {
