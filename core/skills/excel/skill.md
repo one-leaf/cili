@@ -1,6 +1,6 @@
 ---
-name: Excel 表格处理
-description: Excel / .xlsx / .xls / .xlsb / .csv 表格的读取、分析、创建、公式、格式化与转换。Use when user mentions Excel、表格、xlsx、xls、数据表、财务报表、统计、公式、透视。
+name: Excel
+description: 读取、分析、创建和格式化 Excel 表格：公式、透视表、多工作表、图表、条件格式、批量清洗，导出 PDF 或转 CSV。Use when 用户说"Excel / 表格 / xlsx / xls / csv / 做个表 / 统计一下 / 透视一下 / 财务报表 / 公式怎么写"。
 roles: [master, worker, lite]
 ---
 

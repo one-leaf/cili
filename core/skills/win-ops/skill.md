@@ -1,6 +1,6 @@
 ---
-name: Windows 优化
-description: Windows local daily health check: read-only collection + threshold evaluation across 10 categories (system info, disk cleanup assessment, startup items, installed-software bloat, drivers, services, network, security, performance, updates), producing a Markdown report in Chinese; tiered repairs run only after user confirmation. Use when the user asks for 优化、体检、系统体检、健康检查、网络测速、系统信息; complains in everyday terms (电脑太卡了/电脑变慢/反应慢/卡顿/开机慢/开机太慢/后台太多/内存不足/风扇狂转/网速慢/下载慢); reports disk pressure (C盘满了/磁盘满了/磁盘空间不足) or asks for cleanup (清理电脑/清理缓存/清理垃圾/系统垃圾/电脑提速/优化系统); or asks about 启动项、垃圾评估、驱动检查、服务管理、网络诊断、测速、网速测试、宽带测速、安全审计、性能优化、更新管理。
+name: 电脑体检
+description: Windows 电脑体检与优化：只读收集系统信息、磁盘清理评估、启动项、已装软件、驱动、服务、网络、安全、性能、更新，按阈值给出分级修复建议，修复需用户确认。Use when 用户说"电脑卡 / 电脑变慢 / 反应慢 / 开机慢 / 内存不足 / 风扇狂转 / 网速慢 / C盘满了 / 清理垃圾 / 系统体检 / 优化系统"。
 roles: [master, worker]
 ---
 

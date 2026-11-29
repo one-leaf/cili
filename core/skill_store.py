@@ -32,6 +32,8 @@ MAX_SKILL_FILES = 1000
 MAX_SKILL_BYTES = 50 * 1024 * 1024
 MAX_SKILL_FILE_BYTES = 20 * 1024 * 1024
 MAX_SKILL_MD_BYTES = 256 * 1024
+# Agent Skill 开放标准：description 必填，1–1024 字符
+DESCRIPTION_MAX_CHARS = 1024
 MAX_PATH_DEPTH = 8
 MAX_CANDIDATES = 200
 STAGING_TTL_SECONDS = 3600
@@ -420,6 +422,8 @@ def _inspect_candidate(skill_dir: Path, content_root: Path, workspace_uuid: str,
         errors.append("frontmatter 缺少 name")
     if not description:
         errors.append("frontmatter 缺少 description")
+    elif len(description) > DESCRIPTION_MAX_CHARS:
+        errors.append(f"description 超过 {DESCRIPTION_MAX_CHARS} 字符（Agent Skill 规范上限）")
 
     roles = skills_catalog._as_frontmatter_list(meta.get("roles")) if meta.get("roles") else []
     unknown_roles = [r for r in roles if r not in _ALLOWED_ROLES]

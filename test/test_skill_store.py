@@ -155,6 +155,20 @@ class TestPreview:
         assert candidate["valid"] is False
         assert "description" in candidate["error"]
 
+    def test_description_over_limit_marked_invalid(self, env, monkeypatch):
+        data = _preview(monkeypatch, "test", "https://example.com/pack.zip", {
+            "foo/skill.md": _skill_md(description="x" * 1025),
+        })
+        candidate = data["candidates"][0]
+        assert candidate["valid"] is False
+        assert "1024" in candidate["error"]
+
+    def test_description_at_limit_is_valid(self, env, monkeypatch):
+        data = _preview(monkeypatch, "test", "https://example.com/pack.zip", {
+            "foo/skill.md": _skill_md(description="x" * 1024),
+        })
+        assert data["candidates"][0]["valid"] is True
+
     def test_unknown_role_marked_invalid(self, env, monkeypatch):
         data = _preview(monkeypatch, "test", "https://example.com/pack.zip", {
             "foo/skill.md": _skill_md(roles="[master, wizard]"),

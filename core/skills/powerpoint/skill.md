@@ -1,6 +1,6 @@
 ---
-name: PowerPoint 演示文稿处理
-description: PowerPoint / .pptx / .ppt 演示文稿的读取、创建、编辑与视觉检查。Use when user mentions PPT、演示文稿、幻灯片、pptx、路演、汇报、幻灯片。
+name: PPT
+description: 读取、创建、编辑 PPT：文本、形状、表格、图片、备注，渲染成图做版式自检，导出 PDF。Use when 用户说"PPT / 演示文稿 / 幻灯片 / pptx / 做个汇报 / 路演 / 改一下这页"。
 roles: [master, worker, lite]
 ---
 

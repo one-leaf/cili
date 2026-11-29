@@ -1,6 +1,6 @@
 ---
-name: 等轴测结构图
-description: 用 Three.js 生成单页离线 HTML 的等轴测立体结构图：正交相机、四档面色调、清晰描边、卡片式取景框、平缓动效、点击拆解、明暗主题，可导出 PNG/PDF。Use when user mentions 等轴测、立体结构图、三维结构图、爆炸图、拆解图、剖视图、透视图、3D 示意图、三维示意图、机器原理图、装置插画, or asks for an interactive isometric illustration that explains how a device, system or algorithm works.
+name: 等轴测图
+description: 用 Three.js 生成单页离线 HTML 的等轴测立体结构图：正交相机、四档面色、清晰描边、卡片取景框、平缓动效、点击拆解、明暗主题，可导出 PNG/PDF。Use when 用户说"等轴测图 / 立体结构图 / 三维结构图 / 爆炸图 / 拆解图 / 剖视图 / 3D 示意图 / 机器原理图"。
 roles: [master, worker]
 ---
 

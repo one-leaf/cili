@@ -95,6 +95,17 @@ class TestDiscovery:
         assert "web-only" not in {s["id"] for s in catalog.list_skills("master", None)}
 
 
+class TestBuiltinMetadata:
+    def test_builtin_descriptions_within_agent_skill_spec(self):
+        """内置技能 description 必须满足 Agent Skill 规范：1–1024 字符。"""
+        for skill in catalog.list_all_skills():
+            if skill["source"] != "builtin":
+                continue
+            description = skill["description"]
+            assert description.strip(), f"{skill['id']} 的 description 为空"
+            assert len(description) <= 1024, f"{skill['id']} 的 description 超过 1024 字符"
+
+
 class TestManagementApi:
     def test_list_all_skills_ignores_role_filter(self, roots):
         builtin, workspace = roots
@@ -250,8 +261,32 @@ class TestSkillToolWorkspace:
         assert "builtin-body" not in result.output
 
 
+class TestSearch:
+    def test_search_matches_name_and_ranks_it_higher(self, roots):
+        builtin, _ = roots
+        _write_skill(builtin, "courseware", name="课件生成", description="做课件、复习课件")
+        _write_skill(builtin, "training", name="培训材料生成", description="培训材料与课件")
+
+        hits = catalog.search_skills("master", "课件")
+        # 名字命中排在前面；描述里提到课件的技能仍可见
+        assert hits[0]["id"] == "courseware"
+        assert {s["id"] for s in hits} == {"courseware", "training"}
+
+    def test_search_splits_cjk_long_query(self, roots):
+        builtin, _ = roots
+        _write_skill(builtin, "courseware", name="课件生成", description="做课件")
+        hits = catalog.search_skills("master", "帮我做个课件")
+        assert [s["id"] for s in hits] == ["courseware"]
+
+    def test_search_empty_and_no_match(self, roots):
+        builtin, _ = roots
+        _write_skill(builtin, "excel", name="Excel", description="表格")
+        assert catalog.search_skills("master", " ") == []
+        assert catalog.search_skills("master", "不存在xyz") == []
+
+
 class TestPromptSection:
-    def test_section_marks_workspace_skills(self, roots, monkeypatch):
+    def test_section_is_search_hint_not_list(self, roots, monkeypatch):
         builtin, workspace = roots
         _write_skill(builtin, "excel", name="Excel", description="表格")
         _write_skill(workspace, "report", name="周报", description="写周报")
@@ -259,9 +294,12 @@ class TestPromptSection:
         from core.prompt_sections import _build_skills_section
 
         section = _build_skills_section("master", None, "test")
+        assert "2 skills are installed" in section
+        assert "skill(action='search'" in section
+        # 技能名 + id 常驻，描述不常驻
         assert "周报" in section and "(`report`)" in section
-        assert "(workspace)" in section
-        assert "Excel" in section
+        assert "Excel" in section and "(`excel`)" in section
+        assert "写周报" not in section
 
     def test_prompt_skill_cache_invalidates_on_install(self, roots, monkeypatch):
         _, workspace = roots
@@ -282,5 +320,5 @@ class TestPromptSection:
         _write_skill(workspace, "new-skill", name="New Skill")
         after = _gen_skills({}, runner)
 
-        assert after != before
-        assert "New Skill" in after
+        assert before == ""
+        assert "1 skills are installed" in after

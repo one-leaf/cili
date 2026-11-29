@@ -1,6 +1,6 @@
 ---
-name: TikZ 科学绘图
-description: 用 TikZ/PGFplots 生成出版级科学图表：数据可视化、神经网络图、立体几何图。Use when user mentions TikZ、LaTeX 图、PGFplots、科学绘图、出版级图表、论文配图、矢量图、立体几何图、神经网络图。
+name: TikZ
+description: 用 TikZ/PGFplots 生成出版级科学图表：数据可视化、神经网络图、立体几何图、论文配图，输出矢量 PDF/LaTeX。Use when 用户说"TikZ / LaTeX 图 / PGFplots / 科学绘图 / 出版级图表 / 论文配图 / 矢量图 / 立体几何图 / 神经网络图"。通用流程或架构图用 Mermaid。
 roles: [master, worker, lite]
 ---
 

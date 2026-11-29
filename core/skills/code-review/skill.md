@@ -1,6 +1,6 @@
 ---
-name: code-review
-description: "对 git 变更做资深级代码审查（正确性/安全/架构/性能/并发/错误处理/测试/可维护性），输出 P0-P3 分级发现与可执行建议。Use when user mentions 代码审查、代码评审、审查代码、审 PR、code review。Supports Python, TypeScript/JavaScript, React, Vue, Go, SQL, and shell."
+name: 代码审查
+description: 审查 git 变更，按正确性、安全、架构、性能、并发、错误处理、测试覆盖与可维护性分级，输出 P0–P3 发现和可执行修改建议；支持 Python、TypeScript/JavaScript、React、Vue、Go、SQL、Shell。Use when 用户说"审查代码 / 代码评审 / 审 PR / 帮我看下这次改动 / code review"，或要求 review 某次 diff、某个分支的改动。不用于安全渗透测试。
 roles: [master]
 ---
 

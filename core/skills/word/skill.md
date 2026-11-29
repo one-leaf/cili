@@ -1,6 +1,6 @@
 ---
-name: Word 文档处理
-description: Word / .docx / .doc 文档的读取、创建、编辑、排版与转换。Use when user mentions Word 文档、docx、doc、合同、公文、信函、简历，或要求生成可编辑的 Word 交付物。
+name: Word
+description: 读取、创建、编辑和排版 Word 文档：段落、标题、表格、图片、样式、页眉页脚，导出 PDF，兼容 .doc。Use when 用户说"Word / docx / doc / 合同 / 公文 / 信函 / 简历 / 生成可编辑文档 / 排版一下"。
 roles: [master, worker, lite]
 ---
 

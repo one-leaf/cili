@@ -263,6 +263,81 @@ def list_skills(role: str, interface: str | None = None,
     ]
 
 
+_CJK_ONLY_RE = re.compile(r"^[一-鿿]+$")
+
+
+def _query_tokens(query: str) -> list[tuple[str, bool]]:
+    """查询切词：返回 ``(词, 是否为中文 2 字块)``。
+
+    中文没有空格，用户常把「帮我做个课件」整段当查询；补 2 字块后
+    「课件」能命中技能。切块只算弱信号：否则「做个」「帮我」会把
+    「做个表」「帮我推敲」的技能全带出来，噪声压过真正匹配。
+    """
+    tokens: dict[str, bool] = {}
+    for raw in re.split(r"[\s_\-/]+", query.lower()):
+        if not raw:
+            continue
+        tokens[raw] = False
+        if len(raw) > 2 and _CJK_ONLY_RE.match(raw):
+            # 只取完整的 2 字块；丢掉尾部单字（「个」「的」会命中几乎所有描述）
+            for i in range(0, len(raw) - 1, 2):
+                tokens.setdefault(raw[i:i + 2], True)
+    return list(tokens.items())
+
+
+def _contains(haystack: str, token: str) -> bool:
+    """英文/数字按词边界匹配，中文按子串匹配。
+
+    ``pr`` 不能匹配 ``processing``，否则「审 PR」会把文件处理技能排到前面。
+    """
+    if token.isascii() and token.isalnum():
+        return re.search(rf"(?<![a-z0-9]){re.escape(token)}(?![a-z0-9])", haystack) is not None
+    return token in haystack
+
+
+def search_skills(role: str, query: str, interface: str | None = None,
+                  workspace_uuid: str = "", limit: int = 5) -> list[dict]:
+    """按关键词检索角色可见技能（name / id / description / when_to_use）。
+
+    技能清单不常驻系统提示，模型用这个接口发现技能。任一切词命中即可，
+    命中字段越核心、出现次数越多得分越高；返回得分最高的 ``limit`` 个。
+    """
+    tokens = _query_tokens(query or "")
+    if not tokens:
+        return []
+
+    # 只靠 2 字块命中的技能得分低于阈值就丢弃，避免「做个/帮我」误伤
+    min_score = 12
+
+    scored: list[tuple[int, dict]] = []
+    for skill in list_skills(role, interface, workspace_uuid):
+        name = str(skill.get("name") or "").lower()
+        skill_id = str(skill.get("id") or "").lower()
+        description = str(skill.get("description") or "").lower()
+        when_to_use = str(skill.get("when_to_use") or "").lower()
+
+        score = 0
+        for token, is_chunk in tokens:
+            if token == skill_id or token == name:
+                score += 25 if is_chunk else 100
+            elif _contains(name, token):
+                score += 15 if is_chunk else 40
+            elif _contains(skill_id, token):
+                score += 12 if is_chunk else 30
+            elif _contains(description, token):
+                base = 8 if is_chunk else 15
+                count = description.count(token)
+                bonus = min(count - 1, 3) * (2 if is_chunk else 3)
+                score += base + bonus
+            elif _contains(when_to_use, token):
+                score += 6 if is_chunk else 10
+        if score >= min_score:
+            scored.append((score, skill))
+
+    scored.sort(key=lambda item: (-item[0], item[1]["id"]))
+    return [skill for _, skill in scored[:limit]]
+
+
 def list_all_skills(workspace_uuid: str = "") -> list[dict]:
     """管理面列表：不过滤角色/接口，返回全部技能及元数据。"""
     return [

@@ -1,6 +1,6 @@
 ---
-name: Mermaid 图表生成
-description: 生成 Mermaid 图表：流程图、架构图、时序图、脑图、状态图、ER图、时间线、用户旅程。Use when user mentions 画图、流程图、架构图、时序图、脑图、状态图、ER图、mermaid、序列图、系统图、结构图、路线图、用户旅程。
+name: Mermaid
+description: 生成 Mermaid 图表并直接渲染成 SVG：流程图、架构图、时序图、状态图、ER 图、脑图、用户旅程、时间线。Use when 用户说"画个流程图 / 架构图 / 时序图 / ER 图 / mermaid / 路线图 / 用户旅程"。出版级或科学绘图用 TikZ。
 roles: [master, worker, lite]
 ---
 

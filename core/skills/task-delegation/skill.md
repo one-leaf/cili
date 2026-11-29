@@ -1,6 +1,6 @@
 ---
-name: task-delegation
-description: 通过 agent 工具把大型/复杂多步任务委派给 Worker/Lite 子代理。Use when user mentions 委派、派子代理、批量处理、大任务、任务拆分、文件翻译、数据抽取、代码重构。
+name: 任务委派
+description: 把大型、多步、可并行的任务拆给 Worker/Lite 子代理执行，汇总结果并校验。Use when 用户说"委派 / 派子代理 / 批量处理 / 大任务 / 任务拆分 / 多文件处理 / 代码重构"。大文件翻译用长文档翻译。
 roles: [master, worker]
 ---
 

@@ -1,6 +1,6 @@
 ---
-name: research
-description: "权威事实调研（必须委派 Worker 执行）。Use when user mentions 查证、核实、调研、查资料、research、产品/技术/政策的真实信息。After reading this skill, the agent MUST use the agent tool to delegate the research task, enforce primary sources (official docs, source code, official announcements), and output a Markdown report with verifiable citations."
+name: 调研
+description: 调研并核实事实，强制一手来源（官方文档、源码、官方公告），输出带可验证引用的 Markdown 报告；多步调研必须委派 Worker 执行。Use when 用户说"查证 / 核实一下 / 调研 / 查资料 / 这是真的吗 / 帮我找权威来源 / research"。不用于热点新闻（用新闻）。
 roles: [master]
 ---
 

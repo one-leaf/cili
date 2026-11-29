@@ -1,6 +1,6 @@
 ---
-name: translate-large-document
-description: 翻译大型/多格式文档（docx/xlsx/pdf/doc/xls）。Use when user mentions 翻译大文件、翻译长文档、翻译文档、translate。Split into ~5K blocks, group into batches, delegate each batch to a Worker sub-agent that loops over its blocks, track with todo_write, merge back into the original format.
+name: 长文档翻译
+description: 分块翻译大型或多个文档（docx/xlsx/pdf/doc/xls），保持原格式输出；内部按约 5K 字分块、分批委派 Worker。Use when 用户说"翻译这个大文件 / 翻译长文档 / 翻译整份文档 / 批量翻译 / translate"。零散句子翻译不用这个技能。
 roles: [master]
 ---
 

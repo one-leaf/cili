@@ -1,6 +1,6 @@
 ---
-name: File Processing & Document Parsing
-description: 各类文件格式（PDF/DOCX/XLSX/PPTX/CSV/HTML/XML/图片/压缩包）的解析与处理选库指南，优先解析质量与首选库。Use when user mentions 文件处理、文档解析、解析 PDF、读取文件、文件格式、file parsing。
+name: 文件解析
+description: 按文件格式选解析库并提取内容：PDF、Word、Excel、PPT、CSV、HTML、XML、图片、压缩包；处理扫描件、复杂表格和乱码。Use when 用户说"解析文件 / 读取文档 / 提取内容 / 这个文件打不开 / 文档乱码 / file parsing"，或需要判断该用哪个库解析。
 roles: [master, worker, lite]
 ---
 

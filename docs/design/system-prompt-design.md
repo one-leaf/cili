@@ -20,7 +20,7 @@ Anthropic 侧 `cache_control scope=global`），之后为**动态区**（会话�
 | `text` | `_gen_text` | 角色基础提示词（role JSON `system_prompt.text`） |
 | `tools` | `_gen_tools` | 工具索引段（name + 一句话摘要，按当前可见工具生成） |
 | `rules` | `_gen_rules` | 汇总 active 工具自带的 `prompt_guidelines`（去重保序） |
-| `skills` | `_gen_skills` | 可用技能清单（按角色与接口过滤，单条描述 ≤200 字符，整段预算 4000 字符） |
+| `skills` | `_gen_skills` | 技能发现（按角色与接口列出技能名 + id，完整 description 走 `skill(action='search')`） |
 | `context` | `_gen_context` | 环境上下文：工作区/目录/平台/记忆等（不含当前时间；时间由 `clock` 工具获取） |
 | `interface_hint` | `_gen_interface_hint` | 接口专属散文（仅当前驱动接口命中时注入） |
 | `interface_caps` | `_gen_interface_caps` | 接口能力段（渲染面/交付形态/约束） |

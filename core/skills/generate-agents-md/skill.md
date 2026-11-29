@@ -1,6 +1,6 @@
 ---
-name: generate-agents-md
-description: Scan project and generate AGENTS.md project instructions. Use when user mentions 生成 AGENTS.md、生成项目提示词、scan project、analyze codebase。
+name: AGENTS.md
+description: 扫描项目结构与约定，生成或更新 AGENTS.md 项目说明，让后续会话知道构建命令、目录职责和编码约定。Use when 用户说"生成 AGENTS.md / 写项目说明 / 生成项目提示词 / 扫描这个项目 / analyze codebase"。
 roles: [master, worker]
 ---
 

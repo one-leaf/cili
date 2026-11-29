@@ -1,6 +1,6 @@
 ---
-name: Context-Bounded Processing (Runtime)
-description: 超出上下文窗口的任务分块处理协议——worker 在上下文内处理每块，Python 管理状态。Use when user mentions 分块处理、分批处理、上下文超限、context 超限。For translating large Office/PDF documents, use the translate-large-document skill instead.
+name: 上下文分块
+description: 上下文窗口装不下的任务按块处理：worker 在上下文内逐块执行，Python 维护状态、进度和续跑，避免一次性把全文塞进对话。Use when 遇到"分块处理 / 分批处理 / 上下文超限 / context 超限 / 文档太长一次读不完"。大文件翻译优先用长文档翻译。
 roles: [worker]
 ---
 

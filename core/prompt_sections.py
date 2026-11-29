@@ -5,7 +5,7 @@ JSON 的 text block（core/agents/{role}.json）；本模块仅保留动态生�
 供 core/prompt_builder.py 的块/层生成器调用：
 
 - _build_tools_section() — 从工具实例生成工具列表段（tools 块）
-- _build_skills_section() — 从角色可见技能生成技能列表段（skills 块）
+- _build_skills_section() — 生成技能发现提示（skills 块；技能清单不常驻，按需搜索）
 - build_instructions_message() — 项目指令文件注入消息（项目指令层）
 - build_environment_context() — 动态环境上下文（context 层）
 """
@@ -15,11 +15,6 @@ from __future__ import annotations
 import logging
 
 logger = logging.getLogger(__name__)
-
-# 技能清单段预算：单条描述截断至 _SKILL_DESC_MAX_CHARS；
-# 整段超过 _SKILLS_SECTION_BUDGET_CHARS 时降级为仅名称+id 清单。
-_SKILL_DESC_MAX_CHARS = 200
-_SKILLS_SECTION_BUDGET_CHARS = 4000
 
 # 工具索引摘要上限：完整说明仍在 description / schema 里，这里只做导航
 _TOOL_SNIPPET_MAX_CHARS = 120
@@ -71,17 +66,15 @@ def _build_deferred_tools_section(deferred_tools: list) -> str:
 
 def _build_skills_section(role: str, interface: str | None = None,
                           workspace_uuid: str = "") -> str:
-    """按角色 + 接口可见技能生成技能列表段落（通用）。
+    """生成技能发现提示（技能清单不常驻系统提示）。
 
     ``interface`` 为当前驱动接口（解析后的档案名）；None 表示未声明——
     声明了 ``interfaces`` 的技能在此情形一律不可见。
 
-    工作区技能（``{workspace}/.cili/skills``）优先于同名内置技能，条目
-    标注 ``(workspace)``，让模型知道这是本工作区安装的指令。
-
-    预算控制：单条描述截断 ``_SKILL_DESC_MAX_CHARS``；整段超出
-    ``_SKILLS_SECTION_BUDGET_CHARS`` 时降级为仅名称+id 清单，
-    保证所有技能仍可被发现。
+    技能数量会随工作区安装增长，把每条 description 都放进系统提示会挤占
+    上下文。这里只给数量与检索指引，模型按任务关键词调用
+    ``skill(action='search')`` 发现技能，再 ``read`` 加载正文；代价是模型
+    必须先发起一次搜索。
     """
     from core.skills_catalog import list_skills
 
@@ -91,33 +84,15 @@ def _build_skills_section(role: str, interface: str | None = None,
 
     lines = [
         "## Available Skills", "",
-        "Skills available in this workspace provide detailed instructions for common workflows.",
-        "Use `skill(action='list')` to see all, `skill(action='read', skill_id='...')` to read full content.",
-        "If a skill description matches the task, read it before implementing.",
+        f"{len(skills)} skills are installed. Call `skill(action='search', query='<task keywords>')` "
+        "to find matching skills; Chinese or English keywords both work.",
+        "If one matches, call `skill(action='read', skill_id='...')` and follow its instructions.",
+        "",
     ]
-
-    def _entry(s: dict, with_desc: bool) -> str:
-        head = f"- **{s['name']}** (`{s['id']}`)"
-        if s.get("source") == "workspace":
-            head += " (workspace)"
-        if not with_desc:
-            return head
-        desc = s.get("description", "")
-        if len(desc) > _SKILL_DESC_MAX_CHARS:
-            desc = desc[:_SKILL_DESC_MAX_CHARS] + "…"
-        wtu = s.get("when_to_use") or ""
-        if wtu:
-            desc = f"{desc} Use when: {wtu}" if desc else f"Use when: {wtu}"
-        return f"{head}: {desc}" if desc else head
-
-    entries = [_entry(s, True) for s in skills]
-    if sum(map(len, entries)) + sum(map(len, lines)) > _SKILLS_SECTION_BUDGET_CHARS:
-        entries = [_entry(s, False) for s in skills]
-        entries.append(
-            "(Descriptions omitted: skill metadata exceeded the prompt budget — "
-            "use `skill(action='read', skill_id='...')` for details.)"
-        )
-    lines.extend(entries)
+    for skill in skills:
+        source = " (workspace)" if skill.get("source") == "workspace" else ""
+        lines.append(f"- {skill['name']} (`{skill['id']}`){source}")
+    lines += ["", "Descriptions are not listed here; `skill(action='list')` shows them all."]
     return "\n".join(lines)
 
 

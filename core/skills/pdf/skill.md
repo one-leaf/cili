@@ -1,6 +1,6 @@
 ---
-name: PDF 文档处理
-description: PDF 文件的读取、提取、创建、合并、拆分、旋转、加密、水印与 OCR。Use when user mentions PDF、pdf、扫描件、合并/拆分 PDF、提取 PDF 内容、PDF 表单、PDF 转 Word。
+name: PDF
+description: 读取、合并、拆分、旋转、加密 PDF，提取文字、表格与图片，填写表单，转成 Word 或图片。Use when 用户说"PDF / 扫描件 / 合并 PDF / 拆分 PDF / 提取 PDF 内容 / PDF 表单 / PDF 转 Word"。
 roles: [master, worker, lite]
 ---
 

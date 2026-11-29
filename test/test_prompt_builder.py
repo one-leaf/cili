@@ -164,14 +164,16 @@ class TestPrompts:
         assert len(text) < 10_000
 
     def test_system_prompt_skills_block(self):
-        """skills 块列出角色可见技能（master 可见 grilling）。"""
+        """skills 块只给搜索指引，不常驻技能清单。"""
         from core.prompt_builder import build_system_prompt
         runner = self._make_fake_runner(
             [{"id": "skills", "type": "skills"}], role="master")
         parts = build_system_prompt(runner)
         prompt = "\n\n".join(parts)
         assert "## Available Skills" in prompt
-        assert "grilling" in prompt
+        assert "skill(action='search'" in prompt
+        assert "grilling" in prompt  # 技能名常驻
+        assert "帮我推敲" not in prompt  # 描述不常驻
 
     def test_system_prompt_unknown_block_type_skipped(self):
         """未知块类型跳过，不影响其他块。"""
@@ -289,10 +291,9 @@ class TestSkillTool:
     def test_diagram_skills_have_disjoint_triggers(self):
         """两个画图技能的触发词必须互斥。
 
-        技能选择**没有优先级机制**——模型只看到 system prompt 里平铺的
-        `- **名称** (id): 描述`，靠描述自己挑。两个技能若都声称「流程图/架构图」，
-        模型可能挑中较重的那个（TikZ 要 LaTeX 工具链、输出 PDF），
-        而 Mermaid 更轻、且前端直接渲染成 SVG。
+        技能改为搜索发现后，模型用任务关键词检索；两个技能若都声称
+        「流程图/架构图」，检索会返回较重的那个（TikZ 要 LaTeX 工具链、
+        输出 PDF），而 Mermaid 更轻、且前端直接渲染成 SVG。
 
         分工：mermaid = 通用流程图/架构图（默认路径）；tikz = 出版级/科学绘图。
         """
@@ -302,15 +303,15 @@ class TestSkillTool:
         assert "mermaid-diagram" in skills and "tikz-diagram" in skills
 
         def triggers(desc: str) -> set[str]:
-            m = re.search(r"Use when user mentions ([^。\n]+)", desc)
-            return {t.strip() for t in re.split(r"[、,，]", m.group(1))} if m else set()
+            m = re.search(r'Use when 用户说"([^"]+)"', desc)
+            return {t.strip() for t in m.group(1).split("/")} if m else set()
 
         mermaid = triggers(skills["mermaid-diagram"])
         tikz = triggers(skills["tikz-diagram"])
 
         assert not (mermaid & tikz), f"触发词重叠: {sorted(mermaid & tikz)}"
         # 通用流程图/架构图归 mermaid（唯一命中 → 必然出 SVG）
-        assert "流程图" in mermaid and "流程图" not in tikz
+        assert "画个流程图" in mermaid and "画个流程图" not in tikz
         assert "架构图" in mermaid and "架构图" not in tikz
         # tikz 仍要能被它自己的领域发现
         assert "TikZ" in tikz and "PGFplots" in tikz
@@ -352,9 +353,9 @@ class TestSkillTool:
 
         # frontmatter 解析完整性
         winops = next(s for s in list_skills("master") if s["id"] == "win-ops")
-        assert winops["name"] == "Windows 优化"
+        assert winops["name"] == "电脑体检"
         assert "体检" in winops["description"]
-        assert "测速" in winops["description"]
+        assert "网速" in winops["description"]
 
     def test_skill_subfile_read(self):
         """skill 子文件渐进式读取：references/*.md 可读，路径穿越/非 .md 被拒。"""
@@ -413,28 +414,14 @@ class TestSkillTool:
         r = tool.execute(action="list")
         assert "Use when: 触发条件Y" in r.output
 
-        # 清单预算：单条描述截断 + 超预算降级为仅名称清单
-        from core.prompt_sections import (
-            _SKILLS_SECTION_BUDGET_CHARS,
-            _build_skills_section,
-        )
+        # 系统提示只给数量与搜索指引，不列技能清单
+        from core.prompt_sections import _build_skills_section
 
         section = _build_skills_section("master")
-        assert "…" in section  # 2000 字符描述被截断
-        assert "Use when: 触发条件Y" in section
-
-        def _many(role, interface=None, workspace_uuid=""):
-            return [{"id": f"s{i}", "name": f"Skill{i}",
-                     "description": "d" * 2000, "when_to_use": ""}
-                    for i in range(30)]
-
-        import core.skills_catalog as catalog_mod
-        monkeypatch.setattr(catalog_mod, "list_skills", _many)
-        section = _build_skills_section("master")
-        assert len(section) < _SKILLS_SECTION_BUDGET_CHARS * 2
-        assert "Descriptions omitted" in section
-        for i in range(30):
-            assert f"(`s{i}`)" in section  # 名称+id 全部保留
+        assert "1 skills are installed" in section
+        assert "skill(action='search'" in section
+        assert "(`demo`)" in section
+        assert "触发条件Y" not in section
 
     def test_read_skill_master_skill(self):
         """read_skill(role, id) 返回 skill.md 全文。"""
@@ -454,6 +441,25 @@ class TestSkillTool:
         result = tool.execute(action="list")
         assert not result.error
         assert "Available skills for master" in result.output
+
+    def test_skill_tool_search_action(self):
+        """SkillTool execute(search) 按关键词找技能，空查询与无结果都有明确提示。"""
+        from core.tools.skill import SkillTool
+        tool = SkillTool(role="master", cwd=".", workspace_uuid="test")
+
+        result = tool.execute(action="search", query="推敲")
+        assert not result.error
+        assert "[grilling]" in result.output
+
+        result = tool.execute(action="search", query="帮我做个课件")
+        assert "[courseware]" in result.output
+
+        result = tool.execute(action="search", query="不存在的技能xyz")
+        assert not result.error
+        assert "No skills matched" in result.output
+
+        result = tool.execute(action="search")
+        assert result.error
 
     def test_skill_tool_read_action(self):
         """SkillTool execute(read) 返回完整 skill 内容。"""
