@@ -147,6 +147,16 @@ class WebSearchTool(Tool):
             # 等待搜索结果加载（使用同一个 tab）
             wait_result = service.wait_for(search_config["wait_selector"], timeout=15000, tab_index=tab_index)
             if wait_result.error:
+                # 偶发未渲染（反爬拦截/慢加载）：reload 后重等一次，仍失败才报错。
+                # reload 本身失败就直接返回，不再白等一个 15 秒周期。
+                reload_result = service.reload(tab_index=tab_index)
+                if reload_result.error:
+                    return ToolResult(
+                        f"Error: search page failed to load (reload failed): {reload_result.output}",
+                        error=True,
+                    )
+                wait_result = service.wait_for(search_config["wait_selector"], timeout=15000, tab_index=tab_index)
+            if wait_result.error:
                 # 结果页没加载出来（反爬拦截/超时），明确报错而非让 LLM 看到 "Found 0 results"
                 return ToolResult(
                     f"Error: search page failed to load (possibly blocked by anti-bot or timeout): {wait_result.output}",

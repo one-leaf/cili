@@ -89,3 +89,84 @@ class TestWebSearchTool:
         lines = [line for line in result.output.split("\n") if line.strip()]
         # 每个结果大约占 2-3 行（标题、URL、描述）
         assert len(lines) < 20
+
+
+class TestWebSearchRetry:
+    """搜索结果页首次未渲染时 reload 后重试一次（不联网，用假 service）。"""
+
+    class _FakeService:
+        def __init__(self, wait_errors: list[bool], reload_error: bool = False):
+            self.wait_errors = list(wait_errors)
+            self.reload_error = reload_error
+            self.waits = 0
+            self.reloads = 0
+
+        def is_running(self) -> bool:
+            return True
+
+        def navigate(self, url):
+            from core.tools.result import ToolResult
+            return ToolResult("ok", meta={"tab_index": 1})
+
+        def wait_for(self, selector, timeout=0, tab_index=None):
+            from core.tools.result import ToolResult
+            self.waits += 1
+            if self.wait_errors.pop(0):
+                return ToolResult("Page.wait_for_selector: Timeout 15000ms exceeded", error=True)
+            return ToolResult("ok")
+
+        def reload(self, tab_index=None):
+            from core.tools.result import ToolResult
+            self.reloads += 1
+            if self.reload_error:
+                return ToolResult("Timeout 30000ms exceeded", error=True)
+            return ToolResult("ok")
+
+        def execute_script(self, js_code, tab_index=None):
+            from core.tools.result import ToolResult
+            return ToolResult(
+                'JavaScript result: {"url": "https://cn.bing.com/search?q=x", '
+                '"results": [{"title": "t", "url": "https://example.com", "snippet": "s"}]}'
+            )
+
+        def close_tab(self, tab_index):
+            pass
+
+    def _run(self, service, monkeypatch):
+        import core.browser_service as browser_service
+        import core.config as config_mod
+        from core.tools.web_search import WebSearchTool
+
+        monkeypatch.setattr(browser_service, "get_service", lambda: service)
+        monkeypatch.setattr(config_mod, "load_global_config", lambda: {})
+        return WebSearchTool().execute(query="越南 建厂", max_results=3)
+
+    def test_no_retry_when_first_wait_succeeds(self, monkeypatch):
+        service = self._FakeService([False])
+        result = self._run(service, monkeypatch)
+        assert not result.error
+        assert service.waits == 1
+        assert service.reloads == 0
+
+    def test_retries_once_after_timeout(self, monkeypatch):
+        service = self._FakeService([True, False])
+        result = self._run(service, monkeypatch)
+        assert not result.error
+        assert service.waits == 2
+        assert service.reloads == 1
+
+    def test_reports_error_after_second_timeout(self, monkeypatch):
+        service = self._FakeService([True, True])
+        result = self._run(service, monkeypatch)
+        assert result.error
+        assert "search page failed to load" in result.output
+        assert service.waits == 2
+        assert service.reloads == 1
+
+    def test_reload_failure_short_circuits(self, monkeypatch):
+        service = self._FakeService([True], reload_error=True)
+        result = self._run(service, monkeypatch)
+        assert result.error
+        assert "reload failed" in result.output
+        assert service.waits == 1  # 不再白等第二个 15 秒
+        assert service.reloads == 1
