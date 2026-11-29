@@ -614,6 +614,7 @@ class Loop:
                 ask_permission = permission
                 result["is_error"] = True
                 result["content"] = "该操作需要用户确认，正在询问用户..."
+                result.setdefault("_meta", {})["awaiting_approval"] = True
                 continue
 
             # verdict == "ai"（或旧占位未带 verdict）
@@ -696,6 +697,7 @@ class Loop:
                 ask_permission = permission
                 result["is_error"] = True
                 result["content"] = "该操作需要用户确认，正在询问用户..."
+                result.setdefault("_meta", {})["awaiting_approval"] = True
             else:
                 result["is_error"] = True
                 if decision.source == "failure":

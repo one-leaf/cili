@@ -189,7 +189,7 @@ class GrepTool(Tool):
             return ToolResult(f"错误: {e}", error=True)
 
         if not matching_files:
-            return ToolResult("No matches found.")
+            return ToolResult("No matches found.", meta={"num_files": 0, "num_matches": 0})
 
         # Step 2: Sort files by modification time (newest first)
         files_with_mtime = []
@@ -211,7 +211,7 @@ class GrepTool(Tool):
             output = '\n'.join(sorted_files[:max_results])
             if len(sorted_files) > max_results:
                 output += f"\n\n... ({len(sorted_files)} files total, limited to {max_results})"
-            return ToolResult(output)
+            return ToolResult(output, meta={"num_files": len(sorted_files)})
 
         elif output_mode == "count":
             return self._count_mode(
@@ -447,7 +447,16 @@ class GrepTool(Tool):
         output = '\n'.join(output_lines)
         if len(sorted_files) > max_results:
             output += f"\n\n... ({len(sorted_files)} files total, limited to {max_results})"
-        return ToolResult(output)
+        # 输出行形如 "path:count"；Windows 路径本身含冒号，从右侧切分
+        num_matches = 0
+        for line in output_lines:
+            tail = line.rsplit(":", 1)
+            if len(tail) == 2 and tail[1].strip().isdigit():
+                num_matches += int(tail[1])
+        # 只有 selected 里的文件被实际统计，标题的口径与 num_matches 保持一致
+        return ToolResult(
+            output, meta={"num_files": len(selected), "num_matches": num_matches}
+        )
 
     def _content_mode(
         self,
@@ -501,4 +510,13 @@ class GrepTool(Tool):
         output = '\n'.join(output_lines)
         if total_lines >= max_results:
             output += f"\n\n... (results limited to {max_results} lines)"
-        return ToolResult(output)
+        # 匹配行以 "候选文件:行号:" 开头（上下文行用 '-' 分隔）。按文件路径前缀
+        # 匹配而不是切分冒号：Windows 盘符和正文里的 "12:34:56" 都含冒号。
+        def _match_file(line: str) -> str | None:
+            return next((f for f in sorted_files if line.startswith(f + ":")), None)
+
+        matches = [f for line in output_lines if (f := _match_file(line))]
+        return ToolResult(
+            output,
+            meta={"num_matches": len(matches), "num_files": len(set(matches))},
+        )

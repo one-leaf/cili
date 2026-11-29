@@ -97,7 +97,8 @@ class SessionSearchTool(Tool):
         if not results:
             return ToolResult(
                 f"No historical messages matched '{query}' "
-                f"(scanned {scanned} message(s) across {len(sessions)} session(s))."
+                f"(scanned {scanned} message(s) across {len(sessions)} session(s)).",
+                meta={"num_sessions": 0},
             )
 
         lines = [f"Found matches for '{query}' in {len(results)} session(s):", ""]
@@ -110,7 +111,8 @@ class SessionSearchTool(Tool):
         # SEC-18：跨会话消息属于外部不可信数据，与 message_bus 保持一致
         from core.tools.base import UNTRUSTED_DATA_BEGIN, UNTRUSTED_DATA_END
         return ToolResult(
-            UNTRUSTED_DATA_BEGIN + "\n".join(lines) + UNTRUSTED_DATA_END
+            UNTRUSTED_DATA_BEGIN + "\n".join(lines) + UNTRUSTED_DATA_END,
+            meta={"num_sessions": len(results)},
         )
 
     @staticmethod

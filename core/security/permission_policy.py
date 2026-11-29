@@ -158,11 +158,27 @@ class PermissionResolver:
             decision_id and self.store is not None and self.store.is_approved(decision_id)
         )
 
-        # 命令放行也要检查写/删目标：越界目标可能把结论提升为 ask/ai/deny
+        # 命令已获显式批准（本会话批准或命中 allow 规则）：整条命令包括其
+        # 无法静态解析的动态目标都已被用户确认。否则批准后重发同一命令
+        # （如 rm -rf dir/*）会再次弹卡。
+        explicit_allow = bool(
+            store_hit or (verdict is not None and verdict.action == "allow")
+        )
+
+        # 命令放行也要检查写/删目标：越界目标可能把结论提升为 ask/ai/deny；
+        # 目标命中 deny 时仍必须拦截。
         for target in targets:
-            verdict = self._combine(verdict, self._path_target_verdict(target, tool))
-            if verdict.action == "deny":
-                return verdict
+            target_verdict = self._path_target_verdict(target, tool)
+            if target_verdict.action == "deny":
+                return target_verdict
+            if (
+                explicit_allow
+                and target_verdict.action in ("ask", "ai")
+                and not getattr(target, "resolved", None)
+                and not getattr(target, "static_prefix", None)
+            ):
+                continue
+            verdict = self._combine(verdict, target_verdict)
 
         if verdict is not None and verdict.action in ("ask", "ai", "deny"):
             return verdict

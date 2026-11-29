@@ -166,7 +166,7 @@ class GlobTool(Tool):
 
         # Build output
         if not matched_files:
-            return ToolResult("No files found")
+            return ToolResult("No files found", meta={"num_files": 0})
 
         # Convert to relative paths for token savings
         lines = []
@@ -189,7 +189,10 @@ class GlobTool(Tool):
         elif truncated:
             output += f"\n\n(Results are truncated: showing first {len(matched_files)} of {total_count} results. Consider using a more specific path or pattern.)"
 
-        return ToolResult(output)
+        return ToolResult(
+            output,
+            meta={"num_files": len(matched_files), "total_files": total_count},
+        )
 
     def _should_ignore(self, file_path: Path, search_dir: Path,
                        explicit_dirs: set[str] | None = None) -> bool:

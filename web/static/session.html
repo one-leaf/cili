@@ -171,6 +171,7 @@
         <div class="status-msg">加载中...</div>
     </div>
 
+    <script src="/static/tool-display.js"></script>
     <script>
     (function() {
         const pathParts = window.location.pathname.split('/').filter(Boolean);
@@ -280,10 +281,14 @@
                             if (pendingPlaceholder) continue;  // ask_user 等待中
                             const text = typeof block.content === 'string' ? block.content : JSON.stringify(block.content, null, 2);
                             const truncated = text.length > 2000 ? text.substring(0, 2000) + '\n... (内容过长已截断)' : text;
+                            // 审批等待中的结果由审批卡代替
+                            if (ToolDisplay.isPendingApproval(truncated, meta)) continue;
                             display.push({
                                 role: 'assistant', type: 'tool-result',
                                 text: truncated, isError: !!block.is_error,
-                                title: '[工具结果]', timestamp: msg.timestamp, msgId,
+                                title: ToolDisplay.titleText(ToolDisplay.result(
+                                    meta.tool_name, truncated, meta, !!block.is_error)),
+                                timestamp: msg.timestamp, msgId,
                             });
                         }
                     }
@@ -301,7 +306,7 @@
                             display.push({ role: 'assistant', type: 'thinking', text: block.thinking, timestamp: msg.timestamp, msgId });
                         } else if (block.type === 'tool_use' || block.type === 'tool_call') {
                             const inputStr = typeof block.input === 'string' ? block.input : JSON.stringify(block.input, null, 2);
-                            const title = `[调用工具: ${block.name || 'unknown'}]`;
+                            const title = ToolDisplay.titleText(ToolDisplay.call(block.name || 'unknown', block.input));
                             // ask_user 未回答时不渲染
                             if (block.name === 'ask_user' && (!block._meta || !block._meta.answered)) continue;
                             display.push({ role: 'assistant', type: 'tool-call', text: inputStr, title, timestamp: msg.timestamp, msgId });

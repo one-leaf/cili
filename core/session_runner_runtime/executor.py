@@ -573,6 +573,8 @@ class TurnExecutor:
 
         meta = {
             "tool_name": name,
+            # 前端结果卡显示耗时；历史重载后仍可用
+            "duration_ms": int(elapsed * 1000),
         }
         if needs_external_file:
             meta["output_path"] = output_filename
@@ -745,7 +747,7 @@ class TurnExecutor:
                             truncated_content = truncate_middle(file_content, 8000)
                             guide = (
                                 f"\n\n---\n"
-                                f"[提示] 工具输出过长（{file_size:,} 字符），已截断显示。"
+                                f"[提示] 工具输出过长（{file_size:,} 字节 / {len(file_content):,} 字符），已截断显示。"
                                 f'如需查看完整内容，请调用 read_tool_result('
                                 f'tool_use_id="{block.get("tool_use_id", "")}", offset=8000) '
                                 f"继续分段读取；完整输出也保存在文件: {file_path}。"

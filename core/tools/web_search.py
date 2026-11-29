@@ -188,11 +188,12 @@ class WebSearchTool(Tool):
                 return ToolResult(f"Error: failed to parse results: {e}\n\nRaw output: {extract_result.output[:500]}", error=True)
 
             # 格式化输出
+            num_results = len(data.get("results", []))
             output_lines = [
                 f"Search results for: {query}",
                 f"Engine: {engine_name}",
                 f"URL: {data.get('url', '')}",
-                f"Found {len(data.get('results', []))} results",
+                f"Found {num_results} results",
             ]
 
             output_lines.append("")
@@ -223,7 +224,8 @@ class WebSearchTool(Tool):
                 output_lines.append(urls_hint.strip())
 
             return ToolResult(
-                UNTRUSTED_DATA_BEGIN + "\n".join(output_lines) + UNTRUSTED_DATA_END
+                UNTRUSTED_DATA_BEGIN + "\n".join(output_lines) + UNTRUSTED_DATA_END,
+                meta={"num_results": num_results},
             )
 
         finally:

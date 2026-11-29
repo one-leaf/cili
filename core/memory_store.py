@@ -43,8 +43,9 @@ ARCHIVE_AFTER_DAYS = 90
 INDEX_DESCRIPTION_MAX_LEN = 200
 
 # MEMORY.md 常驻注入上限（行数 / 字节双截断）
+# 索引侧按字节裁剪会静默丢尾部条目，留足余量：25KB 时曾长期贴顶（余 56 B）。
 INDEX_MAX_LINES = 200
-INDEX_MAX_BYTES = 25 * 1024
+INDEX_MAX_BYTES = 32 * 1024
 
 _EPOCH = datetime(1970, 1, 1, 0, 0, 0)
 
@@ -393,27 +394,61 @@ class MemoryStore:
 
     # ── store ──
 
-    def store(self, *, type_: str, name: str | None = None, title: str = "",
-              description: str = "", content: str = "", tags: list[str] | None = None,
-              source: str = "user", refs: list[str] | None = None) -> dict:
+    def store(self, *, type_: str, name: str | None = None, title: str | None = None,
+              description: str | None = None, content: str | None = None, tags: list[str] | None = None,
+              source: str | None = None, refs: list[str] | None = None,
+              preserve_missing: bool = False) -> dict:
         """新建或原地替换条目（按 name 定位）。name 缺省时由 title 派生。
 
+        ``preserve_missing=True`` 时，未传（None）的字段沿用既有条目的值而不是清空，
+        回执里通过 ``preserved`` 列出被保留的字段（避免"只改正文"顺手抹掉
+        description/tags/refs/source/title/body）。
+
         派生 name 与既有不同标题条目冲突时自动加 -2/-3 后缀，避免误覆盖。
-        返回 {name, type, path, created, updated, replaced}。
+        返回 {name, type, path, created, updated, replaced, preserved}。
         """
         if type_ not in MEMORY_TYPES:
             raise ValueError(f"Unknown memory type: {type_!r} (allowed: {', '.join(MEMORY_TYPES)})")
+        source_given = source is not None
+        if not source_given:
+            source = "user"
         if source not in SOURCES:
             raise ValueError(f"Unknown source: {source!r} (allowed: {', '.join(SOURCES)})")
         if len(description or "") > MAX_DESCRIPTION_LEN:
             raise ValueError(f"description must be {MAX_DESCRIPTION_LEN} characters or less")
-        if not (title or "").strip() and not (content or "").strip():
-            raise ValueError("title or content is required for store")
 
         name_param = (name or "").strip().lower()
+        title_given = bool((title or "").strip())
         title = (title or "").strip() or name_param
         with self._lock:
             name, existing = self._resolve_store_target(type_, name_param, title)
+            preserved: list[str] = []
+            if preserve_missing and existing:
+                ex_fm, ex_body = existing[1], existing[2]
+                if description is None:
+                    description = str(ex_fm.get("description") or "")
+                    preserved.append("description")
+                if tags is None:
+                    tags = list(ex_fm.get("tags") or [])
+                    preserved.append("tags")
+                if refs is None:
+                    refs = list(ex_fm.get("refs") or [])
+                    preserved.append("refs")
+                if not title_given:
+                    title = str(ex_fm.get("title") or "") or title
+                    preserved.append("title")
+                if not source_given:
+                    source = str(ex_fm.get("source") or "user")
+                    preserved.append("source")
+                if content is None:
+                    content = ex_body
+                    preserved.append("content")
+            if description is None:
+                description = ""
+            if content is None:
+                content = ""
+            if not (title or "").strip() and not (content or "").strip():
+                raise ValueError("title or content is required for store")
             now = now_str()
             created = existing[1].get("created") or now if existing else now
             usage_count = int(existing[1].get("usage_count", 0)) if existing else 0
@@ -439,7 +474,8 @@ class MemoryStore:
             self._save_file(path, fm, content or "")
             self._rebuild_index()
         return {"name": name, "type": type_, "path": str(path),
-                "created": created, "updated": now, "replaced": existing is not None}
+                "created": created, "updated": now, "replaced": existing is not None,
+                "preserved": preserved}
 
     def _resolve_store_target(self, type_: str, name_param: str, title: str) -> tuple[str, tuple[Path, dict, str] | None]:
         """解析 store 落点：(最终 name, 既有条目 or None)。"""
@@ -677,14 +713,28 @@ class MemoryStore:
         return None
 
     def archive_stale(self) -> list[str]:
-        """自动归档：updated >90 天 且 usage_count=0 → 移 archive/（cron 每日调用）。"""
+        """自动归档：updated >90 天，且从未使用或最近使用也超过 90 天 → 移 archive/。
+
+        只看 ``usage_count == 0`` 会让「读过一次」的条目永久免疫归档；改为参考
+        ``last_used``，按「最近 90 天未使用」判定（cron 每日调用）。
+        """
         archived: list[str] = []
         with self._lock:
             for fm in self._iter_entries(include_body=True):
                 if fm.get("status") == STATUS_ARCHIVED:
                     continue
                 age_days = (datetime.now() - parse_ts(fm.get("updated"))).days
-                if age_days > ARCHIVE_AFTER_DAYS and int(fm.get("usage_count", 0)) == 0:
+                if age_days <= ARCHIVE_AFTER_DAYS:
+                    continue
+                if int(fm.get("usage_count", 0)) == 0:
+                    unused = True
+                else:
+                    last_used = str(fm.get("last_used") or "").strip()
+                    unused = bool(
+                        last_used
+                        and (datetime.now() - parse_ts(last_used)).days > ARCHIVE_AFTER_DAYS
+                    )
+                if unused:
                     path = Path(fm["_path"])
                     body = fm.get("_body", "")
                     dest = self._archive_entry_path(fm.get("type") or "fact", fm["name"])

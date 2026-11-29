@@ -211,7 +211,8 @@ class SendUserFileTool(Tool):
         return ToolResult(
             f"Queued {len(result.accepted)} file(s) for delivery: {', '.join(rels)}."
             f"{skipped} They are delivered automatically after this turn — do not "
-            f"link or inline them in your reply.{caption}"
+            f"link or inline them in your reply.{caption}",
+            meta={"num_files": len(result.accepted)},
         )
 
     def _session_key(self) -> str:

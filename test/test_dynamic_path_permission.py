@@ -96,6 +96,49 @@ def test_command_verdict_honors_dynamic_target_approval(tmp_path):
     assert verdict.action == "allow"
 
 
+def test_command_approval_covers_opaque_shell_targets(tmp_path):
+    """批准整条命令后，重发同一命令不能因通配符删目标再次弹卡。
+
+    回归：`rm -rf dir/*` 的 opaque 删目标在命令已批准（会话批准或落盘规则）后
+    仍把结论提升为 ask，导致用户点「一直允许」后同一命令重复询问。
+    """
+    from core.permission_settings import PermissionConfig
+    from core.security.permission_policy import PermissionResolver
+    from core.security.shell_targets import collect_shell_targets
+    from core.tools.permission import permission_decision_id
+
+    command = "rm -rf .cili/tmp/probe-* && echo cleaned"
+    targets = collect_shell_targets(command, "bash", str(tmp_path), str(tmp_path))
+    assert targets
+    assert all(t.resolved is None and t.static_prefix is None for t in targets)
+
+    store = PermissionStore()
+    policy = PermissionResolver(
+        PermissionConfig(), None, store,
+        workspace_root=str(tmp_path), cwd=str(tmp_path),
+    )
+    assert policy.command_verdict("bash", command, targets).action == "ask"
+
+    # 会话批准：整条命令及其 opaque 目标都已被用户确认
+    did = permission_decision_id(command)
+    store.approve(did, command, kind="command")
+    assert policy.command_verdict(
+        "bash", command, targets, decision_id=did).action == "allow"
+
+    # 落盘 exact 规则同样覆盖
+    built = build_granted_rule(
+        kind="command", tool="bash", action=command, granted_by="user")
+    assert built.rule is not None
+    assert built.rule["match"]["type"] == "exact"
+    rules = PermissionRules(tmp_path / "permission_rules.json")
+    rules.add_rule(built.rule, "workspace")
+    policy2 = PermissionResolver(
+        PermissionConfig(), rules, PermissionStore(),
+        workspace_root=str(tmp_path), cwd=str(tmp_path),
+    )
+    assert policy2.command_verdict("bash", command, targets).action == "allow"
+
+
 def test_opaque_rule_cannot_be_persisted():
     result = build_granted_rule(kind="path:write", tool="python", action="path")
     assert result.rule is None

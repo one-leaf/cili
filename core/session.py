@@ -77,6 +77,13 @@ INTERNAL_META_FIELDS = frozenset({
     # 子代理执行状态（UI 用）：agent 工具结果的 _meta 不应下发到模型
     "status", "phase", "stats", "background", "label", "epoch",
     "max_epochs", "continuation",
+    # 工具结果展示用的结构化计数 / 耗时（前端读，不下发到模型）
+    "duration_ms", "exit_code", "timed_out",
+    "num_files", "total_files", "num_matches",
+    "lines_shown", "total_lines", "lines", "bytes",
+    "replacements", "num_results", "num_hits", "num_sessions", "pages",
+    # 审批等待中：工具结果气泡由审批卡代替，前端据此隐藏
+    "awaiting_approval",
 })
 # 兼容旧名（模块内引用）
 _INTERNAL_META_FIELDS = INTERNAL_META_FIELDS

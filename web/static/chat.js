@@ -50,7 +50,7 @@ function _isHiddenLegacyPlaceholder(block) {
 }
 const TOOL_STREAMING_DELAY = 5000; // 5秒后才显示实时输出
 
-function startToolStreaming(toolUseId, toolName, sessionId) {
+function startToolStreaming(toolUseId, toolName, sessionId, input) {
     if (!currentWorkspace || !currentSession) return;
     if (toolStreamTimers[toolUseId]) return;
 
@@ -59,6 +59,7 @@ function startToolStreaming(toolUseId, toolName, sessionId) {
     toolStreamTimers[toolUseId] = {
         delayTimer: null, pre: null, offset: 0, div: null,
         sessionId: sessionId || currentSession.session_id,
+        input: input || null,
     };
     toolStreamTimers[toolUseId].delayTimer = setTimeout(() => {
         const entry = toolStreamTimers[toolUseId];
@@ -347,10 +348,15 @@ function renderMessages(messages) {
     const fileGroups = _fileCardGroups(messages);
 
     // 子代理卡依附于 tool_use：预扫 tool_result 的 _meta，按 tool_use_id 关联。
+    // 同时记录 tool_use_id → 工具名，旧会话的 tool_result 没有 tool_name 时兜底。
     const callMeta = new Map();
+    const callNames = new Map();
     messages.forEach((msg) => {
         const bs = normalizeContent(msg.content);
         bs.forEach((b) => {
+            if (b.kind === 'tool_call' && b.id) {
+                callNames.set(b.id, b.name);
+            }
             if (b.kind === 'tool_result' && b.tool_use_id && b._meta && b._meta.exec_id) {
                 callMeta.set(b.tool_use_id, b._meta);
             }
@@ -448,6 +454,8 @@ function renderMessages(messages) {
                 // ask_user 等待中：跳过渲染
                 if (block._meta && _isPendingPlaceholder(block._meta)) return;
                 const text = typeof block.content === 'string' ? block.content : JSON.stringify(block.content, null, 2);
+                // 审批等待中的结果由审批卡代替，不渲染成失败气泡
+                if (ToolDisplay.isPendingApproval(text, block._meta)) return;
                 const div = addMessage('assistant', '', msgId, msg._meta?.created_at);
                 div.classList.add('tool');
                 if (block.is_error) {
@@ -456,13 +464,13 @@ function renderMessages(messages) {
                     div.classList.add('tool-result');
                 }
                 const contentDiv = div.querySelector('.message-content');
-                const resultTitle = document.createElement('div');
-                resultTitle.className = 'tool-title';
-                resultTitle.textContent = '[工具结果]';
-                contentDiv.appendChild(resultTitle);
-                const pre = document.createElement('pre');
-                pre.textContent = text.length > 2000 ? text.substring(0, 2000) + '\n... (内容过长已截断)' : text;
-                contentDiv.appendChild(pre);
+                ToolDisplay.renderResult(
+                    contentDiv,
+                    (block._meta && block._meta.tool_name) || callNames.get(block.tool_use_id),
+                    text.length > 2000 ? text.substring(0, 2000) + '\n... (内容过长已截断)' : text,
+                    block._meta,
+                    block.is_error,
+                );
             });
 
             return;
@@ -560,18 +568,13 @@ function renderMessages(messages) {
                     settled.textContent = `🛡️ 审批${outcomeText}`;
                     contentDiv.appendChild(settled);
                 } else {
-                    const pre = document.createElement('pre');
-                    pre.textContent = JSON.stringify(block.input, null, 2);
-                    const toolTitle = document.createElement('div');
-                    toolTitle.className = 'tool-title';
-                    toolTitle.textContent = `[调用工具: ${block.name}]`;
-                    contentDiv.appendChild(toolTitle);
-                    contentDiv.appendChild(pre);
+                    ToolDisplay.renderCall(contentDiv, block.name, block.input);
                 }
             } else if (block.kind === 'tool_result') {
                 // Skip placeholder tool_result for ask_user
                 if (block._meta && _isPendingPlaceholder(block._meta)) return;
                 const text = typeof block.content === 'string' ? block.content : JSON.stringify(block.content, null, 2);
+                if (ToolDisplay.isPendingApproval(text, block._meta)) return;
                 const div = addMessage('assistant', '', msgId, msg._meta?.created_at);
                 div.classList.add('tool');
                 if (block.is_error) {
@@ -580,13 +583,13 @@ function renderMessages(messages) {
                     div.classList.add('tool-result');
                 }
                 const contentDiv = div.querySelector('.message-content');
-                const resultTitle = document.createElement('div');
-                resultTitle.className = 'tool-title';
-                resultTitle.textContent = '[工具结果]';
-                contentDiv.appendChild(resultTitle);
-                const pre = document.createElement('pre');
-                pre.textContent = text;
-                contentDiv.appendChild(pre);
+                ToolDisplay.renderResult(
+                    contentDiv,
+                    (block._meta && block._meta.tool_name) || callNames.get(block.tool_use_id),
+                    text,
+                    block._meta,
+                    block.is_error,
+                );
             }
         });
     });
@@ -631,6 +634,14 @@ function prependMessages(messages) {
 
     // 创建临时容器来渲染新消息
     const fragment = document.createDocumentFragment();
+
+    // tool_use_id → 工具名：本批里没有 tool_use 时靠 tool_result 的 _meta 兜底
+    const callNames = new Map();
+    messages.forEach((msg) => {
+        normalizeContent(msg.content).forEach((b) => {
+            if (b.kind === 'tool_call' && b.id) callNames.set(b.id, b.name);
+        });
+    });
 
     messages.forEach((msg, idx) => {
         const role = msg.role;
@@ -710,6 +721,7 @@ function prependMessages(messages) {
                 }
                 if (block._meta && _isPendingPlaceholder(block._meta)) return;
                 const text = typeof block.content === 'string' ? block.content : JSON.stringify(block.content, null, 2);
+                if (ToolDisplay.isPendingApproval(text, block._meta)) return;
                 const div = addMessage('assistant', '', msgId, msg._meta?.created_at, null);
                 div.classList.add('tool');
                 if (block.is_error) {
@@ -718,13 +730,13 @@ function prependMessages(messages) {
                     div.classList.add('tool-result');
                 }
                 const contentDiv = div.querySelector('.message-content');
-                const resultTitle = document.createElement('div');
-                resultTitle.className = 'tool-title';
-                resultTitle.textContent = '[工具结果]';
-                contentDiv.appendChild(resultTitle);
-                const pre = document.createElement('pre');
-                pre.textContent = text.length > 2000 ? text.substring(0, 2000) + '\n... (内容过长已截断)' : text;
-                contentDiv.appendChild(pre);
+                ToolDisplay.renderResult(
+                    contentDiv,
+                    (block._meta && block._meta.tool_name) || callNames.get(block.tool_use_id),
+                    text.length > 2000 ? text.substring(0, 2000) + '\n... (内容过长已截断)' : text,
+                    block._meta,
+                    block.is_error,
+                );
                 fragment.appendChild(div);
             });
 
@@ -753,17 +765,12 @@ function prependMessages(messages) {
                 const div = addMessage('assistant', '', msgId, msg._meta?.created_at, null);
                 div.classList.add('tool');
                 const contentDiv = div.querySelector('.message-content');
-                const pre = document.createElement('pre');
-                pre.textContent = JSON.stringify(block.input, null, 2);
-                const toolTitle = document.createElement('div');
-                toolTitle.className = 'tool-title';
-                toolTitle.textContent = `[调用工具: ${block.name}]`;
-                contentDiv.appendChild(toolTitle);
-                contentDiv.appendChild(pre);
+                ToolDisplay.renderCall(contentDiv, block.name, block.input);
                 fragment.appendChild(div);
             } else if (block.kind === 'tool_result') {
                 if (block._meta && _isPendingPlaceholder(block._meta)) return;
                 const text = typeof block.content === 'string' ? block.content : JSON.stringify(block.content, null, 2);
+                if (ToolDisplay.isPendingApproval(text, block._meta)) return;
                 const div = addMessage('assistant', '', msgId, msg._meta?.created_at, null);
                 div.classList.add('tool');
                 if (block.is_error) {
@@ -772,13 +779,13 @@ function prependMessages(messages) {
                     div.classList.add('tool-result');
                 }
                 const contentDiv = div.querySelector('.message-content');
-                const resultTitle = document.createElement('div');
-                resultTitle.className = 'tool-title';
-                resultTitle.textContent = '[工具结果]';
-                contentDiv.appendChild(resultTitle);
-                const pre = document.createElement('pre');
-                pre.textContent = text;
-                contentDiv.appendChild(pre);
+                ToolDisplay.renderResult(
+                    contentDiv,
+                    (block._meta && block._meta.tool_name) || callNames.get(block.tool_use_id),
+                    text,
+                    block._meta,
+                    block.is_error,
+                );
                 fragment.appendChild(div);
             }
         });
@@ -902,6 +909,8 @@ function createTurnStreamRenderer({ sessionId, turnContainer, addTurnMessage, sc
     let thinkDiv = null;
     let thinkContent = '';
     let assistantRenderQueued = false;
+    // 实时结果没有落盘 meta，用本地计时补耗时（历史重载后以 _meta.duration_ms 为准）
+    const toolStartTimes = new Map();
     let thinkRenderQueued = false;
 
     // 本流是否属于「用户正在查看的会话」。
@@ -1009,15 +1018,10 @@ function createTurnStreamRenderer({ sessionId, turnContainer, addTurnMessage, sc
                     renderAskUserQuestions(contentDiv, event.input, event.tool_use_id);
                 }
             } else {
-                const toolTitle = document.createElement('div');
-                toolTitle.className = 'tool-title';
-                toolTitle.textContent = `[调用工具: ${event.tool}]`;
-                contentDiv.appendChild(toolTitle);
-                const pre = document.createElement('pre');
-                pre.textContent = JSON.stringify(event.input, null, 2);
-                contentDiv.appendChild(pre);
+                ToolDisplay.renderCall(contentDiv, event.tool, event.input);
+                toolStartTimes.set(event.tool_use_id, Date.now());
                 if (event.tool === 'bash' || event.tool === 'python') {
-                    startToolStreaming(event.tool_use_id, event.tool, sessionId);
+                    startToolStreaming(event.tool_use_id, event.tool, sessionId, event.input);
                 }
             }
             finalizeAssistantBlock();
@@ -1044,6 +1048,15 @@ function createTurnStreamRenderer({ sessionId, turnContainer, addTurnMessage, sc
                 }
                 return;
             }
+            const text = typeof event.content === 'string' ? event.content : JSON.stringify(event.content, null, 2);
+            const startedAt = toolStartTimes.get(event.tool_use_id);
+            toolStartTimes.delete(event.tool_use_id);
+            // 审批等待中的结果由审批卡代替，不渲染成失败气泡
+            if (ToolDisplay.isPendingApproval(text, null)) {
+                finalizeThinkBlock();
+                finalizeAssistantBlock();
+                return;
+            }
             finalizeThinkBlock();
             const div = addTurnMessage('assistant', '');
             div.classList.add('tool');
@@ -1053,14 +1066,13 @@ function createTurnStreamRenderer({ sessionId, turnContainer, addTurnMessage, sc
                 div.classList.add('tool-result');
             }
             const contentDiv = div.querySelector('.message-content');
-            const resultTitle = document.createElement('div');
-            resultTitle.className = 'tool-title';
-            resultTitle.textContent = '[工具结果]';
-            contentDiv.appendChild(resultTitle);
-            const text = typeof event.content === 'string' ? event.content : JSON.stringify(event.content, null, 2);
-            const pre = document.createElement('pre');
-            pre.textContent = text;
-            contentDiv.appendChild(pre);
+            ToolDisplay.renderResult(
+                contentDiv,
+                event.tool,
+                text,
+                startedAt ? { duration_ms: Date.now() - startedAt } : null,
+                event.is_error,
+            );
             finalizeAssistantBlock();
         } else if (event.type === 'session_start') {
             // 卡片挂在全局消息区：仅在仍查看本会话时创建。

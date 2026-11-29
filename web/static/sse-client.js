@@ -269,7 +269,9 @@ function ensureMasterToolBubble(toolUseId, toolName) {
 
     const title = document.createElement('div');
     title.className = 'streaming-title';
-    title.textContent = `⚡ ${toolName} 执行中...`;
+    title.textContent = window.ToolDisplay
+        ? `${ToolDisplay.titleText(ToolDisplay.call(toolName, entry.input))} · 执行中…`
+        : `⚡ ${toolName} 执行中...`;
     contentDiv.appendChild(title);
 
     const pre = document.createElement('pre');
@@ -348,13 +350,7 @@ function _handleMasterResumeToolUse(e) {
     const div = addMessage('assistant', '');
     div.classList.add('tool');
     const contentDiv = div.querySelector('.message-content');
-    const pre = document.createElement('pre');
-    pre.textContent = typeof e.input === 'string' ? e.input : JSON.stringify(e.input, null, 2);
-    const toolTitle = document.createElement('div');
-    toolTitle.className = 'tool-title';
-    toolTitle.textContent = `[调用工具: ${e.tool}]`;
-    contentDiv.appendChild(toolTitle);
-    contentDiv.appendChild(pre);
+    ToolDisplay.renderCall(contentDiv, e.tool, e.input);
 }
 
 function _handleMasterResumeToolResult(e) {
@@ -366,6 +362,8 @@ function _handleMasterResumeToolResult(e) {
         return;
     }
     const text = typeof e.content === 'string' ? e.content : JSON.stringify(e.content, null, 2);
+    // 审批等待中的结果由审批卡代替，不渲染成失败气泡
+    if (ToolDisplay.isPendingApproval(text, null)) return;
     const div = addMessage('assistant', '');
     div.classList.add('tool');
     if (e.is_error) {
@@ -374,13 +372,7 @@ function _handleMasterResumeToolResult(e) {
         div.classList.add('tool-result');
     }
     const contentDiv = div.querySelector('.message-content');
-    const resultTitle = document.createElement('div');
-    resultTitle.className = 'tool-title';
-    resultTitle.textContent = '[工具结果]';
-    contentDiv.appendChild(resultTitle);
-    const pre = document.createElement('pre');
-    pre.textContent = text;
-    contentDiv.appendChild(pre);
+    ToolDisplay.renderResult(contentDiv, e.tool, text, null, e.is_error);
 }
 
 function _finalizeMasterResumeBlock() {

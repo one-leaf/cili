@@ -253,7 +253,10 @@ class DeepSeekWebSearchTool(_ServerToolBase):
         ]
         if summary:
             parts.append("Summary:\n" + summary)
-        return ToolResult(_wrap_untrusted("\n\n".join(parts)))
+        return ToolResult(
+            _wrap_untrusted("\n\n".join(parts)),
+            meta={"num_results": len(hits)},
+        )
 
 
 class DeepSeekReadUrlTool(_ServerToolBase):

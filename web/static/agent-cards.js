@@ -211,7 +211,10 @@ const AgentCardStore = (() => {
             div.className = 'sa-msg tool-use';
             const input = block.input;
             const inputStr = typeof input === 'string' ? input : (JSON.stringify(input, null, 2) || '');
-            div.innerHTML = `<strong>[工具调用: ${escapeHtml(block.tool || '')}]</strong><pre>${escapeHtml(inputStr)}</pre>`;
+            const title = window.ToolDisplay
+                ? ToolDisplay.titleText(ToolDisplay.call(block.tool || '', input))
+                : `[工具调用: ${block.tool || ''}]`;
+            div.innerHTML = `<strong>${escapeHtml(title)}</strong><pre>${escapeHtml(inputStr)}</pre>`;
             block.el = div;
             if (block.toolUseId) model.toolBlocks.set(block.toolUseId, block);
             if (block.output) {
@@ -231,7 +234,11 @@ const AgentCardStore = (() => {
             const div = document.createElement('div');
             div.className = 'sa-msg tool-result';
             if (block.isError) div.classList.add('tool-error');
-            div.innerHTML = `<strong>[工具结果]</strong><pre>${escapeHtml(text.substring(0, 500))}${text.length > 500 ? '...' : ''}</pre>`;
+            const callBlock = block.toolUseId ? model.toolBlocks.get(block.toolUseId) : null;
+            const title = window.ToolDisplay
+                ? ToolDisplay.titleText(ToolDisplay.result(callBlock ? callBlock.tool : '', text, null, block.isError))
+                : '[工具结果]';
+            div.innerHTML = `<strong>${escapeHtml(title)}</strong><pre>${escapeHtml(text.substring(0, 500))}${text.length > 500 ? '...' : ''}</pre>`;
             block.el = div;
             return div;
         }

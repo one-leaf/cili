@@ -619,7 +619,11 @@ class ShellMixin:
             elif proc.returncode != 0:
                 output = f"[exit code: {proc.returncode}]\n{output}"
 
-            return ToolResult(output, error=(timed_out or proc.returncode != 0))
+            return ToolResult(
+                output,
+                error=(timed_out or proc.returncode != 0),
+                meta={"exit_code": proc.returncode, "timed_out": timed_out},
+            )
         except Exception as e:
             if proc:
                 try:

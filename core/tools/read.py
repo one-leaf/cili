@@ -140,7 +140,15 @@ class ReadTool(Tool):
                 lines_shown = truncated.count('\n') - 1
                 output = truncated + f"\n\n... (truncated from {len(output):,} to {max_chars:,} chars, ~{lines_shown} lines shown)"
 
-            return ToolResult(output)
+            # 预算截断可能砍掉部分正文：按输出里带行号的行数统计实际显示量
+            shown_lines = sum(
+                1 for line in output.split("\n")
+                if "\t" in line and line.split("\t", 1)[0].strip().isdigit()
+            )
+            return ToolResult(
+                output,
+                meta={"lines_shown": shown_lines, "total_lines": total},
+            )
         except FileNotFoundError:
             return ToolResult(f"Error: file not found: {file_path}", error=True)
         except IsADirectoryError:
@@ -205,7 +213,10 @@ class ReadTool(Tool):
 
             # Token budget truncation
             max_tokens = int(os.environ.get("CILI_FILE_READ_MAX_OUTPUT_TOKENS", str(self.MAX_OUTPUT_TOKENS)))
-            return ToolResult(self.truncate_middle(result, max_tokens))
+            return ToolResult(
+                self.truncate_middle(result, max_tokens),
+                meta={"pages": len(page_list)},
+            )
         except ValueError as e:
             return ToolResult(f"Error: {e}", error=True)
         except TimeoutError:
@@ -273,7 +284,10 @@ class ReadTool(Tool):
                     if rendered.is_error:
                         return None
                     blocks.extend(rendered.blocks)
-                return ToolResult(blocks=blocks)
+                return ToolResult(
+                    blocks=blocks,
+                    meta={"pages": len(render_pages)},
+                )
             finally:
                 doc.close()
         except Exception:

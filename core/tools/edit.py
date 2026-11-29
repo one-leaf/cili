@@ -171,7 +171,10 @@ class EditTool(Tool):
             )
 
             result_text = f"Successfully edited {file_path}"
-            return ToolResult(self.truncate_result(result_text, self.MAX_RESULT_SIZE_CHARS))
+            return ToolResult(
+                self.truncate_result(result_text, self.MAX_RESULT_SIZE_CHARS),
+                meta={"replacements": count if replace_all else 1},
+            )
         except FileNotFoundError:
             return ToolResult(f"Error: file not found: {file_path}", error=True)
         except Exception as e:

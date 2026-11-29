@@ -112,6 +112,40 @@ class TestStore:
         fm, _ = store.peek("keep-me")
         assert fm["usage_count"] == 1
 
+    def test_store_preserve_missing_keeps_fields(self, store):
+        """preserve_missing=True：只覆盖传入的字段，其余沿用旧值。"""
+        store.store(
+            type_="fact", name="keep-fields", title="旧标题",
+            description="旧描述", content="旧正文", tags=["old"], source="user",
+        )
+        r = store.store(
+            type_="fact", name="keep-fields", content="新正文",
+            preserve_missing=True,
+        )
+        assert r["replaced"] is True
+        assert {"description", "tags", "title", "source", "refs"}.issubset(
+            set(r["preserved"]))
+        fm, body = store.peek("keep-fields")
+        assert fm["description"] == "旧描述"
+        assert fm["tags"] == ["old"]
+        assert fm["title"] == "旧标题"
+        assert body.strip() == "新正文"
+
+    def test_store_preserve_missing_honors_explicit_empty(self, store):
+        """显式传空值仍然清空；只有 None（未传）才保留。"""
+        store.store(
+            type_="fact", name="clear-fields", title="旧标题",
+            description="旧描述", content="旧正文", tags=["old"],
+        )
+        store.store(
+            type_="fact", name="clear-fields", description="", content="", tags=[],
+            preserve_missing=True,
+        )
+        fm, body = store.peek("clear-fields")
+        assert fm["description"] == ""
+        assert not fm.get("tags")
+        assert body.strip() == ""
+
     def test_slugify(self):
         assert slugify("REST API Design") == "rest-api-design"
         assert slugify("  multiple   spaces  ") == "multiple-spaces"
@@ -244,6 +278,32 @@ class TestMutation:
         archived = store.archive_stale()
         assert "old" in archived
         assert store.find("old") == []
+
+    def _age_entry(self, store, name, *, last_used_days: int | None) -> None:
+        """把条目的 updated / last_used 拨到指定天数前。"""
+        path = store._entry_path("fact", name)
+        fm, body = store._load_file(path)
+        old = dt.datetime.now() - dt.timedelta(days=100)
+        fm["updated"] = old.strftime("%Y-%m-%d %H:%M:%S")
+        if last_used_days is not None:
+            used = dt.datetime.now() - dt.timedelta(days=last_used_days)
+            fm["last_used"] = used.strftime("%Y-%m-%d %H:%M:%S")
+        store._save_file(path, fm, body)
+
+    def test_archive_stale_used_long_ago(self, store):
+        """读过但最近一次使用也超过 90 天 → 仍可归档。"""
+        store.store(type_="fact", name="old-used", title="Old", content="x")
+        store.read("old-used")
+        self._age_entry(store, "old-used", last_used_days=100)
+        assert "old-used" in store.archive_stale()
+
+    def test_archive_stale_recently_used_kept(self, store):
+        """最近 90 天内用过 → 不归档。"""
+        store.store(type_="fact", name="recent-used", title="Recent", content="x")
+        store.read("recent-used")
+        self._age_entry(store, "recent-used", last_used_days=10)
+        assert store.archive_stale() == []
+        assert store.find("recent-used")
 
     def test_stat(self, store):
         store.store(type_="fact", name="f1", title="F", content="x")

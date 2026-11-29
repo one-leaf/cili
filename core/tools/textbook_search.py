@@ -51,7 +51,7 @@ class TextbookSearchTool(TextbookToolBase):
                     f"- {h['title']} ({meta}) 第{h['idx']}章 {h.get('ch_title', '')}")
                 lines.append(f"  {h.get('snip', '')}")
                 lines.append(f"  → textbook_read(book=\"{h['cid'][:8]}\", chapter={h['idx']})")
-            return ToolResult("\n".join(lines))
+            return ToolResult("\n".join(lines), meta={"num_hits": len(hits)})
         except pack_store.PackUnavailable as e:
             return ToolResult(str(e), error=True)
         except ValueError as e:

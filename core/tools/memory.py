@@ -181,12 +181,14 @@ class MemoryTool(Tool):
         result = self.store.store(
             type_=type_,
             name=kwargs.get("name"),
-            title=kwargs.get("title", ""),
-            description=kwargs.get("description", ""),
-            content=kwargs.get("content", ""),
+            title=kwargs.get("title") if "title" in kwargs else None,
+            description=kwargs.get("description") if "description" in kwargs else None,
+            content=kwargs.get("content") if "content" in kwargs else None,
             tags=kwargs.get("tags"),
-            source=kwargs.get("source", "user"),
+            source=kwargs.get("source") if "source" in kwargs else None,
             refs=kwargs.get("refs"),
+            # 同名 store 只有"传了的字段"被覆盖，没传的沿用旧值（见 P2-1）
+            preserve_missing=True,
         )
         # 审计：手动写入也进 journal（integrated=true，整合时跳过但游标越过）
         try:
@@ -206,6 +208,9 @@ class MemoryTool(Tool):
             pass
         verb = "Updated" if result["replaced"] else "Stored"
         lines = [f"{verb} {result['type']} '{result['name']}' → {result['path']}"]
+        kept = result.get("preserved") or []
+        if kept:
+            lines.append(f"Preserved unchanged fields: {', '.join(kept)}")
         return ToolResult("\n".join(lines))
 
     # ─── find ──────────────────────────────────────────

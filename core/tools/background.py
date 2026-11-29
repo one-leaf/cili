@@ -360,15 +360,24 @@ class BackgroundMixin:
 
         # Drain queue (non-blocking)
         output_parts = []
+        stdout_eof = False
         try:
             while True:
                 line = task.output_queue.get_nowait()
                 if line is None:
-                    # EOF - process completed
+                    # EOF - 读线程已收完进程 stdout；进程可能还没被回收
+                    stdout_eof = True
                     break
                 output_parts.append(line)
         except queue.Empty:
             pass
+        # stdout 已关闭时进程退出只差毫秒级：短暂等待再判状态，避免输出已全部
+        # 打印却回执 "still running"、下一次 read 才变 completed。
+        if stdout_eof and task.process is not None and task.process.poll() is None:
+            try:
+                task.process.wait(timeout=0.5)
+            except subprocess.TimeoutExpired:
+                pass
 
         # Session 型任务没有 process（审查 P1-21：误传 session 任务 ID 会崩溃）
         if task.process is None:

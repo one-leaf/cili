@@ -75,7 +75,10 @@ class WriteTool(Tool):
             lines = clean_content.count("\n") + (1 if clean_content and not clean_content.endswith("\n") else 0)
             size = os.path.getsize(file_path)
             result_text = f"Successfully wrote {file_path} ({lines} lines, {size} bytes)"
-            return ToolResult(self.truncate_result(result_text, self.MAX_RESULT_SIZE_CHARS))
+            return ToolResult(
+                self.truncate_result(result_text, self.MAX_RESULT_SIZE_CHARS),
+                meta={"lines": lines, "bytes": size},
+            )
         except Exception as e:
             error_text = f"Error writing file: {e}"
             return ToolResult(self.truncate_result(error_text, self.MAX_RESULT_SIZE_CHARS), error=True)
