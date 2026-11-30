@@ -181,26 +181,12 @@ function switchWorkspaceSettingsTab(tabName) {
         footerSaveBtn.style.display = 'none';
         deleteBtn.style.display = 'none';
         initTextbookPanel();
-    } else if (tabName === 'ws-cron') {
-        // 定时任务 tab：面板内按钮，隐藏底部保存/删除
-        footerSaveBtn.style.display = 'none';
-        deleteBtn.style.display = 'none';
-        if (window.CronSettings) {
-            window.CronSettings.init(currentWorkspace?.uuid || '');
-        }
     } else if (tabName === 'ws-mcp') {
         // MCP 服务器 tab：增删即时保存，隐藏底部保存/删除
         footerSaveBtn.style.display = 'none';
         deleteBtn.style.display = 'none';
         if (window.McpSettings) {
             window.McpSettings.init(currentWorkspace?.uuid || '');
-        }
-    } else if (tabName === 'ws-skills') {
-        // 技能 tab：安装/删除即时生效，隐藏底部保存/删除
-        footerSaveBtn.style.display = 'none';
-        deleteBtn.style.display = 'none';
-        if (window.SkillSettings) {
-            window.SkillSettings.init(currentWorkspace?.uuid || '');
         }
     } else if (tabName === 'ws-sensitive') {
         // 敏感词 tab：显示保存规则按钮（靠右），隐藏删除按钮

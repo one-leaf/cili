@@ -62,9 +62,27 @@
                         </button>
                         <div id="workspace-menu" class="workspace-menu" role="menu" hidden>
                             <div id="workspace-menu-path" class="workspace-menu-path" title="点击复制工作区路径">工作区路径</div>
-                            <button id="workspace-settings-btn" class="workspace-menu-item" role="menuitem" disabled>&#9881; 工作区设置</button>
-                            <button id="new-workspace-btn" class="workspace-menu-item" role="menuitem">+ 新建工作区</button>
-                            <button id="memory-btn" class="workspace-menu-item" role="menuitem">&#128221; 记忆管理</button>
+                            <button id="workspace-settings-btn" class="workspace-menu-item" role="menuitem" disabled>
+                                <svg class="workspace-menu-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="4" y1="6" x2="20" y2="6"/><circle cx="9" cy="6" r="2"/><line x1="4" y1="12" x2="20" y2="12"/><circle cx="15" cy="12" r="2"/><line x1="4" y1="18" x2="20" y2="18"/><circle cx="7" cy="18" r="2"/></svg>
+                                <span>工作区设置</span>
+                            </button>
+                            <button id="skills-btn" class="workspace-menu-item" role="menuitem" disabled>
+                                <svg class="workspace-menu-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19.439 7.85c-.049.322.059.648.289.878l1.568 1.568c.47.47.706 1.087.706 1.704s-.235 1.233-.706 1.704l-1.611 1.611a.98.98 0 0 1-.837.276c-.47-.07-.802-.48-.968-.925a2.501 2.501 0 1 0-3.214 3.214c.446.166.855.497.925.968a.979.979 0 0 1-.276.837l-1.61 1.61a2.404 2.404 0 0 1-1.705.707 2.402 2.402 0 0 1-1.704-.706l-1.568-1.568a1.026 1.026 0 0 0-.877-.29c-.493.074-.84.504-1.02.968a2.5 2.5 0 1 1-3.237-3.237c.464-.18.894-.527.967-1.02a1.026 1.026 0 0 0-.289-.877l-1.568-1.568A2.402 2.402 0 0 1 1.998 12c0-.617.236-1.234.706-1.704L4.23 8.77c.24-.24.581-.353.917-.303.515.077.877.528 1.073 1.01a2.5 2.5 0 1 0 3.259-3.259c-.482-.196-.933-.558-1.01-1.073-.05-.336.062-.676.303-.917l1.525-1.525A2.402 2.402 0 0 1 12 1.998c.617 0 1.234.236 1.704.706l1.568 1.568c.23.23.556.338.877.29.493-.074.84-.504 1.02-.968a2.5 2.5 0 1 1 3.237 3.237c-.464.18-.894.527-.967 1.02Z"/></svg>
+                                <span>技能 Skills</span>
+                            </button>
+                            <button id="cron-btn" class="workspace-menu-item" role="menuitem" disabled>
+                                <svg class="workspace-menu-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+                                <span>定时任务</span>
+                            </button>
+                            <button id="memory-btn" class="workspace-menu-item" role="menuitem" disabled>
+                                <svg class="workspace-menu-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
+                                <span>记忆管理</span>
+                            </button>
+                            <div class="workspace-menu-sep" role="separator"></div>
+                            <button id="new-workspace-btn" class="workspace-menu-item" role="menuitem">
+                                <svg class="workspace-menu-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/><line x1="12" y1="11" x2="12" y2="17"/><line x1="9" y1="14" x2="15" y2="14"/></svg>
+                                <span>新建工作区</span>
+                            </button>
                         </div>
                     </div>
                     <button id="sidebar-toggle-btn" class="btn-icon-flat" title="收起边栏">
@@ -1107,9 +1125,7 @@
                 <button class="settings-tab" data-tab="ws-instructions" onclick="switchWorkspaceSettingsTab('ws-instructions')">项目提示词</button>
                 <button class="settings-tab" data-tab="ws-git" onclick="switchWorkspaceSettingsTab('ws-git')">版本管理</button>
                 <button class="settings-tab" data-tab="ws-textbooks" onclick="switchWorkspaceSettingsTab('ws-textbooks')">教材下载</button>
-                <button class="settings-tab" data-tab="ws-cron" onclick="switchWorkspaceSettingsTab('ws-cron')">定时任务</button>
                 <button class="settings-tab" data-tab="ws-mcp" onclick="switchWorkspaceSettingsTab('ws-mcp')">MCP 服务器</button>
-                <button class="settings-tab" data-tab="ws-skills" onclick="switchWorkspaceSettingsTab('ws-skills')">技能</button>
                 <button class="settings-tab" data-tab="ws-sensitive" onclick="switchWorkspaceSettingsTab('ws-sensitive')">敏感词</button>
             </div>
             <div class="modal-body">
@@ -1310,8 +1326,232 @@
                         </div>
                     </div>
                 </div>
-                <!-- 定时任务 Tab -->
-                <div class="tab-content" id="tab-ws-cron">
+                <!-- MCP Servers Tab（工作区） -->
+                <div class="tab-content" id="tab-ws-mcp">
+                    <div class="settings-pane">
+                        <div class="pane-desc"><strong>MCP 服务器</strong> — 配置属于当前工作区（<code>.cili/mcp/</code>），连接外部 MCP 服务器并把其工具注入本工作区的 agent（默认 deferred，聊天中用 tool_search 激活）。增删即时保存。</div>
+                        <div class="settings-actions" style="margin: 0 0 12px">
+                            <button id="mcp-reload-btn" class="btn-secondary" type="button">重新连接</button>
+                            <span id="mcp-status" class="hint" style="font-size: var(--ms-fs-label); color: var(--ms-muted);"></span>
+                        </div>
+                        <div id="mcp-server-list"></div>
+
+                        <div class="settings-card">
+                            <div class="settings-card-head"><span class="title">添加服务器</span></div>
+                            <div class="setting-row">
+                                <label for="mcp-name">名称</label>
+                                <div class="control">
+                                    <input type="text" id="mcp-name" placeholder="filesystem">
+                                    <div class="hint">唯一标识，将作为工具名前缀 mcp_{名称}_*</div>
+                                </div>
+                            </div>
+                            <div class="setting-row">
+                                <label for="mcp-url">端点 URL</label>
+                                <div class="control">
+                                    <input type="text" id="mcp-url" placeholder="http://localhost:3000/mcp">
+                                    <div class="hint">streamableHttp 端点（MCP 仅支持此传输）</div>
+                                </div>
+                            </div>
+                            <div class="setting-row">
+                                <label for="mcp-headers">请求头</label>
+                                <div class="control">
+                                    <input type="text" id="mcp-headers" placeholder="Authorization=Bearer xxx, X-API-Key=yyy">
+                                    <div class="hint">逗号分隔 KEY=VALUE，用于 API Key / Bearer Token 认证</div>
+                                </div>
+                            </div>
+                            <div class="settings-grid">
+                                <div class="setting-row">
+                                    <label for="mcp-tool-timeout">工具超时</label>
+                                    <div class="control"><input type="number" id="mcp-tool-timeout" min="1" max="600" value="30"></div>
+                                </div>
+                                <div class="setting-row">
+                                    <label for="mcp-enabled-tools">工具白名单</label>
+                                    <div class="control">
+                                        <input type="text" id="mcp-enabled-tools" placeholder="*（全部）" value="*" style="width:180px">
+                                        <div class="hint">逗号分隔；* = 全部</div>
+                                    </div>
+                                </div>
+                            </div>
+                            <div class="settings-actions">
+                                <button id="mcp-test-new-btn" class="btn-secondary" type="button">测试连接</button>
+                                <button id="mcp-add-btn" class="btn-primary" type="button">添加服务器</button>
+                                <span id="mcp-test-new-result" class="hint"></span>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- 敏感词 Tab（工作区） -->
+                <div class="tab-content" id="tab-ws-sensitive">
+                    <div class="settings-pane">
+                        <div class="pane-desc"><strong>敏感词替换</strong> — 发给大模型的请求会把关键词替换成另一个词（配置在 <code>.cili/sensitive_words.json</code>）；本地会话、文件与导出保留原文。图片内容不过滤。</div>
+                        <div class="settings-card">
+                            <div class="settings-card-head">
+                                <span class="title">文本过滤</span>
+                                <span class="sub">每行一条：原词 = 替换词</span>
+                            </div>
+                            <div class="setting-row sensitive-fixed-row">
+                                <label>固定规则</label>
+                                <div class="control">
+                                    <label class="sensitive-check">
+                                        <input type="checkbox" id="sensitive-fixed-phone">电话号码（例：13812345678）→ [手机号]
+                                    </label>
+                                    <label class="sensitive-check">
+                                        <input type="checkbox" id="sensitive-fixed-id">身份证号（例：11010519491231002X）→ [身份证号]
+                                    </label>
+                                    <label class="sensitive-check">
+                                        <input type="checkbox" id="sensitive-fixed-bank">银行卡号（例：6222021234567894）→ [银行卡号]
+                                    </label>
+                                </div>
+                            </div>
+                            <div class="setting-row sensitive-rules-row">
+                                <label class="sensitive-check">
+                                    <input type="checkbox" id="sensitive-enabled">启用文本过滤
+                                </label>
+                                <div class="control">
+                                    <textarea id="sensitive-rules-editor" placeholder="朱雀计划 = 某项目&#10;内部预算 = [已隐藏]"></textarea>
+                                </div>
+                            </div>
+                            <div id="sensitive-rules-status" class="settings-status"></div>
+                        </div>
+                    </div>
+                </div>
+
+            </div>
+            <div class="modal-footer">
+                <button id="workspace-delete-btn" class="btn btn-danger" style="margin-right:auto;">删除配置</button>
+                <button id="workspace-settings-save-btn" class="btn btn-primary">保存</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- New Workspace Wizard -->
+    <div id="new-workspace-modal" class="modal" style="display:none;">
+        <div class="modal-backdrop" data-modal="new-workspace-modal"></div>
+        <div class="modal-content wizard-modal">
+            <div class="modal-header">
+                <h2>新建工作区</h2>
+                <button class="modal-close" data-modal="new-workspace-modal">&times;</button>
+            </div>
+            <div class="wizard-progress">
+                <div class="wizard-step-indicator active" data-step="1"><span>1</span>类型</div>
+                <div class="wizard-step-indicator" data-step="2"><span>2</span>基本信息</div>
+                <div class="wizard-step-indicator" data-step="3"><span>3</span>配置</div>
+                <div class="wizard-step-indicator" data-step="4"><span>4</span>预览</div>
+                <div class="wizard-step-indicator" data-step="5"><span>5</span>完成</div>
+            </div>
+            <div class="modal-body">
+                <div class="wizard-step active" id="wizard-step-1">
+                    <h3>选择项目类型</h3>
+                    <div id="wizard-categories" class="wizard-category-grid"></div>
+                </div>
+
+                <div class="wizard-step" id="wizard-step-2">
+                    <h3>基本信息与位置</h3>
+                    <div class="form-group">
+                        <label>项目名称</label>
+                        <input type="text" id="wizard-name" placeholder="输入项目名称">
+                    </div>
+                    <div class="form-group">
+                        <label>位置</label>
+                        <select id="wizard-location"></select>
+                        <small class="form-hint" id="wizard-location-hint"></small>
+                    </div>
+                    <div class="form-group" id="wizard-custom-group" style="display:none;">
+                        <label>自定义父目录</label>
+                        <div class="input-with-button">
+                            <input type="text" id="wizard-custom-directory" placeholder="例如：E:\projects">
+                            <button type="button" id="wizard-browse-dir-btn" class="btn btn-small">浏览...</button>
+                        </div>
+                        <small class="form-hint" id="wizard-custom-hint"></small>
+                    </div>
+                    <div class="form-group">
+                        <label>目录名（可选）</label>
+                        <input type="text" id="wizard-slug" placeholder="默认按名称生成">
+                        <small class="form-hint" id="wizard-path-preview"></small>
+                    </div>
+                    <div class="wizard-checkbox-row">
+                        <label><input type="checkbox" id="wizard-allow-existing"> 允许写入已有目录</label>
+                        <label><input type="checkbox" id="wizard-git-enabled" checked> 启用 Git 版本管理</label>
+                        <label><input type="checkbox" id="wizard-memory-enabled" checked> 启用记忆</label>
+                    </div>
+                </div>
+
+                <div class="wizard-step" id="wizard-step-3">
+                    <h3>项目配置</h3>
+                    <div id="wizard-category-config"></div>
+                </div>
+
+                <div class="wizard-step" id="wizard-step-4">
+                    <h3>预览</h3>
+                    <div id="wizard-preview"></div>
+                </div>
+
+                <div class="wizard-step" id="wizard-step-5">
+                    <h3>创建结果</h3>
+                    <div id="wizard-result"></div>
+                </div>
+                <div id="wizard-status" class="settings-status"></div>
+            </div>
+            <div class="modal-footer wizard-footer">
+                <button id="wizard-back-btn" class="btn">上一步</button>
+                <button id="wizard-next-btn" class="btn btn-primary">下一步</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- 技能 Modal（工作区菜单直开） -->
+    <div id="skills-modal" class="modal" style="display:none;">
+        <div class="modal-backdrop" data-modal="skills-modal"></div>
+        <div class="modal-content workspace-panel-modal ms-scope">
+            <div class="modal-header">
+                <h2>技能 Skills</h2>
+                <button class="modal-close" data-modal="skills-modal">&times;</button>
+            </div>
+            <div class="modal-body">
+                    <div class="settings-pane">
+                        <div class="pane-desc"><strong>技能</strong> — 工作区技能存放在 <code>.cili/skills/</code>，安装即生效、删除即移除；同名技能覆盖内置。添加支持 GitHub 仓库/子目录链接或任意 HTTP(S) ZIP 链接。</div>
+                        <div class="settings-actions" style="margin: 0 0 12px">
+                            <button id="skill-install-btn" class="btn-primary" type="button">添加技能</button>
+                            <button id="skill-ai-create-btn" class="btn-secondary" type="button">AI 创建技能</button>
+                            <button id="skill-refresh-btn" class="btn-secondary" type="button">刷新</button>
+                            <span id="skill-status" class="hint"></span>
+                        </div>
+
+                        <div class="settings-card" id="skill-install-card" hidden>
+                            <div class="settings-card-head"><span class="title">添加技能</span></div>
+                            <div class="setting-row">
+                                <label for="skill-address">地址</label>
+                                <div class="control">
+                                    <input type="text" id="skill-address" placeholder="https://github.com/owner/repo 或 ZIP 链接" spellcheck="false">
+                                    <div class="hint">支持 github.com/&lt;owner&gt;/&lt;repo&gt;、/tree/&lt;分支&gt;/&lt;子目录&gt;，或任意 HTTP(S) ZIP 链接</div>
+                                </div>
+                            </div>
+                            <div class="settings-actions">
+                                <button id="skill-preview-btn" class="btn-primary" type="button">解析</button>
+                                <button id="skill-cancel-btn" class="btn-secondary" type="button">取消</button>
+                                <span id="skill-preview-status" class="hint"></span>
+                            </div>
+                            <div id="skill-candidates"></div>
+                        </div>
+
+                        <div id="skill-workspace-list"></div>
+                        <div id="skill-builtin-list"></div>
+                        <div id="skill-detail"></div>
+                    </div>
+                </div>
+        </div>
+    </div>
+
+    <!-- 定时任务 Modal（工作区菜单直开） -->
+    <div id="cron-modal" class="modal" style="display:none;">
+        <div class="modal-backdrop" data-modal="cron-modal"></div>
+        <div class="modal-content workspace-panel-modal ms-scope">
+            <div class="modal-header">
+                <h2>定时任务</h2>
+                <button class="modal-close" data-modal="cron-modal">&times;</button>
+            </div>
+            <div class="modal-body">
                     <div class="settings-pane">
                         <div class="pane-desc"><strong>定时任务</strong> — 让 agent 按间隔、cron 表达式或指定时刻自动执行任务。</div>
                         <div id="cron-status" class="settings-status" style="margin-bottom: 8px;"></div>
@@ -1436,211 +1676,6 @@
                         </div>
                     </div>
                 </div>
-                <!-- MCP Servers Tab（工作区） -->
-                <div class="tab-content" id="tab-ws-mcp">
-                    <div class="settings-pane">
-                        <div class="pane-desc"><strong>MCP 服务器</strong> — 配置属于当前工作区（<code>.cili/mcp/</code>），连接外部 MCP 服务器并把其工具注入本工作区的 agent（默认 deferred，聊天中用 tool_search 激活）。增删即时保存。</div>
-                        <div class="settings-actions" style="margin: 0 0 12px">
-                            <button id="mcp-reload-btn" class="btn-secondary" type="button">重新连接</button>
-                            <span id="mcp-status" class="hint" style="font-size: var(--ms-fs-label); color: var(--ms-muted);"></span>
-                        </div>
-                        <div id="mcp-server-list"></div>
-
-                        <div class="settings-card">
-                            <div class="settings-card-head"><span class="title">添加服务器</span></div>
-                            <div class="setting-row">
-                                <label for="mcp-name">名称</label>
-                                <div class="control">
-                                    <input type="text" id="mcp-name" placeholder="filesystem">
-                                    <div class="hint">唯一标识，将作为工具名前缀 mcp_{名称}_*</div>
-                                </div>
-                            </div>
-                            <div class="setting-row">
-                                <label for="mcp-url">端点 URL</label>
-                                <div class="control">
-                                    <input type="text" id="mcp-url" placeholder="http://localhost:3000/mcp">
-                                    <div class="hint">streamableHttp 端点（MCP 仅支持此传输）</div>
-                                </div>
-                            </div>
-                            <div class="setting-row">
-                                <label for="mcp-headers">请求头</label>
-                                <div class="control">
-                                    <input type="text" id="mcp-headers" placeholder="Authorization=Bearer xxx, X-API-Key=yyy">
-                                    <div class="hint">逗号分隔 KEY=VALUE，用于 API Key / Bearer Token 认证</div>
-                                </div>
-                            </div>
-                            <div class="settings-grid">
-                                <div class="setting-row">
-                                    <label for="mcp-tool-timeout">工具超时</label>
-                                    <div class="control"><input type="number" id="mcp-tool-timeout" min="1" max="600" value="30"></div>
-                                </div>
-                                <div class="setting-row">
-                                    <label for="mcp-enabled-tools">工具白名单</label>
-                                    <div class="control">
-                                        <input type="text" id="mcp-enabled-tools" placeholder="*（全部）" value="*" style="width:180px">
-                                        <div class="hint">逗号分隔；* = 全部</div>
-                                    </div>
-                                </div>
-                            </div>
-                            <div class="settings-actions">
-                                <button id="mcp-test-new-btn" class="btn-secondary" type="button">测试连接</button>
-                                <button id="mcp-add-btn" class="btn-primary" type="button">添加服务器</button>
-                                <span id="mcp-test-new-result" class="hint"></span>
-                            </div>
-                        </div>
-                    </div>
-                </div>
-
-                <!-- Skills Tab（工作区） -->
-                <div class="tab-content" id="tab-ws-skills">
-                    <div class="settings-pane">
-                        <div class="pane-desc"><strong>技能</strong> — 工作区技能存放在 <code>.cili/skills/</code>，安装即生效、删除即移除；同名技能覆盖内置。添加支持 GitHub 仓库/子目录链接或任意 HTTP(S) ZIP 链接。</div>
-                        <div class="settings-actions" style="margin: 0 0 12px">
-                            <button id="skill-install-btn" class="btn-primary" type="button">添加技能</button>
-                            <button id="skill-ai-create-btn" class="btn-secondary" type="button">AI 创建技能</button>
-                            <button id="skill-refresh-btn" class="btn-secondary" type="button">刷新</button>
-                            <span id="skill-status" class="hint"></span>
-                        </div>
-
-                        <div class="settings-card" id="skill-install-card" hidden>
-                            <div class="settings-card-head"><span class="title">添加技能</span></div>
-                            <div class="setting-row">
-                                <label for="skill-address">地址</label>
-                                <div class="control">
-                                    <input type="text" id="skill-address" placeholder="https://github.com/owner/repo 或 ZIP 链接" spellcheck="false">
-                                    <div class="hint">支持 github.com/&lt;owner&gt;/&lt;repo&gt;、/tree/&lt;分支&gt;/&lt;子目录&gt;，或任意 HTTP(S) ZIP 链接</div>
-                                </div>
-                            </div>
-                            <div class="settings-actions">
-                                <button id="skill-preview-btn" class="btn-primary" type="button">解析</button>
-                                <button id="skill-cancel-btn" class="btn-secondary" type="button">取消</button>
-                                <span id="skill-preview-status" class="hint"></span>
-                            </div>
-                            <div id="skill-candidates"></div>
-                        </div>
-
-                        <div id="skill-workspace-list"></div>
-                        <div id="skill-builtin-list"></div>
-                        <div id="skill-detail"></div>
-                    </div>
-                </div>
-
-                <!-- 敏感词 Tab（工作区） -->
-                <div class="tab-content" id="tab-ws-sensitive">
-                    <div class="settings-pane">
-                        <div class="pane-desc"><strong>敏感词替换</strong> — 发给大模型的请求会把关键词替换成另一个词（配置在 <code>.cili/sensitive_words.json</code>）；本地会话、文件与导出保留原文。图片内容不过滤。</div>
-                        <div class="settings-card">
-                            <div class="settings-card-head">
-                                <span class="title">文本过滤</span>
-                                <span class="sub">每行一条：原词 = 替换词</span>
-                            </div>
-                            <div class="setting-row sensitive-fixed-row">
-                                <label>固定规则</label>
-                                <div class="control">
-                                    <label class="sensitive-check">
-                                        <input type="checkbox" id="sensitive-fixed-phone">电话号码（例：13812345678）→ [手机号]
-                                    </label>
-                                    <label class="sensitive-check">
-                                        <input type="checkbox" id="sensitive-fixed-id">身份证号（例：11010519491231002X）→ [身份证号]
-                                    </label>
-                                    <label class="sensitive-check">
-                                        <input type="checkbox" id="sensitive-fixed-bank">银行卡号（例：6222021234567894）→ [银行卡号]
-                                    </label>
-                                </div>
-                            </div>
-                            <div class="setting-row sensitive-rules-row">
-                                <label class="sensitive-check">
-                                    <input type="checkbox" id="sensitive-enabled">启用文本过滤
-                                </label>
-                                <div class="control">
-                                    <textarea id="sensitive-rules-editor" placeholder="朱雀计划 = 某项目&#10;内部预算 = [已隐藏]"></textarea>
-                                </div>
-                            </div>
-                            <div id="sensitive-rules-status" class="settings-status"></div>
-                        </div>
-                    </div>
-                </div>
-
-            </div>
-            <div class="modal-footer">
-                <button id="workspace-delete-btn" class="btn btn-danger" style="margin-right:auto;">删除配置</button>
-                <button id="workspace-settings-save-btn" class="btn btn-primary">保存</button>
-            </div>
-        </div>
-    </div>
-
-    <!-- New Workspace Wizard -->
-    <div id="new-workspace-modal" class="modal" style="display:none;">
-        <div class="modal-backdrop" data-modal="new-workspace-modal"></div>
-        <div class="modal-content wizard-modal">
-            <div class="modal-header">
-                <h2>新建工作区</h2>
-                <button class="modal-close" data-modal="new-workspace-modal">&times;</button>
-            </div>
-            <div class="wizard-progress">
-                <div class="wizard-step-indicator active" data-step="1"><span>1</span>类型</div>
-                <div class="wizard-step-indicator" data-step="2"><span>2</span>基本信息</div>
-                <div class="wizard-step-indicator" data-step="3"><span>3</span>配置</div>
-                <div class="wizard-step-indicator" data-step="4"><span>4</span>预览</div>
-                <div class="wizard-step-indicator" data-step="5"><span>5</span>完成</div>
-            </div>
-            <div class="modal-body">
-                <div class="wizard-step active" id="wizard-step-1">
-                    <h3>选择项目类型</h3>
-                    <div id="wizard-categories" class="wizard-category-grid"></div>
-                </div>
-
-                <div class="wizard-step" id="wizard-step-2">
-                    <h3>基本信息与位置</h3>
-                    <div class="form-group">
-                        <label>项目名称</label>
-                        <input type="text" id="wizard-name" placeholder="输入项目名称">
-                    </div>
-                    <div class="form-group">
-                        <label>位置</label>
-                        <select id="wizard-location"></select>
-                        <small class="form-hint" id="wizard-location-hint"></small>
-                    </div>
-                    <div class="form-group" id="wizard-custom-group" style="display:none;">
-                        <label>自定义父目录</label>
-                        <div class="input-with-button">
-                            <input type="text" id="wizard-custom-directory" placeholder="例如：E:\projects">
-                            <button type="button" id="wizard-browse-dir-btn" class="btn btn-small">浏览...</button>
-                        </div>
-                        <small class="form-hint" id="wizard-custom-hint"></small>
-                    </div>
-                    <div class="form-group">
-                        <label>目录名（可选）</label>
-                        <input type="text" id="wizard-slug" placeholder="默认按名称生成">
-                        <small class="form-hint" id="wizard-path-preview"></small>
-                    </div>
-                    <div class="wizard-checkbox-row">
-                        <label><input type="checkbox" id="wizard-allow-existing"> 允许写入已有目录</label>
-                        <label><input type="checkbox" id="wizard-git-enabled" checked> 启用 Git 版本管理</label>
-                        <label><input type="checkbox" id="wizard-memory-enabled" checked> 启用记忆</label>
-                    </div>
-                </div>
-
-                <div class="wizard-step" id="wizard-step-3">
-                    <h3>项目配置</h3>
-                    <div id="wizard-category-config"></div>
-                </div>
-
-                <div class="wizard-step" id="wizard-step-4">
-                    <h3>预览</h3>
-                    <div id="wizard-preview"></div>
-                </div>
-
-                <div class="wizard-step" id="wizard-step-5">
-                    <h3>创建结果</h3>
-                    <div id="wizard-result"></div>
-                </div>
-                <div id="wizard-status" class="settings-status"></div>
-            </div>
-            <div class="modal-footer wizard-footer">
-                <button id="wizard-back-btn" class="btn">上一步</button>
-                <button id="wizard-next-btn" class="btn btn-primary">下一步</button>
-            </div>
         </div>
     </div>
 

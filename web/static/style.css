@@ -243,13 +243,6 @@ ul, ol {
 /* 图标按钮 */
 [data-theme="dark"] .btn-icon-flat:hover { background: #27272a; color: #e4e4e7; }
 
-/* 面板菜单下拉 */
-[data-theme="dark"] .panel-menu-dropdown {
-    background: #27272a;
-    border: 1px solid #3f3f46;
-    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.4);
-}
-
 /* 工具流式输出 */
 [data-theme="dark"] .tool-streaming-bubble {
     background-color: #292524;
@@ -1292,14 +1285,16 @@ body {
     position: absolute;
     right: 8px;
     top: calc(50% + 18px);
-    background: white;
-    border: 1px solid var(--border-color);
-    border-radius: 4px;
-    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15);
     z-index: 100;
     min-width: 140px;
     display: none;
+    padding: 4px;
+    background: var(--menu-bg);
+    border: 1px solid var(--menu-border);
+    border-radius: 5px;
+    box-shadow: var(--menu-shadow);
     overflow: hidden;
+    user-select: none;
 }
 
 .session-dropdown.show {
@@ -1307,33 +1302,32 @@ body {
 }
 
 .session-dropdown-item {
-    padding: 10px 14px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 5px 8px;
+    border-radius: 4px;
     cursor: pointer;
     font-size: 13px;
-    color: var(--text-color);
-    transition: background-color 0.15s;
-    border-bottom: 1px solid #f0f0f0;
+    color: var(--menu-fg);
+    transition: background-color 0.1s, color 0.1s;
 }
 
-.session-dropdown-item:last-child {
-    border-bottom: none;
+/* 会话/工作流菜单的 16px 线性图标（与工作区菜单同规格） */
+.session-menu-icon {
+    width: 16px;
+    height: 16px;
+    flex-shrink: 0;
+    opacity: 0.9;
 }
 
 .session-dropdown-item:hover {
-    background-color: #f5f5f5;
+    background-color: var(--menu-hover-bg);
+    color: var(--menu-hover-fg);
 }
 
-[data-theme="dark"] .session-dropdown-item {
-    border-bottom-color: #3f3f46;
-}
-
-[data-theme="dark"] .session-dropdown-item:hover {
-    background-color: #3f3f46;
-}
-
-[data-theme="dark"] .session-dropdown {
-    background: #27272a;
-    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.4);
+.session-dropdown-item:hover .session-menu-icon {
+    opacity: 1;
 }
 
 .empty-state {
@@ -3331,6 +3325,14 @@ html:not([data-theme="dark"]) .message.thinking {
     height: 85vh;
 }
 
+/* 工作区菜单直开的独立面板：技能 / 定时任务 */
+#skills-modal .modal-content,
+#cron-modal .modal-content {
+    width: min(1080px, 94vw);
+    max-width: 94vw;
+    height: min(84vh, 900px);
+}
+
 .memory-toolbar {
     display: flex;
     align-items: center;
@@ -4676,17 +4678,7 @@ details.p-headers-panel .p-headers {
     margin-top: 12px;
 }
 
-/* 定时任务页签：列表与表单各自滚动，避免大批任务被裁切 */
-#tab-ws-cron.active {
-    display: flex;
-    flex-direction: column;
-    flex: 1;
-    min-height: 0;
-    overflow: hidden;
-}
-#tab-ws-cron .cron-toolbar {
-    flex-shrink: 0;
-}
+/* 定时任务：列表与表单 */
 #cron-task-list {
     flex: 1;
     min-height: 0;
@@ -5048,6 +5040,14 @@ details.p-headers-panel .p-headers {
 .ms-scope .settings-card-head .title { font-size: var(--ms-fs-mid); font-weight: 600; }
 .ms-scope .settings-card-head .sub { font-size: var(--ms-fs-label); color: var(--ms-muted); }
 
+/* 技能卡说明：与其他卡片描述/提示统一（原继承 body 16px，明显偏大） */
+.ms-scope .skill-desc {
+    font-size: var(--ms-fs-label);
+    color: var(--ms-muted);
+    line-height: 1.55;
+    margin-top: 2px;
+}
+
 .ms-scope .setting-row { display: flex; align-items: flex-start; gap: 14px; padding: 6px 0; }
 .ms-scope .setting-row > label {
     width: 120px;
@@ -5084,7 +5084,9 @@ details.p-headers-panel .p-headers {
     border-color: var(--primary-color);
     box-shadow: 0 0 0 3px var(--ms-focus-ring);
 }
-.ms-scope .setting-row .hint { font-size: var(--ms-fs-label); color: var(--ms-muted); line-height: 1.5; }
+/* 提示文字统一 12px 弱色（原先只有 setting-row 内的 .hint 有样式，
+   技能卡等处的「角色：…」会继承 body 16px，比正文还大） */
+.ms-scope .hint { font-size: var(--ms-fs-label); color: var(--ms-muted); line-height: 1.5; }
 .ms-scope .setting-row .inline { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .ms-scope .setting-row input[type="checkbox"] {
     width: 16px; height: 16px; margin-top: 9px;
@@ -5828,53 +5830,52 @@ details.p-headers-panel .p-headers {
     #workspace-settings-modal .textbook-columns { grid-template-columns: 1fr; }
 }
 
-/* 定时任务 */
-#workspace-settings-modal #tab-ws-cron.active { display: block; overflow-y: auto; }
-#workspace-settings-modal #cron-task-list { overflow: visible; padding-right: 0; }
-#workspace-settings-modal #cron-form { overflow: visible; padding-right: 0; margin-top: 0; border-top: none; }
-#workspace-settings-modal .cron-form h3 { display: none; }
-#workspace-settings-modal .cron-task-list { display: flex; flex-direction: column; gap: 0; }
-#workspace-settings-modal .cron-card {
+/* 定时任务（工作区菜单直开弹窗） */
+#cron-modal #cron-task-list { overflow: visible; padding-right: 0; }
+#cron-modal #cron-form { overflow: visible; padding-right: 0; margin-top: 0; border-top: none; }
+#cron-modal .cron-form h3 { display: none; }
+#cron-modal .cron-task-list { display: flex; flex-direction: column; gap: 0; }
+#cron-modal .cron-card {
     border: none;
     border-bottom: 1px solid var(--ms-border);
     border-radius: 0;
     background: transparent;
     padding: 10px 0;
 }
-#workspace-settings-modal .cron-card:last-child { border-bottom: none; }
-#workspace-settings-modal .cron-name { font-size: var(--ms-fs-body); font-weight: 600; }
-#workspace-settings-modal .cron-badge {
+#cron-modal .cron-card:last-child { border-bottom: none; }
+#cron-modal .cron-name { font-size: var(--ms-fs-body); font-weight: 600; }
+#cron-modal .cron-badge {
     display: inline-flex; align-items: center;
     height: 20px; padding: 0 8px; border-radius: 999px;
     border: none; background: var(--ms-chip-bg); color: var(--ms-muted);
     font-size: var(--ms-fs-caption);
 }
-#workspace-settings-modal .cron-badge.on { background: var(--ms-ok-bg); color: var(--ms-ok-fg); }
-#workspace-settings-modal .cron-badge.readonly { background: var(--ms-soft); color: var(--primary-color); }
-#workspace-settings-modal .cron-desc,
-#workspace-settings-modal .cron-meta,
-#workspace-settings-modal .cron-task-text {
+#cron-modal .cron-badge.on { background: var(--ms-ok-bg); color: var(--ms-ok-fg); }
+#cron-modal .cron-badge.readonly { background: var(--ms-soft); color: var(--primary-color); }
+#cron-modal .cron-desc,
+#cron-modal .cron-meta,
+#cron-modal .cron-task-text {
     font-size: var(--ms-fs-label); color: var(--ms-muted); margin-top: 4px; line-height: 1.5;
 }
-#workspace-settings-modal .cron-task-text { white-space: pre-wrap; }
-#workspace-settings-modal .cron-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; margin-top: 8px; }
-#workspace-settings-modal .cron-toggle {
+#cron-modal .cron-task-text { white-space: pre-wrap; }
+#cron-modal .cron-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; margin-top: 8px; }
+#cron-modal .cron-toggle {
     display: inline-flex; align-items: center; gap: 4px;
     font-size: var(--ms-fs-label); color: var(--ms-muted);
 }
-#workspace-settings-modal .cron-history { margin-top: 8px; border-top: 1px dashed var(--ms-border); padding-top: 6px; }
-#workspace-settings-modal .cron-history-row {
+#cron-modal .cron-history { margin-top: 8px; border-top: 1px dashed var(--ms-border); padding-top: 6px; }
+#cron-modal .cron-history-row {
     display: flex; flex-wrap: wrap; gap: 10px;
     font-size: var(--ms-fs-label); color: var(--ms-muted);
     padding: 2px 0;
 }
-#workspace-settings-modal .cron-empty {
+#cron-modal .cron-empty {
     color: var(--ms-muted);
     padding: 16px 4px;
     text-align: center;
     font-size: var(--ms-fs-label);
 }
-#workspace-settings-modal #cron-status { margin-bottom: 4px; }
+#cron-modal #cron-status { margin-bottom: 4px; }
 
 /* ═══════════════════════════════════════════════════════════════════
    记忆管理弹窗（与设置弹窗共用 .ms-scope 组件）
@@ -6470,42 +6471,51 @@ html:not([data-theme="dark"]) .message.thinking {
     .section-view-trigger .section-count { display: none; }
 }
 
-/* 视图菜单：挂到 body 用 fixed 定位（分区 overflow:hidden） */
+/* 视图菜单（会话 / 工作流切换）：挂到 body 用 fixed 定位；
+   与工作区菜单、会话菜单同一套 VS Code 风格（--menu-* 令牌） */
 .sidebar-view-menu {
     z-index: 1200;
     min-width: 184px;
     padding: 4px;
-    background: var(--surface-raised);
-    border: 1px solid var(--border-card);
-    border-radius: 8px;
+    background: var(--menu-bg);
+    border: 1px solid var(--menu-border);
+    border-radius: 5px;
+    box-shadow: var(--menu-shadow);
+    user-select: none;
 }
 .sidebar-view-menu-item {
     display: flex;
     align-items: center;
     gap: 8px;
     width: 100%;
-    height: 30px;
+    height: 29px;
     padding: 0 8px;
     border: none;
     border-radius: 4px;
     background: none;
-    color: var(--text-body);
+    color: var(--menu-fg);
     font: inherit;
-    font-size: 12.5px;
+    font-size: 13px;
     text-align: left;
     cursor: pointer;
+    transition: background-color 0.1s, color 0.1s;
 }
-.sidebar-view-menu-item:hover { background: var(--surface-card); }
+.sidebar-view-menu-item:hover {
+    background: var(--menu-hover-bg);
+    color: var(--menu-hover-fg);
+}
 .sidebar-view-menu-item.active {
-    background: var(--accent-tint);
-    color: var(--text-strong);
+    color: var(--menu-fg);
     font-weight: 600;
 }
 .sidebar-view-menu-item .view-menu-icon { flex-shrink: 0; color: var(--text-meta); }
-.sidebar-view-menu-item.active .view-menu-icon { color: var(--accent-ink); }
+.sidebar-view-menu-item.active .view-menu-icon { color: var(--text-meta); }
 .view-menu-count { margin-left: auto; font-size: 11px; color: var(--text-meta); }
-.sidebar-view-menu-item.active .view-menu-count { color: var(--text-muted-2); }
-.view-menu-check { flex-shrink: 0; color: var(--accent-ink); }
+.sidebar-view-menu-item.active .view-menu-count { color: var(--text-meta); }
+.view-menu-check { flex-shrink: 0; color: var(--menu-fg); }
+.sidebar-view-menu-item:hover .view-menu-icon,
+.sidebar-view-menu-item:hover .view-menu-count,
+.sidebar-view-menu-item:hover .view-menu-check { color: inherit; }
 
 :root .sessions-list::-webkit-scrollbar-thumb { background: var(--border-card-dashed); }
 
@@ -6534,18 +6544,6 @@ html:not([data-theme="dark"]) .message.thinking {
     background-color: rgba(123, 141, 163, 0.14);
     color: var(--text-strong);
 }
-:root .session-dropdown {
-    background: var(--surface-raised);
-    border-color: var(--border-card);
-    border-radius: 6px;
-    box-shadow: none;
-}
-:root .session-dropdown-item {
-    color: var(--text-body);
-    border-bottom-color: var(--border-card);
-}
-:root .session-dropdown-item:hover { background-color: var(--surface-card); }
-
 :root .empty-state { color: var(--text-meta); }
 
 /* ============================================================
@@ -7135,27 +7133,50 @@ html:not([data-theme="dark"]) .message.thinking {
     flex-shrink: 0;
 }
 
+/* ── 菜单令牌：参考 VS Code 菜单（细边框 / 4px 内边距 / 蓝色选中） ── */
+:root {
+    --menu-bg: #ffffff;
+    --menu-border: #d4d4d4;
+    --menu-fg: #3b3b3b;
+    --menu-separator: #e5e5e5;
+    --menu-shadow: 0 2px 8px rgba(0, 0, 0, 0.16);
+    --menu-hover-bg: #dbeafe;   /* 高饱和浅色系蓝：与扁平化浅色面协调 */
+    --menu-hover-fg: #1e3a5f;
+}
+
+[data-theme="dark"] {
+    --menu-bg: #1f1f1f;
+    --menu-border: #454545;
+    --menu-fg: #cccccc;
+    --menu-separator: #454545;
+    --menu-shadow: 0 4px 10px rgba(0, 0, 0, 0.45);
+    --menu-hover-bg: #24384f;   /* 暗色用低明度蓝灰，避免刺眼 */
+    --menu-hover-fg: #e8eef5;
+}
+
 .workspace-menu {
     position: absolute;
     top: calc(100% + 6px);
     right: 0;
     z-index: 40;
     /* 固定宽度：路径再长也只省略，不把菜单撑出侧栏/窗口 */
-    width: 230px;
+    width: 236px;
     max-width: calc(100vw - 12px);
-    padding: 6px;
-    background: var(--surface-card, #fff);
-    border: 1px solid var(--border-card, #e5e6e9);
-    border-radius: 8px;
-    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.14);
+    padding: 4px;
+    background: var(--menu-bg);
+    border: 1px solid var(--menu-border);
+    border-radius: 5px;
+    box-shadow: var(--menu-shadow);
+    overflow: hidden;
+    user-select: none;
 }
 
 .workspace-menu[hidden] { display: none; }
 
 .workspace-menu-path {
-    padding: 6px 8px;
+    padding: 5px 8px;
     margin-bottom: 4px;
-    border-bottom: 1px solid var(--border-color, #e0e0e0);
+    border-bottom: 1px solid var(--menu-separator);
     color: var(--text-meta, #647084);
     font-size: 11px;
     white-space: nowrap;
@@ -7172,25 +7193,47 @@ html:not([data-theme="dark"]) .message.thinking {
 .workspace-menu-item {
     display: flex;
     align-items: center;
+    gap: 8px;
     width: 100%;
-    padding: 7px 8px;
+    padding: 5px 8px;
     border: none;
-    border-radius: 5px;
+    border-radius: 4px;
     background: transparent;
-    color: var(--text-color);
-    font-size: 12px;
+    color: var(--menu-fg);
+    font-size: 13px;
     text-align: left;
     cursor: pointer;
+    transition: background-color 0.1s, color 0.1s;
+}
+
+/* 统一 16px 线性图标，颜色跟随菜单文字 */
+.workspace-menu-icon {
+    width: 16px;
+    height: 16px;
+    flex-shrink: 0;
+    color: inherit;
+    opacity: 0.9;
+}
+
+.workspace-menu-sep {
+    height: 1px;
+    margin: 4px 4px;
+    background: var(--menu-separator);
 }
 
 .workspace-menu-item:hover:not(:disabled) {
-    background: var(--surface-card-quiet, #f6f6f8);
+    background: var(--menu-hover-bg);
+    color: var(--menu-hover-fg);
+}
+
+.workspace-menu-item:hover:not(:disabled) .workspace-menu-icon {
+    opacity: 1;
 }
 
 .workspace-menu-item:disabled {
     color: var(--text-meta, #647084);
     cursor: default;
-    opacity: 0.6;
+    opacity: 0.55;
 }
 
 .inbox-modal {

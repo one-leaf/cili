@@ -338,6 +338,23 @@ function exitMultiSelect() {
     renderSidebarList();
 }
 
+// ── 菜单图标：与工作区菜单同一套 16px 线性图标 ──
+const MENU_SVG_ATTRS = 'class="session-menu-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"';
+function menuIcon(body) { return `<svg ${MENU_SVG_ATTRS}>${body}</svg>`; }
+const MENU_ICONS = {
+    rename: menuIcon('<path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/>'),
+    hide: menuIcon('<path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/>'),
+    show: menuIcon('<path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/>'),
+    fork: menuIcon('<line x1="6" y1="3" x2="6" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/>'),
+    about: menuIcon('<circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/>'),
+    export: menuIcon('<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/>'),
+    share: menuIcon('<circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/>'),
+    delete: menuIcon('<polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><line x1="10" y1="11" x2="10" y2="17"/><line x1="14" y1="11" x2="14" y2="17"/>'),
+    import: menuIcon('<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/>'),
+    users: menuIcon('<path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>'),
+    multi: menuIcon('<polyline points="9 11 12 14 22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/>'),
+};
+
 // 切换单个会话项的右键菜单
 function toggleSessionItemMenu(session, btn) {
     // 同一个会话的菜单已打开时，再按一次关闭
@@ -364,13 +381,13 @@ function toggleSessionItemMenu(session, btn) {
     const showShare = !teenOn || !teenPolicy.deny_share || teenUnlocked;
     const showHide = !teenOn || (!session.hidden && (!teenPolicy.deny_hide || teenUnlocked)) || session.hidden;
     dropdown.innerHTML = `
-        <div class="session-dropdown-item" data-action="rename">修改名称</div>
-        ${showHide ? `<div class="session-dropdown-item" data-action="hide">${hideLabel}</div>` : ''}
-        <div class="session-dropdown-item" data-action="fork">分支会话</div>
-        <div class="session-dropdown-item" data-action="about">关于会话</div>
-        ${showShare ? '<div class="session-dropdown-item" data-action="export">导出会话</div>' : ''}
-        ${showShare ? '<div class="session-dropdown-item" data-action="share">分享会话</div>' : ''}
-        ${showDelete ? '<div class="session-dropdown-item" data-action="delete">删除会话</div>' : ''}
+        <div class="session-dropdown-item" data-action="rename">${MENU_ICONS.rename}<span>修改名称</span></div>
+        ${showHide ? `<div class="session-dropdown-item" data-action="hide">${session.hidden ? MENU_ICONS.show : MENU_ICONS.hide}<span>${hideLabel}</span></div>` : ''}
+        <div class="session-dropdown-item" data-action="fork">${MENU_ICONS.fork}<span>分支会话</span></div>
+        <div class="session-dropdown-item" data-action="about">${MENU_ICONS.about}<span>关于会话</span></div>
+        ${showShare ? `<div class="session-dropdown-item" data-action="export">${MENU_ICONS.export}<span>导出会话</span></div>` : ''}
+        ${showShare ? `<div class="session-dropdown-item" data-action="share">${MENU_ICONS.share}<span>分享会话</span></div>` : ''}
+        ${showDelete ? `<div class="session-dropdown-item" data-action="delete">${MENU_ICONS.delete}<span>删除会话</span></div>` : ''}
     `;
 
     // 添加菜单项点击事件
@@ -410,9 +427,9 @@ function toggleWorkflowItemMenu(entry, btn) {
     dropdown.dataset.workflowMenu = entry.id;
     const hideLabel = entry.hidden ? '取消隐藏' : '隐藏工作流';
     dropdown.innerHTML = `
-        <div class="session-dropdown-item" data-wf-action="hide">${hideLabel}</div>
-        <div class="session-dropdown-item" data-wf-action="export">导出工作流</div>
-        <div class="session-dropdown-item" data-wf-action="delete">删除工作流</div>
+        <div class="session-dropdown-item" data-wf-action="hide">${entry.hidden ? MENU_ICONS.show : MENU_ICONS.hide}<span>${hideLabel}</span></div>
+        <div class="session-dropdown-item" data-wf-action="export">${MENU_ICONS.export}<span>导出工作流</span></div>
+        <div class="session-dropdown-item" data-wf-action="delete">${MENU_ICONS.delete}<span>删除工作流</span></div>
     `;
 
     dropdown.querySelectorAll('.session-dropdown-item').forEach(item => {
@@ -551,10 +568,10 @@ function toggleSessionPanelMenu(e) {
         : (sessionOwnerScope === 'mine' ? '只看他人' : '显示全部');
 
     dropdown.innerHTML = `
-        <div class="session-dropdown-item" data-panel-action="import">导入</div>
-        <div class="session-dropdown-item" data-panel-action="toggle-owner">${ownerLabel}</div>
-        <div class="session-dropdown-item" data-panel-action="toggle-view">${viewLabel}</div>
-        <div class="session-dropdown-item" data-panel-action="toggle-multi">${multiLabel}</div>
+        <div class="session-dropdown-item" data-panel-action="import">${MENU_ICONS.import}<span>导入</span></div>
+        <div class="session-dropdown-item" data-panel-action="toggle-owner">${MENU_ICONS.users}<span>${ownerLabel}</span></div>
+        <div class="session-dropdown-item" data-panel-action="toggle-view">${showHiddenSessions ? MENU_ICONS.hide : MENU_ICONS.show}<span>${viewLabel}</span></div>
+        <div class="session-dropdown-item" data-panel-action="toggle-multi">${MENU_ICONS.multi}<span>${multiLabel}</span></div>
     `;
 
     dropdown.querySelectorAll('.session-dropdown-item').forEach(item => {

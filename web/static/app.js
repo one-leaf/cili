@@ -579,6 +579,14 @@ function setupEventListeners() {
     });
 }
 
+// 工作区菜单里依赖当前工作区的入口（记忆 / 技能 / 定时任务）
+function setWorkspaceActionsDisabled(disabled) {
+    ['memory-btn', 'skills-btn', 'cron-btn'].forEach(id => {
+        const btn = document.getElementById(id);
+        if (btn) btn.disabled = disabled;
+    });
+}
+
 // Load workspaces
 async function loadWorkspaces() {
     try {
@@ -589,7 +597,7 @@ async function loadWorkspaces() {
 
         // 默认禁用工作区相关按钮
         workspaceSettingsBtn.disabled = true;
-        document.getElementById('memory-btn').disabled = true;
+        setWorkspaceActionsDisabled(true);
 
         // 先渲染普通工作区；按名称排序（同一孩子/同名前缀的挨在一起）
         sortWorkspacesByName(data.workspaces.filter(ws => !ws.system)).forEach(ws => {
@@ -612,7 +620,7 @@ async function loadWorkspaces() {
         if (data.workspaces.length === 0) {
             sessionsList.innerHTML = '<div class="empty-state">点击 + 创建工作区</div>';
             workspaceSettingsBtn.disabled = true;
-            document.getElementById('memory-btn').disabled = true;
+            setWorkspaceActionsDisabled(true);
             return;
         }
 
@@ -691,7 +699,7 @@ async function handleWorkspaceChange() {
         closeEventSource();  // 无工作区：断开事件流
         clearPosition();
         workspaceSettingsBtn.disabled = true;
-        document.getElementById('memory-btn').disabled = true;
+        setWorkspaceActionsDisabled(true);
         sessionsList.innerHTML = '<div class="empty-state">选择一个工作区</div>';
         chatMessages.innerHTML = '<div class="welcome-message"><h2>欢迎使用草履虫</h2><p>请先选择工作区，再新建会话开始</p></div>';
         updateWorkspacePath();
@@ -702,7 +710,7 @@ async function handleWorkspaceChange() {
 
     // Enable workspace settings button
     workspaceSettingsBtn.disabled = false;
-    document.getElementById('memory-btn').disabled = false;
+    setWorkspaceActionsDisabled(false);
 
     // Find the workspace object from the list
     try {

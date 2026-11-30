@@ -388,6 +388,19 @@
         el('skill-builtin-list')?.addEventListener('click', onListClick);
     }
 
+    function openSkillsModal() {
+        if (typeof currentWorkspace === 'undefined' || !currentWorkspace) {
+            if (typeof showToast === 'function') showToast('请先选择工作区');
+            return;
+        }
+        el('skills-modal').style.display = 'flex';
+        window.SkillSettings.init(currentWorkspace.uuid);
+    }
+
+    document.addEventListener('DOMContentLoaded', () => {
+        el('skills-btn')?.addEventListener('click', openSkillsModal);
+    });
+
     window.SkillSettings = {
         init(uuid) {
             bindEvents();

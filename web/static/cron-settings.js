@@ -367,6 +367,20 @@
     byId('cron-cancel-btn').addEventListener('click', closeForm);
   }
 
+  function openCronModal() {
+    if (typeof currentWorkspace === 'undefined' || !currentWorkspace) {
+      if (typeof showToast === 'function') showToast('请先选择工作区');
+      return;
+    }
+    byId('cron-modal').style.display = 'flex';
+    window.CronSettings.init(currentWorkspace.uuid);
+  }
+
+  document.addEventListener('DOMContentLoaded', function () {
+    var btn = byId('cron-btn');
+    if (btn) btn.addEventListener('click', openCronModal);
+  });
+
   window.CronSettings = {
     init: function (workspaceUuid) {
       bind();
