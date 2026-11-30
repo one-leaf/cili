@@ -230,6 +230,71 @@ class TestOffice2PDFConversion:
         assert cache_mod._source_key(outside) == str(outside)
 
 
+class _FakeWordDoc:
+    """Word Document 的最小替身：SaveAs2 写 PDF 并记录关闭。"""
+
+    def __init__(self, output_writer):
+        self.output_writer = output_writer
+        self.closed = False
+
+    def SaveAs2(self, path, fmt):
+        self.output_writer(path)
+
+    def SaveAs(self, path, fmt):
+        self.output_writer(path)
+
+    def Close(self, mode):
+        self.closed = True
+
+
+class _FakeWordApp:
+    """Word.Application 的最小替身，可模拟 Open 失败与修复模式重试。"""
+
+    class _Documents:
+        def __init__(self, app):
+            self.app = app
+
+        def Open(self, *args, **kwargs):
+            self.app.open_calls.append((args, kwargs))
+            if self.app.fail_all_opens:
+                raise RuntimeError("命令失败")
+            if self.app.fail_first_open and len(self.app.open_calls) == 1:
+                raise RuntimeError("命令失败")
+            return self.app.doc
+
+    def __init__(self, doc):
+        self.doc = doc
+        self.Documents = self._Documents(self)
+        self.open_calls = []
+        self.fail_first_open = False
+        self.fail_all_opens = False
+        self.quit_called = False
+
+    def Quit(self):
+        self.quit_called = True
+
+
+class TestStageSource:
+    def test_copies_to_temp_path(self, tmp_path):
+        src = tmp_path / "a.docx"
+        src.write_bytes(b"doc-bytes")
+        staged, handle = convert_mod._stage_source(str(src))
+        try:
+            assert staged != str(src)
+            assert Path(staged).read_bytes() == b"doc-bytes"
+            assert Path(staged).suffix == ".docx"
+            assert Path(staged).parent != tmp_path
+        finally:
+            if handle is not None:
+                handle.cleanup()
+
+    def test_missing_file_falls_back(self, tmp_path):
+        missing = tmp_path / "nope.docx"
+        staged, handle = convert_mod._stage_source(str(missing))
+        assert staged == str(missing)
+        assert handle is None
+
+
 class TestComConversion:
     def _pres(self):
         return _FakePresentation(
@@ -284,6 +349,42 @@ class TestComConversion:
         )
 
         assert pres.calls[0][1] == os.path.normpath(forward_out)
+
+    def test_word_retries_open_with_repair(self, tmp_path, monkeypatch):
+        """Word Open 首次失败时用 OpenAndRepair 修复模式重试一次"""
+        doc = _FakeWordDoc(lambda p: Path(p).write_bytes(b"%PDF-1.7 fake"))
+        app = _FakeWordApp(doc)
+        app.fail_first_open = True
+        _install_fake_win32(monkeypatch, app)
+        src = tmp_path / "a.docx"
+        src.write_bytes(b"fake docx")
+        out = tmp_path / "a.pdf"
+
+        engine = convert_mod._convert_with_com(
+            str(src), str(out), "word", str(tmp_path / "p.pid")
+        )
+
+        assert engine == "Microsoft Office Word"
+        assert len(app.open_calls) == 2
+        assert app.open_calls[1][1].get("OpenAndRepair") is True
+        assert doc.closed and app.quit_called
+
+    def test_word_open_failure_reports_step(self, tmp_path, monkeypatch):
+        """Open 失败时错误详情标注失败步骤，并提示手动确认文档"""
+        app = _FakeWordApp(_FakeWordDoc(lambda p: None))
+        app.fail_all_opens = True
+        _install_fake_win32(monkeypatch, app)
+        src = tmp_path / "a.docx"
+        src.write_bytes(b"fake docx")
+
+        with pytest.raises(RuntimeError) as exc:
+            convert_mod._convert_with_com(
+                str(src), str(tmp_path / "a.pdf"), "word", str(tmp_path / "p.pid")
+            )
+        message = str(exc.value)
+        assert "Microsoft Office Word" in message
+        assert "open failed" in message
+        assert "手动打开" in message
 
     def test_both_engines_failing_reports_both(self, tmp_path, monkeypatch):
         pres = self._pres()

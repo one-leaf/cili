@@ -2,13 +2,18 @@
 
 由 ``cache._run_worker`` 以短命子进程调用；也支持
 ``python -m core.office_pdf.convert --worker ...``。
+
+打开前会先把源文件复制到系统临时目录：剥离网络标记（受保护视图会让
+Word 自动化报「命令失败」），并规避过长/含特殊字符的原始路径。
 """
 
 from __future__ import annotations
 
 import json
 import os
+import shutil
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -247,6 +252,30 @@ def _format_registry_report() -> str:
     return "\n".join(lines)
 
 
+def _stage_source(source: str) -> tuple[str, Any]:
+    """把源文件复制到系统临时目录再打开（短路径、无网络标记）。
+
+    从浏览器 / IM 下载的文件带 Zone.Identifier 网络标记，Office 通过自动化
+    打开时会进入受保护视图并报「命令失败」（Word 错误 0x800A1066 的常见原因）；
+    复制成普通文件即可避开，同时也绕开过长/含特殊字符的原始路径。
+
+    返回 ``(实际打开路径, 临时目录句柄)``；复制失败（如文件不存在）回退原路径。
+    """
+    tmpdir = None
+    try:
+        tmpdir = tempfile.TemporaryDirectory(prefix="cili-office2pdf-")
+        staged = os.path.join(tmpdir.name, "source" + Path(source).suffix.lower())
+        shutil.copyfile(source, staged)
+        return os.path.normpath(staged), tmpdir
+    except Exception:
+        if tmpdir is not None:
+            try:
+                tmpdir.cleanup()
+            except Exception:
+                pass
+        return source, None
+
+
 def _export_with_app(app: Any, kind: str, source: str, output: str) -> None:
     """用已创建的应用对象把 *source* 导出为 *output*（PDF）。"""
     if kind == "word":
@@ -254,12 +283,32 @@ def _export_with_app(app: Any, kind: str, source: str, output: str) -> None:
             app.Options.UpdateLinksAtOpen = False
         except Exception:
             pass
-        doc = app.Documents.Open(source, False, True, False)
         try:
-            doc.SaveAs2(output, 17)  # wdFormatPDF
-        except Exception:
-            doc.SaveAs(output, 17)
-        doc.Close(0)
+            doc = app.Documents.Open(source, False, True, False)
+        except Exception as open_err:
+            # 文档结构损坏 / 上次异常关闭时，再用修复模式打开一次
+            try:
+                doc = app.Documents.Open(
+                    FileName=source, ConfirmConversions=False, ReadOnly=True,
+                    AddToRecentFiles=False, OpenAndRepair=True,
+                )
+            except Exception:
+                raise RuntimeError(f"open failed: {open_err}") from open_err
+        try:
+            try:
+                doc.SaveAs2(output, 17)  # wdFormatPDF
+            except Exception as save2_err:
+                try:
+                    doc.SaveAs(output, 17)
+                except Exception as save_err:
+                    raise RuntimeError(
+                        f"SaveAs2 failed: {save2_err}; SaveAs failed: {save_err}"
+                    ) from save_err
+        finally:
+            try:
+                doc.Close(0)
+            except Exception:
+                pass
     elif kind == "excel":
         try:
             app.AskToUpdateLinks = False
@@ -299,6 +348,8 @@ def _convert_with_com(source: str, output: str, kind: str, pid_file: str) -> str
     # 统一转成 Windows 原生分隔符；Word/Excel 同样兼容。
     source = os.path.normpath(source)
     output = os.path.normpath(output)
+    # 复制到临时路径再打开：剥离网络标记（受保护视图）并规避原始路径问题
+    source, staged_dir = _stage_source(source)
 
     errors: list[str] = []
     tried: set[str] = set()
@@ -330,24 +381,38 @@ def _convert_with_com(source: str, output: str, kind: str, pid_file: str) -> str
             except Exception:
                 pass
 
-    for label, progid in _engine_candidates(kind):
-        if attempt(label, progid):
-            return label
+    try:
+        for label, progid in _engine_candidates(kind):
+            if attempt(label, progid):
+                return label
 
-    # 静态 ProgID 全部失败：扫描注册表里其它已注册的同类 ProgID
-    # （WPS 各发行版命名不一致，例如只注册 wps.exe 对应的非标准 ProgID）。
-    for label, progid in _discovered_candidates(kind):
-        if progid.lower() in tried:
-            continue
-        if attempt(label, progid):
-            return label
+        # 静态 ProgID 全部失败：扫描注册表里其它已注册的同类 ProgID
+        # （WPS 各发行版命名不一致，例如只注册 wps.exe 对应的非标准 ProgID）。
+        for label, progid in _discovered_candidates(kind):
+            if progid.lower() in tried:
+                continue
+            if attempt(label, progid):
+                return label
 
-    detail = "; ".join(errors) or "no Office/WPS COM engine available"
-    if not dispatched:
-        # 一个引擎都没能创建：是 COM 注册/环境问题，附上注册表状态；
-        # 反之（能创建但转换失败）多半是文件本身的问题，附注册表只会添噪音。
-        detail += "\n" + _format_registry_report()
-    raise RuntimeError(detail)
+        detail = "; ".join(errors) or "no Office/WPS COM engine available"
+        if not dispatched:
+            # 一个引擎都没能创建：是 COM 注册/环境问题，附上注册表状态；
+            # 反之（能创建但转换失败）附注册表只会添噪音。
+            detail += "\n" + _format_registry_report()
+        else:
+            detail += (
+                "\n提示: Office/WPS 能启动但转换失败，请确认该文档能在本机手动打开"
+                "（加密、损坏或被其它程序占用时自动化会报「命令失败」）。"
+                "可依次尝试：结束残留的 WINWORD.EXE；在 Word 安全模式 / 禁用 COM 加载项"
+                "与宏后重试；重建或删除损坏的 Normal.dotm；执行 Office 快速修复。"
+            )
+        raise RuntimeError(detail)
+    finally:
+        if staged_dir is not None:
+            try:
+                staged_dir.cleanup()
+            except Exception:
+                pass
 
 
 def _worker_main(argv: list[str]) -> int:

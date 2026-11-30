@@ -270,6 +270,9 @@ def ensure_pdf(
     Returns ``(pdf_path, engine, cached)``. Raises on unsupported input,
     missing Office/WPS, or conversion failure.
     """
+    # 统一转绝对路径：Office COM 会把相对路径解析到它自己的工作目录
+    # （通常是「文档」文件夹），而不是调用方 cwd，传相对路径会打不开文件。
+    source = os.path.abspath(source)
     ext = Path(source).suffix.lower()
     kind = _kind_for_ext(ext)
     if kind is None:
