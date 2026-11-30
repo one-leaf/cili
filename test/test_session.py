@@ -320,3 +320,39 @@ class TestPreviewFromMessages:
             {"role": "user", "content": "错误提示", "_meta": {"error_notice": True}},
         ]
         assert preview_from_messages(msgs) == "早先输入"
+
+
+class TestViewRebuild:
+    """index.json 提交视图缺失/损坏时从 messages.jsonl 重建"""
+
+    def _make_session(self, tmp_path):
+        sessions_dir = Path(tmp_path) / ".sessions_rebuild"
+        session = SessionStore.create_new_session(sessions_dir, "Rebuild")
+        session.add_message("user", "hello")
+        session.add_message("assistant", [{"type": "text", "text": "hi"}])
+        session.save(force=True)
+        return sessions_dir, session
+
+    def test_missing_view_rebuilt_from_jsonl(self, tmp_path):
+        sessions_dir, session = self._make_session(tmp_path)
+        session_dir = sessions_dir / session.session_id
+        (session_dir / "index.json").unlink()
+
+        loaded = SessionStore.load_session(session.session_id, sessions_dir)
+        assert loaded is not None
+        assert [m["role"] for m in loaded.messages] == ["user", "assistant"]
+        assert (session_dir / "index.json").exists()
+        # 重建后的会话可继续追加并落盘
+        loaded.add_message("user", "again")
+        loaded.save(force=True)
+        assert SessionStore.load_session(session.session_id, sessions_dir).get_message_count() == 3
+
+    def test_corrupt_view_rebuilt_and_backed_up(self, tmp_path):
+        sessions_dir, session = self._make_session(tmp_path)
+        session_dir = sessions_dir / session.session_id
+        (session_dir / "index.json").write_text("{not json", encoding="utf-8")
+
+        loaded = SessionStore.load_session(session.session_id, sessions_dir)
+        assert loaded is not None
+        assert [m["role"] for m in loaded.messages] == ["user", "assistant"]
+        assert any(p.name.startswith("index.json.corrupt-") for p in session_dir.iterdir())

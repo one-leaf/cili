@@ -15,7 +15,7 @@
 |---|---|
 | `config.py` | re-export `core.mail.accounts`（账号模型与默认值；轮询 60s、入站 100MB、出站 20MB/5 件、正文 5 万字符、每轮 50 封） |
 | `state.py` | 会话状态（账号 → 聊天）与旧格式兼容 |
-| `cursor.py` | IMAP 游标（UIDVALIDITY + last_uid）与拦截统计（每账号一文件） |
+| `cursor.py` | IMAP 游标（UIDVALIDITY + last_uid）与拦截记录（游标 JSON + 事件 JSONL，每账号分文件） |
 | `client.py` | 接入端轮询流程（`EmailClient.poll`）；IMAP/SMTP 原语在 `core.mail.client` |
 | `poller.py` | 轮询 → 头部闸 → 额度/去重 → 下载正文 → 交给 inbound |
 | `filter.py` | 十道闸纯头部判断 + 额度/去重实现（`RateLimiter` / `SeenIds`） |
@@ -45,7 +45,9 @@
 ## 四、轮询与游标
 
 - `cursor_path(account_id)`：`data/cili/tools/email/accounts/{id}.json`，
-  含 `uidvalidity`、`last_uid`、最近拦截事件（最多 200 条，24h 展示）。
+  只含 `uidvalidity` 与 `last_uid`（单条状态）。
+- 拦截事件在 `accounts/{id}.ignored.jsonl`：一行一条、只追加、不设条数上限；
+  单行损坏只跳过该条。旧版内嵌在游标 JSON 的 `ignored` 首次加载自动迁移。
 - 每轮取新邮件（最多 `max_messages_per_poll`），逐封过闸；增量更新游标。
 - 认证错误上抛，服务层标记账号异常。
 - `GET /api/email/status`：账号运行态、`ignored_24h` 统计（不含凭据）。

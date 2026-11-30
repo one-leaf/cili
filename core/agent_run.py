@@ -15,13 +15,21 @@ from pathlib import Path
 from typing import Any
 
 from core.agent_stats import AgentStats
-from core.fs_utils import atomic_write_json
+from core.fs_utils import atomic_write_json, atomic_write_text
 from core.time_utils import now_str
 
 logger = logging.getLogger(__name__)
 
 RUN_FILE = "run.json"
 EPOCHS_DIR = "epochs"
+
+
+def _write_messages_jsonl(path: Path, messages: list[dict]) -> None:
+    """epoch 消息写入独立 JSONL（一行一条，单行损坏不影响其它消息）。"""
+    atomic_write_text(
+        path,
+        "".join(json.dumps(m, ensure_ascii=False) + "\n" for m in messages),
+    )
 
 
 def root_session_dir(workspace_uuid: str, session: Any) -> Path | None:
@@ -207,8 +215,11 @@ class AgentRunStore:
             started_at=started_at,
             ended_at=now_str(),
             context_ref=context_ref or {},
-            messages_path=f"epochs/{epoch}.json",
+            messages_path=f"epochs/{epoch}.messages.jsonl",
         )
+        # 消息独立写 JSONL；epoch JSON 只留元数据（旧布局的 messages 字段
+        # 读取侧仍兼容）
+        _write_messages_jsonl(epoch_dir / f"{epoch}.messages.jsonl", messages)
         atomic_write_json(
             self.epoch_path(exec_id, epoch),
             {
@@ -220,7 +231,6 @@ class AgentRunStore:
                 "max_iterations": max_iterations,
                 "summary": summary,
                 "context_ref": context_ref or {},
-                "messages": messages,
                 "started_at": started_at,
                 "ended_at": record.ended_at,
             },

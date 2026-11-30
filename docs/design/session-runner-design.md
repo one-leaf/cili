@@ -99,11 +99,15 @@ on_session_start / on_session_progress / on_session_complete / on_turn_complete`
   messages.jsonl   完整内容历史（追加式）
   index.json       模型视图 commits（seq 引用 + 块级 _meta + 摘要提交）
   meta.json        session_id/name/metadata（通道三元组/模型覆盖等）
-  {tool_use_id}.txt / exec_{id}/  工具输出与子代理日志
+  {tool_use_id}.txt               主代理工具输出
+  exec_{id}/index.json            子代理执行日志元数据（不含消息）
+  exec_{id}/epochs/{n}.messages.jsonl  子代理各 epoch 消息（追加式，逐行容错）
 ```
 
 - 双读路径：UI 读 jsonl 完整历史，模型读 commits 视图。
 - 压缩/失效只改 commits；revert/clear 是唯一显式截断 jsonl 的例外。
+- index.json 缺失/损坏时，`ensure_new_format` 从 `messages.jsonl` 重建 commits
+  视图（只丢只存在于 commits 的块级 `_meta`）。
 - 内部 `_meta` 字段（`INTERNAL_META_FIELDS`）不进入模型上下文。
 - `SessionIdentity`：autonomous 会话的最小身份（session_id/session_dir/master_session_id）。
 

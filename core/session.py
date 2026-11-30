@@ -110,6 +110,8 @@ def build_exec_log_data(*, exec_id: str, session_id: str, task: str,
     """构造 exec 日志（{exec_dir}/index.json）的统一 schema。
 
     ``SessionRunner`` 自主模式的进度/收尾共用此 schema，避免两处各自拼而漂移。
+    ``messages`` 由调用方拆出写入 ``epochs/{n}.messages.jsonl``，index.json 只存
+    其余元数据。
     """
     return {
         "exec_id": exec_id,
@@ -284,22 +286,41 @@ def delete_session_dir(sessions_dir: Path, session_id: str) -> None:
 
 # ========== jsonl 读写 ==========
 
-def read_jsonl(path: Path | str) -> list[dict]:
-    """读取 jsonl，逐行解析；遇到损坏行（断尾/崩溃残留）丢弃该行及之后内容。"""
+def read_jsonl(path: Path | str, *, tolerant: bool = False) -> list[dict]:
+    """读取 jsonl，逐行解析。
+
+    默认遇到损坏行（断尾/崩溃残留）丢弃该行及之后内容——append 顺序下断尾
+    之后不会再有完整数据；``tolerant=True`` 时只跳过坏行继续读（执行日志等
+    各行独立，单行损坏不影响其它行）。
+    """
     path = Path(path)
     if not path.exists():
         return []
     lines: list[dict] = []
     try:
-        with open(path, "r", encoding="utf-8") as f:
-            for line in f:
-                line = line.strip()
+        # 二进制逐行读取 + 逐行解码：非法字节只影响所在行（文本模式下解码
+        # 错误会让整个文件读取中断）。utf-8-sig 兼容带 BOM 的手工编辑文件。
+        with open(path, "rb") as f:
+            for lineno, raw_line in enumerate(f, 1):
+                try:
+                    line = raw_line.decode("utf-8-sig").strip()
+                except UnicodeDecodeError:
+                    if tolerant:
+                        logger.warning(f"[session] 跳过无法解码的行 {path}:{lineno}")
+                        continue
+                    logger.warning(
+                        f"[session] 无法解码的行 {path}:{lineno}，丢弃该行及之后内容"
+                    )
+                    break
                 if not line:
                     continue
                 try:
                     lines.append(json.loads(line))
                 except json.JSONDecodeError:
-                    logger.warning(f"[session] 损坏行 {path}:{len(lines) + 1}，丢弃该行及之后内容")
+                    if tolerant:
+                        logger.warning(f"[session] 跳过损坏行 {path}:{lineno}")
+                        continue
+                    logger.warning(f"[session] 损坏行 {path}:{lineno}，丢弃该行及之后内容")
                     break
     except Exception as e:
         logger.warning(f"[session] 读取 jsonl 失败 {path}: {e}")
@@ -323,6 +344,42 @@ def write_jsonl(path: Path | str, lines: list[dict]) -> None:
         path,
         "".join(json.dumps(line, ensure_ascii=False) + "\n" for line in lines),
     )
+
+
+# ========== 执行日志（worker/lite）消息 ==========
+
+# 执行日志消息按 epoch 独立存放：{exec_dir}/epochs/{n}.messages.jsonl。
+# index.json / epochs/{n}.json 只存元数据，消息不再塞进单个 JSON。
+EXEC_EPOCHS_DIR = "epochs"
+
+
+def exec_messages_path(exec_dir: Path | str, epoch: int) -> Path:
+    """执行日志某个 epoch 的消息文件路径。"""
+    return Path(exec_dir) / EXEC_EPOCHS_DIR / f"{int(epoch)}.messages.jsonl"
+
+
+def append_exec_messages(path: Path | str, messages: list[dict], state: dict) -> None:
+    """把执行日志消息增量写入 JSONL（尽量追加，必要时整文件重写）。
+
+    ``state`` 是调用方持有的追加游标 ``{"count": int | None, "last": dict | None}``：
+    消息通常只在尾部追加；压缩摘要会插入到中段，按「上一条已写消息」的对象
+    身份检测失配后整文件重写，保证文件与内存一致。
+    """
+    path = Path(path)
+    written = state.get("count")
+    last = state.get("last")
+    can_append = (
+        isinstance(written, int)
+        and 0 <= written <= len(messages)
+        and (written == 0 or messages[written - 1] is last)
+    )
+    if can_append:
+        if written < len(messages):
+            append_jsonl(path, messages[written:])
+    else:
+        write_jsonl(path, messages)
+    state["count"] = len(messages)
+    state["last"] = messages[-1] if messages else None
 
 
 # ========== 消息 <-> 行 / 提交 序列化 ==========
@@ -587,18 +644,67 @@ def build_model_messages(session_dir: Path | str, lines: list[dict] | None = Non
     return messages
 
 
-def ensure_new_format(session_dir: Path | str) -> bool:
-    """若 session 目录仍是旧版单文件格式，迁移为新 3 文件布局。
+def rebuild_view_from_jsonl(session_dir: Path | str) -> bool:
+    """index.json 提交视图缺失/损坏时，从 messages.jsonl 重建。
 
-    返回是否执行了迁移。旧版 index.json 改名 index.json.legacy 保留。
+    只恢复能从行派生的字段（seq/role/content/id/created_at 与压缩标记）；
+    原本只存在于 commits 的块级 _meta 会丢失。jsonl 不记录 ``valid`` 标记，
+    被压缩失效的历史消息在重建后会回到有效状态（宁可多给上下文，不丢历史）。
+    返回是否执行了重建。
     """
+    session_dir = Path(session_dir)
+    lines = read_jsonl(session_dir / MESSAGES_FILE)
+    if not lines:
+        return False
+    commits: list[dict] = []
+    next_seq = 0
+    for line in lines:
+        seq = line.get("seq")
+        if not isinstance(seq, int) or seq < 0:
+            continue
+        next_seq = max(next_seq, seq + 1)
+        msg = message_from_line(line, None, seq)
+        meta = msg.get("_meta") or {}
+        if meta.get("compaction_event"):
+            continue  # 仅 UI 可见的压缩事件行，不进模型提交视图
+        if meta.get("summary"):
+            commits.append(_summary_commit(msg))
+        else:
+            commits.append(_commit_for_message(msg, seq))
+    atomic_write_json(session_dir / INDEX_FILE, {
+        "schema_version": SCHEMA_VERSION,
+        "next_seq": next_seq,
+        "commits": commits,
+    })
+    logger.warning(
+        "[session] index.json 提交视图缺失，已从 messages.jsonl 重建（%s 条）：%s",
+        len(commits), session_dir,
+    )
+    return True
+
+
+def ensure_new_format(session_dir: Path | str) -> bool:
+    """保证 session 目录处于新 3 文件布局。
+
+    - 已是新布局（index.json 含 commits）→ False；
+    - messages.jsonl 存在但视图缺失/损坏 → 从 jsonl 重建；
+    - 旧版单文件格式 → 迁移为新布局（旧 index.json 备份为 .legacy）。
+
+    返回是否执行了迁移/重建。
+    """
+    session_dir = Path(session_dir)
+    index_file = session_dir / INDEX_FILE
+    if index_file.exists():
+        view = load_json_or_backup(index_file, {}) or {}
+        if isinstance(view, dict) and "commits" in view:
+            return False
+    # 新布局但提交视图丢失（index.json 损坏被备份或缺失）：从 jsonl 重建。
+    # 不能走旧格式迁移——它会用 index.json 里不存在的 messages 覆盖 jsonl。
+    if (session_dir / MESSAGES_FILE).exists():
+        if rebuild_view_from_jsonl(session_dir):
+            return True
     from core.migration import migrate_session_to_new_layout
-    index_file = Path(session_dir) / INDEX_FILE
-    if not index_file.exists():
-        return False
-    if "commits" in (load_json_or_backup(index_file, {}) or {}):
-        return False
-    return migrate_session_to_new_layout(Path(session_dir))
+    return migrate_session_to_new_layout(session_dir)
 
 
 def load_history_messages(session_dir: Path | str) -> list[dict]:
@@ -646,7 +752,7 @@ def generate_short_id() -> str:
 
 
 class ExecLogStore:
-    """Agent 执行日志存储：{session_dir}/exec_{id}/index.json 的读写。
+    """Agent 执行日志存储：{session_dir}/exec_{id}/ 下的元数据与 epoch 消息读写。
 
     从 SessionStore 抽出的独立职责（避免 God Object），通过持有
     SessionStore 引用访问 session_dir/session_id。
@@ -684,22 +790,50 @@ class ExecLogStore:
             logger.error(f"Failed to load agent log {exec_id}: {e}")
             return None
 
+    def _load_epoch_messages(self, exec_dir: Path, epoch: int,
+                             legacy: dict) -> list[dict]:
+        """某个 epoch 的消息：优先独立 JSONL，回退旧版内嵌在 JSON 的 messages。"""
+        path = exec_messages_path(exec_dir, epoch)
+        if path.exists():
+            return read_jsonl(path, tolerant=True)
+        return list(legacy.get("messages") or [])
+
+    def _run_info(self, exec_id: str) -> dict | None:
+        """run.json 兜底元数据：index.json 缺失/损坏时执行记录仍可读。"""
+        from core.agent_run import AgentRunStore
+
+        run = AgentRunStore(self.session_dir).get(exec_id)
+        if run is None:
+            return None
+        return {
+            "exec_id": run.exec_id,
+            "task": run.task,
+            "summary": run.summary,
+            "metadata": {
+                "status": run.status,
+                "stats": run.stats.to_dict(),
+                "started_at": run.started_at,
+            },
+        }
+
     def load_execution(self, exec_id: str) -> dict | None:
         """加载执行日志，并把所有 epoch 的消息合并为一条时间线。
 
-        - 已归档 epoch 从 ``epochs/{n}.json`` 读取；
-        - 当前运行中的 epoch 从 ``index.json`` 读取（它还没有归档文件）；
+        - 每个 epoch 的消息在 ``epochs/{n}.messages.jsonl``（逐行容错）；
+          旧版布局内嵌在 ``epochs/{n}.json`` / ``index.json`` 的 messages 里，
+          读取时自动兼容；
         - 每条消息附 ``_meta.epoch``，供前端渲染轮次分隔；
         - 顶层 ``stats`` 取 ``index.json.metadata.stats``。
         """
         if not _EXEC_ID_RE.match(exec_id):
             raise ValueError(f"Invalid exec_id: {exec_id!r}")
-        log = self.load_agent_log(exec_id)
+        log = self.load_agent_log(exec_id) or self._run_info(exec_id)
         if not log:
             return None
 
         from core.agent_run import AgentRunStore
 
+        exec_dir = self.session_dir / exec_id
         run = AgentRunStore(self.session_dir).get(exec_id)
         metadata = log.get("metadata") or {}
         messages: list[dict] = []
@@ -708,18 +842,19 @@ class ExecLogStore:
 
         if run is not None:
             for epoch in run.epochs:
-                epoch_file = self.session_dir / exec_id / "epochs" / f"{epoch.epoch}.json"
-                epoch_messages: list[dict] = []
+                epoch_file = exec_dir / "epochs" / f"{epoch.epoch}.json"
+                epoch_data: dict = {}
                 if epoch_file.exists():
                     try:
                         with open(epoch_file, "r", encoding="utf-8") as f:
-                            epoch_messages = json.load(f).get("messages") or []
+                            loaded = json.load(f)
+                        epoch_data = loaded if isinstance(loaded, dict) else {}
                         archived.add(epoch.epoch)
                     except Exception as e:
                         logger.warning(
                             f"Failed to load epoch {epoch.epoch} for {exec_id}: {e}"
                         )
-                for msg in epoch_messages:
+                for msg in self._load_epoch_messages(exec_dir, epoch.epoch, epoch_data):
                     msg = copy.deepcopy(msg)
                     meta = msg.setdefault("_meta", {})
                     if isinstance(meta, dict):
@@ -735,7 +870,7 @@ class ExecLogStore:
                 })
             if run.epochs and run.epochs[-1].epoch not in archived:
                 current = run.epochs[-1]
-                for msg in log.get("messages") or []:
+                for msg in self._load_epoch_messages(exec_dir, current.epoch, log):
                     msg = copy.deepcopy(msg)
                     meta = msg.setdefault("_meta", {})
                     if isinstance(meta, dict):
@@ -772,21 +907,26 @@ class ExecLogStore:
             if not exec_dir.is_dir():
                 continue
             log_file = exec_dir / "index.json"
-            if not log_file.exists():
-                continue
-            try:
-                with open(log_file, "r", encoding="utf-8") as f:
-                    data = json.load(f)
-                # 只返回元数据，不返回完整消息
-                logs.append({
-                    "exec_id": data.get("exec_id"),
-                    # task 可能为 null（旧日志），None[:n] 会抛 TypeError
-                    "task": (data.get("task") or "")[:_TASK_BRIEF_MAX],  # 截断长任务描述
-                    "summary": data.get("summary", ""),
-                    "metadata": data.get("metadata", {}),
-                })
-            except Exception as e:
-                logger.warning(f"Failed to load agent log {log_file}: {e}")
+            data = None
+            if log_file.exists():
+                try:
+                    with open(log_file, "r", encoding="utf-8") as f:
+                        data = json.load(f)
+                except Exception as e:
+                    logger.warning(f"Failed to load agent log {log_file}: {e}")
+            if not isinstance(data, dict):
+                # index.json 缺失/损坏：run.json 兜底，避免执行记录从列表消失
+                data = self._run_info(exec_dir.name)
+                if data is None:
+                    continue
+            # 只返回元数据，不返回完整消息
+            logs.append({
+                "exec_id": data.get("exec_id"),
+                # task 可能为 null（旧日志），None[:n] 会抛 TypeError
+                "task": (data.get("task") or "")[:_TASK_BRIEF_MAX],  # 截断长任务描述
+                "summary": data.get("summary", ""),
+                "metadata": data.get("metadata", {}),
+            })
         # 按时间排序
         logs.sort(key=lambda x: x.get("metadata", {}).get("started_at", ""), reverse=False)
         return logs
@@ -1220,14 +1360,14 @@ class SessionStore:
         返回 True 表示成功，False 表示文件不存在。
         """
         session_dir = self.session_dir
-        if not (session_dir / INDEX_FILE).exists():
-            return False
-
-        try:
-            ensure_new_format(session_dir)
-        except Exception as e:
-            logger.error(f"Failed to migrate session {self.session_id}: {e}")
-            return False
+        # 先保证新布局可用：index.json 缺失/损坏时由 ensure_new_format
+        # 从 messages.jsonl 重建提交视图，再做存在性判断
+        if (session_dir / INDEX_FILE).exists() or (session_dir / MESSAGES_FILE).exists():
+            try:
+                ensure_new_format(session_dir)
+            except Exception as e:
+                logger.error(f"Failed to migrate session {self.session_id}: {e}")
+                return False
 
         if not (session_dir / INDEX_FILE).exists():
             return False

@@ -18,7 +18,7 @@ import time
 from functools import partial
 
 from interfaces.email.client import EmailAuthError, EmailClientError, PollResult
-from interfaces.email.cursor import CursorData, load_cursor, save_cursor
+from interfaces.email.cursor import CursorData, load_cursor, record_ignored, save_cursor
 from interfaces.email.filter import (
     REASON_LABELS,
     RateLimiter,
@@ -105,7 +105,7 @@ class Poller:
         cursor.uidvalidity = result.uidvalidity
         for item in result.items:
             if item.reason:
-                self._record_ignored(cursor, item.reason, item.sender)
+                record_ignored(rt.account_id, item.reason, item.sender)
                 logger.info(
                     f"[email/poller] 已拦截来信（{REASON_LABELS.get(item.reason, item.reason)}）："
                     f"{item.sender or '(未知发件人)'} · UID {item.uid}"
@@ -151,8 +151,3 @@ class Poller:
         status.setdefault("last_poll_at", "")
         self._rt.status = status
 
-    @staticmethod
-    def _record_ignored(cursor: CursorData, reason: str, sender: str) -> None:
-        from interfaces.email.cursor import add_ignored_event
-
-        add_ignored_event(cursor, reason, sender)

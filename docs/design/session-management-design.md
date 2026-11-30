@@ -11,7 +11,11 @@
     index.json                模型视图：{schema_version, next_seq, commits[]}
     meta.json                 会话属性：session_id / name / metadata
     {tool_use_id}.txt         主代理工具输出（流式写入，前端轮询）
-    exec_{id}/                子代理目录：index.json 执行日志 + 工具输出
+    exec_{id}/                子代理目录
+      index.json              执行日志元数据（task/summary/metadata，不含消息）
+      epochs/{n}.json         各 epoch 元数据（status/stats/summary）
+      epochs/{n}.messages.jsonl  各 epoch 消息（追加式，逐行容错）
+      run.json                AgentRun 记录（epoch 列表/投递状态）
 ```
 
 工作区数据目录由 `core.config.get_workspace_data_dir` 决定；sessions 子目录由
@@ -55,7 +59,9 @@
 `session.agent_logs`：
 
 - `_generate_exec_id()`：`exec_` + 短 ID。
-- `load_agent_log(exec_id)`：读取子代理执行日志（优先 `run.json` 元数据，回退 `index.json`）。
+- `load_agent_log(exec_id)`：读取执行日志元数据（`index.json`；缺失/损坏时回退 `run.json`）。
+- `load_execution(exec_id)`：合并各 epoch 消息；消息优先读 `epochs/{n}.messages.jsonl`
+  （逐行容错），旧布局回退 JSON 里内嵌的 `messages`。
 - `list_agent_logs()`、`delete_agent_log()`：列表与删除（删除走青少年守卫）。
 - 运行元数据的写入在 `core/agent_run.AgentRunStore/Manager`（`run.json` + 轮次）。
 

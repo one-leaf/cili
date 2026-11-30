@@ -1,5 +1,6 @@
-"""邮件游标与拦截统计（按账号分文件）。"""
+"""邮件游标与拦截记录（按账号分文件）。"""
 
+import json
 import time
 
 import pytest
@@ -7,10 +8,11 @@ import pytest
 from interfaces.email import state as state_mod
 from interfaces.email.cursor import (
     CursorData,
-    add_ignored_event,
     cursor_path,
+    ignored_events_path,
     ignored_summary,
     load_cursor,
+    record_ignored,
     save_cursor,
 )
 
@@ -46,25 +48,50 @@ class TestCursor:
 
 class TestIgnoredStats:
     def test_summary_counts_recent_only(self, email_data_dir):
-        cursor = CursorData(uidvalidity=1, last_uid=1)
-        add_ignored_event(cursor, "spam", "a@evil.com")
-        # 手工塞一条 30 小时前的记录
-        cursor.ignored.append({
-            "reason": "auto", "from": "old@x.com", "at": time.time() - 30 * 3600,
-        })
-        save_cursor("agent@example.com", cursor)
+        record_ignored("agent@example.com", "spam", "a@evil.com")
+        # 手工追加一条 30 小时前的记录
+        old = {"reason": "auto", "from": "old@x.com", "at": time.time() - 30 * 3600}
+        with ignored_events_path("agent@example.com").open("a", encoding="utf-8") as f:
+            f.write(json.dumps(old) + "\n")
         summary = ignored_summary("agent@example.com")
         assert summary["total"] == 1
         assert summary["by_reason"] == {"spam": 1}
         assert summary["recent"][0]["from"] == "a@evil.com"
 
-    def test_events_are_capped(self, email_data_dir):
-        cursor = CursorData()
+    def test_events_are_not_capped(self, email_data_dir):
+        """JSONL 追加存储不设条数上限：300 条全部保留"""
         for i in range(300):
-            add_ignored_event(cursor, "spam", f"x{i}@evil.com")
-        assert len(cursor.ignored) == 200
-        # 保留的是最近 200 条
-        assert cursor.ignored[-1]["from"] == "x299@evil.com"
+            record_ignored("agent@example.com", "spam", f"x{i}@evil.com")
+        summary = ignored_summary("agent@example.com")
+        assert summary["total"] == 300
+        lines = ignored_events_path("agent@example.com").read_text(
+            encoding="utf-8").splitlines()
+        assert len(lines) == 300
+
+    def test_corrupt_event_line_skipped(self, email_data_dir):
+        """单行损坏只跳过该条，其余拦截记录照常统计"""
+        record_ignored("agent@example.com", "spam", "a@evil.com")
+        path = ignored_events_path("agent@example.com")
+        lines = path.read_text(encoding="utf-8").split("\n")
+        lines.insert(1, "{broken json")
+        path.write_text("\n".join(lines), encoding="utf-8")
+        assert ignored_summary("agent@example.com")["total"] == 1
+
+    def test_legacy_ignored_migrated_to_jsonl(self, email_data_dir):
+        """旧版游标内嵌 ignored 列表：首次加载迁移到 JSONL 并去掉旧字段"""
+        path = cursor_path("agent@example.com")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({
+            "uidvalidity": 5,
+            "last_uid": 9,
+            "ignored": [{"reason": "spam", "from": "a@evil.com", "at": time.time()}],
+        }), encoding="utf-8")
+
+        cursor = load_cursor("agent@example.com")
+        assert cursor.uidvalidity == 5
+        assert cursor.last_uid == 9
+        assert "ignored" not in json.loads(path.read_text(encoding="utf-8"))
+        assert ignored_summary("agent@example.com")["total"] == 1
 
     def test_summary_without_file(self, email_data_dir):
         assert ignored_summary("nobody@example.com")["total"] == 0

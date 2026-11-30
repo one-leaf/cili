@@ -213,6 +213,8 @@ class SessionRunner(BaseSessionRunner):
         self._stats_base = stats_base or AgentStats()
         self._usage_base = usage_base or {}
         self._finalized = False
+        # 执行日志 JSONL 追加游标（count=已写消息数，last=上一条已写消息对象）
+        self._exec_msg_state: dict = {"count": None, "last": None}
         # 事件发布回调（由 agent_tool / background 注入，用于广播 session_progress）
         self._event_publisher = None
         # session_progress 事件节流：距上次发送不足 0.5s 则跳过，避免高频 SSE 事件堵塞前端
@@ -1613,6 +1615,8 @@ class SessionRunner(BaseSessionRunner):
 
         try:
             log_file = self.session_dir / "index.json"
+            log_data.pop("messages", None)
+            self._persist_exec_messages()
             atomic_write_json(log_file, log_data)
         except Exception as e:
             logger.warning(f"[SessionRunner:{self.role}] Failed to save progress: {e}")
@@ -1657,6 +1661,23 @@ class SessionRunner(BaseSessionRunner):
         try:
             self.session_dir.mkdir(parents=True, exist_ok=True)
             log_file = self.session_dir / "index.json"
+            log_data.pop("messages", None)
+            self._persist_exec_messages()
             atomic_write_json(log_file, log_data)
         except Exception as e:
             logger.warning(f"[SessionRunner:{self.role}] Failed to finalize: {e}")
+
+    def _persist_exec_messages(self) -> None:
+        """执行日志消息写入 ``epochs/{epoch}.messages.jsonl``（增量追加）。
+
+        index.json 只留元数据——消息不再随每次进度整份塞进一个 JSON。
+        """
+        from core.session import append_exec_messages, exec_messages_path
+
+        if not self.session_dir or not getattr(self, "_exec_id", None):
+            return
+        append_exec_messages(
+            exec_messages_path(self.session_dir, self.epoch),
+            self.messages,
+            self._exec_msg_state,
+        )

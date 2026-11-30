@@ -271,19 +271,15 @@ class TestAgentIntegration:
             assert len(output_files) == 0, \
                 f"[{protocol}] Small output files should be cleaned up, found: {output_files}"
             # Content is still persisted in messages
-            import json as _json
-            idx_file = session_dir / "index.json"
-            if idx_file.exists():
-                data = _json.loads(idx_file.read_text(encoding="utf-8"))
-                messages = data.get("messages", [])
-                tool_results = [
-                    block for msg in messages if msg.get("role") == "user"
-                    for block in (msg.get("content") if isinstance(msg.get("content"), list) else [])
-                    if isinstance(block, dict) and block.get("type") == "tool_result"
-                ]
-                assert any(
-                    tr.get("content") for tr in tool_results
-                ), f"[{protocol}] Tool results should be inlined in messages"
+            messages = _read_agent_messages(session_dir)
+            tool_results = [
+                block for msg in messages if msg.get("role") == "user"
+                for block in (msg.get("content") if isinstance(msg.get("content"), list) else [])
+                if isinstance(block, dict) and block.get("type") == "tool_result"
+            ]
+            assert any(
+                tr.get("content") for tr in tool_results
+            ), f"[{protocol}] Tool results should be inlined in messages"
 
     def test_cron_session_persistence(self, test_workspace_dir):
         """Cron 风格的会话持久化（exec_id）。"""
@@ -311,14 +307,28 @@ class TestAgentIntegration:
         with open(index_file, "r", encoding="utf-8") as f:
             saved_data = json.load(f)
         assert saved_data.get("session_id") == exec_id
-        assert "messages" in saved_data
+        # 消息已独立到 epoch JSONL（index.json 只留元数据）
+        assert "messages" not in saved_data
+        assert _read_agent_messages(session_dir), "epoch messages jsonl should exist"
 
 
 # ── 辅助函数 ──────────────────────────────────────────────────────────────────
 
 
 def _read_agent_messages(session_dir):
-    """从 index.json 读取 Agent 的消息列表。"""
+    """读取 Agent 的消息列表：优先 epoch JSONL，回退旧版 index.json messages。"""
+    epoch_files = sorted(
+        (session_dir / "epochs").glob("*.messages.jsonl"),
+        key=lambda p: int(p.name.split(".", 1)[0]) if p.name.split(".", 1)[0].isdigit() else 0,
+    )
+    if epoch_files:
+        messages = []
+        for path in epoch_files:
+            for line in path.read_text(encoding="utf-8").splitlines():
+                line = line.strip()
+                if line:
+                    messages.append(json.loads(line))
+        return messages
     index_file = session_dir / "index.json"
     if not index_file.exists():
         return []

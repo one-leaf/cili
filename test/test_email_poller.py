@@ -2,11 +2,17 @@
 
 import asyncio
 import email
+import json
 
 from interfaces.email import state as state_mod
 from interfaces.email.client import MailItem, PollResult
 from interfaces.email.config import EmailConfig
-from interfaces.email.cursor import CursorData, load_cursor, save_cursor
+from interfaces.email.cursor import (
+    CursorData,
+    ignored_events_path,
+    load_cursor,
+    save_cursor,
+)
 from interfaces.email.poller import Poller
 from interfaces.email.runtime import EmailRuntime
 
@@ -92,8 +98,12 @@ class TestNormalPoll:
         assert [i.uid for i in handler.items] == [12]
         cursor = load_cursor(ACCOUNT)
         assert cursor.last_uid == 12
-        assert cursor.ignored[-1]["reason"] == "spam"
-        assert cursor.ignored[-1]["from"] == "spam@evil.com"
+        events = [
+            json.loads(line)
+            for line in ignored_events_path(ACCOUNT).read_text(encoding="utf-8").splitlines()
+        ]
+        assert events[-1]["reason"] == "spam"
+        assert events[-1]["from"] == "spam@evil.com"
 
         status = runtime.status
         assert status["last_error"] == ""
