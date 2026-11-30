@@ -660,12 +660,19 @@ async function batchDelete() {
     const deletingCurrentWorkflow = window.WorkflowPane
         && selectedWorkflows.has(WorkflowPane.getCurrentWorkflowId());
     try {
+        let sessionFailures = [];
         if (selectedSessions.size) {
-            await fetch(`/api/workspaces/${currentWorkspace.uuid}/sessions/batch`, {
+            const resp = await fetch(`/api/workspaces/${currentWorkspace.uuid}/sessions/batch`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ session_ids: [...selectedSessions], action: 'delete' })
             });
+            const data = await resp.json().catch(() => ({}));
+            if (!resp.ok) {
+                showToast('批量删除失败：' + (data.detail || data.message || `HTTP ${resp.status}`));
+                return;
+            }
+            sessionFailures = (data.results || []).filter(item => !item.success);
         }
         let failed = 0;
         for (const workflowId of selectedWorkflows) {
@@ -680,6 +687,10 @@ async function batchDelete() {
         if (deletingCurrentWorkflow) WorkflowPane.close();
         await loadSessions();
         if (window.WorkflowPane) await WorkflowPane.refresh();
+        if (sessionFailures.length) {
+            const first = sessionFailures[0];
+            showToast(`${sessionFailures.length} 个会话删除失败：${first.error || '无权限'}`);
+        }
         if (failed) showToast(`${failed} 个工作流删除失败（可能正在运行）`);
     } catch (error) {
         console.error('Batch delete failed:', error);
@@ -727,9 +738,13 @@ async function toggleSessionHidden(session) {
         if (response.ok) {
             session.hidden = newHidden;
             renderSidebarList();
+        } else {
+            const data = await response.json().catch(() => ({}));
+            showToast('修改失败：' + (data.detail || data.message || `HTTP ${response.status}`));
         }
     } catch (error) {
         console.error('Failed to toggle hidden:', error);
+        showToast('修改失败：' + (error.message || error));
     }
 }
 
@@ -745,8 +760,8 @@ async function renameSession(session) {
             body: JSON.stringify({ name: newName })
         });
 
-        const result = await response.json();
-        if (result.success) {
+        const result = await response.json().catch(() => ({}));
+        if (response.ok && result.success) {
             // 更新当前会话的名称
             if (currentSession && currentSession.session_id === session.session_id) {
                 currentSession.name = newName;
@@ -754,11 +769,11 @@ async function renameSession(session) {
             // 刷新会话列表
             await loadSessions();
         } else {
-            alert('修改失败: ' + (result.message || '未知错误'));
+            showToast('修改失败：' + (result.detail || result.message || `HTTP ${response.status}`));
         }
     } catch (error) {
         console.error('修改会话名称失败:', error);
-        alert('修改失败: ' + error.message);
+        showToast('修改失败：' + (error.message || error));
     }
 }
 
@@ -801,8 +816,13 @@ async function deleteSession(session) {
         const response = await fetch(`/api/workspaces/${currentWorkspace.uuid}/sessions/${session.session_id}`, {
             method: 'DELETE'
         });
-        const result = await response.json();
+        const result = await response.json().catch(() => ({}));
 
+        if (!response.ok) {
+            const reason = result.detail || result.message || `HTTP ${response.status}`;
+            showToast('删除失败：' + reason);
+            return;
+        }
         if (result.success) {
             // 如果删除的是当前会话，清空聊天区域
             if (currentSession && currentSession.session_id === session.session_id) {
@@ -821,11 +841,11 @@ async function deleteSession(session) {
             // 重新加载会话列表
             await loadSessions();
         } else {
-            alert('删除失败: ' + result.message);
+            showToast('删除失败：' + (result.detail || result.message || '未知错误'));
         }
     } catch (error) {
         console.error('删除会话失败:', error);
-        alert('删除失败: ' + error.message);
+        showToast('删除失败：' + (error.message || error));
     }
 }
 
