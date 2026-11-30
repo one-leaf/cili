@@ -1553,7 +1553,7 @@
             </div>
             <div class="modal-body">
                     <div class="settings-pane">
-                        <div class="pane-desc"><strong>定时任务</strong> — 让 agent 按间隔、cron 表达式或指定时刻自动执行任务。</div>
+                        <div class="pane-desc" id="cron-pane-desc"><strong>定时任务</strong> — 让 agent 按间隔、cron 表达式或指定时刻自动执行任务。</div>
                         <div id="cron-status" class="settings-status" style="margin-bottom: 8px;"></div>
 
                         <div class="settings-card" id="cron-list-card">
@@ -1571,107 +1571,136 @@
                         <div id="cron-form" class="settings-card cron-form" style="display:none;">
                             <div class="settings-card-head">
                                 <span class="title" id="cron-form-title">新建定时任务</span>
+                                <span class="sub">保存后按调度自动执行</span>
                             </div>
                             <input type="hidden" id="cron-form-key">
-                            <div class="setting-row">
-                                <label for="cron-name">名称</label>
-                                <div class="control">
-                                    <input type="text" id="cron-name" placeholder="例如：daily-report">
+
+                            <div class="cron-section">
+                                <div class="cron-section-title">基本信息</div>
+                                <div class="settings-grid">
+                                    <div class="setting-row">
+                                        <label for="cron-name">名称</label>
+                                        <div class="control">
+                                            <input type="text" id="cron-name" placeholder="例如：daily-report">
+                                        </div>
+                                    </div>
+                                    <div class="setting-row">
+                                        <label for="cron-description">描述</label>
+                                        <div class="control">
+                                            <input type="text" id="cron-description" placeholder="人类可读的任务说明">
+                                        </div>
+                                    </div>
                                 </div>
                             </div>
-                            <div class="setting-row">
-                                <label for="cron-description">描述</label>
-                                <div class="control">
-                                    <input type="text" id="cron-description" placeholder="人类可读的任务说明">
-                                </div>
-                            </div>
-                            <div class="setting-row">
-                                <label for="cron-schedule-type">调度类型</label>
-                                <div class="control">
-                                    <select id="cron-schedule-type" style="width:200px">
-                                        <option value="interval">按间隔</option>
-                                        <option value="cron">cron 表达式</option>
-                                        <option value="at">一次性时刻</option>
-                                    </select>
-                                </div>
-                            </div>
-                            <div class="settings-grid" id="cron-fields-interval">
+
+                            <div class="cron-section">
+                                <div class="cron-section-title">调度</div>
                                 <div class="setting-row">
-                                    <label for="cron-interval-minutes">间隔（分钟）</label>
-                                    <div class="control"><input type="number" id="cron-interval-minutes" min="1" value="60"></div>
+                                    <label for="cron-schedule-type">调度类型</label>
+                                    <div class="control">
+                                        <select id="cron-schedule-type" style="width:200px">
+                                            <option value="interval">按间隔</option>
+                                            <option value="cron">cron 表达式</option>
+                                            <option value="at">一次性时刻</option>
+                                        </select>
+                                    </div>
                                 </div>
-                                <div class="setting-row">
-                                    <label for="cron-initial-delay">首次延迟</label>
-                                    <div class="control"><input type="number" id="cron-initial-delay" min="1" placeholder="可空"></div>
+                                <div class="settings-grid" id="cron-fields-interval">
+                                    <div class="setting-row">
+                                        <label for="cron-interval-minutes">间隔</label>
+                                        <div class="control cron-inline">
+                                            <input type="number" id="cron-interval-minutes" min="1" value="60">
+                                            <span class="cron-unit">分钟</span>
+                                        </div>
+                                    </div>
+                                    <div class="setting-row">
+                                        <label for="cron-initial-delay">首次延迟</label>
+                                        <div class="control cron-inline">
+                                            <input type="number" id="cron-initial-delay" min="1" placeholder="可空">
+                                            <span class="cron-unit">分钟</span>
+                                        </div>
+                                    </div>
                                 </div>
-                            </div>
-                            <div class="settings-grid" id="cron-fields-cron" style="display:none;">
-                                <div class="setting-row">
-                                    <label for="cron-expr">cron 表达式</label>
-                                    <div class="control"><input type="text" id="cron-expr" placeholder="0 9 * * *" style="width:220px"></div>
+                                <div class="settings-grid" id="cron-fields-cron" style="display:none;">
+                                    <div class="setting-row">
+                                        <label for="cron-expr">cron 表达式</label>
+                                        <div class="control"><input type="text" id="cron-expr" placeholder="0 9 * * *"></div>
+                                    </div>
+                                    <div class="setting-row">
+                                        <label for="cron-timezone">时区</label>
+                                        <div class="control"><input type="text" id="cron-timezone" placeholder="Asia/Shanghai"></div>
+                                    </div>
                                 </div>
-                                <div class="setting-row">
-                                    <label for="cron-timezone">时区</label>
-                                    <div class="control"><input type="text" id="cron-timezone" placeholder="Asia/Shanghai" style="width:200px"></div>
-                                </div>
-                            </div>
-                            <div class="settings-grid" id="cron-fields-at" style="display:none;">
-                                <div class="setting-row">
+                                <div class="setting-row" id="cron-fields-at" style="display:none;">
                                     <label for="cron-at-time">触发时刻</label>
-                                    <div class="control"><input type="text" id="cron-at-time" placeholder="2026-11-15T09:00:00+08:00" style="width:320px"></div>
+                                    <div class="control"><input type="text" id="cron-at-time" placeholder="2026-11-15T09:00:00+08:00"></div>
                                 </div>
                             </div>
-                            <div class="setting-row">
-                                <label for="cron-task">任务描述</label>
-                                <div class="control">
-                                    <textarea id="cron-task" rows="3" placeholder="告诉 master agent 要做什么"></textarea>
-                                </div>
-                            </div>
-                            <div class="setting-row">
-                                <label for="cron-plan">执行计划</label>
-                                <div class="control">
-                                    <textarea id="cron-plan" rows="3" placeholder="每行一步，例如：&#10;1. ...&#10;2. ..."></textarea>
-                                </div>
-                            </div>
-                            <div class="setting-row">
-                                <label for="cron-delivery-mode">投递目标</label>
-                                <div class="control">
-                                    <select id="cron-delivery-mode" style="width:220px">
-                                        <option value="none">不回传（仅 cron 会话）</option>
-                                        <option value="origin">回创建会话</option>
-                                        <option value="session">指定会话</option>
-                                    </select>
-                                </div>
-                            </div>
-                            <div class="settings-grid" id="cron-delivery-session-fields" style="display:none;">
+
+                            <div class="cron-section">
+                                <div class="cron-section-title">任务内容</div>
                                 <div class="setting-row">
-                                    <label for="cron-delivery-ws">工作区 UUID</label>
-                                    <div class="control"><input type="text" id="cron-delivery-ws" placeholder="留空 = 当前工作区" style="width:220px"></div>
+                                    <label for="cron-task">任务描述</label>
+                                    <div class="control">
+                                        <textarea id="cron-task" rows="3" placeholder="告诉 master agent 要做什么"></textarea>
+                                    </div>
                                 </div>
                                 <div class="setting-row">
-                                    <label for="cron-delivery-session">会话 ID</label>
-                                    <div class="control"><input type="text" id="cron-delivery-session" placeholder="目标会话 ID" style="width:220px"></div>
+                                    <label for="cron-plan">执行计划</label>
+                                    <div class="control">
+                                        <textarea id="cron-plan" rows="3" placeholder="每行一步，例如：&#10;1. ...&#10;2. ..."></textarea>
+                                    </div>
                                 </div>
                             </div>
-                            <div class="setting-row">
-                                <label>执行方式</label>
-                                <div class="control">
-                                    <div class="inline"><label class="switch"><input type="checkbox" id="cron-one-time" checked>一次性（执行后删除）</label></div>
+
+                            <div class="cron-section">
+                                <div class="cron-section-title">投递与执行</div>
+                                <div class="settings-grid">
+                                    <div class="setting-row">
+                                        <label for="cron-delivery-mode">投递目标</label>
+                                        <div class="control">
+                                            <select id="cron-delivery-mode" style="width:260px">
+                                                <option value="none">不回传（仅 cron 会话）</option>
+                                                <option value="origin">回创建会话</option>
+                                                <option value="session">指定会话</option>
+                                            </select>
+                                        </div>
+                                    </div>
+                                    <div class="setting-row">
+                                        <label>执行方式</label>
+                                        <div class="control">
+                                            <label class="switch"><input type="checkbox" id="cron-one-time" checked>一次性（执行后删除）</label>
+                                        </div>
+                                    </div>
+                                </div>
+                                <div class="settings-grid" id="cron-delivery-session-fields" style="display:none;">
+                                    <div class="setting-row">
+                                        <label for="cron-delivery-ws">工作区 UUID</label>
+                                        <div class="control"><input type="text" id="cron-delivery-ws" placeholder="留空 = 当前工作区"></div>
+                                    </div>
+                                    <div class="setting-row">
+                                        <label for="cron-delivery-session">会话 ID</label>
+                                        <div class="control"><input type="text" id="cron-delivery-session" placeholder="目标会话 ID"></div>
+                                    </div>
+                                </div>
+                                <div class="settings-grid">
+                                    <div class="setting-row">
+                                        <label for="cron-max-executions">最大执行次数</label>
+                                        <div class="control"><input type="number" id="cron-max-executions" min="1" max="9999" value="9999"></div>
+                                    </div>
+                                    <div class="setting-row">
+                                        <label for="cron-timeout">超时</label>
+                                        <div class="control cron-inline">
+                                            <input type="number" id="cron-timeout" min="0" value="900">
+                                            <span class="cron-unit">秒（0 = 不限）</span>
+                                        </div>
+                                    </div>
                                 </div>
                             </div>
-                            <div class="settings-grid">
-                                <div class="setting-row">
-                                    <label for="cron-max-executions">最大执行次数</label>
-                                    <div class="control"><input type="number" id="cron-max-executions" min="1" max="9999" value="9999"></div>
-                                </div>
-                                <div class="setting-row">
-                                    <label for="cron-timeout">超时（秒）</label>
-                                    <div class="control"><input type="number" id="cron-timeout" min="0" value="900"><div class="hint">0 = 不限</div></div>
-                                </div>
-                            </div>
-                            <div class="settings-actions">
-                                <button type="button" id="cron-save-btn" class="btn-primary">保存</button>
+
+                            <div class="cron-form-footer">
                                 <button type="button" id="cron-cancel-btn" class="btn-secondary">取消</button>
+                                <button type="button" id="cron-save-btn" class="btn-primary">保存</button>
                             </div>
                         </div>
                     </div>

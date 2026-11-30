@@ -4697,7 +4697,6 @@ details.p-headers-panel .p-headers {
     min-height: 0;
     overflow-y: auto;
     margin-top: 0;
-    padding-right: 6px;
 }
 
 /* 暗色下底部/批量按钮：避免浅底浅字 */
@@ -5839,7 +5838,7 @@ details.p-headers-panel .p-headers {
 
 /* 定时任务（工作区菜单直开弹窗） */
 #cron-modal #cron-task-list { overflow: visible; padding-right: 0; }
-#cron-modal #cron-form { overflow: visible; padding-right: 0; margin-top: 0; border-top: none; }
+#cron-modal #cron-form { overflow: visible; margin-top: 0; border-top: none; }
 #cron-modal .cron-form h3 { display: none; }
 #cron-modal .cron-task-list { display: flex; flex-direction: column; gap: 0; }
 #cron-modal .cron-card {
@@ -5883,6 +5882,125 @@ details.p-headers-panel .p-headers {
     font-size: var(--ms-fs-label);
 }
 #cron-modal #cron-status { margin-bottom: 4px; }
+
+/* 新建 / 编辑表单：分节 + 两列布局 */
+#cron-modal .modal-content {
+    height: min(88vh, 940px);
+    max-height: min(88vh, 940px);
+}
+#cron-modal .cron-section { margin-top: 10px; }
+#cron-modal .cron-section-title {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-size: var(--ms-fs-label);
+    font-weight: 600;
+    color: var(--ms-muted);
+    margin-bottom: 2px;
+}
+#cron-modal .cron-section-title::after {
+    content: "";
+    flex: 1;
+    height: 1px;
+    background: var(--ms-border);
+}
+#cron-modal #cron-form .setting-row { padding: 3px 0; }
+#cron-modal #cron-form .setting-row > label { width: 96px; }
+#cron-modal #cron-form .setting-row .control { flex: 1; min-width: 0; }
+#cron-modal #cron-form .settings-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0 24px;
+}
+#cron-modal #cron-form .setting-row .control.cron-inline {
+    flex-direction: row;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+#cron-modal .cron-unit {
+    font-size: var(--ms-fs-label);
+    color: var(--ms-muted);
+    white-space: nowrap;
+}
+#cron-modal #cron-form .setting-row textarea {
+    width: 100%;
+    min-height: 76px;
+    padding: 8px 12px;
+    border: 1px solid var(--ms-border);
+    border-radius: 8px;
+    background: var(--ms-control-bg);
+    color: var(--text-color);
+    font-family: inherit;
+    font-size: var(--ms-fs-body);
+    line-height: 1.55;
+    resize: vertical;
+    outline: none;
+}
+#cron-modal #cron-form .setting-row textarea:focus {
+    border-color: var(--primary-color);
+    box-shadow: 0 0 0 3px var(--ms-focus-ring);
+}
+
+/* 一次性开关 */
+/* 开关比输入框矮，与同排控件按 34px 行对齐 */
+#cron-modal #cron-form .setting-row .control:has(.switch) {
+    justify-content: center;
+    min-height: 34px;
+}
+#cron-modal .switch {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    font-size: var(--ms-fs-body);
+    color: var(--text-color);
+    cursor: pointer;
+    user-select: none;
+}
+#cron-modal .switch input[type="checkbox"] {
+    appearance: none;
+    -webkit-appearance: none;
+    flex: none;
+    width: 34px;
+    height: 20px;
+    margin: 0;
+    border-radius: 999px;
+    background: var(--ms-border-strong);
+    position: relative;
+    cursor: pointer;
+    transition: background-color .15s;
+}
+#cron-modal .switch input[type="checkbox"]::after {
+    content: "";
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    width: 16px;
+    height: 16px;
+    border-radius: 50%;
+    background: #fff;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, .18);
+    transition: transform .15s;
+}
+#cron-modal .switch input[type="checkbox"]:checked { background: var(--btn-soft-bg); }
+#cron-modal .switch input[type="checkbox"]:checked::after { transform: translateX(14px); }
+#cron-modal .switch input[type="checkbox"]:focus-visible {
+    outline: 2px solid var(--primary-color);
+    outline-offset: 2px;
+}
+
+/* 表单底栏 */
+#cron-modal .cron-form-footer {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 8px;
+    margin-top: 10px;
+    padding-top: 10px;
+    border-top: 1px solid var(--ms-border);
+}
+@media (max-width: 760px) {
+    #cron-modal #cron-form .settings-grid { grid-template-columns: minmax(0, 1fr); }
+}
 
 /* ═══════════════════════════════════════════════════════════════════
    记忆管理弹窗（与设置弹窗共用 .ms-scope 组件）

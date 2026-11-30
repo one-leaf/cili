@@ -235,6 +235,8 @@
     syncDeliveryFields();
     const listCard = byId('cron-list-card');
     if (listCard) listCard.style.display = 'none';
+    const paneDesc = byId('cron-pane-desc');
+    if (paneDesc) paneDesc.style.display = 'none';
     byId('cron-form').style.display = 'block';
     byId('cron-form').scrollTop = 0;
   }
@@ -244,6 +246,8 @@
     byId('cron-form').style.display = 'none';
     const listCard = byId('cron-list-card');
     if (listCard) listCard.style.display = '';
+    const paneDesc = byId('cron-pane-desc');
+    if (paneDesc) paneDesc.style.display = '';
     byId('cron-task-list').style.display = '';
   }
 
@@ -388,6 +392,8 @@
       byId('cron-task-list').style.display = '';
       const listCard = byId('cron-list-card');
       if (listCard) listCard.style.display = '';
+      const paneDesc = byId('cron-pane-desc');
+      if (paneDesc) paneDesc.style.display = '';
       state.workspaceUuid = workspaceUuid || '';
       load();
     },
