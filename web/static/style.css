@@ -4792,24 +4792,6 @@ details.p-headers-panel .p-headers {
     margin-top: 0;
 }
 
-/* 会话「+ 新建」：用主题主色提高可见度 */
-#new-session-btn {
-    background: var(--primary-color);
-    color: #fff;
-    border: 1px solid transparent;
-    border-radius: 5px;
-    font-weight: 600;
-    padding: 4px 10px;
-}
-#new-session-btn:hover {
-    background: var(--primary-hover);
-    color: #fff;
-}
-[data-theme="dark"] #new-session-btn,
-[data-theme="dark"] #new-session-btn:hover {
-    color: #18181b;
-}
-
 /* ─── 关于会话 ─────────────────────────────────────────── */
 .session-about-modal {
     width: min(760px, 92vw);
@@ -6597,12 +6579,7 @@ html:not([data-theme="dark"]) .message.thinking {
 .section-view-trigger .section-count { flex-shrink: 0; margin-left: 4px; }
 .section-header .section-actions { margin-left: auto; }
 
-/* 侧栏变窄：新建收为 ＋ 图标，再窄时隐藏计数 */
-.new-session-plus { display: none; }
-@container (max-width: 240px) {
-    .new-session-label { display: none; }
-    .new-session-plus { display: block; }
-}
+/* 侧栏变窄时隐藏计数（「新建」文字始终保留） */
 @container (max-width: 224px) {
     .section-view-trigger .section-count { display: none; }
 }
@@ -7171,19 +7148,19 @@ html:not([data-theme="dark"]) .message.thinking {
     background: var(--surface-card);
     color: var(--text-strong);
 }
+/* 会话「新建」：对齐 Edge 未激活 tab 的中性灰（--surface-user），扁平、有轮廓 */
 #new-session-btn {
-    background: var(--btn-soft-bg);
-    color: var(--btn-soft-fg);
-    border-color: var(--btn-soft-bg);
+    background: var(--surface-user);
+    color: var(--text-strong);
+    border: 1px solid var(--border-user);
+    border-radius: 5px;
+    font-weight: 600;
+    padding: 4px 10px;
 }
 #new-session-btn:hover {
-    background: var(--btn-soft-hover);
-    color: var(--btn-soft-fg);
-    border-color: var(--btn-soft-hover);
-}
-[data-theme="dark"] #new-session-btn,
-[data-theme="dark"] #new-session-btn:hover {
-    color: var(--btn-soft-fg);
+    background: var(--border-user);
+    color: var(--text-strong);
+    border-color: color-mix(in srgb, var(--border-user) 70%, var(--text-meta));
 }
 
 /* 次要状态文字与进度条 */
