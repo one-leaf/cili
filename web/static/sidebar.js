@@ -380,15 +380,24 @@ function toggleSessionItemMenu(session, btn) {
     const showDelete = !teenOn;
     const showShare = !teenOn || !teenPolicy.deny_share || teenUnlocked;
     const showHide = !teenOn || (!session.hidden && (!teenPolicy.deny_hide || teenUnlocked)) || session.hidden;
-    dropdown.innerHTML = `
-        <div class="session-dropdown-item" data-action="rename">${MENU_ICONS.rename}<span>修改名称</span></div>
-        ${showHide ? `<div class="session-dropdown-item" data-action="hide">${session.hidden ? MENU_ICONS.show : MENU_ICONS.hide}<span>${hideLabel}</span></div>` : ''}
-        <div class="session-dropdown-item" data-action="fork">${MENU_ICONS.fork}<span>分支会话</span></div>
-        <div class="session-dropdown-item" data-action="about">${MENU_ICONS.about}<span>关于会话</span></div>
-        ${showShare ? `<div class="session-dropdown-item" data-action="export">${MENU_ICONS.export}<span>导出会话</span></div>` : ''}
-        ${showShare ? `<div class="session-dropdown-item" data-action="share">${MENU_ICONS.share}<span>分享会话</span></div>` : ''}
-        ${showDelete ? `<div class="session-dropdown-item" data-action="delete">${MENU_ICONS.delete}<span>删除会话</span></div>` : ''}
-    `;
+    // 分组：编辑与信息 · 可见性与分享 · 危险操作，组间用分隔线隔开（与工作区菜单同规格）
+    const infoItems = [
+        `<div class="session-dropdown-item" data-action="rename">${MENU_ICONS.rename}<span>修改名称</span></div>`,
+        `<div class="session-dropdown-item" data-action="fork">${MENU_ICONS.fork}<span>分支会话</span></div>`,
+        `<div class="session-dropdown-item" data-action="about">${MENU_ICONS.about}<span>关于会话</span></div>`,
+    ];
+    const shareItems = [
+        showHide ? `<div class="session-dropdown-item" data-action="hide">${session.hidden ? MENU_ICONS.show : MENU_ICONS.hide}<span>${hideLabel}</span></div>` : '',
+        showShare ? `<div class="session-dropdown-item" data-action="export">${MENU_ICONS.export}<span>导出会话</span></div>` : '',
+        showShare ? `<div class="session-dropdown-item" data-action="share">${MENU_ICONS.share}<span>分享会话</span></div>` : '',
+    ].filter(Boolean);
+    const dangerItems = showDelete
+        ? [`<div class="session-dropdown-item" data-action="delete">${MENU_ICONS.delete}<span>删除会话</span></div>`]
+        : [];
+    dropdown.innerHTML = [infoItems, shareItems, dangerItems]
+        .filter(group => group.length)
+        .map(group => group.join(''))
+        .join('<div class="session-dropdown-sep" role="separator"></div>');
 
     // 添加菜单项点击事件
     dropdown.querySelectorAll('.session-dropdown-item').forEach(item => {

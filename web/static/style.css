@@ -1330,6 +1330,13 @@ body {
     opacity: 1;
 }
 
+/* 会话菜单分组分隔线（与工作区菜单同规格） */
+.session-dropdown-sep {
+    height: 1px;
+    margin: 4px 4px;
+    background: var(--menu-separator);
+}
+
 .empty-state {
     text-align: center;
     color: #aaa;
