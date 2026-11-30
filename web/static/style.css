@@ -3875,6 +3875,17 @@ html:not([data-theme="dark"]) .message.thinking {
     font-weight: 600;
 }
 
+.provider-enabled {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 12px;
+    color: var(--text-light);
+    white-space: nowrap;
+    cursor: pointer;
+}
+.provider-enabled input { accent-color: var(--primary-color); }
+
 .provider-status {
     display: flex;
     align-items: center;

@@ -51,6 +51,7 @@ class ModelSpecRequest(BaseModel):
 
 class ProviderRequest(BaseModel):
     """接入层配置（providers 表的值）。"""
+    enabled: bool | None = None
     protocol: str | None = None
     api_key: str | None = None
     auth_type: str | None = None

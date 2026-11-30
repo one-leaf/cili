@@ -166,6 +166,7 @@ class ProviderConfig:
     api_path: str = ""  # 协议路径覆盖；空 = 用协议默认（/v1/messages 等）
     headers: dict[str, str] = field(default_factory=dict)  # 值支持 {session_id} 占位符
     models: dict[str, ModelSpec] = field(default_factory=dict)  # 键 = 自由别名；省略时视为 {"default": {}}
+    enabled: bool = True  # provider 级开关；disabled 时其模型不可用
 
     @classmethod
     def from_dict(cls, data: dict) -> "ProviderConfig":
@@ -175,17 +176,32 @@ class ProviderConfig:
                       for key, v in raw_models.items()}
         else:
             models = {"default": ModelSpec.from_dict({})}
+        protocol = data.get("protocol") or data.get("interface_type") or "anthropic"
+        api_key = _expand_env_value(str(data.get("api_key", "")))
+        auth_type = str(data.get("auth_type", "auto"))
+        credential = str(data.get("credential") or "")
+        base_url = (data.get("base_url") or default_base_url(protocol)).rstrip("/")
+        if "enabled" in data:
+            enabled = bool(data.get("enabled"))
+        elif credential or auth_type == "oauth":
+            enabled = True
+        else:
+            unconfigured = (
+                base_url == default_base_url(protocol).rstrip("/")
+                and api_key in ("", "your-api-key-here")
+            )
+            enabled = not unconfigured
         return cls(
-            protocol=data.get("protocol") or data.get("interface_type") or "anthropic",
-            api_key=_expand_env_value(str(data.get("api_key", ""))),
-            auth_type=data.get("auth_type", "auto"),
+            protocol=protocol,
+            api_key=api_key,
+            auth_type=auth_type,
             backend=data.get("backend", "custom"),
-            credential=str(data.get("credential", "") or ""),
-            base_url=(data.get("base_url") or default_base_url(
-                data.get("protocol") or data.get("interface_type") or "anthropic")).rstrip("/"),
+            credential=credential,
+            base_url=base_url,
             api_path=_normalize_api_path(data.get("api_path")),
             headers={str(k): str(v) for k, v in (data.get("headers") or {}).items()},
             models=models,
+            enabled=enabled,
         )
 
     def to_dict(self) -> dict:
@@ -199,6 +215,7 @@ class ProviderConfig:
             "api_path": self.api_path,
             "headers": dict(self.headers),
             "models": {key: spec.to_dict() for key, spec in self.models.items()},
+            "enabled": self.enabled,
         }
 
 
@@ -442,6 +459,8 @@ class Config:
         provider = self.providers.get(provider_key)
         if provider is None:
             raise RuntimeError(f"模型引用 {ref!r} 的 provider {provider_key!r} 不存在；可用: {self.available_refs()}")
+        if not provider.enabled:
+            raise RuntimeError(f"模型引用 {ref!r} 的 provider {provider_key!r} 已停用；请启用或选择其他模型")
         spec = provider.models.get(model_key)
         if spec is None:
             raise RuntimeError(
@@ -465,21 +484,33 @@ class Config:
             cache_control=spec.cache_control,
         )
 
+    def _ref_enabled(self, ref: str) -> bool:
+        provider_key, sep, model_key = str(ref or "").partition("/")
+        provider = self.providers.get(provider_key)
+        return bool(sep and provider is not None and provider.enabled and model_key in provider.models)
+
     def available_refs(self) -> list[str]:
-        """全部可用模型引用（"provider键/模型键"），按 provider 分组排序。"""
-        return [f"{pkey}/{mkey}" for pkey in sorted(self.providers) for mkey in sorted(self.providers[pkey].models)]
+        """全部可用模型引用（只含 enabled provider），按 provider 分组排序。"""
+        return [
+            f"{pkey}/{mkey}"
+            for pkey in sorted(self.providers)
+            if self.providers[pkey].enabled
+            for mkey in sorted(self.providers[pkey].models)
+        ]
 
     def master_ref(self) -> str:
-        """master 角色的模型引用；agents 未配置时按"全局恰好只有一个可用模型"兜底。"""
+        """master 引用；显式引用失效/停用时自动跳到可用 provider。"""
         ref = (self.agents.get("master") or AgentConfig()).model
-        if ref:
+        if ref and self._ref_enabled(ref):
             return ref
         available = self.available_refs()
-        if len(available) == 1:
-            return available[0]
+        if available:
+            # 组织下发的 provider 优先，其次按 provider/model 排序第一个。
+            org = [r for r in available if r.split("/", 1)[0].startswith("org-")]
+            return (org or available)[0]
         raise RuntimeError(
-            f"未配置 agents.master.model 且无法从唯一可用模型兜底（可用: {available or '（无）'}）；"
-            f"请在 setting.json 的 agents.master.model 配置模型引用"
+            f"没有可用的模型 provider（当前引用: {ref or '未设置'}）；"
+            "请启用或配置模型"
         )
 
     def explicit_role_model(self, role: str) -> str | None:
@@ -495,11 +526,13 @@ class Config:
         """角色名 → 模型引用；worker/lite/workflow 未配置时继承 master。"""
         master_ref = self.master_ref()
         worker_ref = self.explicit_role_model("worker") or master_ref
+        lite_ref = self.explicit_role_model("lite") or master_ref
+        workflow_ref = self.explicit_role_model("workflow") or master_ref
         return {
             "master": master_ref,
-            "worker": worker_ref,
-            "lite": self.explicit_role_model("lite") or master_ref,
-            "workflow": self.explicit_role_model("workflow") or master_ref,
+            "worker": worker_ref if self._ref_enabled(worker_ref) else master_ref,
+            "lite": lite_ref if self._ref_enabled(lite_ref) else master_ref,
+            "workflow": workflow_ref if self._ref_enabled(workflow_ref) else master_ref,
         }
 
     @property

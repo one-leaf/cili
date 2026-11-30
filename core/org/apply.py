@@ -51,6 +51,8 @@ def _provider_payload(model: dict) -> dict:
     }
     provider.setdefault("protocol", "openai-compatible")
     provider["models"] = models
+    # 组织下发的 provider 始终可用；模型是否使用由 master 安全自动绑定。
+    provider["enabled"] = True
     return provider
 
 
@@ -157,6 +159,27 @@ def apply_config(
         providers.pop(old_key, None)
     providers[provider_key] = provider
 
+    # master 安全自动绑定：空、指向 disabled provider、或仍是上次自动绑定引用时才接管。
+    default_key = str(model.get("default_model") or model.get("default") or "").strip()
+    if default_key not in models:
+        default_key = sorted(models)[0]
+    org_ref = f"{provider_key}/{default_key}"
+    master_agent = dict(agents.get("master") or {})
+    current_master = str(master_agent.get("model") or "")
+    current_provider = current_master.split("/", 1)[0] if "/" in current_master else ""
+    current_enabled = False
+    if current_provider and isinstance(providers.get(current_provider), dict):
+        from core.config import ProviderConfig
+        current_enabled = ProviderConfig.from_dict(providers[current_provider]).enabled
+    auto_prev = str(state.get("master_auto_ref") or "")
+    auto_bind = (not current_master) or (not current_enabled) or (current_master == auto_prev)
+    if auto_bind:
+        if "master" not in roles_before or _is_org_ref(str(roles_before.get("master") or "")):
+            roles_before["master"] = "" if _is_org_ref(current_master) else current_master
+        master_agent["model"] = org_ref
+        agents["master"] = master_agent
+        applied["master"] = org_ref
+
     if not save_global_config(config):
         raise OrgApplyError("保存 setting.json 失败")
     _reload_cached_runners()
@@ -175,8 +198,13 @@ def apply_config(
             "last_sync": now_str(),
             "last_error": "部分角色未绑定（用户已手动改模型或组织模型键无效）" if skipped else "",
             "session_invalid": False,
+            "master_auto_ref": org_ref if auto_bind else "",
         }
     )
+    if auto_bind:
+        state["master_auto_ref"] = org_ref
+    else:
+        state.pop("master_auto_ref", None)
     if skipped:
         state["roles_skipped"] = skipped
     else:

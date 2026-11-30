@@ -333,11 +333,14 @@ function renderProviderCard(key, p) {
     const configured = isOAuth
         ? Boolean(p.credential && siwcConnected)
         : Boolean(p.api_key_masked || p.api_key);
-    const statusText = isOAuth
-        ? (siwcConnected ? '已连接' : '未登录')
-        : (configured ? '已配置' : '未配置');
+    const isEnabled = p.enabled !== false;
+    const statusText = !isEnabled
+        ? '已停用'
+        : (isOAuth
+            ? (siwcConnected ? '已连接' : '未登录')
+            : (configured ? '已配置' : '未配置'));
     const status = '<span class="provider-status" data-masked="' + (p.api_key_masked ? 1 : 0) + '">'
-        + '<span class="status-dot ' + (configured ? 'ok' : 'pending') + '"></span>'
+        + '<span class="status-dot ' + (isEnabled && configured ? 'ok' : 'pending') + '"></span>'
         + statusText + '</span>';
     const masked = p.api_key_masked
         ? '<div class="apikey-hint" title="留空保持不变">已保存：' + p.api_key_masked + '，留空则保持不变</div>'
@@ -377,6 +380,7 @@ function renderProviderCard(key, p) {
         + '<span class="provider-avatar">' + esc(initial) + '</span>'
         + '<input type="text" class="provider-key-input p-key" value="' + esc(key) + '" placeholder="模型提供商名称">'
         + '<span class="spacer"></span>'
+        + '<label class="provider-enabled" title="关闭后该提供商下所有模型不可用"><input type="checkbox" class="p-enabled"' + (isEnabled ? ' checked' : '') + '> 启用</label>'
         + status
         + '<button type="button" class="btn-ghost p-detect" title="自动检测网关模型列表">' + MS_ICONS.refresh + '检测模型</button>'
         + '<button type="button" class="icon-btn danger p-remove" title="删除提供商">' + MS_ICONS.trash + '</button>'
@@ -681,6 +685,7 @@ function collectAllRefs(providersArg) {
     document.querySelectorAll('.provider-card').forEach(function (card) {
         const pkey = card.querySelector('.p-key').value.trim();
         if (!pkey) return;
+        if (card.querySelector('.p-enabled') && !card.querySelector('.p-enabled').checked) return;
         card.querySelectorAll('.p-model-key').forEach(function (el) {
             const mkey = el.value.trim();
             if (mkey) refs.push(pkey + '/' + mkey);
@@ -780,7 +785,9 @@ function collectProviders() {
         });
         const authType = card.querySelector('.p-auth-type').value;
         const isOAuth = authType === 'oauth' || card.dataset.authType === 'oauth';
+        const enabledEl = card.querySelector('.p-enabled');
         const provider = {
+            enabled: enabledEl ? enabledEl.checked : true,
             protocol: card.querySelector('.p-interface-type').value,
             auth_type: isOAuth ? 'oauth' : authType,
             backend: card.querySelector('.p-server').value,

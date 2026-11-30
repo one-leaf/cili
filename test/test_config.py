@@ -116,7 +116,7 @@ class TestConfig:
         monkeypatch.delenv("ANTHROPIC_BASE_URL", raising=False)
         monkeypatch.delenv("ANTHROPIC_MODEL", raising=False)
 
-        with pytest.raises(RuntimeError, match="agents.master.model"):
+        with pytest.raises(RuntimeError, match="没有可用的模型 provider"):
             config.load_config()
 
     def test_load_config_new_schema(self, tmp_path, monkeypatch):
@@ -344,9 +344,9 @@ class TestModelResolution:
         assert cfg.model_for_role("master").name == "solo"
         assert cfg.model_for_role("lite").name == "solo"
 
-    def test_agents_omitted_multiple_models_fails(self):
-        with pytest.raises(RuntimeError, match="agents.master.model"):
-            self._make_config(agents={})
+    def test_agents_omitted_multiple_models_auto_picks_first(self):
+        cfg = self._make_config(agents={})
+        assert cfg.master_ref() == "bg/cheap"
 
     def test_env_interpolation(self, monkeypatch):
         """api_key 的 ${ENV_VAR} 整值插值"""
