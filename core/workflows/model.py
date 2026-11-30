@@ -10,7 +10,9 @@
 
 from __future__ import annotations
 
+import logging
 import math
+import posixpath
 import re
 import secrets
 from dataclasses import dataclass, field
@@ -48,6 +50,13 @@ WORKFLOW_STATUSES = {"idle", "running", "completed", "failed", "stopped", "inter
 STEP_STATUSES = {"pending", "running", "done", "failed", "stopped", "interrupted"}
 
 _ID_RE = re.compile(r"^[0-9a-f]{8}$")
+# 步骤结果文件路径（如 runs/{run_id}/steps/0/result.md、steps/1/result.md），
+# 由 runner 生成，不属于步骤定义里可声明的额外产物。
+_STEP_RESULT_RE = re.compile(r"(?:^|/)steps/\d+/result\.md$", re.IGNORECASE)
+# 未解析的占位符（{run_id}、<YYYY-MM-DD> 等）无法做存在性检查。
+_PLACEHOLDER_RE = re.compile(r"\{[^{}]*\}|<[^<>]*>")
+
+logger = logging.getLogger(__name__)
 
 
 class WorkflowValidationError(ValueError):
@@ -75,21 +84,34 @@ def _text(value: Any, *, field_name: str, max_len: int, required: bool) -> str:
 EXECUTOR_ROLES = {"worker", "lite"}
 
 
+def _is_concrete_path(value: str) -> bool:
+    """reads/outputs 只接受具体路径：排除步骤 result.md 与未解析占位符。"""
+    path = posixpath.normpath(value.replace("\\", "/").strip())
+    if path.lower() == "result.md":
+        return False
+    if _STEP_RESULT_RE.search(path):
+        return False
+    return not _PLACEHOLDER_RE.search(path)
+
+
 def _str_list(value: Any, *, field_name: str) -> list[str]:
     if value is None:
         return []
     if not isinstance(value, list):
         raise WorkflowValidationError(f"{field_name} 必须是数组")
-    if len(value) > 20:
-        raise WorkflowValidationError(f"{field_name} 最多 20 项")
     out: list[str] = []
     for item in value:
         text = str(item or "").strip()
         if not text:
             continue
+        if not _is_concrete_path(text):
+            logger.info("[workflows] 忽略 %s 中的非具体路径：%s", field_name, text)
+            continue
         if len(text) > 500:
             raise WorkflowValidationError(f"{field_name} 单项不能超过 500 字")
         out.append(text)
+    if len(out) > 20:
+        raise WorkflowValidationError(f"{field_name} 最多 20 项")
     return out
 
 
@@ -485,8 +507,9 @@ class Workflow:
             raw_steps = data.get("subtasks")  # 旧版字段
         if not isinstance(raw_steps, list):
             raise WorkflowValidationError("steps 必须是数组")
-        if not (1 <= len(raw_steps) <= MAX_STEPS):
-            raise WorkflowValidationError(f"步骤数量必须在 1–{MAX_STEPS} 之间")
+        if len(raw_steps) > MAX_STEPS:
+            # 0 步是「新建工作流」产生的空草稿，对话里补齐步骤后才能运行。
+            raise WorkflowValidationError(f"步骤数量不能超过 {MAX_STEPS}")
 
         name = _text(data.get("name"), field_name="工作流名称", max_len=MAX_WORKFLOW_NAME,
                      required=True)

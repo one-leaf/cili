@@ -6,7 +6,8 @@
 - 监督者只看到步骤序号与名称，调用 ``workflow_agent(step=N)``。
 - 工具从步骤定义解析执行器、输入产物路径和输出契约，启动一个
   worker/lite 会话执行该步骤；步骤之间不做 fork，依赖只通过文件读取。
-- 执行器写 ``runs/{run_id}/steps/{i}/result.md``；监督者只读运行清单。
+- 执行器写 ``workflows/{name}-{id}/{YYYYMMDD_HHmmSS}_{run_id}/steps/{i}/result.md``；
+  监督者只读运行清单。
 """
 
 from __future__ import annotations
@@ -747,14 +748,19 @@ class WorkflowRunner:
     def _build_step_prompt(self, index: int, step_def: WorkflowStep) -> str:
         workflow = self.workflow
         default_result = self._default_result_rel(index)
-        reads = list(step_def.reads)
-        if not reads:
-            by_id = {s.id: i for i, s in enumerate(workflow.steps)}
-            for src_id in step_def.sources:
-                src_index = by_id.get(src_id)
-                if src_index is not None:
-                    reads.append(self._default_result_rel(src_index))
-        outputs = list(step_def.outputs) or [default_result]
+        reads: list[str] = []
+        by_id = {s.id: i for i, s in enumerate(workflow.steps)}
+        for src_id in step_def.sources:
+            src_index = by_id.get(src_id)
+            if src_index is not None:
+                item = self._default_result_rel(src_index)
+                if item not in reads:
+                    reads.append(item)
+        for item in step_def.reads:
+            if item not in reads:
+                reads.append(item)
+        outputs = [default_result] + [
+            item for item in step_def.outputs if item != default_result]
         lines = [
             f"# 工作流「{workflow.name}」· 第 {index + 1}/{len(workflow.steps)} 步：{step_def.name}",
             "",
@@ -791,8 +797,9 @@ class WorkflowRunner:
         lines.extend(f"- {item}" for item in outputs)
         lines += [
             "",
-            f"结束时把本步的结果摘要写入 `{default_result}`（完成情况、关键结果、"
-            "生成文件路径、阻塞项）。",
+            f"其中 `{default_result}` 是本步结果文件：写入本步结果而不是过程日志，"
+            "至少包含完成情况、关键结果、生成文件路径、阻塞项；"
+            "详细产物可另存文件并在结果中给出路径。",
             "",
             "## 完成",
             "最后回复一段简短总结，并以 `状态: 完成` 或 `状态: 受阻: 原因` 结尾。",

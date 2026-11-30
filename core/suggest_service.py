@@ -91,11 +91,13 @@ def _workflow_fallback(ctx: dict) -> list[str]:
                 items.append(f"只重跑第 {index} 步：{step.name}"[:_MAX_ITEM_CHARS])
                 break
         items += ["把这次运行的结果文件发给我", "总结这次运行的问题"]
+    elif not workflow.steps:
+        items += ["描述这个工作流要解决的问题", "把目标拆成 3–5 个步骤",
+                  "说明每一步的输入和产物"]
     else:
         items.append("运行当前工作流")
-        if workflow.steps:
-            first = workflow.steps[0].name
-            items.append(f"修改第 1 步：{first}"[:_MAX_ITEM_CHARS])
+        first = workflow.steps[0].name
+        items.append(f"修改第 1 步：{first}"[:_MAX_ITEM_CHARS])
         items.append("增加一个汇总步骤")
     return items[:_MAX_ITEMS]
 
@@ -134,21 +136,21 @@ def generate_suggestions(runner, refresh: bool = False,
             workflow_ctx=workflow_ctx,
         )
     except SuggestError:
+        if workflow_ctx is not None:
+            return {"suggestions": _workflow_fallback(workflow_ctx),
+                    "source": "fallback", "route": route}
         if empty:
             logger.warning("[suggest] 空会话生成失败，使用静态兜底")
             return {"suggestions": list(_STATIC_FALLBACK),
                     "source": "fallback", "route": route}
-        if workflow_ctx is not None:
-            return {"suggestions": _workflow_fallback(workflow_ctx),
-                    "source": "fallback", "route": route}
         raise
     except Exception as e:  # noqa: BLE001 —— 统一转成可读失败语义
         logger.warning("[suggest] 生成失败: %s", e)
-        if empty:
-            return {"suggestions": list(_STATIC_FALLBACK),
-                    "source": "fallback", "route": route}
         if workflow_ctx is not None:
             return {"suggestions": _workflow_fallback(workflow_ctx),
+                    "source": "fallback", "route": route}
+        if empty:
+            return {"suggestions": list(_STATIC_FALLBACK),
                     "source": "fallback", "route": route}
         raise SuggestError("生成建议失败，请稍后再试") from e
 
@@ -371,6 +373,11 @@ def _instruction(is_empty: bool, exclude: list[str] | None = None,
                 "（调用 workflow 的 run_step，结合步骤名，如「只重跑第 3 步：编排行程」）；"
                 "把结果文件发给我；总结失败原因或各步耗时。"
             )
+        elif not wf.steps:
+            lines.append(
+                "这是空的工作流草稿：建议围绕描述目标、拆分 3–5 个步骤、"
+                "写明每一步的输入与产物；不要建议运行。"
+            )
         else:
             lines.append(
                 "建议围绕维护当前工作流：调整某步要求或执行器、增删步骤、"
@@ -382,7 +389,7 @@ def _instruction(is_empty: bool, exclude: list[str] | None = None,
             f"上一批建议：{previous}。请务必换不同的角度和说法，"
             "不要与它们相同或近义。"
         )
-    if is_empty and not draft:
+    if is_empty and not draft and workflow_ctx is None:
         lines.append("这是新会话，还没有任何对话，请给出冷启动建议。")
     lines.append('只输出 JSON：{"suggestions": ["..."]}，不要输出任何其他文字。')
     return "\n".join(lines)

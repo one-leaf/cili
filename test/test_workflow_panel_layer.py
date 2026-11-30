@@ -13,11 +13,22 @@ def make_runner(session):
     return SimpleNamespace(session=session, workspace_uuid=WS)
 
 
-def test_unbound_panel_prompts_create():
+def test_unbound_panel_points_to_sidebar():
     session = SimpleNamespace(metadata={"workflow_panel": {"workflow_id": ""}}, session_id="s")
     message = _gen_workflow_panel(make_runner(session))
     assert message is not None
-    assert "workflow.create" in message["content"]
+    assert "workflow.create" not in message["content"]
+    assert "侧栏" in message["content"]
+
+
+def test_empty_draft_prompts_update():
+    workflow = store.create_workflow(WS, {"name": "未命名工作流", "steps": []})
+    session = SimpleNamespace(metadata={"workflow_panel": {"workflow_id": workflow.id}},
+                              session_id="s")
+    message = _gen_workflow_panel(make_runner(session))
+    content = message["content"]
+    assert "空草稿" in content
+    assert "workflow.update" in content
 
 
 def test_bound_panel_renders_workflow():

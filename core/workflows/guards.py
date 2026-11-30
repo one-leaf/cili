@@ -15,6 +15,6 @@ def workflow_definition_violation(cwd: str, resolved: str) -> str | None:
         return None
     return (
         "Error: 工作流定义不能直接写文件。请改用 workflow 工具"
-        "（create / update / update_inputs / delete）；直接编辑 .cili/workflows "
+        "（update / update_inputs / delete）；直接编辑 .cili/workflows "
         "会绕过校验与面板绑定，界面不会刷新。"
     )

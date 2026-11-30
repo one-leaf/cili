@@ -1,4 +1,4 @@
-"""workflow 工具：面板会话绑定与 create/get/update/status。"""
+"""workflow 工具：面板会话绑定与 get/update/status。"""
 
 import json
 from types import SimpleNamespace
@@ -39,11 +39,12 @@ def test_tool_requires_panel_metadata():
     assert result.is_error
 
 
-def test_create_binds_session_and_get_returns_definition():
-    session = FakeSession({"workflow_panel": {"workflow_id": ""}})
+def test_update_draft_sets_name_and_steps():
+    draft = store.create_workflow(WS, {"name": "未命名工作流", "steps": []})
+    session = FakeSession({"workflow_panel": {"workflow_id": draft.id}})
     tool = make_tool(session)
     result = tool.execute(
-        action="create",
+        action="update",
         name="测试工作流",
         description="目标",
         steps=[
@@ -52,28 +53,22 @@ def test_create_binds_session_and_get_returns_definition():
         ],
     )
     assert not result.is_error
-    data = json.loads(result.output)
-    workflow_id = data["workflow_id"]
-    assert session.metadata["workflow_panel"]["workflow_id"] == workflow_id
     assert session.name == "[工作流面板] 测试工作流"
 
     get_result = tool.execute(action="get")
     payload = json.loads(get_result.output)
+    assert payload["workflow"]["id"] == draft.id
     assert payload["workflow"]["name"] == "测试工作流"
     assert payload["workflow"]["steps"][1]["sources"] == [payload["workflow"]["steps"][0]["id"]]
-    assert store.load_workflow(WS, workflow_id) is not None
+    assert len(store.load_workflow(WS, draft.id).steps) == 2
 
 
-def test_create_rejected_when_already_bound():
-    workflow = store.create_workflow(WS, {
-        "name": "已有工作流",
-        "steps": [{"name": "一", "requirement": "做事", "sources": []}],
-    })
-    session = FakeSession({"workflow_panel": {"workflow_id": workflow.id}})
-    tool = make_tool(session)
+def test_create_action_is_gone():
+    draft = store.create_workflow(WS, {"name": "未命名工作流", "steps": []})
+    tool = make_tool(FakeSession({"workflow_panel": {"workflow_id": draft.id}}))
     result = tool.execute(action="create", name="x",
                           steps=[{"name": "a", "requirement": "b", "sources": []}])
-    assert result.is_error
+    assert result.is_error and "unknown action" in result.output
 
 
 def test_update_renames_session_and_keeps_ids(monkeypatch):
@@ -145,16 +140,16 @@ def test_normal_chat_list_and_missing_inputs_are_structured():
     assert create.is_error
 
 
-def test_panel_create_and_update_inputs_definition():
-    session = FakeSession({"workflow_panel": {"workflow_id": ""}})
+def test_panel_update_inputs_definition():
+    draft = store.create_workflow(WS, {"name": "未命名工作流", "steps": []})
+    session = FakeSession({"workflow_panel": {"workflow_id": draft.id}})
     tool = make_tool(session)
     result = tool.execute(
-        action="create", name="带输入", steps=[{"name": "a", "requirement": "b"}],
+        action="update", name="带输入", steps=[{"name": "a", "requirement": "b"}],
         input_schema=INPUT_SCHEMA,
     )
     assert not result.is_error
-    workflow_id = json.loads(result.output)["workflow_id"]
-    workflow = store.load_workflow(WS, workflow_id)
+    workflow = store.load_workflow(WS, draft.id)
     assert workflow.inputs == INPUT_SCHEMA
 
     optional_schema = {
@@ -163,7 +158,7 @@ def test_panel_create_and_update_inputs_definition():
     }
     updated = tool.execute(action="update", input_schema=optional_schema)
     assert not updated.is_error
-    assert store.load_workflow(WS, workflow_id).inputs == optional_schema
+    assert store.load_workflow(WS, draft.id).inputs == optional_schema
 
 
 def test_normal_chat_run_passes_inputs_and_origin(monkeypatch):
@@ -231,6 +226,25 @@ def test_runs_get_run_and_delete_actions():
     assert session.metadata["workflow_panel"]["workflow_id"] == ""
 
 
+def test_delete_other_workflow_keeps_panel_binding():
+    current = store.create_workflow(WS, {
+        "name": "当前工作流",
+        "steps": [{"name": "一", "requirement": "做事", "sources": []}],
+    })
+    other = store.create_workflow(WS, {
+        "name": "别的工作流",
+        "steps": [{"name": "一", "requirement": "做事", "sources": []}],
+    })
+    session = FakeSession({"workflow_panel": {"workflow_id": current.id}})
+    tool = make_tool(session)
+
+    result = tool.execute(action="delete", workflow_id=other.id)
+    assert not result.is_error
+    assert store.load_workflow(WS, other.id) is None
+    assert session.metadata["workflow_panel"]["workflow_id"] == current.id
+    assert store.load_workflow(WS, current.id) is not None
+
+
 def test_send_to_user_enqueues_step_files(monkeypatch):
     from types import SimpleNamespace
 
@@ -256,8 +270,8 @@ def test_send_to_user_enqueues_step_files(monkeypatch):
     assert captured["entries"][0][0].endswith("result.md")
 
 
-def test_results_session_binds_workflow_and_blocks_create():
-    """结果会话可读/运行绑定的工作流，但不能 create/update"""
+def test_results_session_binds_workflow_and_blocks_edit():
+    """结果会话可读/运行绑定的工作流，但不能 update"""
     workflow = store.create_workflow(WS, {
         "name": "结果会话工作流",
         "steps": [{"name": "一", "requirement": "做事", "sources": []}],

@@ -267,10 +267,10 @@ def _gen_workflow_panel(runner) -> dict | None:
     if not workflow_id:
         return {
             "role": "user",
-            "content": "## 当前工作流（工作流面板）\n尚未创建工作流。请根据用户描述，"
-                       "用 `workflow.create` 创建工作流（名称/描述/步骤）。"
+            "content": "## 当前工作流（工作流面板）\n当前会话没有绑定工作流（旧数据）。"
+                       "请提示用户在侧栏重新新建工作流，不要尝试创建。"
                        "禁止用 write/edit/bash 直接写 `.cili/workflows/` 下的文件："
-                       "绕过工具不会绑定面板，界面也不会刷新。",
+                       "绕过工具不会同步面板，界面也不会刷新。",
         }
     try:
         from core.workflows import store
@@ -281,7 +281,8 @@ def _gen_workflow_panel(runner) -> dict | None:
     if workflow is None:
         return {
             "role": "user",
-            "content": "## 当前工作流（工作流面板）\n工作流已不存在；如需新建请用 `workflow.create`。",
+            "content": "## 当前工作流（工作流面板）\n工作流已不存在。"
+                       "请提示用户在侧栏重新新建工作流，不要尝试创建。",
         }
 
     lines = [
@@ -301,6 +302,10 @@ def _gen_workflow_panel(runner) -> dict | None:
     else:
         lines.append("- （无）")
     lines.append("步骤（序号 / 名称 / 来源 / 要求摘要）：")
+    if not workflow.steps:
+        lines.append("（空草稿：还没有步骤）")
+        lines.append("请根据用户描述，用 `workflow.update` 设置 name、description 与 steps；"
+                     "名称要概括目标，不要调用 create（已移除）。")
     by_id = {step.id: i + 1 for i, step in enumerate(workflow.steps)}
     for index, step in enumerate(workflow.steps, 1):
         sources = "、".join(f"{by_id.get(s, '?')}" for s in step.sources) or "无"

@@ -72,19 +72,32 @@ function examplesHtml(examples) {
         .join('');
 }
 
+function workflowCreationWelcomeHtml() {
+    return `<div class="welcome-message"><h2>描述你的工作目标</h2>`
+        + `<p>描述目标后 AI 会生成步骤，或点击示例：</p>`
+        + `<div class="welcome-examples">${examplesHtml(NEW_WORKFLOW_EXAMPLES)}</div></div>`;
+}
+
 // 空状态提示：工作流会话用运行/修改示例，工作流模式（未打开工作流）用创建示例，其余用会话示例
 function newSessionWelcomeHtml() {
     const metadata = (currentSession && currentSession.metadata) || {};
-    if (metadata.run_results || (metadata.workflow_panel && metadata.workflow_panel.workflow_id)) {
+    const panel = metadata.workflow_panel;
+    const openWorkflow = window.WorkflowPane
+        && typeof WorkflowPane.getCurrentWorkflow === 'function'
+        ? WorkflowPane.getCurrentWorkflow() : null;
+    // 新建工作流 = 已绑定但还没有步骤的空草稿，仍然展示「描述目标」欢迎语
+    const blankDraft = !!(panel && panel.workflow_id && openWorkflow
+        && openWorkflow.id === panel.workflow_id
+        && !(openWorkflow.steps || []).length);
+    if (blankDraft) return workflowCreationWelcomeHtml();
+    if (metadata.run_results || (panel && panel.workflow_id)) {
         const isResults = !!metadata.run_results;
         return `<div class="welcome-message"><h2>${isResults ? '这次运行的结果' : '编辑工作流'}</h2>`
             + `<p>可以直接提问，或点击示例：</p>`
             + `<div class="welcome-examples">${examplesHtml(workflowSessionExamples(metadata))}</div></div>`;
     }
-    if (metadata.workflow_panel || workflowWelcomeActive()) {
-        return `<div class="welcome-message"><h2>描述你的工作目标</h2>`
-            + `<p>描述目标后 AI 会生成步骤，或点击示例：</p>`
-            + `<div class="welcome-examples">${examplesHtml(NEW_WORKFLOW_EXAMPLES)}</div></div>`;
+    if (panel || workflowWelcomeActive()) {
+        return workflowCreationWelcomeHtml();
     }
     return `<div class="welcome-message"><h2>开始新对话</h2>`
         + `<p>输入消息开始使用，或点击示例：</p>`

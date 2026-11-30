@@ -367,6 +367,8 @@ class TestRealRunnerIntegration:
                 return LLMResponse(content=[TextBlock(text=text)])
 
         runner.client = _Client()
+        # 测试工作区共用 sessions 目录，fixture 可能载入别的用例的最近会话。
+        runner.session.messages.clear()
         before = list(runner.session.messages)
 
         result = generate_suggestions(runner)
@@ -535,6 +537,39 @@ class TestWorkflowSuggestions:
             lambda wid: {"workflow_panel": {"workflow_id": wid}})
         ctx = _workflow_context(runner)
         assert ctx is not None and ctx["kind"] == "panel"
+
+    def test_empty_draft_suggests_authoring_not_running(self):
+        from core.suggest_service import _instruction, _workflow_context, _workflow_fallback
+        from core.workflows import store
+
+        workflow = store.create_workflow("test", {"name": "未命名工作流", "steps": []})
+        runner = _StubRunner(responses=[], session_messages=_USER_MSG)
+        runner.session = SimpleNamespace(
+            messages=_USER_MSG,
+            metadata={"workflow_panel": {"workflow_id": workflow.id}})
+        runner.workspace_uuid = "test"
+        ctx = _workflow_context(runner)
+        items = _workflow_fallback(ctx)
+        assert "运行当前工作流" not in items
+        assert any("步骤" in item for item in items)
+        text = _instruction(True, None, "", ctx)
+        assert "空的工作流草稿" in text
+        assert "冷启动建议" not in text
+
+    def test_empty_draft_falls_back_to_authoring(self):
+        from core.suggest_service import generate_suggestions
+        from core.workflows import store
+
+        workflow = store.create_workflow("test", {"name": "未命名工作流", "steps": []})
+        runner = _StubRunner(responses=[], session_messages=[])
+        runner.session = SimpleNamespace(
+            messages=[],
+            metadata={"workflow_panel": {"workflow_id": workflow.id}})
+        runner.workspace_uuid = "test"
+        result = generate_suggestions(runner)
+        assert result["source"] == "fallback"
+        assert "运行当前工作流" not in result["suggestions"]
+        assert any("步骤" in item for item in result["suggestions"])
 
     def test_instruction_mentions_workflow_actions(self):
         from core.suggest_service import _instruction, _workflow_context

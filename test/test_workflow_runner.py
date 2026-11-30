@@ -133,6 +133,39 @@ def test_step_prompt_prefers_declared_paths():
     assert "data/in.json" in prompt and "out/result.md" in prompt
 
 
+def test_step_prompt_always_includes_source_results():
+    workflow = Workflow.from_dict({
+        "name": "x",
+        "steps": [
+            {"name": "a", "requirement": "b", "executor": "worker"},
+            {"name": "c", "requirement": "d", "sources": [0],
+             "reads": ["data/extra.csv"], "outputs": []},
+        ],
+    })
+    runner = WorkflowRunner(WS, workflow, WorkflowState())
+    runner._run_id = "abcd1234"
+    prompt = runner._build_step_prompt(1, workflow.steps[1])
+    assert "steps/1/result.md" in prompt          # 上游默认产物始终加入
+    assert "data/extra.csv" in prompt             # 声明的具体读取路径保留
+    assert "{run_id}" not in prompt
+
+
+def test_step_prompt_drops_result_contract_outputs():
+    workflow = Workflow.from_dict({
+        "name": "x",
+        "steps": [{
+            "name": "a", "requirement": "b", "executor": "worker",
+            "outputs": ["runs/{run_id}/steps/0/result.md"],
+        }],
+    })
+    runner = WorkflowRunner(WS, workflow, WorkflowState())
+    runner._run_id = "abcd1234"
+    prompt = runner._build_step_prompt(0, workflow.steps[0])
+    assert "{run_id}" not in prompt
+    assert "steps/1/result.md" in prompt
+    assert "本步结果文件" in prompt
+
+
 def test_tool_execute_runs_worker_and_returns_short_receipt(tmp_path):
     workflow = make_workflow()
     runner = WorkflowRunner(WS, workflow, WorkflowState())
@@ -196,6 +229,27 @@ def test_missing_declared_output_fails(tmp_path):
 
     result = runner._tool_execute(0)
     assert result.is_error is True and "缺少输出产物" in result.output
+
+
+def test_result_contract_outputs_are_ignored(tmp_path):
+    # 对话创建的工作流会把默认 result.md 写进 outputs，不能因此判失败。
+    workflow = Workflow.from_dict({
+        "name": "x",
+        "steps": [{
+            "name": "a", "requirement": "b", "executor": "worker",
+            "outputs": ["runs/{run_id}/steps/0/result.md"],
+        }],
+    })
+    runner = WorkflowRunner(WS, workflow, WorkflowState())
+    runner._run_id = "abcd1234"
+    runner._expected_index = 0
+    FakeRunner.result_path = tmp_path / "steps" / "1" / "result.md"
+    runner._default_result_rel = lambda index: str(FakeRunner.result_path)
+    runner._build_step_prompt = lambda index, step: "x"
+
+    result = runner._tool_execute(0)
+    assert result.is_error is False
+    assert workflow.steps[0].outputs == []
 
 
 def test_timeout_is_failed():

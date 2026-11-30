@@ -1,7 +1,8 @@
 """Workflow tool - 维护或运行工作流。
 
 两种模式：
-- 工作流面板会话（``metadata.workflow_panel``）：完整 create/get/update/run/stop/status；
+- 工作流面板会话（``metadata.workflow_panel``）：绑定一个已存在的工作流，
+  可 get/update/update_inputs/run/stop/status；
 - 普通 master 会话：list/get/run/stop/status，用于通过对话调用工作流。
 
 结果会话与步骤执行器不挂载该工具。
@@ -37,7 +38,8 @@ class WorkflowTool(Tool):
         "Manage or run workflows in this workspace. In a panel/results session the workflow is bound; "
         "in normal chat pass workflow_id.\n\n"
         "Actions (required): list, get, run, run_step, stop, status, runs, get_run, send_to_user; "
-        "create/update/update_inputs/delete are panel-only.\n"
+        "update/update_inputs/delete are panel-only. A panel session is always bound to an "
+        "existing workflow (freshly created panels are empty drafts); edit it with update.\n"
         "- run: params workflow_id, inputs {key: value}; missing required inputs returns "
         "{\"error\":\"missing_inputs\",\"missing\":[...]} — ask once and retry.\n"
         "- run_step: re-run one step (params step, workflow_id); requires a previous full run; "
@@ -50,7 +52,10 @@ class WorkflowTool(Tool):
         "steps: [{id?, name, requirement, sources: [index|step_id], executor?: \"worker\"|\"lite\", reads?: [path], outputs?: [path]}].\n"
         "- sources are 0-based earlier steps or step ids; each source must be earlier; they only select upstream artifacts (no shared conversation).\n"
         "- executor defaults to worker; lite for small read/summarize steps.\n"
-        "- reads defaults to upstream result.md; outputs defaults to runs/{run_id}/steps/{n}/result.md.\n"
+        "- reads: leave empty to read each source step's result.md; only list concrete extra files.\n"
+        "- outputs: concrete workspace-relative extra artifacts that must exist after the step "
+        "(e.g. out/report.csv); never declare result.md or paths with {placeholders} — each step's "
+        "result.md is required automatically at a runner-generated path.\n"
         "- ids are 8-hex; omit to generate, include to preserve existing steps.\n\n"
         "Rules: never write .cili/workflows/ directly (bypasses validation/panel/UI); changes apply immediately, "
         "change only what the user asked; run/update reject while running; delete only after explicit user confirmation; "
@@ -69,7 +74,7 @@ class WorkflowTool(Tool):
                 "action": {
                     "type": "string",
                     "enum": ["list", "get", "run", "run_step", "stop", "status",
-                             "create", "update", "update_inputs",
+                             "update", "update_inputs",
                              "delete", "runs", "get_run", "send_to_user"],
                     "description": "Action to perform. REQUIRED.",
                 },
@@ -90,12 +95,12 @@ class WorkflowTool(Tool):
                     "description": "run: {key: value}; value types follow input_schema "
                                    "(string/number/boolean/array).",
                 },
-                "name": {"type": "string", "description": "Workflow name (create/update)."},
-                "description": {"type": "string", "description": "Workflow description (create/update)."},
+                "name": {"type": "string", "description": "Workflow name (update)."},
+                "description": {"type": "string", "description": "Workflow description (update)."},
                 "input_schema": {
                     "type": "object",
                     "description": (
-                        "Input form definition (create/update/update_inputs): a JSON Schema "
+                        "Input form definition (update/update_inputs): a JSON Schema "
                         "object with type=\"object\", properties and an optional required "
                         "array. Each property may set type/title/description/default/enum/"
                         "format/items. string: format textarea/date/date-time, or enum for a "
@@ -105,7 +110,7 @@ class WorkflowTool(Tool):
                 },
                 "steps": {
                     "type": "array",
-                    "description": "Full step list (create/update).",
+                    "description": "Full step list (update).",
                     "items": {
                         "type": "object",
                         "properties": {
@@ -159,10 +164,6 @@ class WorkflowTool(Tool):
         try:
             if action == "list":
                 return self._list()
-            if action == "create":
-                if panel is None:
-                    return ToolResult("Error: create 仅在工作流面板会话可用", error=True)
-                return self._create(panel_id, name, description, steps, input_schema)
             if not workflow_id:
                 return ToolResult("Error: 需要 workflow_id；可先用 workflow.list 查看", error=True)
             if action == "get":
@@ -230,38 +231,6 @@ class WorkflowTool(Tool):
             })
         return ToolResult(json.dumps({"workflows": out}, ensure_ascii=False),
                           completed=True)
-
-    def _create(self, workflow_id: str, name, description, steps,
-                input_schema=None) -> ToolResult:
-        service, store = _svc()
-        if workflow_id:
-            return ToolResult("Error: 当前会话已绑定工作流，不能重复创建", error=True)
-        if not name or steps is None:
-            return ToolResult("Error: create 需要 name 与 steps", error=True)
-        self._teen_guard()
-        payload = {"name": name, "description": description or "", "steps": steps}
-        if input_schema is not None:
-            payload["inputs"] = input_schema
-        workflow = service.create_workflow(self.workspace_uuid, payload)
-        state = store.load_state(self.workspace_uuid, workflow.id)
-        session = self.session
-        if session is not None and hasattr(session, "metadata"):
-            session.metadata["workflow_panel"] = {"workflow_id": workflow.id}
-            if hasattr(session, "rename"):
-                session.rename(f"[工作流面板] {workflow.name}")
-            try:
-                session.save(force=True)
-            except Exception as exc:  # noqa: BLE001
-                logger.warning("[workflow] 绑定面板会话失败: %s", exc)
-        state.panel_session_id = getattr(session, "session_id", state.panel_session_id)
-        store.save_state(self.workspace_uuid, workflow.id, state)
-        return ToolResult(json.dumps({
-            "ok": True, "workflow_id": workflow.id, "name": workflow.name,
-            "inputs": workflow.inputs,
-            "input_fields": input_fields(workflow.inputs),
-            "steps": [{"id": s.id, "name": s.name, "sources": s.sources}
-                         for s in workflow.steps],
-        }, ensure_ascii=False), completed=True)
 
     def _get(self, workflow_id: str) -> ToolResult:
         service, store = _svc()
@@ -422,17 +391,21 @@ class WorkflowTool(Tool):
     def _delete(self, workflow_id: str) -> ToolResult:
         service, _store = _svc()
         self._teen_guard()
+        panel = self._panel_meta() or {}
+        bound = str(panel.get("workflow_id") or "")
         service.delete_workflow(self.workspace_uuid, workflow_id)
-        session = self.session
-        if session is not None and hasattr(session, "metadata"):
-            try:
-                session.metadata["workflow_panel"] = {"workflow_id": ""}
-                if hasattr(session, "rename"):
-                    session.rename("[工作流面板] 新建工作流")
-                if hasattr(session, "save"):
-                    session.save(force=True)
-            except Exception as exc:  # noqa: BLE001
-                logger.warning("[workflow] 清理面板绑定失败: %s", exc)
+        # 只有删除的是当前面板绑定的工作流时才解绑，删除别的工作流不能弄丢当前会话。
+        if bound and bound == workflow_id:
+            session = self.session
+            if session is not None and hasattr(session, "metadata"):
+                try:
+                    session.metadata["workflow_panel"] = {"workflow_id": ""}
+                    if hasattr(session, "rename"):
+                        session.rename("[工作流面板] 新建工作流")
+                    if hasattr(session, "save"):
+                        session.save(force=True)
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("[workflow] 清理面板绑定失败: %s", exc)
         return ToolResult(json.dumps({"ok": True, "deleted": workflow_id},
                                      ensure_ascii=False), completed=True)
 
@@ -447,7 +420,7 @@ class WorkflowTool(Tool):
         return panel if isinstance(panel, dict) else None
 
     def _results_meta(self) -> dict | None:
-        """结果会话绑定：只开放运行类动作（create/update 仍限面板）。"""
+        """结果会话绑定：只开放运行类动作（update 仍限面板）。"""
         session = self.session
         metadata = getattr(session, "metadata", None)
         if not isinstance(metadata, dict):

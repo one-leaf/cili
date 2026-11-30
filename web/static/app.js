@@ -3,7 +3,7 @@ const SESSION_CHANNEL_LABELS = {
     web: '网页', qq: 'QQ', wechat: '微信', cli: '终端', email: '邮件', cron: '定时',
 };
 
-// 当前会话是否是「未绑定的新建工作流」会话（metadata.workflow_panel.workflow_id 为空）
+// 当前会话是否是旧版未绑定工作流的面板会话（metadata.workflow_panel.workflow_id 为空）
 function onBlankWorkflowSession() {
     const panel = currentSession && currentSession.metadata && currentSession.metadata.workflow_panel;
     return !!(panel && !panel.workflow_id);
@@ -16,7 +16,7 @@ function onWorkflowRelatedSession() {
 }
 
 // 切换类型后让右侧聊天跟过来：
-// - 工作流模式且没打开工作流 → 打开/复用「新建工作流」会话，展示工作流示例
+// - 工作流模式且没打开工作流 → 新建空草稿工作流并打开它
 // - 会话模式且停在会话工作流会话上 → 回到最近的普通会话
 async function syncChatToMode() {
     if (!currentWorkspace) return;
@@ -30,7 +30,7 @@ async function syncChatToMode() {
                 && ((window.teenStatus.policy || {}).workflows || 'deny') === 'deny') {
             return;
         }
-        // 回到上次打开的工作流（还在的话），否则打开/复用「新建工作流」会话
+        // 回到上次打开的工作流（还在的话），否则新建空草稿工作流
         const entries = typeof WorkflowPane.getSidebarEntries === 'function'
             ? WorkflowPane.getSidebarEntries() : [];
         if (_lastWorkflowModeId && entries.some(item => item.id === _lastWorkflowModeId)) {

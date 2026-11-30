@@ -21,6 +21,8 @@ from core.workflows.model import (
 
 logger = logging.getLogger(__name__)
 
+DRAFT_WORKFLOW_NAME = "未命名工作流"
+
 
 class WorkflowBusyError(RuntimeError):
     """工作流正在运行或调度未就绪。"""
@@ -62,6 +64,28 @@ def get_workflow(workspace_uuid: str, workflow_id: str) -> Workflow:
     if workflow is None:
         raise WorkflowNotFoundError("工作流不存在")
     return workflow
+
+
+def get_or_create_draft(workspace_uuid: str) -> Workflow:
+    """新建工作流的空草稿：复用现有 0 步草稿，避免重复堆积。"""
+    with store.store_lock():
+        for item in store.list_workflows(workspace_uuid):
+            data = item.get("workflow") or {}
+            if data.get("hidden") or data.get("steps"):
+                continue
+            workflow = store.load_workflow(workspace_uuid, str(data.get("id") or ""))
+            if workflow is None or workflow.steps:
+                continue
+            # 只复用「原样未动」的草稿；用户改过名称/描述/输入项就另建，避免覆盖。
+            if (workflow.name != DRAFT_WORKFLOW_NAME
+                    or workflow.description or workflow.inputs):
+                continue
+            return workflow
+        return create_workflow(workspace_uuid, {
+            "name": DRAFT_WORKFLOW_NAME,
+            "description": "",
+            "steps": [],
+        })
 
 
 def get_state(workspace_uuid: str, workflow_id: str) -> WorkflowState:
@@ -215,6 +239,8 @@ def delete_workflow(workspace_uuid: str, workflow_id: str) -> None:
 def run_workflow(workspace_uuid: str, workflow_id: str,
                  inputs: dict | None = None, origin_session_id: str = "") -> WorkflowState:
     workflow = get_workflow(workspace_uuid, workflow_id)
+    if not workflow.steps:
+        raise WorkflowValidationError("工作流还没有步骤，请先在对话里描述需求并生成步骤")
     state = store.load_state(workspace_uuid, workflow_id)
     if runner_mod.is_workflow_running(workspace_uuid, workflow_id):
         raise WorkflowBusyError("工作流正在运行")
@@ -236,6 +262,8 @@ def run_workflow_step(workspace_uuid: str, workflow_id: str,
                       step: Any) -> WorkflowState:
     """只重跑某一步：复用上次运行的目录与上游产物，下游步骤不重跑。"""
     workflow = get_workflow(workspace_uuid, workflow_id)
+    if not workflow.steps:
+        raise WorkflowValidationError("工作流还没有步骤")
     state = store.load_state(workspace_uuid, workflow_id)
     if runner_mod.is_workflow_running(workspace_uuid, workflow_id):
         raise WorkflowBusyError("工作流正在运行")

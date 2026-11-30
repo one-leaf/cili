@@ -21,7 +21,6 @@ from core.session import SessionStore
 from core.workflows import service, store
 from core.workflows.model import WorkflowValidationError
 from core.workflows.sessions import (
-    ensure_new_workflow_panel_session,
     ensure_panel_session,
     ensure_results_session,
     find_workflow_by_panel_session,
@@ -166,10 +165,12 @@ async def panel_session(workspace_uuid: str,
     try:
         if workflow_id:
             workflow = service.get_workflow(workspace_uuid, workflow_id)
-            state = store.load_state(workspace_uuid, workflow_id)
-            session = ensure_panel_session(workspace_uuid, workflow, state)
         else:
-            session = ensure_new_workflow_panel_session(workspace_uuid)
+            # 新建工作流：先落一个空草稿，会话从第一轮对话起就绑定它。
+            workflow = service.get_or_create_draft(workspace_uuid)
+            workflow_id = workflow.id
+        state = store.load_state(workspace_uuid, workflow_id)
+        session = ensure_panel_session(workspace_uuid, workflow, state)
     except Exception as exc:  # noqa: BLE001
         raise _handle_error(exc) from exc
     return {"session_id": session.session_id, "workflow_id": workflow_id}

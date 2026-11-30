@@ -34,6 +34,16 @@ def test_create_load_list_and_delete():
     assert store.load_workflow(WS, workflow.id) is None
 
 
+def test_create_normalizes_step_io_paths():
+    payload = sample_payload()
+    payload["steps"][0]["outputs"] = [
+        "runs/{run_id}/steps/0/result.md", "out/report.md"]
+    workflow = store.create_workflow(WS, payload)
+    loaded = store.load_workflow(WS, workflow.id)
+    assert loaded is not None
+    assert loaded.steps[0].outputs == ["out/report.md"]
+
+
 def test_update_preserves_created_at():
     workflow = store.create_workflow(WS, sample_payload())
     time.sleep(0.01)

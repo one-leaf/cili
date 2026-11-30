@@ -7,6 +7,7 @@ import pytest
 
 from core.config import get_workspace_data_dir
 from core.workflows import service, store
+from core.workflows.model import WorkflowValidationError
 from web import routes_workflows
 
 WS = "test"
@@ -67,6 +68,73 @@ def test_panel_and_results_sessions():
     assert results["session_id"]
     state = service.get_state(WS, workflow.id)
     assert state.results_session_id == results["session_id"]
+
+
+def test_panel_session_without_workflow_creates_reusable_draft():
+    panel = call(routes_workflows.panel_session(WS, {}, ws_dir=ws_dir()))
+    assert panel["workflow_id"]
+    workflow = service.get_workflow(WS, panel["workflow_id"])
+    assert workflow.steps == []
+
+    again = call(routes_workflows.panel_session(WS, {}, ws_dir=ws_dir()))
+    assert again["workflow_id"] == panel["workflow_id"]
+    assert again["session_id"] == panel["session_id"]
+
+
+def test_legacy_unbound_panel_session_is_adopted():
+    from core.config import get_workspace_sessions_dir
+    from core.session import SessionStore
+    from core.workflows.sessions import ensure_panel_session
+
+    sessions_dir = get_workspace_sessions_dir(WS)
+    sessions_dir.mkdir(parents=True, exist_ok=True)
+    legacy = SessionStore.create_new_session(
+        sessions_dir, "[工作流面板] 新建工作流",
+        metadata={"hidden": True, "workflow_panel": {"workflow_id": ""}})
+
+    workflow = service.create_workflow(WS, {"name": "草稿", "steps": []})
+    state = store.load_state(WS, workflow.id)
+    state.panel_session_id = ""
+    store.save_state(WS, workflow.id, state)
+    session = ensure_panel_session(WS, workflow, state)
+    assert session.session_id == legacy.session_id
+    reloaded = SessionStore.load_session(legacy.session_id, sessions_dir)
+    assert reloaded.metadata["workflow_panel"]["workflow_id"] == workflow.id
+
+
+def test_named_empty_workflow_is_not_reused_as_draft():
+    named = service.create_workflow(WS, {"name": "我的草稿", "steps": []})
+    draft = service.get_or_create_draft(WS)
+    assert draft.id != named.id
+
+
+def test_panel_session_of_deleted_workflow_is_reused():
+    from core.workflows.sessions import ensure_panel_session
+
+    workflow = service.create_workflow(WS, {
+        "name": "将被删除",
+        "steps": [{"name": "一", "requirement": "做事", "sources": []}],
+    })
+    state = store.load_state(WS, workflow.id)
+    state.panel_session_id = ""
+    store.save_state(WS, workflow.id, state)
+    session = ensure_panel_session(WS, workflow, state)
+    old_session_id = session.session_id
+
+    service.delete_workflow(WS, workflow.id)
+    draft = service.create_workflow(WS, {"name": "未命名工作流", "steps": []})
+    draft_state = store.load_state(WS, draft.id)
+    draft_state.panel_session_id = ""
+    store.save_state(WS, draft.id, draft_state)
+    adopted = ensure_panel_session(WS, draft, draft_state)
+    assert adopted.session_id == old_session_id
+    assert adopted.metadata["workflow_panel"]["workflow_id"] == draft.id
+
+
+def test_empty_draft_cannot_run():
+    workflow = service.create_workflow(WS, {"name": "未命名工作流", "steps": []})
+    with pytest.raises(WorkflowValidationError):
+        service.run_workflow(WS, workflow.id, {})
 
 
 def test_runs_endpoints_are_empty_before_first_run():

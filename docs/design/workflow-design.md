@@ -23,7 +23,7 @@
 | `name` | 必填，≤50 字 |
 | `description` | ≤2000 字 |
 | `inputs` | JSON Schema 表单对象（`type=object`），properties ≤20 项、key 匹配 `[A-Za-z_][A-Za-z0-9_]{0,39}` |
-| `steps` | 1–20 步 |
+| `steps` | 0–20 步（0 步是「新建工作流」的空草稿，运行前必须补齐） |
 | `hidden` | 侧栏隐藏，与会话 `hidden` 同语义 |
 
 ### WorkflowStep
@@ -148,26 +148,26 @@ new run_id → reset_run → ensure_run_dir → inputs.md → run.json(initial)
 
 | 场景 | 可用 action |
 |---|---|
-| 工作流面板会话（`metadata.workflow_panel`） | `list/get/run/run_step/stop/status/create/update/update_inputs/delete/runs/get_run/send_to_user` |
+| 工作流面板会话（`metadata.workflow_panel`） | `list/get/run/run_step/stop/status/update/update_inputs/delete/runs/get_run/send_to_user` |
 | 普通 master 会话 | `list/get/run/stop/status`（`run` 必须带 `workflow_id`） |
 | 结果会话（监督者） | 动态注入 `workflow_agent(step)`；`workflow` 工具另可 `run_step/send_to_user` |
 
 `run` 的 `inputs` 必须是 `{key: value}`；缺必填项返回 `{"error":"missing_inputs","missing":[...]}`，
-提示用户补充后再重试，绝不自行编造输入。`create/update/update_inputs/delete` 仅面板可用。
+提示用户补充后再重试，绝不自行编造输入。`update/update_inputs/delete` 仅面板可用；面板会话始终绑定一个工作流（新建时为 0 步草稿）。
 
 ## 七、HTTP 接口（`web/routes_workflows.py`）
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | GET | `/api/workspaces/{ws}/workflows` | 列出工作流 |
-| POST | `/api/workspaces/{ws}/workflows` | 创建（面板） |
+| POST | `/api/workspaces/{ws}/workflows` | 创建（导入；「新建工作流」走 panel-sessions） |
 | GET/PUT | `/api/workspaces/{ws}/workflows/{id}` | 读取/更新定义 |
 | POST | `.../hidden` | 侧栏隐藏 |
 | DELETE | `.../{id}` | 删除（运行中拒绝） |
 | POST | `.../{id}/run` | `{inputs, origin_session_id}`，缺参返回 `missing_inputs` |
 | POST | `.../{id}/stop` | 停止 |
 | GET | `.../{id}/state` | 当前状态 |
-| POST | `.../panel-sessions` | 新建或复用面板会话 |
+| POST | `.../panel-sessions` | 新建或复用面板会话；未带 `workflow_id` 时创建空草稿并绑定 |
 | GET | `.../panel-sessions/by-session/{sid}` | 会话 → 工作流绑定 |
 | POST | `.../{id}/results-session` | 确保/新建结果会话 |
 | POST | `.../{id}/send-results` | 把本次运行产物发到指定会话（file card） |

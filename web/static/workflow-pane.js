@@ -313,12 +313,15 @@
     async function newWorkflow() {
         if (!state.workspaceUuid) return;
         try {
+            // 后端先落一个空草稿并绑定面板会话，避免「对话里创建后再刷新/选中」。
             const data = await api(`/api/workspaces/${ws()}/workflows/panel-sessions`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: '{}',
             });
             if (data.session_id) await loadSession(data.session_id);
+            if (data.workflow_id) await open(data.workflow_id, 'edit');
+            await loadWorkflows();
         } catch (error) { toast('新建工作流失败：' + error.message); }
     }
 
@@ -581,6 +584,10 @@
             toast('工作流不存在或尚未加载');
             return;
         }
+        if (!(workflow.steps || []).length) {
+            toast('工作流还没有步骤，请先在对话里描述需求');
+            return;
+        }
         if (!inputFields(workflow.inputs).length) {
             try { await launchRun(workflowId, {}); }
             catch (error) { toast('运行失败：' + error.message); }
@@ -826,13 +833,16 @@
         }
         const actions = $('wf-workflow-actions');
         if (actions) {
+            const canRun = (workflow.steps || []).length > 0;
+            const runBtn = canRun
+                ? '<button class="btn btn-small" data-act="run">运行</button>' : '';
             if (st.status === 'running') {
                 actions.innerHTML = '<button class="btn btn-small" data-act="stop">停止</button>' +
                     '<button class="btn btn-small" data-act="edit-workflow">编辑</button>' +
                     '<button class="btn btn-small" data-act="history">历史</button>' +
                     '<button class="btn btn-small btn-danger" data-act="delete">删除</button>';
             } else {
-                actions.innerHTML = '<button class="btn btn-small" data-act="run">运行</button>' +
+                actions.innerHTML = runBtn +
                     '<button class="btn btn-small" data-act="edit-workflow">编辑</button>' +
                     '<button class="btn btn-small" data-act="history">历史</button>' +
                     '<button class="btn btn-small btn-danger" data-act="delete">删除</button>';
@@ -1376,7 +1386,7 @@
     async function onTurnComplete(sessionId) {
         if (!sessionId) return;
         if (!state.currentWorkflowId) {
-            // 未绑定会话：可能刚刚通过 workflow.create 创建了工作流
+            // 旧版未绑定会话：历史数据里若曾绑定工作流，补开并选中
             try {
                 const data = await api(`/api/workspaces/${ws()}/workflows/panel-sessions/by-session/${encodeURIComponent(sessionId)}`);
                 if (data.workflow_id) {

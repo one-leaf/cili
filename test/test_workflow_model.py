@@ -78,8 +78,7 @@ def test_length_limits():
 
 
 def test_step_count_limits():
-    with pytest.raises(WorkflowValidationError):
-        Workflow.from_dict(payload(steps=[]))
+    assert Workflow.from_dict(payload(steps=[])).steps == []  # 新建工作流的空草稿
     many = [
         {"name": f"步骤{i}", "requirement": "做点事", "sources": []}
         for i in range(MAX_STEPS + 1)
@@ -120,6 +119,31 @@ def test_step_executor_and_io_contract_roundtrip():
     again = Workflow.from_dict(workflow.to_dict())
     assert again.steps[0].executor == "lite"
     assert again.steps[0].outputs == ["b.md"]
+
+
+def test_step_io_paths_drop_result_contract_and_placeholders():
+    workflow = Workflow.from_dict(payload(steps=[{
+        "name": "审查", "requirement": "输出报告",
+        "reads": [
+            "steps/1/result.md",
+            "runs/{run_id}/steps/0/result.md",
+            "steps\\2\\result.md",
+            "./result.md",
+            "steps/./1/result.md",
+            "data/input.csv",
+            ".research/assets/<YYYY-MM-DD>.png",
+        ],
+        "outputs": [
+            "runs/{run_id}/steps/0/result.md",
+            "result.md",
+            "./result.md",
+            "workflows/x-1234/20260101_000000_abcd/steps/1/result.md",
+            "out/report.md",
+        ],
+    }]))
+    step = workflow.steps[0]
+    assert step.reads == ["data/input.csv"]
+    assert step.outputs == ["out/report.md"]
 
 
 def test_step_executor_defaults_to_worker():
