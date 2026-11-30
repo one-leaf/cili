@@ -70,6 +70,40 @@ def test_panel_and_results_sessions():
     assert state.results_session_id == results["session_id"]
 
 
+def test_update_workflow_keeps_last_run_state():
+    from core.workflows.model import StepState
+
+    workflow = service.create_workflow(WS, {
+        "name": "保留状态",
+        "steps": [{"name": "一", "requirement": "做事", "sources": []}],
+    })
+    state = store.load_state(WS, workflow.id)
+    state.status = "failed"
+    state.run_id = "abcd1234"
+    state.started_at = "2026-01-01 00:00:00"
+    state.finished_at = "2026-01-01 00:01:00"
+    state.current_index = 0
+    state.run_inputs = {"x": "y"}
+    state.items[workflow.steps[0].id] = StepState(status="failed", error="boom")
+    store.save_state(WS, workflow.id, state)
+
+    service.update_workflow(WS, workflow.id, {
+        "name": "保留状态改",
+        "steps": [{
+            "id": workflow.steps[0].id, "name": "一改",
+            "requirement": "做事 2", "sources": [],
+        }],
+    })
+
+    again = store.load_state(WS, workflow.id)
+    assert again.status == "failed"
+    assert again.run_id == "abcd1234"
+    assert again.started_at == "2026-01-01 00:00:00"
+    assert again.run_inputs == {"x": "y"}
+    assert again.items[workflow.steps[0].id].status == "failed"
+    assert service.get_workflow(WS, workflow.id).name == "保留状态改"
+
+
 def test_panel_session_without_workflow_creates_reusable_draft():
     panel = call(routes_workflows.panel_session(WS, {}, ws_dir=ws_dir()))
     assert panel["workflow_id"]

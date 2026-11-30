@@ -202,19 +202,15 @@ def create_workflow(workspace_uuid: str, payload: dict[str, Any]) -> Workflow:
 
 
 def update_workflow(workspace_uuid: str, workflow_id: str, payload: dict[str, Any]) -> Workflow:
+    """只改定义，不动上次运行状态。
+
+    保留 run_id/items 才能「改完某一步 → 只重跑该步」；真正开始新运行
+    时再由 WorkflowRunner._loop 的 state.reset_run() 清空。
+    """
     if runner_mod.is_workflow_running(workspace_uuid, workflow_id):
         raise WorkflowBusyError("工作流正在运行，无法修改")
     with store.store_lock():
         workflow = store.update_workflow(workspace_uuid, workflow_id, payload)
-        state = store.load_state(workspace_uuid, workflow_id)
-        state.status = "idle"
-        state.run_id = ""
-        state.started_at = ""
-        state.finished_at = ""
-        state.current_index = 0
-        state.run_inputs = {}
-        state.items = {}
-        store.save_state(workspace_uuid, workflow_id, state)
     _publish_changed(workspace_uuid, workflow_id, "updated")
     return workflow
 
