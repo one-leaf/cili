@@ -39,8 +39,10 @@
 
 ## 三、存储与容量
 
-- 单文件：`{DATA_DIR}/inbox/inbox.json`，`{schema_version: 1, items: [...]}`；
-- 单进程单例 `get_inbox_store()` + `RLock`，整文件原子写；损坏走 `.corrupt-*` 备份回退；
+- 单文件 JSONL：`{DATA_DIR}/inbox/inbox.jsonl`，一行一条通知；
+- 单进程单例 `get_inbox_store()` + `RLock`，整文件原子重写；读取时单行损坏只跳过
+  该条（记日志），全部行不可读时按空收件箱继续并备份为 `.corrupt-*`；
+- 旧版整文件 JSON（`inbox.json`）首次加载自动迁移，原文件改名为 `inbox.json.bak`；
 - 上限 `MAX_ITEMS = 500`；清理顺序：过期已删除（30 天）→ 超限时按「已读 → 已删除 → 未读」
   淘汰最旧；`active` 读路径不写，`deleted/all` 视图会顺带 `purge_deleted()`；
 - 按 `created_at` 倒序（同秒按 id）。

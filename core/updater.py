@@ -14,6 +14,8 @@
      损坏；备份 + 残余清理 + 失败回滚）。应用成功且由 start.ps1 托管时以退出
      码 ``core.restart.RESTART_EXIT_CODE`` 退出，交回启动循环以全新进程重新加载代码。
 - 运行中重启：协议与空闲调度见 ``core/restart.py``（本模块只负责升级包下载与应用）。
+- 应用成功后在全局收件箱写一条通知（同一版本只写一次）；已打开的网页由前端
+  version.json 探测到版本变化后自动刷新。
 
 重启协议只在 start.ps1 托管下生效（启动前设 CILI_LAUNCHER=ps1，重启迭代前设
 CILI_LAUNCH_RESTART=1 抑制浏览器自动打开）。直接 python main.py 启动时无循环
@@ -486,6 +488,28 @@ def _log_changes(changes: dict | None) -> None:
 # （apply_pending_upgrade 通过 restart.note_apply_failed 上报）。
 
 
+def _notify_upgrade_applied(version: str, message: str, will_restart: bool) -> None:
+    """升级应用成功后在全局收件箱写一条通知（同一版本只提醒一次）。
+
+    通知失败（如收件箱文件被占用）只记日志，不阻断升级与重启流程。
+    """
+    try:
+        from core.inbox import get_inbox_store
+
+        body = f"{message}。"
+        body += ("服务将自动重启，已打开的网页会自动刷新。"
+                 if will_restart else "重启服务后生效。")
+        get_inbox_store().add(
+            title=f"系统已升级到 {version}",
+            body=body,
+            level="success",
+            source_type="system",
+            dedupe_key=f"upgrade-applied:{version}",
+        )
+    except Exception as e:  # noqa: BLE001 —— 通知失败不能阻断升级流程
+        logger.warning(f"[updater] 写入升级通知失败: {e}")
+
+
 def apply_pending_upgrade() -> dict | None:
     """启动时应用脚本目录下的升级包（main.py 启动早期调用）。
 
@@ -533,6 +557,11 @@ def apply_pending_upgrade() -> dict | None:
         else:
             logger.warning("[updater] 升级包删除失败，本次不请求重启（下次启动重试删除）")
         _log_changes(result.get("changes"))
+        _notify_upgrade_applied(
+            version=zip_version,
+            message=str(result.get("message") or ""),
+            will_restart=bool(result.get("restart")),
+        )
     else:
         logger.warning(f"[updater] 应用升级包失败: {result.get('error')}（保留升级包，下次启动重试）")
     return result

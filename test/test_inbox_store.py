@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from datetime import datetime, timedelta
 
 import pytest
@@ -12,7 +13,7 @@ from core.time_utils import now_str
 
 @pytest.fixture
 def store(tmp_path):
-    return InboxStore(tmp_path / "inbox.json")
+    return InboxStore(tmp_path / "inbox.jsonl")
 
 
 def test_add_and_list(store):
@@ -58,7 +59,7 @@ def test_dedupe_applies_to_deleted(store):
 
 def test_read_state_and_counts(store):
     a = store.add("a", source_type="tool")
-    b = store.add("b", source_type="tool")
+    store.add("b", source_type="tool")
     assert store.unread_count() == 2
 
     assert store.mark_read([a.id]) == 1
@@ -150,7 +151,7 @@ def test_prune_cap_prefers_removing_read(store, monkeypatch):
 
 
 def test_persists_across_instances(tmp_path):
-    path = tmp_path / "inbox.json"
+    path = tmp_path / "inbox.jsonl"
     first = InboxStore(path)
     item = first.add("t", body="hello")
     first.mark_read([item.id])
@@ -162,12 +163,72 @@ def test_persists_across_instances(tmp_path):
     assert loaded.body == "hello"
 
 
-def test_corrupt_file_recovers(tmp_path):
-    path = tmp_path / "inbox.json"
-    path.write_text("{not json", encoding="utf-8")
+def test_skips_corrupt_line(tmp_path):
+    """中间一行损坏：跳过该行，其余条目照常加载"""
+    path = tmp_path / "inbox.jsonl"
+    first = InboxStore(path)
+    a = first.add("a", body="one")
+    b = first.add("b", body="two")
+
+    lines = path.read_text(encoding="utf-8").split("\n")
+    lines.insert(1, "{broken json")
+    path.write_text("\n".join(lines), encoding="utf-8")
+
+    second = InboxStore(path)
+    items, total = second.list(status="all")
+    assert total == 2
+    assert {item.id for item in items} == {a.id, b.id}
+    assert second.get(a.id).body == "one"
+
+
+def test_skips_undecodable_line(tmp_path):
+    """行内出现非 UTF-8 字节：只跳过该行，不拖垮整个收件箱"""
+    path = tmp_path / "inbox.jsonl"
+    first = InboxStore(path)
+    a = first.add("a", body="one")
+    b = first.add("b", body="two")
+
+    lines = path.read_bytes().split(b"\n")
+    lines.insert(1, b"\xff\xfe broken bytes")
+    path.write_bytes(b"\n".join(lines))
+
+    second = InboxStore(path)
+    items, total = second.list(status="all")
+    assert total == 2
+    assert {item.id for item in items} == {a.id, b.id}
+
+
+def test_fully_corrupt_file_recovers(tmp_path):
+    """整个文件都读不出条目：备份现场，按空收件箱继续"""
+    path = tmp_path / "inbox.jsonl"
+    path.write_text("garbage\nnot json\n", encoding="utf-8")
     store = InboxStore(path)
     assert store.list()[1] == 0
-    assert any(p.name.startswith("inbox.json.corrupt-") for p in tmp_path.iterdir())
+    assert any(p.name.startswith("inbox.jsonl.corrupt-") for p in tmp_path.iterdir())
+
+
+def test_legacy_json_file_migrated(tmp_path):
+    """旧版整文件 JSON（inbox.json）首次加载自动迁移为 JSONL"""
+    legacy = tmp_path / "inbox.json"
+    legacy.write_text(json.dumps({
+        "schema_version": 1,
+        "items": [{
+            "id": "inb_20260101_000000_abcd1234",
+            "created_at": "2026-01-01 00:00:00",
+            "level": "info",
+            "title": "旧通知",
+            "body": "正文",
+            "source": {"type": "system"},
+        }],
+    }), encoding="utf-8")
+
+    store = InboxStore(tmp_path / "inbox.jsonl")
+    items, total = store.list(status="all")
+    assert total == 1
+    assert items[0].title == "旧通知"
+    assert (tmp_path / "inbox.jsonl").exists()
+    assert (tmp_path / "inbox.json.bak").exists()
+    assert not legacy.exists()
 
 
 def test_excerpt_hides_body_in_list(store):

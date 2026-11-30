@@ -188,7 +188,7 @@ def isolated_inbox(tmp_path, monkeypatch):
     """所有测试默认使用临时收件箱，避免 cron/workflow 用例写真实 data/cili。"""
     from core import inbox as inbox_mod
 
-    store = inbox_mod.InboxStore(tmp_path / "inbox.json")
+    store = inbox_mod.InboxStore(tmp_path / "inbox.jsonl")
     monkeypatch.setattr(inbox_mod, "_store", store)
     yield store
 

@@ -41,6 +41,8 @@ function connectEventSource() {
         if (_esWasDisconnected) {
             _esWasDisconnected = false;
             alignAfterReconnect();
+            // 断线重连常发生在升级重启之后：版本变了立即刷新，不必等定时检查
+            if (typeof reloadIfUpgraded === 'function') reloadIfUpgraded();
         }
     };
     es.onerror = () => { _esWasDisconnected = true; };

@@ -7,13 +7,17 @@
 - 本模块：AI / 系统 → 用户的持久通知，用户可见、可回看、有已读状态，
   **不进入 LLM 上下文**，只由 Web 读写。
 
-存储位置 ``{DATA_DIR}/inbox/inbox.json``，单进程 + RLock，整文件原子写。
+存储位置 ``{DATA_DIR}/inbox/inbox.jsonl``，单进程 + RLock，整文件原子重写。
+每行一条通知（JSONL），单行损坏只跳过该条，不影响其它通知的读取；旧版整文件
+JSON（``inbox.json``）在首次加载时自动迁移。
 规模由 ``MAX_ITEMS`` 与 ``DELETED_RETENTION_DAYS`` 约束。
 """
 
 from __future__ import annotations
 
+import json
 import logging
+import os
 import re
 import threading
 import uuid
@@ -22,12 +26,13 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from core.fs_utils import atomic_write_json, load_json_or_backup
+from core.fs_utils import atomic_write_text, load_json_or_backup
 from core.time_utils import now_str, parse_ts
 
 logger = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 1
+INBOX_FILE_NAME = "inbox.jsonl"
+LEGACY_FILE_NAME = "inbox.json"
 MAX_ITEMS = 500
 DELETED_RETENTION_DAYS = 30
 MAX_TITLE_CHARS = 120
@@ -174,33 +179,111 @@ class InboxStore:
     def _ensure_loaded(self) -> None:
         if self._loaded:
             return
-        raw = load_json_or_backup(
-            self.path, {"schema_version": SCHEMA_VERSION, "items": []}
-        )
+        items = self._load_items()
+        migrated = False
+        if not self.path.exists() and not items:
+            legacy_items = self._load_legacy_items()
+            if legacy_items is not None:
+                items, migrated = legacy_items, True
+        pruned = _prune_items(items)
+        self._items = pruned
+        self._loaded = True
+        if migrated or len(pruned) != len(items):
+            try:
+                self._save_items(pruned)
+                if migrated:
+                    self._retire_legacy_file()
+            except Exception:  # noqa: BLE001 —— 启动清理/迁移失败不阻塞使用
+                logger.exception("[inbox] 启动清理/迁移后写盘失败")
+
+    def _load_items(self) -> list[InboxItem]:
+        """逐行读取 JSONL；坏行跳过并记日志（单行损坏不影响其余条目）。"""
+        if not self.path.exists():
+            return []
+        items: list[InboxItem] = []
+        bad_lines: list[int] = []
+        try:
+            # 二进制逐行读取：行内出现非法字节（非 UTF-8）只跳过该行；文本模式下
+            # 解码错误会让整个文件读取失败，一行坏数据就拖垮整个收件箱。
+            with open(self.path, "rb") as f:
+                for lineno, raw_line in enumerate(f, 1):
+                    try:
+                        # utf-8-sig：手工编辑保存为带 BOM 的 UTF-8 时首行也能解析
+                        line = raw_line.decode("utf-8-sig").strip()
+                    except UnicodeDecodeError:
+                        bad_lines.append(lineno)
+                        continue
+                    if not line:
+                        continue
+                    try:
+                        entry = json.loads(line)
+                    except json.JSONDecodeError:
+                        bad_lines.append(lineno)
+                        continue
+                    item = InboxItem.from_dict(entry)
+                    if item is None:
+                        bad_lines.append(lineno)
+                    else:
+                        items.append(item)
+        except OSError as e:
+            # 读盘中段出错：保留已解析的条目，避免整个收件箱不可用
+            logger.error(
+                "[inbox] 读取收件箱失败（已读取 %s 条）: %s（%s）",
+                len(items), e, self.path,
+            )
+            return items
+
+        if bad_lines:
+            logger.warning(
+                "[inbox] 跳过 %s 行损坏通知（%s，行号 %s）",
+                len(bad_lines), self.path, ",".join(str(n) for n in bad_lines[:20]),
+            )
+            if not items:
+                # 整个文件都读不出条目：保留现场后按空收件箱继续（下次写入重建）
+                stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+                backup = self.path.with_name(
+                    f"{self.path.name}.corrupt-{stamp}-{uuid.uuid4().hex[:4]}"
+                )
+                try:
+                    os.replace(self.path, backup)
+                    logger.error("[inbox] 收件箱文件整体损坏，已备份到 %s", backup)
+                except OSError as e:
+                    logger.error("[inbox] 收件箱文件损坏且备份失败: %s", e)
+        return items
+
+    def _load_legacy_items(self) -> list[InboxItem] | None:
+        """读取旧版整文件 JSON（inbox.json）的条目；不是旧版布局时返回 None。"""
+        if self.path.name != INBOX_FILE_NAME:
+            return None
+        legacy = self.path.with_name(LEGACY_FILE_NAME)
+        if not legacy.exists():
+            return None
+        raw = load_json_or_backup(legacy, {})  # 旧文件损坏时自动备份为 .corrupt-*
         items: list[InboxItem] = []
         if isinstance(raw, dict):
             for entry in raw.get("items") or []:
                 item = InboxItem.from_dict(entry)
                 if item is not None:
                     items.append(item)
-        pruned = _prune_items(items)
-        self._items = pruned
-        self._loaded = True
-        if len(pruned) != len(items):
-            try:
-                self._save_items(pruned)
-            except Exception:  # noqa: BLE001 —— 启动清理失败不阻塞使用
-                logger.exception("[inbox] 启动清理后写盘失败")
+        logger.info("[inbox] 旧版收件箱 %s 迁移为 JSONL，共 %s 条", legacy, len(items))
+        return items
+
+    def _retire_legacy_file(self) -> None:
+        """迁移成功后把旧版 inbox.json 改名为 .bak（保留现场，不再读写）。"""
+        if self.path.name != INBOX_FILE_NAME:
+            return
+        legacy = self.path.with_name(LEGACY_FILE_NAME)
+        if not legacy.exists():
+            return
+        try:
+            os.replace(legacy, legacy.with_name(LEGACY_FILE_NAME + ".bak"))
+        except OSError as e:
+            logger.warning("[inbox] 旧版收件箱文件改名失败: %s", e)
 
     def _save_items(self, items: list[InboxItem]) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        atomic_write_json(
-            self.path,
-            {
-                "schema_version": SCHEMA_VERSION,
-                "items": [item.to_storage_dict() for item in items],
-            },
-        )
+        lines = [json.dumps(item.to_storage_dict(), ensure_ascii=False) for item in items]
+        atomic_write_text(self.path, "\n".join(lines) + ("\n" if lines else ""))
 
     def _commit(self, items: list[InboxItem], action: str) -> None:
         ordered = sorted(items, key=_sort_key, reverse=True)
@@ -554,7 +637,7 @@ def inbox_file_path() -> Path:
     """收件箱文件路径；每次调用读取当前 DATA_DIR，便于测试重定向。"""
     from core.config import DATA_DIR
 
-    return Path(DATA_DIR) / "inbox" / "inbox.json"
+    return Path(DATA_DIR) / "inbox" / INBOX_FILE_NAME
 
 
 def get_inbox_store() -> InboxStore:

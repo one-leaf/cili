@@ -260,12 +260,41 @@ function initSidebarViewMenu() {
     }
 }
 
+// ── 静默升级后自动刷新 ──────────────────────────────────
+// 自动升级只在重启时替换磁盘代码，已打开的页面仍跑旧前端资源。这里记录
+// 页面加载时的 version.json 版本，之后定期与服务端比对，不一致即刷新。
+let _pageAppVersion = '';
+
+async function reloadIfUpgraded() {
+    if (!_pageAppVersion || document.hidden) return;
+    // 回合进行中不刷新：会让前台流式渲染中断（服务端会话不受影响）
+    if (typeof isSending !== 'undefined' && isSending) return;
+    // 输入区有草稿/附件时不刷新：避免丢失未发送内容，下次检查再试
+    if (typeof hasDraft === 'function' && hasDraft()) return;
+    try {
+        const resp = await fetch(`/static/version.json?t=${Date.now()}`, { cache: 'no-store' });
+        if (!resp.ok) return;
+        const data = await resp.json();
+        if (data.version && String(data.version) !== _pageAppVersion) {
+            location.reload();
+        }
+    } catch (e) {
+        // 服务重启窗口内请求失败：下次检查再试
+    }
+}
+
+setInterval(reloadIfUpgraded, 60000);
+document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) reloadIfUpgraded();
+});
+
 // Load footer info from JSON
 async function loadFooter() {
     try {
         // 版本文件带时间戳缓存破除：自动升级更新版本号后，浏览器不再展示旧版
         const response = await fetch(`/static/version.json?t=${Date.now()}`);
         const data = await response.json();
+        _pageAppVersion = data.version ? String(data.version) : '';
         const footerContent = document.getElementById('footer-content');
         if (footerContent) {
             footerContent.innerHTML = `

@@ -446,6 +446,61 @@ class TestApplyPendingUpgrade:
         assert dest.exists()
 
 
+class TestUpgradeInboxNotification:
+    """升级应用成功后给用户写全局收件箱通知"""
+
+    def test_apply_success_writes_notification(self, tmp_path, monkeypatch, inbox_store):
+        """应用成功：写一条 system 通知，标题带新版本，正文带重启提示"""
+        project_root = _make_project(tmp_path, monkeypatch, "v20260911")
+        zip_path = _make_remote_zip(tmp_path, "v20260912", "new main")
+        shutil.copy(zip_path, project_root / updater.UPGRADE_ZIP_NAME)
+
+        result = updater.apply_pending_upgrade()
+        assert result["success"] is True and result.get("restart") is True
+
+        items, total = inbox_store.list(status="all")
+        assert total == 1
+        item = items[0]
+        assert "v20260912" in item.title
+        assert item.source["type"] == "system"
+        assert item.level == "success"
+        assert item.dedupe_key == "upgrade-applied:v20260912"
+        assert "自动重启" in item.body
+
+    def test_same_version_applied_twice_notifies_once(self, tmp_path, monkeypatch, inbox_store):
+        """同版本升级包重复应用（修复场景）只提醒一次（dedupe_key 去重）"""
+        project_root = _make_project(tmp_path, monkeypatch, "v20260911")
+        shutil.copy(_make_remote_zip(tmp_path, "v20260912", "new main"),
+                    project_root / updater.UPGRADE_ZIP_NAME)
+        assert updater.apply_pending_upgrade()["success"] is True
+
+        second = tmp_path / "second"
+        second.mkdir()
+        shutil.copy(_make_remote_zip(second, "v20260912", "new main 2"),
+                    project_root / updater.UPGRADE_ZIP_NAME)
+        assert updater.apply_pending_upgrade()["success"] is True
+
+        items, total = inbox_store.list(status="all")
+        assert total == 1
+
+    def test_notify_failure_does_not_block_upgrade(self, tmp_path, monkeypatch):
+        """通知写入失败只记日志：升级与 restart 标记不受影响"""
+        from core import inbox as inbox_mod
+
+        project_root = _make_project(tmp_path, monkeypatch, "v20260911")
+        shutil.copy(_make_remote_zip(tmp_path, "v20260912", "new main"),
+                    project_root / updater.UPGRADE_ZIP_NAME)
+
+        def _raise(*args, **kwargs):
+            raise RuntimeError("收件箱不可用")
+
+        monkeypatch.setattr(inbox_mod, "get_inbox_store", _raise)
+        result = updater.apply_pending_upgrade()
+        assert result["success"] is True
+        assert result.get("restart") is True
+        assert (project_root / "main.py").read_text(encoding="utf-8") == "new main"
+
+
 class TestDownloadUpgradeZip:
     """下载升级包到脚本目录（只下载，不应用）"""
 
