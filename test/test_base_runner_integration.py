@@ -226,9 +226,10 @@ class TestAgentIntegration:
             "task": task,
             "cwd": str(test_workspace_dir),
             "session_dir": session_dir,
+            # 自主执行的消息按 exec_id 写入 epochs/{n}.messages.jsonl；
+            # 不传 exec_id 时不会落盘消息，测试就查不到历史。
+            "exec_id": exec_id or f"agent_{secrets.token_hex(4)}",
         }
-        if exec_id:
-            kwargs["exec_id"] = exec_id
 
         runner = SessionRunner(dgx_config, role="worker", **kwargs)
         result = runner.run()

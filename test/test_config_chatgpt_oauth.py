@@ -59,7 +59,9 @@ def test_non_oauth_provider_still_requires_key(monkeypatch):
     # 清掉环境变量：否则 ANTHROPIC_API_KEY 会作为兜底 key 掩盖「缺 key」的断言
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     raw = {
-        "providers": {"p": {"protocol": "openai", "models": {"m": {}}}},
+        # 显式启用：默认 base_url + 空 key 会被判为「未配置」而停用，
+        # 这里要验证的是启用后的 provider 仍必须有 key。
+        "providers": {"p": {"protocol": "openai", "enabled": True, "models": {"m": {}}}},
         "agents": {"master": {"model": "p/m"}},
     }
     try:
