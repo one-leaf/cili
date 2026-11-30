@@ -6,8 +6,8 @@
 // （下载完成后服务端会等会话空闲自动重启，也可手动「立即重启应用」）。
 
 let updatePollTimer = null;
-// 轮询间隔 10 秒；上限 15 分钟（后台最坏情况：4 个镜像 × 120s 超时 + 传输）
-const UPDATE_POLL_INTERVAL_MS = 10000;
+// 轮询间隔 2 秒（下载中要展示百分比实时进度）；上限 15 分钟（后台最坏情况：4 个镜像 × 120s 超时 + 传输）
+const UPDATE_POLL_INTERVAL_MS = 2000;
 const UPDATE_POLL_MAX_MS = 15 * 60 * 1000;
 
 let aboutVersionPromise = null;
@@ -34,6 +34,45 @@ function setAboutStatus(el, text, kind) {
     if (!el) return;
     el.className = 'about-status' + (kind ? ' ' + kind : '');
     el.textContent = text;
+}
+
+function formatBytes(n) {
+    if (!n || !Number.isFinite(n) || n <= 0) return '0 B';
+    if (n < 1024) return Math.round(n) + ' B';
+    if (n < 1024 * 1024) return (n / 1024).toFixed(0) + ' KB';
+    return (n / 1024 / 1024).toFixed(1) + ' MB';
+}
+
+// 进度条：有总大小时按真实百分比定格，无总大小时回到 CSS 的不确定动画
+function setAboutProgressBar(pct) {
+    const bar = document.querySelector('#about-card .about-progress i');
+    if (!bar) return;
+    if (pct === null) {
+        bar.style.width = '';
+        bar.style.animation = '';
+        bar.style.transform = '';
+        return;
+    }
+    bar.style.animation = 'none';
+    bar.style.transform = 'none';
+    bar.style.transition = 'width .3s ease';
+    bar.style.width = Math.max(0, Math.min(100, pct)) + '%';
+}
+
+// 下载中状态文字：`正在下载升级包… 45%（12.3 MB / 27.1 MB）`
+function renderDownloadProgress(statusEl, progress) {
+    const downloaded = (progress && progress.downloaded) || 0;
+    const total = progress && progress.total;
+    if (total > 0) {
+        const pct = Math.min(100, Math.floor(downloaded * 100 / total));
+        setAboutStatus(statusEl, `正在下载升级包… ${pct}%（${formatBytes(downloaded)} / ${formatBytes(total)}）`, '');
+        setAboutProgressBar(pct);
+    } else {
+        setAboutStatus(statusEl, downloaded > 0
+            ? `正在下载升级包… 已下载 ${formatBytes(downloaded)}`
+            : '正在下载升级包…', '');
+        setAboutProgressBar(null);
+    }
 }
 
 function setAboutLocalVersion(version) {
@@ -72,7 +111,7 @@ async function loadAboutStatus() {
         }
         if (data.downloading) {
             if (card) card.classList.add('downloading');
-            setAboutStatus(statusEl, '正在下载升级包…', '');
+            renderDownloadProgress(statusEl, data.progress);
             pollDownloadStatus();
         } else {
             if (card) card.classList.remove('downloading');
@@ -189,7 +228,11 @@ function pollDownloadStatus() {
             const data = await resp.json();
             // 是否结束只看 downloading：不能用 last_result 为空当「尚未结束」，
             // 否则自动下载失败（没有结果写入口）后会无限轮询。
-            if (data.downloading && Date.now() - startedAt < UPDATE_POLL_MAX_MS) return;
+            if (data.downloading && Date.now() - startedAt < UPDATE_POLL_MAX_MS) {
+                // 下载中：刷新百分比后再等下一轮
+                renderDownloadProgress(document.getElementById('about-update-status'), data.progress);
+                return;
+            }
             clearInterval(updatePollTimer);
             updatePollTimer = null;
             const statusEl = document.getElementById('about-update-status');
@@ -211,7 +254,13 @@ function pollDownloadStatus() {
                 loadAboutStatus();
             }
         } catch (e) {
-            // 网络抖动：下一轮继续（受上面的时间上限约束）
+            // 网络抖动：下一轮继续；失败也要受时间上限约束，否则服务重启期间会无限轮询
+            if (Date.now() - startedAt >= UPDATE_POLL_MAX_MS) {
+                clearInterval(updatePollTimer);
+                updatePollTimer = null;
+                setAboutStatus(document.getElementById('about-update-status'),
+                    '⚠ 无法获取下载状态，请稍后重新打开本页查看结果', 'err');
+            }
         }
     }, UPDATE_POLL_INTERVAL_MS);
 }

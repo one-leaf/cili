@@ -53,14 +53,20 @@ async def check_update():
 
 @router.get("/api/update/status")
 async def update_status():
-    """升级状态：本地/升级包版本、是否下载中、最近一次下载结果、启动方式。"""
+    """升级状态：本地/升级包版本、是否下载中、下载进度、最近一次下载结果、启动方式。"""
     zip_path = updater.get_upgrade_zip_path()
     zip_exists = zip_path.exists()
-    zip_version = updater.read_zip_version(str(zip_path)) if zip_exists else None
+    # _starting 也算「下载中」：POST 已返回但线程尚未置位 is_downloading 的窗口
+    downloading = updater.is_downloading() or _starting
+    # 下载中不打开升级包读版本：Windows 上读句柄会与下载线程的 os.replace
+    # 抢占，可能让下载以 WinError 32 失败（此期间旧包版本也不展示）
+    zip_version = (updater.read_zip_version(str(zip_path))
+                   if zip_exists and not downloading else None)
     return {
         "local_version": updater.get_local_version(),
-        # _starting 也算「下载中」：POST 已返回但线程尚未置位 is_downloading 的窗口
-        "downloading": updater.is_downloading() or _starting,
+        "downloading": downloading,
+        # 已下载字节 / 总字节（无 Content-Length 时 total 为 None），前端显示百分比
+        "progress": updater.get_download_progress(),
         "last_result": updater.get_last_download_result(),
         "zip_present": zip_exists,
         "zip_version": zip_version,

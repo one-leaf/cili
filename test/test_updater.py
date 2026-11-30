@@ -643,6 +643,73 @@ class TestDownloadUpgradeZip:
         assert updater.is_downloading() is False
 
 
+class TestDownloadProgress:
+    """下载进度（字节计数）：UI 百分比的数据源"""
+
+    def test_download_zip_tracks_progress(self, tmp_path, monkeypatch):
+        """分块下载时 downloaded 逐块累加，total 取 Content-Length"""
+        import sys
+
+        snapshots = []
+
+        class FakeResponse:
+            headers = {"content-length": "6"}
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def raise_for_status(self):
+                pass
+
+            def iter_bytes(self):
+                for chunk in (b"abc", b"def"):
+                    yield chunk
+                    snapshots.append(updater.get_download_progress())
+
+        class FakeClient:
+            def __init__(self, **kwargs):
+                pass
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def stream(self, method, url):
+                return FakeResponse()
+
+        # 进度是模块级状态，测试结束后恢复，避免影响后续用例
+        monkeypatch.setattr(updater, "_downloaded_bytes", 0)
+        monkeypatch.setattr(updater, "_download_total_bytes", None)
+        monkeypatch.setitem(sys.modules, "httpx", SimpleNamespace(Client=FakeClient))
+        dest = tmp_path / "pkg.zip"
+        ok, err = updater._download_zip(["https://example.invalid/pkg.zip"], str(dest))
+        assert ok and err == ""
+        assert dest.read_bytes() == b"abcdef"
+        assert snapshots[0] == {"downloaded": 3, "total": 6}
+        assert snapshots[1] == {"downloaded": 6, "total": 6}
+
+    def test_progress_cleared_after_download(self, tmp_path, monkeypatch):
+        """下载结束（无论成败）进度清零，界面不会读到上次的残留值"""
+        _make_project(tmp_path, monkeypatch, "v20260911")
+        monkeypatch.setattr(updater, "fetch_remote_version", lambda: "v20260912")
+
+        def fake_download(urls, dest, timeout=120):
+            # 模拟下载中途更新进度后失败：只有 finally 里的清零能让断言通过
+            updater._downloaded_bytes = 123
+            updater._download_total_bytes = 456
+            return False, "boom"
+
+        monkeypatch.setattr(updater, "_download_zip", fake_download)
+        result = updater.download_upgrade_zip()
+        assert result["success"] is False
+        assert updater.get_download_progress() == {"downloaded": 0, "total": None}
+
+
 class TestPruneStaleFiles:
     """升级残余文件清理"""
 

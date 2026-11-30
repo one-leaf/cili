@@ -116,6 +116,23 @@ _upgrade_lock = threading.Lock()
 _download_lock = threading.Lock()
 _download_in_progress = False
 
+# 下载进度（字节）：_download_zip 在下载线程内更新，状态接口读取供 UI 显示百分比。
+# 按「当前镜像的本次尝试」计数，镜像失败重试时从 0 重新开始；
+# 响应无 Content-Length（分块传输）时 total 为 None，前端只显示已下载量。
+_downloaded_bytes = 0
+_download_total_bytes: int | None = None
+
+
+def get_download_progress() -> dict:
+    """当前下载进度：{"downloaded": int, "total": int | None}。"""
+    return {"downloaded": _downloaded_bytes, "total": _download_total_bytes}
+
+
+def _reset_download_progress() -> None:
+    global _downloaded_bytes, _download_total_bytes
+    _downloaded_bytes = 0
+    _download_total_bytes = None
+
 
 def get_upgrade_zip_path() -> Path:
     """升级包存放路径（脚本目录，即项目根目录）。"""
@@ -259,15 +276,19 @@ def download_upgrade_zip(remote_version: str | None = None) -> dict:
     if not _download_lock.acquire(blocking=False):
         return {"success": False, "error": "已有下载任务进行中", "busy": True}
     _download_in_progress = True
+    _reset_download_progress()
+    result: dict = {"success": False, "error": "下载流程异常中断"}
     try:
         result = _do_download(remote_version)
     except Exception as e:  # noqa: BLE001 —— 任何异常都要变成可展示的结果
         logger.exception("[updater] 下载升级包异常")
         result = {"success": False, "error": str(e)}
     finally:
+        # 结果与「下载中」在同一步收尾：轮询侧不会看到 downloading=False 而结果还是空的窗口
+        _last_download_result = result
         _download_in_progress = False
+        _reset_download_progress()
         _download_lock.release()
-    _last_download_result = result
     return result
 
 
@@ -302,22 +323,38 @@ def _do_download(remote_version: str | None) -> dict:
 
 
 def _download_zip(urls: list[str], dest: str, timeout: float = 120) -> tuple[bool, str]:
-    """依次尝试镜像下载代码包 zip 到 dest。返回 (是否成功, 最后错误信息)。"""
+    """依次尝试镜像下载代码包 zip 到 dest。返回 (是否成功, 最后错误信息)。
+
+    下载过程中持续更新模块级进度（get_download_progress 读取），供 UI 显示百分比。
+    """
+    global _downloaded_bytes, _download_total_bytes
     last_error = ""
     try:
         import httpx
 
         with httpx.Client(timeout=timeout, follow_redirects=True) as client:
             for url in urls:
+                # 每次镜像尝试都从 0 开始计数：失败重试期间不显示上一个镜像的冻结进度
+                _downloaded_bytes = 0
+                _download_total_bytes = None
                 try:
                     wrote = False
                     with client.stream("GET", url) as resp:
                         resp.raise_for_status()
+                        # 有 Content-Encoding 时 Content-Length 是编码后大小，
+                        # 而 iter_bytes 给出解码后字节，用它算百分比会超过 100%
+                        encoding = (resp.headers.get("content-encoding") or "").strip().lower()
+                        if encoding in ("", "identity"):
+                            try:
+                                _download_total_bytes = int(resp.headers.get("content-length") or 0) or None
+                            except (TypeError, ValueError):
+                                _download_total_bytes = None
                         with open(dest, "wb") as f:
                             for chunk in resp.iter_bytes():
                                 if chunk:
                                     f.write(chunk)
                                     wrote = True
+                                    _downloaded_bytes += len(chunk)
                     if not wrote:
                         raise ValueError("empty response body")
                     return True, ""

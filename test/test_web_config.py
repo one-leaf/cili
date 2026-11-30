@@ -95,6 +95,39 @@ class TestUpdateRoutes:
         assert result["last_result"]["success"] is True
         assert result["local_version"] == "0.0.0"  # VERSION_FILE 不存在时按 0.0.0
 
+    def test_update_status_reports_progress(self, tmp_path, monkeypatch):
+        """状态接口透出下载进度（前端据此显示百分比）"""
+        import asyncio
+
+        from core import updater
+        from web import routes_update
+
+        monkeypatch.setattr(updater, "PROJECT_ROOT", tmp_path)
+        monkeypatch.setattr(updater, "_downloaded_bytes", 512)
+        monkeypatch.setattr(updater, "_download_total_bytes", 1024)
+
+        result = asyncio.run(routes_update.update_status())
+        assert result["progress"] == {"downloaded": 512, "total": 1024}
+
+    def test_update_status_skips_zip_read_while_downloading(self, tmp_path, monkeypatch):
+        """下载中不打开升级包读版本（Windows 上会与 os.replace 抢占句柄导致下载失败）"""
+        import asyncio
+        import zipfile
+
+        from core import updater
+        from web import routes_update
+
+        zip_path = tmp_path / updater.UPGRADE_ZIP_NAME
+        with zipfile.ZipFile(zip_path, "w") as zf:
+            zf.writestr("cili-main/web/static/version.json", '{"version": "v20261018"}')
+        monkeypatch.setattr(updater, "PROJECT_ROOT", tmp_path)
+        monkeypatch.setattr(updater, "is_downloading", lambda: True)
+
+        result = asyncio.run(routes_update.update_status())
+        assert result["downloading"] is True
+        assert result["zip_present"] is True
+        assert result["zip_version"] is None
+
     def test_download_rejects_when_busy(self, monkeypatch):
         """已有下载任务进行中时拒绝新的下载请求"""
         import asyncio
