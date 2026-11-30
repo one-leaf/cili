@@ -983,6 +983,7 @@ function createTurnStreamRenderer({ sessionId, turnContainer, addTurnMessage, sc
     let thinkDiv = null;
     let thinkCardDiv = null;
     let thinkStartedAt = null;
+    let thinkLastDeltaAt = null;
     let thinkContent = '';
     let assistantRenderQueued = false;
     // 实时结果没有落盘 meta，用本地计时补耗时（历史重载后以 _meta.duration_ms 为准）
@@ -1025,12 +1026,14 @@ function createTurnStreamRenderer({ sessionId, turnContainer, addTurnMessage, sc
             // 收尾前先同步补画一次：rAF 节流可能还没执行，而正文/工具事件与
             // 最后一批思考增量常在同一次 SSE 读取里到达，直接清空会丢掉这截尾巴。
             thinkDiv.innerHTML = renderMarkdownWithLinks(thinkContent);
+            const endedAt = thinkLastDeltaAt || Date.now();
             setThinkingLabel(thinkCardDiv, '💭 思考完成',
-                thinkStartedAt ? Date.now() - thinkStartedAt : null);
+                thinkStartedAt ? endedAt - thinkStartedAt : null);
             setThinkingExpanded(thinkCardDiv, false);
             thinkDiv = null;
             thinkCardDiv = null;
             thinkStartedAt = null;
+            thinkLastDeltaAt = null;
             thinkContent = '';
         }
     }
@@ -1061,6 +1064,7 @@ function createTurnStreamRenderer({ sessionId, turnContainer, addTurnMessage, sc
                 thinkContent = '';
             }
             thinkContent += event.content;
+            thinkLastDeltaAt = Date.now();
             scheduleThinkRender();
         } else if (event.type === 'text') {
             finalizeThinkBlock();
@@ -1189,10 +1193,12 @@ function createTurnStreamRenderer({ sessionId, turnContainer, addTurnMessage, sc
         if (thinkDiv) {
             thinkDiv.innerHTML = renderMarkdownWithLinks(thinkContent);
             if (thinkStartedAt !== null) {
+                const endedAt = thinkLastDeltaAt || Date.now();
                 setThinkingLabel(thinkCardDiv, '💭 思考完成',
-                    Date.now() - thinkStartedAt);
+                    endedAt - thinkStartedAt);
                 setThinkingExpanded(thinkCardDiv, false);
                 thinkStartedAt = null;
+                thinkLastDeltaAt = null;
             }
         }
         if (window.MathJax && window.MathJax.typesetPromise) {

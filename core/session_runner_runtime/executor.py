@@ -1722,14 +1722,15 @@ class TurnExecutor:
         text_parts: list[str] = []
         # 首 token 时刻（thinking/text 任一 delta 先到者），用于拆分预填充与生成时段
         first_delta_at: list[float | None] = [None]
-        # 思考耗时：首个 thinking delta → 首个 text delta（或流结束），供前端标题展示
+        # 思考耗时：首个 thinking delta → 首个 text delta；无正文（思考后直接调工具）
+        # 时取最后一个 thinking delta，避免把工具参数生成时间算进思考。
         first_thinking_at: list[float | None] = [None]
         thinking_end_at: list[float | None] = [None]
 
         def on_text_delta(text: str):
             if first_delta_at[0] is None:
                 first_delta_at[0] = time.monotonic()
-            if first_thinking_at[0] is not None and thinking_end_at[0] is None:
+            if first_thinking_at[0] is not None:
                 thinking_end_at[0] = time.monotonic()
             text_parts.append(text)
             if text:
@@ -1741,6 +1742,7 @@ class TurnExecutor:
                 first_delta_at[0] = time.monotonic()
             if first_thinking_at[0] is None:
                 first_thinking_at[0] = time.monotonic()
+            thinking_end_at[0] = time.monotonic()
             self.runner.sink.on_thinking(thinking)
 
         message_objects = self._prepare_messages_for_llm()

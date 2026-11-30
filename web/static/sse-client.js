@@ -317,6 +317,7 @@ function _handleMasterResumeText(content) {
 function _handleMasterResumeThinking(content) {
     if (_masterResumeOpenBlock && _masterResumeOpenBlock.kind === 'thinking') {
         _masterResumeOpenBlock.text += content;
+        _masterResumeOpenBlock.lastAt = Date.now();
         if (_masterResumeOpenBlock.el) {
             const tc = _masterResumeOpenBlock.el.querySelector('.think-content');
             if (tc) tc.innerHTML = renderMarkdownWithLinks(_masterResumeOpenBlock.text);
@@ -324,7 +325,8 @@ function _handleMasterResumeThinking(content) {
     } else {
         _finalizeMasterResumeBlock();
         _masterResumeOpenBlock = {
-            kind: 'thinking', text: content, el: null, startedAt: Date.now(),
+            kind: 'thinking', text: content, el: null,
+            startedAt: Date.now(), lastAt: Date.now(),
         };
         const div = addMessage('assistant', '');
         div.classList.add('thinking');
@@ -379,7 +381,8 @@ function _handleMasterResumeToolResult(e) {
 function _finalizeMasterResumeBlock() {
     const block = _masterResumeOpenBlock;
     if (block && block.kind === 'thinking' && block.el) {
-        const elapsed = block.startedAt ? Date.now() - block.startedAt : null;
+        const endedAt = block.lastAt || Date.now();
+        const elapsed = block.startedAt ? endedAt - block.startedAt : null;
         setThinkingLabel(block.el, '💭 思考完成', elapsed);
         setThinkingExpanded(block.el, false);
     }

@@ -1920,7 +1920,7 @@ html:not([data-theme="dark"]) .message.thinking {
     user-select: none;
 }
 
-.think-title:hover { color: #4b5563; }
+:root .think-title:hover { color: var(--text-color); }
 
 /* 耗时与工具结果同款：非斜体、常规字重 */
 .think-duration {
@@ -2894,25 +2894,26 @@ html:not([data-theme="dark"]) .message.thinking {
     border-left-color: #fbbf24;
 }
 
-/* 工具回复不加左侧状态条（主聊天区与子代理卡一致） */
+/* 工具回复不加左侧状态条（主聊天区与子代理卡一致）；
+   保留透明边框占位，保证与调用/思考行的文字左对齐 */
 .sa-msg.tool-result {
     background-color: #e8f5e9;
-    border-left: none;
+    border-left: 3px solid transparent;
 }
 
 [data-theme="dark"] .sa-msg.tool-result {
     background-color: #1c1917;
-    border-left: none;
+    border-left: 3px solid transparent;
 }
 
 /* 错误工具结果：沿用主聊天区的错误配色，不再显示成成功绿 */
 .sa-msg.tool-result.tool-error {
     background-color: var(--tool-error-bg);
-    border-left: none;
+    border-left: 3px solid transparent;
 }
 
 [data-theme="dark"] .sa-msg.tool-result.tool-error {
-    border-left: none;
+    border-left: 3px solid transparent;
 }
 
 .sa-msg pre {
