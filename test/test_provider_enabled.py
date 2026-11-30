@@ -134,3 +134,47 @@ def test_org_sync_replaces_disabled_old_default(monkeypatch):
 
     assert saved["agents"]["master"]["model"] == "org-acme/m"
     assert state["master_auto_ref"] == "org-acme/m"
+
+
+def test_org_sync_updates_auto_bound_master(monkeypatch):
+    from core.org import apply as org_apply
+
+    saved = {}
+    monkeypatch.setattr(org_apply, "load_global_config", lambda: saved)
+    monkeypatch.setattr(org_apply, "save_global_config", lambda cfg: saved.update(cfg) or True)
+    monkeypatch.setattr(org_apply, "_reload_cached_runners", lambda: None)
+
+    state = org_apply.apply_config({
+        "org": {"id": "acme"}, "user": {},
+        "model": {"provider_key": "org-acme", "models": {"m": {}, "m2": {}}},
+    }, existing_state={})
+    assert saved["agents"]["master"]["model"] == "org-acme/m"
+
+    state = org_apply.apply_config({
+        "org": {"id": "acme"}, "user": {},
+        "model": {"provider_key": "org-acme", "default_model": "m2", "models": {"m": {}, "m2": {}}},
+    }, existing_state=state)
+    assert saved["agents"]["master"]["model"] == "org-acme/m2"
+
+
+def test_org_sync_user_change_after_auto_sticks(monkeypatch):
+    from core.org import apply as org_apply
+
+    saved = {}
+    monkeypatch.setattr(org_apply, "load_global_config", lambda: saved)
+    monkeypatch.setattr(org_apply, "save_global_config", lambda cfg: saved.update(cfg) or True)
+    monkeypatch.setattr(org_apply, "_reload_cached_runners", lambda: None)
+
+    state = org_apply.apply_config({
+        "org": {"id": "acme"}, "user": {},
+        "model": {"provider_key": "org-acme", "models": {"m": {}}},
+    }, existing_state={})
+    # 用户改成自己的可用 provider
+    saved["providers"]["mine"] = {"api_key": "k", "base_url": "http://mine", "models": {"m": {}}}
+    saved["agents"]["master"]["model"] = "mine/m"
+
+    state = org_apply.apply_config({
+        "org": {"id": "acme"}, "user": {},
+        "model": {"provider_key": "org-acme", "models": {"m": {}}},
+    }, existing_state=state)
+    assert saved["agents"]["master"]["model"] == "mine/m"

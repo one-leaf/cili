@@ -901,6 +901,13 @@ function collectProviders() {
             + (configured ? '已配置' : '未配置');
     });
 
+    // provider 启停变化 → 立即更新角色模型候选与生效展示
+    list.addEventListener('change', function (e) {
+        if (!e.target.classList.contains('p-enabled')) return;
+        fillAgentSelects(collectAllRefs());
+        updateAgentEffective();
+    });
+
     // 接入服务商变化 → 默认协议 + 地址/路径/认证
     list.addEventListener('change', function (e) {
         if (!e.target.classList.contains('p-server')) return;
