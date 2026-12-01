@@ -326,6 +326,21 @@ class TestEnhancedActions:
         assert "Unknown ref" in result.output
         assert "没有触发下载事件" not in result.output
 
+    def test_download_error_omits_multiline_call_log(self, tmp_path):
+        service = self._service(tmp_path)
+        page = MagicMock()
+        page.url = "https://original.example/"
+        cm, _dl = self._download_cm()
+        page.expect_download.return_value = cm
+        cm.__exit__.side_effect = TimeoutError(
+            "Timeout 15000ms exceeded\nCall log:\n  - waiting for download"
+        )
+        page.goto.side_effect = lambda url, **kwargs: setattr(page, "url", url)
+        result = self._run(service, "download", page, url="https://target.example/x")
+        assert result.error
+        assert "Call log" not in result.output
+        assert "Timeout 15000ms exceeded" in result.output
+
     # ─── select_option ───────────────────────────────────────────
 
     def test_select_option_by_value(self):
@@ -390,6 +405,15 @@ class TestEnhancedActions:
         assert "ads-1" not in result.output
         result = self._run(service, "console", page, console_type="warning")
         assert "ads-1" in result.output and "real-error" not in result.output
+
+    def test_console_empty_filter_is_distinct_from_no_capture(self):
+        from collections import deque
+        service = self._service()
+        page = MagicMock()
+        service._console_buffers[0] = deque([("warning", "ads")])
+        result = self._run(service, "console", page, console_type="error")
+        assert "No console messages of type 'error'" in result.output
+        assert "buffer has 1 message(s)" in result.output
 
     def test_requests_hides_extension_traffic(self):
         from collections import deque

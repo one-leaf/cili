@@ -142,8 +142,12 @@ class Poller:
             # 逐封推进但跳过 fsync：崩溃/重启后不会重放已处理的邮件，
             # 同时避免每封一次磁盘同步把宿主 loop 卡住（默认 50 封/轮）。
             cursor.last_uid = max(cursor.last_uid, item.uid)
-            for old_uid in [u for u in cursor.fetch_failures if int(u) <= cursor.last_uid]:
-                cursor.fetch_failures.pop(old_uid, None)
+            for old_uid in list(cursor.fetch_failures):
+                try:
+                    if int(old_uid) <= cursor.last_uid:
+                        cursor.fetch_failures.pop(old_uid, None)
+                except (TypeError, ValueError):
+                    cursor.fetch_failures.pop(old_uid, None)
             save_cursor(rt.account_id, cursor, fsync=False)
 
         save_cursor(rt.account_id, cursor, fsync=True)

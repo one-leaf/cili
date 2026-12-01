@@ -57,10 +57,10 @@ class TestRules:
         assert schedule.compute_next_run(job, base) == datetime(2026, 11, 14, 9, 0, 0)
 
     def test_impossible_cron_is_rejected_not_fallback(self):
-        """366 天内无命中的表达式必须报错，不能静默回退成每 60 分钟。"""
+        """8 年内无命中的表达式必须报错，不能静默回退成每 60 分钟。"""
         job = Job.from_dict({
             "id": "j", "name": "j",
-            "schedule": {"type": "cron", "expr": "0 0 29 2 *"},
+            "schedule": {"type": "cron", "expr": "0 0 31 4 *"},
             "content": {"task": "x"},
         })
         now = datetime(2026, 1, 1, 10, 0, 0)
@@ -587,6 +587,8 @@ class TestEngine:
         assert state.next_run == before
         assert state.remaining == 9999
         assert any(item.get("extra") for item in state.history)
+        listed = next(i for i in service.list_jobs([ws]) if i["id"] == job.id)
+        assert listed["state"]["manual_count"] == 1
         engine.stop()
 
     def test_finish_without_loaded_entry_clears_running(self, cron_env):
@@ -639,6 +641,17 @@ class TestEngine:
         assert any(item.get("extra") for item in state.history)
         engine.stop()
 
+
+
+def test_leap_day_cron_is_valid():
+    """0 0 29 2 * 是合法表达式；366 天窗口会误判为不可达。"""
+    from datetime import datetime
+    from core.cron import schedule
+
+    nxt = schedule._next_cron_occurrence(
+        "0 0 29 2 *", datetime(2026, 12, 1), None
+    )
+    assert nxt.month == 2 and nxt.day == 29
 
 
 # ─── tool guards ────────────────────────────────────────────────

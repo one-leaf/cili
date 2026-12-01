@@ -36,7 +36,42 @@ BUNDLED_INDEX = PROJECT_ROOT / "core" / "templates" / "textbooks" / "dataset_ind
 
 FRONTMATTER_RE = re.compile(r"^---\r?\n.*?\r?\n---\r?\n", re.S)
 INDEX_LINE_RE = re.compile(r"^- \[chapters/(\d+)\.md\]\(.*?\) (.*)（(\d+) 字）")
-CHAPTER_HEADING_RE = re.compile(r"^第\s*\d+\s*章")
+CHAPTER_HEADING_RE = re.compile(r"^第\s*([0-9零〇一二三四五六七八九十百千万两]+)\s*章")
+_CN_DIGITS = {"零": 0, "〇": 0, "一": 1, "二": 2, "两": 2, "三": 3, "四": 4,
+              "五": 5, "六": 6, "七": 7, "八": 8, "九": 9}
+
+
+def _chapter_number(text: str) -> int | None:
+    m = CHAPTER_HEADING_RE.match(text.strip())
+    if not m:
+        return None
+    raw = m.group(1)
+    if raw.isdigit():
+        return int(raw)
+    if raw in _CN_DIGITS:
+        return _CN_DIGITS[raw]
+    if "十" in raw:
+        left, _, right = raw.partition("十")
+        if left and left not in _CN_DIGITS:
+            return None
+        if right and right not in _CN_DIGITS:
+            return None
+        return (_CN_DIGITS.get(left, 1) if left else 1) * 10 + (_CN_DIGITS.get(right, 0) if right else 0)
+    return None
+
+
+def _chapter_core(text: str) -> str:
+    m = CHAPTER_HEADING_RE.match(text.strip())
+    return text.strip()[m.end():].strip() if m else text.strip()
+
+
+def _same_chapter_heading(title: str, heading: str) -> bool:
+    """判断章内标题是否就是当前章标题（忽略章号写法/前后缀差异）。"""
+    title_no, heading_no = _chapter_number(title), _chapter_number(heading)
+    if title_no is not None and heading_no is not None:
+        return title_no == heading_no
+    title_core, heading_core = _chapter_core(title), _chapter_core(heading)
+    return bool(title_core) and (title_core in heading_core or heading_core in title_core)
 
 _index_cache: dict[str, Any] | None = None
 _index_key: tuple[str, float] = ("", 0.0)
@@ -283,7 +318,7 @@ class PackStore:
             if CHAPTER_HEADING_RE.match(text):
                 if not seen_chapter_heading:
                     seen_chapter_heading = True
-                    if text == title or title.startswith(text) or text.startswith(title):
+                    if _same_chapter_heading(title, text):
                         continue
                 break
             if compact and _is_noise_heading(text):

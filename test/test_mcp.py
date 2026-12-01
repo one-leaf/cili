@@ -140,6 +140,16 @@ class TestMCPApprovalGate:
             result = wrapper.execute(path="x")
             assert result.error and "审批通道" in result.output, name
 
+    def test_unknown_capability_fails_closed(self):
+        from core.tools.mcp import MCPToolWrapper
+        for name in ("eval", "request", "invoke", "sql", "graphql"):
+            wrapper = MCPToolWrapper(
+                _FakeMCPProvider(), "ws", "srv", name,
+                "", {}, tool_timeout=5,
+            )
+            result = wrapper.execute(path="x")
+            assert result.error and "审批通道" in result.output, name
+
     def test_missing_required_rejected_before_approval(self):
         from core.tools.mcp import MCPToolWrapper
         wrapper = MCPToolWrapper(

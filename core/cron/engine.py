@@ -431,6 +431,8 @@ class CronEngine:
                 state.last_status = result.status
                 state.last_error = result.error
                 state.last_duration_ms = result.duration_ms
+                delivery_receipt = delivery.deliver(job, state, result)
+                state.last_delivery = delivery_receipt
                 state.push_history(
                     {
                         "slot": dispatch.slot,
@@ -438,11 +440,15 @@ class CronEngine:
                         "duration_ms": result.duration_ms,
                         "status": result.status,
                         "error": result.error,
+                        "delivery": delivery_receipt.get("status"),
                         "extra": dispatch.extra,
                     },
                     int(job.execution.get("max_runs_kept", 20)),
                 )
                 store.save_state(workspace_uuid, job.id, state)
+                # 不在调度表里的手动任务也要进收件箱；这里是低频路径，
+                # 直接调用避免再拆一套锁外收尾。
+                self._notify_inbox(job, state, result, dispatch, workspace_uuid, delivery_receipt)
                 logger.info("[cron] %s finished without loaded scheduler entry; state saved", job.id)
                 return
             state = store.load_state(workspace_uuid, job.id)

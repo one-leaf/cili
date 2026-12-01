@@ -380,10 +380,7 @@ class CronTool(Tool):
                 next_label = state.get('next_run') or '-'
             else:
                 next_label = '- (disabled, 不会触发)'
-            manual_count = sum(
-                1 for h in (state.get("history") or [])
-                if isinstance(h, dict) and h.get("extra")
-            )
+            manual_count = int(state.get("manual_count") or 0)
             manual_suffix = f" (manual×{manual_count})" if manual_count else ""
             lines.append(
                 f"  Next: {next_label} | "
@@ -408,8 +405,9 @@ class CronTool(Tool):
             return ToolResult(f"No run history for task '{job.name}'.")
         lines = [f"Run history for '{job.name}' ({len(records)}):"]
         for record in records:
+            manual = " [manual]" if record.get("extra") else ""
             lines.append(
-                f"• {record.get('slot')} | {record.get('status')} | "
+                f"• {record.get('slot')}{manual} | {record.get('status')} | "
                 f"{record.get('duration_ms')}ms | delivery={record.get('delivery')}"
                 + (f" | {record.get('error')}" if record.get("error") else "")
             )

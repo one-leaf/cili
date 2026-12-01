@@ -27,7 +27,7 @@ from core.tools.permission import (
 _READ_TOKENS = frozenset({
     "get", "list", "search", "read", "query", "fetch", "find", "describe",
     "status", "show", "count", "exists", "check", "validate", "preview",
-    "lookup", "view",
+    "lookup", "view", "echo", "ping",
 })
 _WRITE_TOKENS = frozenset({
     "write", "create", "update", "delete", "remove", "send", "post", "put",
@@ -55,7 +55,11 @@ def _is_write_like(name: str) -> bool:
         destructive = True
     if not destructive and any(t in _READ_TOKENS for t in tokens):
         return False
-    return any(t in _WRITE_TOKENS for t in tokens)
+    if any(t in _WRITE_TOKENS for t in tokens):
+        return True
+    # 未知能力词默认要求审批（fail-closed）：eval/request/invoke/sql 等
+    # 名字里没有读写 token，不能因为分类不出来就直通。
+    return True
 
 if TYPE_CHECKING:
     from core.mcp_client import MCPProvider

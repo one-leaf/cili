@@ -398,6 +398,11 @@ def _has_denied_readonly_option(head: str, tokens: list[str]) -> bool:
                 return True
             if not opt.startswith("--") and low.startswith(opt) and len(low) > len(opt):
                 return True  # -oFILE
+            if (not opt.startswith("--") and low.startswith("-")
+                    and not low.startswith("--") and "=" not in low):
+                # 短选项簇：sort -ro FILE / tree -lo FILE 里的 o 同样是写选项
+                if opt[1:] in low[1:]:
+                    return True
     return False
 
 

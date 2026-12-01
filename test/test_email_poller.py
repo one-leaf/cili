@@ -175,3 +175,12 @@ class TestDecide:
         poller = Poller(runtime, FakeHandler())
         assert poller._classify(self._msg(message_id="<a@x>"), 10) is None
         assert poller._classify(self._msg(message_id="<b@x>"), 10) == "rate_limited"
+
+
+def test_cursor_ignores_non_numeric_failure_keys():
+    cursor = CursorData.from_dict({
+        "uidvalidity": 7,
+        "last_uid": 10,
+        "fetch_failures": {"abc": 2, "11": 1},
+    })
+    assert cursor.fetch_failures == {"11": 1}

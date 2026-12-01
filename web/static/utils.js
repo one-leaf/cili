@@ -281,7 +281,9 @@ patchFetchWithToken();
 function _isStreamingRequest(input) {
     const url = typeof input === 'string' ? input : (input && input.url) || '';
     // 回合流与事件流本来就可能持续很久；不能用普通请求的 5 分钟兜底。
-    return /\/messages(\?|$)/.test(url) || /\/events(\?|$)/.test(url);
+    return /\/messages(\?|$)/.test(url)
+        || /\/events(\?|$)/.test(url)
+        || /\/ask-user\/answers(\?|$)/.test(url);
 }
 
 function patchFetchWithTimeout(timeoutMs = 300000) {

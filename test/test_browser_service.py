@@ -718,3 +718,35 @@ class TestIdleCloseAndExternalAttach:
             service._close_idle_browser()
         kill.assert_called_once()
         assert service._browser is None
+
+
+class TestAttachedBrowserLifecycle:
+    def test_connect_browser_records_existing_pid(self):
+        from core.browser_service import BrowserService
+        service = BrowserService()
+        ref = MagicMock()
+        service._playwright = MagicMock()
+        service._run_in_worker = lambda func, *a, **k: True
+        service._port_owner_is_foreign = lambda port: False
+        service._find_chrome_process_by_profile = MagicMock(return_value=ref)
+        assert service._connect_browser() is True
+        assert service._chrome_process is ref
+        assert service._external_cdp is False
+
+    def test_new_page_retries_after_target_closed(self):
+        from core.browser_service import BrowserService
+        service = BrowserService()
+        old_context = MagicMock()
+        old_context.new_page.side_effect = Exception(
+            "Target page, context or browser has been closed"
+        )
+        new_context = MagicMock()
+        service._context = old_context
+        service._browser = MagicMock()
+        service._touch_page = MagicMock()
+        service._reconnect_after_target_closed = MagicMock(
+            side_effect=lambda: setattr(service, "_context", new_context)
+        )
+        tab_index = service._open_new_page()
+        assert tab_index == 1
+        new_context.new_page.assert_called_once()

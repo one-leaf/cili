@@ -62,6 +62,16 @@ Use web_search for simple lookups; use browser when results are insufficient or 
                 "description": "URL to navigate to (required for 'navigate'). For get_cookies: optional "
                                "same-site URL; defaults to the current page.",
             },
+            "wait_until": {
+                "type": "string",
+                "enum": ["load", "domcontentloaded", "networkidle", "commit"],
+                "description": "Navigation wait condition for 'navigate' (default: load). Use "
+                               "domcontentloaded for pages with slow ads/trackers.",
+            },
+            "timeout_ms": {
+                "type": "integer",
+                "description": "Navigation timeout for 'navigate' in milliseconds (default: 60000).",
+            },
             "ref": {
                 "type": "string",
                 "description": "Element ref (like 'r3') from the 'snapshot' action. Used by "
@@ -239,6 +249,24 @@ Use web_search for simple lookups; use browser when results are insufficient or 
         if action == "navigate":
             if not url:
                 return ToolResult("Error: 'url' is required for navigate action", error=True)
+            wait_until = str(kwargs.get("wait_until") or "load")
+            if wait_until not in ("load", "domcontentloaded", "networkidle", "commit"):
+                return ToolResult(
+                    f"Error: invalid wait_until '{wait_until}' "
+                    "(load | domcontentloaded | networkidle | commit)",
+                    error=True,
+                )
+            try:
+                nav_timeout_ms = int(kwargs.get("timeout_ms") or 60000)
+            except (TypeError, ValueError):
+                return ToolResult("Error: 'timeout_ms' must be an integer", error=True)
+            nav_timeout_ms = max(1000, min(nav_timeout_ms, 300000))
+            # 只在显式传入时覆盖服务默认值，避免改变原有 navigate 行为。
+            nav_kwargs = {}
+            if kwargs.get("wait_until"):
+                nav_kwargs["wait_until"] = wait_until
+            if kwargs.get("timeout_ms") is not None:
+                nav_kwargs["timeout_ms"] = nav_timeout_ms
             # 硬拒绝项（scheme 白名单、云元数据端点）不提供批准通道：
             # 批准卡只用于「访问非公网地址」，不能连带解锁 file:// 读取本地文件
             # 或云元数据端点。
@@ -255,7 +283,9 @@ Use web_search for simple lookups; use browser when results are insufficient or 
                     url, decision_id=did, tool=self.name,
                 )
                 if verdict.action == "allow":
-                    return service.navigate(url, tab_index=tab_index, approved_non_public=True)
+                    return service.navigate(
+                        url, tab_index=tab_index, approved_non_public=True, **nav_kwargs
+                    )
                 approval = self._pending_permission(
                     url, did, [], [],
                     kind="browser:navigate", reason=block_reason,
@@ -270,7 +300,7 @@ Use web_search for simple lookups; use browser when results are insufficient or 
                     completed=False,
                     meta={META_KEY: approval},
                 )
-            return service.navigate(url, tab_index=tab_index)
+            return service.navigate(url, tab_index=tab_index, **nav_kwargs)
 
         elif action == "snapshot":
             return service.snapshot(tab_index=tab_index, frame=frame)

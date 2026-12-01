@@ -62,7 +62,7 @@ def test_chapter_headings_stops_at_next_chapter(mini_pack):
     store = pack_store.PackStore()
     title, headings = store.chapter_headings("aaaa1111-0000-0000", "1", compact=False)
     assert title == "有理数"
-    assert "2.1 整式的加减" not in headings
+    assert "3.1 函数的概念" not in headings
 
 
 def test_edition_alias_matches(mini_pack):

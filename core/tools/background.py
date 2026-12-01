@@ -71,6 +71,9 @@ class BackgroundTask:
     exec_id: str | None = None  # Runner execution ID for UI card rendering
 
 
+_MAX_OUTPUT_LOG_CHARS = 2_000_000
+
+
 class BackgroundTaskManager:
     """Manages background tasks (shell commands and Runners) across all tool instances.
 
@@ -364,6 +367,14 @@ class BackgroundMixin:
         except Exception as e:
             return ToolResult(f"Error starting background task: {e}", error=True)
 
+    @staticmethod
+    def _append_output_log(task, parts: list[str]) -> None:
+        """保留全量输出的同时限制内存：只保留最近约 2MB。"""
+        task.output_log.extend(parts)
+        total = sum(len(line) for line in task.output_log)
+        while total > _MAX_OUTPUT_LOG_CHARS and task.output_log:
+            total -= len(task.output_log.pop(0))
+
     def _read_background_task(self, task_id: str) -> ToolResult:
         """Read accumulated output from a background task (non-blocking)."""
         task = BackgroundTaskManager.get(task_id)
@@ -413,7 +424,7 @@ class BackgroundMixin:
 
             # 保留完成态任务（由 BackgroundTaskManager 的完成态上限淘汰），
             # 这样第二次 read 仍能拿到完整输出。
-            task.output_log.extend(output_parts)
+            self._append_output_log(task, output_parts)
             output = "".join(task.output_log).strip()
             if output:
                 return ToolResult(
@@ -425,7 +436,7 @@ class BackgroundMixin:
                 )
 
         # Still running
-        task.output_log.extend(output_parts)
+        self._append_output_log(task, output_parts)
         output = "".join(output_parts).strip()
         if output:
             return ToolResult(f"[Task {task_id} still running]\n{output}")

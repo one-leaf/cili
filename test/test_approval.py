@@ -178,6 +178,8 @@ class TestReadonlyWhitelist:
         assert not is_readonly_command("bash", "rg --pre=cmd pattern .")
         assert not is_readonly_command("bash", "sort -o out a.txt")
         assert not is_readonly_command("bash", "sort -oout a.txt")
+        assert not is_readonly_command("bash", "sort -ro out a.txt")
+        assert not is_readonly_command("bash", "tree -lo out")
         assert not is_readonly_command("bash", "tree -o out .")
         assert is_readonly_command("bash", "sort a.txt")
 

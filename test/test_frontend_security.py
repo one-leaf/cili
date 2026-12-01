@@ -44,3 +44,4 @@ def test_fetch_has_timeout_fallback():
     assert "patchFetchWithTimeout();" in utils
     assert "AbortController" in utils
     assert "_isStreamingRequest" in utils
+    assert "ask-user" in utils

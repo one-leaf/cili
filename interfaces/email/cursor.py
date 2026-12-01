@@ -45,8 +45,11 @@ class CursorData:
         failures: dict[str, int] = {}
         if isinstance(raw_failures, dict):
             for uid, count in raw_failures.items():
+                uid_key = str(uid)
+                if not uid_key.isdigit():
+                    continue
                 try:
-                    failures[str(uid)] = int(count)
+                    failures[uid_key] = int(count)
                 except (TypeError, ValueError):
                     continue
         return cls(

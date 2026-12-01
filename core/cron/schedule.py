@@ -17,7 +17,9 @@ from core.cron.model import CronValidationError, Job
 logger = logging.getLogger(__name__)
 
 _FALLBACK_INTERVAL_MINUTES = 60
-_MAX_SEARCH_MINUTES = 366 * 24 * 60
+# 闰日表达式（如 0 0 29 2 *）两次命中可能相隔 8 年（2096→2104）；
+# 366 天会把合法表达式误判为不可达。
+_MAX_SEARCH_MINUTES = 8 * 366 * 24 * 60
 
 
 def _parse_cron_field(field: str, min_val: int, max_val: int) -> set[int]:
@@ -97,6 +99,14 @@ def _next_cron_occurrence(
 ) -> datetime:
     minutes, hours, days, months, weekdays = parse_cron_expr(expr)
 
+    # 先做日历可行性：2 月 30 日 / 4 月 31 日这类组合无需逐分钟扫 8 年。
+    max_days = {1: 31, 2: 29, 3: 31, 4: 30, 5: 31, 6: 30,
+                7: 31, 8: 31, 9: 30, 10: 31, 11: 30, 12: 31}
+    if not any(day <= max_days[month] for month in months for day in days):
+        raise CronValidationError(
+            f"cron 表达式在日历上不可达：{expr!r}"
+        )
+
     if tz is not None:
         base_local = (
             after.astimezone(tz).replace(tzinfo=None)
@@ -134,10 +144,10 @@ def _next_cron_occurrence(
                 return candidate
         check += timedelta(minutes=1)
 
-    # 366 天都没有命中说明表达式在实际日历里不可达（如 2 月 29 日只在闰年）。
+    # 8 年窗口仍无命中说明表达式在实际日历里不可达（如 2 月 30 日）。
     # 不能静默回退成「每 60 分钟」——那会让任务以错误频率运行且无人知晓。
     raise CronValidationError(
-        f"cron 表达式在 366 天内没有可执行时刻：{expr!r}"
+        f"cron 表达式在 8 年内没有可执行时刻：{expr!r}"
     )
 
 

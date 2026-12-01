@@ -58,6 +58,11 @@ def _enrich(workspace_uuid: str, job: Job, state: JobState) -> dict[str, Any]:
         "running": state.running,
         "missed_count": state.missed_count,
         "last_delivery": state.last_delivery,
+        # list_jobs 的 state 是精简投影，不返回完整 history；手动运行次数
+        # 单独投影给工具/UI，避免列表页携带全部历史。
+        "manual_count": sum(
+            1 for h in state.history if isinstance(h, dict) and h.get("extra")
+        ),
     }
     return item
 

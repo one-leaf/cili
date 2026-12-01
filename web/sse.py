@@ -176,7 +176,7 @@ def sse_run_response(
                         exc = task.exception()
                         if exc is not None:
                             err = json.dumps(
-                                {"type": "error", "message": str(exc)},
+                                {"type": "error", "content": str(exc)},
                                 ensure_ascii=False,
                             )
                             yield f"data: {err}\n\n"

@@ -432,6 +432,10 @@ class BrowserService:
         with self._recovery_lock:
             if self._recovering or self._stopping:
                 return
+            # 在锁内复核在途操作：monitor 在锁外读过一次，边界上可能有新调用进入。
+            with self._ops_lock:
+                if self._active_ops:
+                    return
             self._recovering = True
         try:
             logger.info(
@@ -597,6 +601,10 @@ class BrowserService:
             if self._try_cdp_connect():
                 # 尝试找到并记录这个 Chrome 进程的 PID
                 self._chrome_process = self._find_chrome_process_by_profile()
+                if self._chrome_process is None:
+                    pid = self._find_pid_by_port(port)
+                    if pid is not None and self._pid_uses_our_profile(pid):
+                        self._chrome_process = _ChromeProcessRef(pid)
                 if self._chrome_process:
                     logger.debug(f"[BrowserService] Reconnected to existing Chrome PID {self._chrome_process.pid}")
                     return True, ""
@@ -705,6 +713,14 @@ class BrowserService:
         误伤。用户个人 Chrome 使用独立 profile，因此不会被这里的 tree kill 波及。
         """
         if not self._chrome_process:
+            # 反向按 profile 查找：服务可能复用了已有的自家浏览器而没记录 PID。
+            self._chrome_process = self._find_chrome_process_by_profile()
+        if not self._chrome_process and self._is_port_listening(self._cdp_port):
+            # profile 反查受 PowerShell 表格折行影响时，用端口 PID + 命令行再确认一次。
+            pid = self._find_pid_by_port(self._cdp_port)
+            if pid is not None and self._pid_uses_our_profile(pid):
+                self._chrome_process = _ChromeProcessRef(pid)
+        if not self._chrome_process:
             # 没有我们自己的进程，只清理本项目 profile 的锁文件
             self._remove_chrome_locks(self._chrome_profile_dir)
             return
@@ -794,6 +810,14 @@ class BrowserService:
             ok = self._run_in_worker(_do_connect)
             if ok:
                 self._external_cdp = external
+                if not external and self._chrome_process is None:
+                    # 复用已存在的自家浏览器时也要记录 PID，否则 reset/空闲关闭
+                    # 杀不到旧进程，只能反复连接同一个坏实例。
+                    self._chrome_process = self._find_chrome_process_by_profile()
+                    if self._chrome_process is None:
+                        pid = self._find_pid_by_port(self._cdp_port)
+                        if pid is not None and self._pid_uses_our_profile(pid):
+                            self._chrome_process = _ChromeProcessRef(pid)
             return ok
         except Exception as e:
             logger.debug(f"[BrowserService] CDP connect failed: {e}")
@@ -972,6 +996,23 @@ class BrowserService:
         # 无有效 tab，创建新的
         return self._open_new_page()
 
+    @staticmethod
+    def _is_target_closed_error(exc: Exception) -> bool:
+        text = str(exc).lower()
+        return "target page" in text or "target closed" in text or "browser has been closed" in text
+
+    def _reconnect_after_target_closed(self) -> None:
+        """在 worker 线程内重连 CDP，重建 context（不经过 _run_in_worker）。"""
+        self._browser = None
+        self._context = None
+        if self._playwright is None:
+            raise RuntimeError("Playwright is not running")
+        self._browser = self._playwright.chromium.connect_over_cdp(
+            f"http://localhost:{self._cdp_port}"
+        )
+        contexts = self._browser.contexts
+        self._context = contexts[0] if contexts else self._browser.new_context()
+
     def _open_new_page(self) -> int:
         """创建新 tab，加入池并设为活跃 tab。
 
@@ -986,7 +1027,16 @@ class BrowserService:
             else:
                 self._context = self._browser.new_context()
 
-        new_page = self._context.new_page()
+        try:
+            new_page = self._context.new_page()
+        except Exception as exc:  # noqa: BLE001
+            # reset 杀掉旧进程后，服务可能还持有死 context；自动重连一次。
+            if not self._is_target_closed_error(exc):
+                raise
+            logger.warning(f"[BrowserService] new_page 遇到已关闭 context，重连一次: {exc}")
+            self._reconnect_after_target_closed()
+            new_page = self._context.new_page()
+
         tab_index = self._tabs.allocate()
 
         self._touch_page(tab_index, new_page)
@@ -1847,6 +1897,12 @@ class BrowserService:
 
     # ==================== 下载（download） ====================
 
+    @staticmethod
+    def _short_error(exc: Exception) -> str:
+        """Playwright 异常常带多行 Call log；回执只保留首行。"""
+        text = str(exc).strip()
+        return text.splitlines()[0][:300] if text else type(exc).__name__
+
     def download(self, ref: str | None = None, url: str | None = None, save_path: str | None = None,
                  save_dir: str | None = None, tab_index: int | None = None) -> ToolResult:
         """下载文件：点击 ref 触发，或直接导航到下载 URL。
@@ -1881,7 +1937,9 @@ class BrowserService:
                 # 只有 URL 路径的「等待下载事件超时」才归因于非附件链接；
                 # ref 失效/点击失败等要保持原始错误，避免误导模型。
                 if not url or "timeout" not in str(exc).lower():
-                    return ToolResult(f"Browser download failed: {exc}", error=True)
+                    return ToolResult(
+                        f"Browser download failed: {self._short_error(exc)}", error=True
+                    )
                 # URL 不是 Content-Disposition: attachment 时不会触发 download 事件，
                 # goto 已经把页面导航走；恢复原页面并给出可读提示。
                 if page.url != before_url:
@@ -1893,7 +1951,7 @@ class BrowserService:
                     "Browser download failed: 该 URL 没有触发下载事件（通常不是 "
                     "Content-Disposition: attachment 链接）。请用 navigate 查看，"
                     "或用 bash/curl 下载；当前标签页已恢复到调用前的 URL。"
-                    f" 原始错误: {exc}",
+                    f" 原始错误: {self._short_error(exc)}",
                     error=True,
                 )
             download = dl_info.value
@@ -2096,10 +2154,16 @@ class BrowserService:
             if not buf:
                 return ToolResult("No console messages captured yet.")
             msgs = list(buf)
+            buffered = len(msgs)
             if clear:
                 buf.clear()
             if console_type:
                 msgs = [(t, m) for t, m in msgs if t == console_type]
+                if not msgs:
+                    return ToolResult(
+                        f"No console messages of type '{console_type}' "
+                        f"(buffer has {buffered} message(s))."
+                    )
             if not msgs:
                 return ToolResult("No console messages captured.")
             limit_n = max(1, min(int(limit or 20), 200))

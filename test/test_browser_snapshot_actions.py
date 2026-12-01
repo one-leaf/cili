@@ -281,6 +281,17 @@ class TestEnhancedDispatch:
         self._execute(svc, action="navigate", url="https://example.com")
         svc.navigate.assert_called_once_with("https://example.com", tab_index=None)
 
+    def test_navigate_passes_wait_until_and_timeout(self):
+        svc = self._service()
+        self._execute(
+            svc, action="navigate", url="https://example.com",
+            wait_until="domcontentloaded", timeout_ms=20000,
+        )
+        svc.navigate.assert_called_once_with(
+            "https://example.com", tab_index=None,
+            wait_until="domcontentloaded", timeout_ms=20000,
+        )
+
     def test_navigate_private_url_placeholder(self):
         from core.tools.browser import BrowserTool
         from core.tools.permission import META_KEY, PermissionStore
