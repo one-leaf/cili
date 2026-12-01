@@ -103,7 +103,8 @@ Use web_search for simple lookups; use browser when results are insufficient or 
             },
             "selector": {
                 "type": "string",
-                "description": "CSS selector (required for 'wait_for' and 'extract' actions).",
+                "description": "CSS selector (required for 'extract' and 'wait_for'; "
+                               "optional for 'get_text' to read a single element).",
             },
             "timeout": {
                 "type": "integer",
@@ -568,7 +569,9 @@ Use web_search for simple lookups; use browser when results are insufficient or 
             return service.execute_script(script, tab_index=tab_index)
 
         elif action == "get_text":
-            return service.get_text(tab_index=tab_index)
+            # selector 可选：给了就只返回该元素文本，不再静默忽略参数返回整页。
+            return service.get_text(tab_index=tab_index,
+                                    selector=str(kwargs.get("selector") or ""))
 
         elif action == "get_links":
             return service.get_links(tab_index=tab_index)

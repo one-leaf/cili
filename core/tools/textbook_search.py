@@ -36,13 +36,30 @@ class TextbookSearchTool(TextbookToolBase):
                 limit: int = 20, **_kwargs) -> ToolResult:
         try:
             limit = max(1, min(int(limit or 20), 50))
-            hits = pack_store.PackStore().search(
-                query, stage=stage, subject=subject, grade=grade,
-                edition=edition, book=book, limit=limit)
+            filters = {"stage": stage, "subject": subject, "grade": grade,
+                       "edition": edition, "book": book}
+            hits = pack_store.PackStore().search(query, limit=limit, **filters)
+            note = ""
+            if not hits:
+                # 多词回退：整串没命中时按空格拆词逐个检索再合并去重。否则
+                # 「函数零点 二分法」这类自然提问会被判成"教材里没有"，给出假否定。
+                terms = [t for t in str(query).split() if len(t) >= 2]
+                if len(terms) > 1:
+                    merged: dict[tuple, dict] = {}
+                    for term in terms:
+                        for h in pack_store.PackStore().search(term, limit=limit, **filters):
+                            merged.setdefault((h.get("cid"), h.get("idx")), h)
+                    hits = list(merged.values())[:limit]
+                    if hits:
+                        note = (f"（整串「{query}」无命中，已按空格拆成 "
+                                f"{'、'.join(terms)} 分别检索并合并去重）")
             if not hits:
                 return ToolResult(
                     f"没有包含「{query}」的章节。可换更短的关键词或减少筛选条件。")
             lines = [f"「{query}」命中 {len(hits)} 条：", ""]
+            if note:
+                lines.append(note)
+                lines.append("")
             for h in hits:
                 meta = "·".join(x for x in (h.get("stage"), h.get("subject"),
                                             h.get("edition"), h.get("grade"),

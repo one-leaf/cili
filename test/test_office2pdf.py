@@ -192,6 +192,28 @@ class TestOffice2PDFConversion:
         assert (src_dir / "a.pdf").exists()
         assert not (tmp_path / "a.pdf").exists()
 
+    def test_overwrite_existing_pdf_reports_replaced_size(self, tmp_path, cache_dir, fake_worker):
+        """覆盖既有同名 PDF 时回执要说明原文件大小，避免被当成新增一份。"""
+        (tmp_path / "a.docx").write_bytes(b"fake docx")
+        (tmp_path / "a.pdf").write_bytes(b"x" * 100)
+        tool = Office2PDFTool(cwd=str(tmp_path))
+
+        result = tool.execute(file_path="a.docx")
+
+        assert not result.is_error
+        assert "覆盖了已存在的同名文件" in result.output
+        assert "原 100 字节" in result.output
+
+    def test_fresh_output_has_no_overwrite_note(self, tmp_path, cache_dir, fake_worker):
+        """首轮生成（目标原本不存在）不应出现覆盖提示。"""
+        (tmp_path / "b.docx").write_bytes(b"fake docx")
+        tool = Office2PDFTool(cwd=str(tmp_path))
+
+        result = tool.execute(file_path="b.docx")
+
+        assert not result.is_error
+        assert "覆盖了已存在的同名文件" not in result.output
+
     def test_custom_output_path(self, tmp_path, cache_dir, fake_worker):
         (tmp_path / "a.xlsx").write_bytes(b"fake xlsx")
         tool = Office2PDFTool(cwd=str(tmp_path))

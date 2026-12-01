@@ -1492,17 +1492,28 @@ class BrowserService:
             timeout=effective_ms / 1000 + 15,
         )
 
-    def get_text(self, tab_index: int | None = None) -> ToolResult:
-        """获取页面的所有文本内容。
+    def get_text(self, tab_index: int | None = None, selector: str | None = None) -> ToolResult:
+        """获取页面文本。
 
         Args:
             tab_index: 指定 tab 编号，None 表示使用活跃 tab
+            selector: CSS 选择器；给出时只返回该元素的文本，元素不存在即报错
         """
+        sel = str(selector or "").strip()
+
         def _do_get_text(page):
-            text = page.inner_text("body")
+            if sel:
+                locator = page.locator(sel).first
+                if locator.count() == 0:
+                    return ToolResult(f"Error: selector not found: {sel}", error=True)
+                text = locator.inner_text()
+                label = f"Text of '{sel}'"
+            else:
+                text = page.inner_text("body")
+                label = "Page text"
             if len(text) > _TRUNCATE_SNAPSHOT_CHARS:
                 text = text[:_TRUNCATE_SNAPSHOT_CHARS] + "\n... (truncated)"
-            return ToolResult(f"Page text:\n{text}")
+            return ToolResult(f"{label}:\n{text}")
 
         return self._execute_operation("get_text", _do_get_text, tab_index=tab_index)
 

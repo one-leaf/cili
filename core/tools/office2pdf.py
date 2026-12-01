@@ -151,6 +151,10 @@ Use this instead of ad-hoc COM scripts.
             overwrite = overwrite.strip().lower() not in ("false", "0", "no", "off")
         if os.path.exists(output_path) and not overwrite:
             return ToolResult(f"Error: output already exists: {output_path}", error=True)
+        try:
+            replaced_bytes = os.path.getsize(output_path) if os.path.exists(output_path) else 0
+        except OSError:
+            replaced_bytes = 0
 
         try:
             timeout = int(kwargs.get("timeout", _DEFAULT_TIMEOUT))
@@ -180,6 +184,9 @@ Use this instead of ad-hoc COM scripts.
             f"Source: {abs_path}\n"
             f"Cached: {'yes' if cached else 'no'}"
         )
+        if replaced_bytes:
+            # overwrite 默认 True：覆盖既有同名 PDF 时明确告知，避免被当成"新增一份"。
+            output += f"\nNote: 覆盖了已存在的同名文件（原 {replaced_bytes:,} 字节）"
         return ToolResult(output, meta={
             # 不要用 output_path：框架用它表示外置工具输出文件。
             "product_path": output_path,

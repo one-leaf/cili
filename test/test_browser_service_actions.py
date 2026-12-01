@@ -681,3 +681,37 @@ class TestEnhancedActions:
             result = service.navigate(url, approved_non_public=True)
             assert result.error
         service._run_in_worker.assert_not_called()
+
+    # ─── get_text selector ───────────────────────────────────────
+
+    def test_get_text_with_selector_returns_element_text(self):
+        """selector 给出时只返回该元素文本，不再返回整页。"""
+        service = self._service()
+        page = MagicMock()
+        page.locator.return_value.first.count.return_value = 1
+        page.locator.return_value.first.inner_text.return_value = "H1 TEXT"
+        result = self._run(service, "get_text", page, selector="h1")
+        assert not result.error
+        assert result.output == "Text of 'h1':\nH1 TEXT"
+        page.locator.assert_called_once_with("h1")
+
+    def test_get_text_selector_not_found_errors(self):
+        """选择器命中不到元素时报错，而不是悄悄返回整页。"""
+        service = self._service()
+        page = MagicMock()
+        page.locator.return_value.first.count.return_value = 0
+        result = self._run(service, "get_text", page, selector="#does-not-exist")
+        assert result.error
+        assert "selector not found" in result.output
+
+    def test_get_text_without_selector_reads_body(self):
+        """不传 selector（或传空白）时保持整页行为。"""
+        service = self._service()
+        page = MagicMock()
+        page.inner_text.return_value = "WHOLE PAGE"
+        result = self._run(service, "get_text", page)
+        assert result.output == "Page text:\nWHOLE PAGE"
+        page.inner_text.assert_called_once_with("body")
+
+        blank = self._run(service, "get_text", page, selector="   ")
+        assert blank.output == "Page text:\nWHOLE PAGE"
