@@ -50,7 +50,7 @@ def test_crud_endpoints():
     assert deleted["ok"] is True
 
 
-def test_panel_and_results_sessions():
+def test_panel_session_is_the_only_conversation():
     workflow = service.create_workflow(WS, {
         "name": "会话工作流",
         "steps": [{"name": "一", "requirement": "做事", "sources": []}],
@@ -63,11 +63,7 @@ def test_panel_and_results_sessions():
     binding = call(routes_workflows.panel_session_binding(
         WS, panel["session_id"], ws_dir=ws_dir()))
     assert binding["workflow_id"] == workflow.id
-
-    results = call(routes_workflows.results_session(WS, workflow.id, ws_dir=ws_dir()))
-    assert results["session_id"]
-    state = service.get_state(WS, workflow.id)
-    assert state.results_session_id == results["session_id"]
+    assert service.get_state(WS, workflow.id).panel_session_id == panel["session_id"]
 
 
 def test_update_workflow_keeps_last_run_state():
@@ -79,7 +75,6 @@ def test_update_workflow_keeps_last_run_state():
     })
     state = store.load_state(WS, workflow.id)
     state.status = "failed"
-    state.run_id = "abcd1234"
     state.started_at = "2026-01-01 00:00:00"
     state.finished_at = "2026-01-01 00:01:00"
     state.current_index = 0
@@ -97,7 +92,6 @@ def test_update_workflow_keeps_last_run_state():
 
     again = store.load_state(WS, workflow.id)
     assert again.status == "failed"
-    assert again.run_id == "abcd1234"
     assert again.started_at == "2026-01-01 00:00:00"
     assert again.run_inputs == {"x": "y"}
     assert again.items[workflow.steps[0].id].status == "failed"
@@ -171,15 +165,6 @@ def test_empty_draft_cannot_run():
         service.run_workflow(WS, workflow.id, {})
 
 
-def test_runs_endpoints_are_empty_before_first_run():
-    workflow = service.create_workflow(WS, {
-        "name": "无运行",
-        "steps": [{"name": "一", "requirement": "做事", "sources": []}],
-    })
-    runs = call(routes_workflows.list_runs(WS, workflow.id, ws_dir=ws_dir()))
-    assert runs["runs"] == []
-
-
 def test_step_execution_fallback_slices_step_prompt():
     from core.session import SessionStore
     from web.routes_workspace import _step_session_execution
@@ -205,32 +190,18 @@ def test_step_execution_fallback_slices_step_prompt():
     assert _step_session_execution(normal.session_id, sessions_dir) is None
 
 
-def test_results_session_fresh_per_run():
-    from core.workflows.sessions import ensure_results_session
+def test_panel_session_is_reused_across_runs():
+    from core.workflows.sessions import ensure_panel_session
     workflow = service.create_workflow(WS, {
-        "name": "最新结果",
+        "name": "唯一对话",
         "steps": [{"name": "一", "requirement": "做事", "sources": []}],
     })
-    state = store.load_state(WS, workflow.id)
-    state.run_id = "aaaa1111"
-    store.save_state(WS, workflow.id, state)
-    first = ensure_results_session(WS, workflow, state, fresh=True)
-    # 空的结果会话（还没跑过）会被下一次运行复用
-    again = ensure_results_session(WS, workflow, store.load_state(WS, workflow.id), fresh=True)
-    assert again.session_id == first.session_id
-
-    first.add_message("assistant", "上一次运行的事件")
+    first = ensure_panel_session(WS, workflow, store.load_state(WS, workflow.id))
+    first.add_message("user", "第一次运行")
     first.save(force=True)
-
-    state2 = store.load_state(WS, workflow.id)
-    state2.run_id = "bbbb2222"
-    store.save_state(WS, workflow.id, state2)
-    second = ensure_results_session(WS, workflow, state2, fresh=True)
-
-    assert first.session_id != second.session_id
-    assert store.load_state(WS, workflow.id).results_session_id == second.session_id
-    latest = ensure_results_session(WS, workflow, store.load_state(WS, workflow.id))
-    assert latest.session_id == second.session_id
+    again = ensure_panel_session(WS, workflow, store.load_state(WS, workflow.id))
+    assert again.session_id == first.session_id
+    assert any(m.get("content") == "第一次运行" for m in again.messages)
 
 
 def test_run_requires_declared_inputs():
@@ -304,3 +275,82 @@ def test_hidden_flag_roundtrip_and_update_preserves():
         WS, workflow_id, {"hidden": False}, ws_dir=ws_dir()))
     detail = call(routes_workflows.get_workflow(WS, workflow_id, ws_dir=ws_dir()))
     assert detail["workflow"]["hidden"] is False
+
+
+def test_owner_only_can_modify_and_others_can_fork():
+    from fastapi import HTTPException
+
+    from core.session_owner import is_mine
+    from core.workflows import service
+
+    workflow = service.create_workflow(WS, {
+        "name": "归属工作流",
+        "steps": [{"name": "一", "requirement": "做事", "sources": []}],
+    })
+    assert is_mine(workflow.owner) is True
+
+    # 模拟另一位用户创建的工作流
+    workflow.owner = {
+        "owner_node_id": "other-node", "owner_node_name": "Other",
+        "owner_user_id": "other-user", "owner_user_label": "Other",
+    }
+    store.save_workflow(WS, workflow)
+
+    with pytest.raises(service.WorkflowForbiddenError):
+        service.update_workflow(WS, workflow.id, {
+            "name": "改名", "steps": [],
+        })
+    with pytest.raises(service.WorkflowForbiddenError):
+        service.delete_workflow(WS, workflow.id)
+
+    forked = service.fork_workflow(WS, workflow.id)
+    assert forked.id != workflow.id
+    assert forked.name.endswith("（副本）")
+    assert is_mine(forked.owner) is True
+    assert forked.steps and forked.steps[0].name == "一"
+
+    # 路由层把禁止修改映射成 403
+    with pytest.raises(HTTPException) as excinfo:
+        call(routes_workflows.update_workflow(WS, workflow.id, {
+            "name": "改名", "steps": [],
+        }, ws_dir=ws_dir()))
+    assert excinfo.value.status_code == 403
+
+    copied = call(routes_workflows.fork_workflow(WS, workflow.id, ws_dir=ws_dir()))
+    assert copied["workflow"]["owner"]["owner_mine"] is True
+
+
+def test_draft_does_not_reuse_other_users_draft():
+    from core.session_owner import is_mine
+    from core.workflows import service
+
+    draft = service.create_workflow(WS, {
+        "name": service.DRAFT_WORKFLOW_NAME, "description": "", "steps": [],
+    })
+    draft.owner = {
+        "owner_node_id": "other-node", "owner_node_name": "Other",
+        "owner_user_id": "other-user", "owner_user_label": "Other",
+    }
+    store.save_workflow(WS, draft)
+
+    created = service.get_or_create_draft(WS)
+    assert created.id != draft.id
+    assert is_mine(created.owner) is True
+
+
+def test_create_ignores_spoofed_owner_and_copies_are_unique():
+    from core.session_owner import is_mine
+    from core.workflows import service
+
+    workflow = service.create_workflow(WS, {
+        "name": "伪造归属",
+        "steps": [{"name": "一", "requirement": "做事", "sources": []}],
+        "owner": {"owner_node_id": "other-node", "owner_user_id": "other-user"},
+    })
+    assert is_mine(workflow.owner) is True
+
+    first = service.fork_workflow(WS, workflow.id)
+    second = service.fork_workflow(WS, workflow.id)
+    assert first.name.endswith("（副本）")
+    assert second.name.endswith("（副本 2）")
+    assert first.id != second.id

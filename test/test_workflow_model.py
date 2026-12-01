@@ -100,14 +100,6 @@ def test_state_roundtrip_keeps_unknown_status_as_idle():
     assert again.items["1a2b3c4d"].status == "done"
 
 
-def test_state_history_capped():
-    state = WorkflowState()
-    for i in range(25):
-        state.push_history({"run_id": str(i)})
-    assert len(state.history) == 20
-    assert state.history[0]["run_id"] == "24"
-
-
 def test_step_executor_and_io_contract_roundtrip():
     workflow = Workflow.from_dict(payload(steps=[{
         "name": "轻量步骤", "requirement": "读文件", "executor": "lite",

@@ -1,7 +1,8 @@
-# 会话归属与共享协作设计
+# 归属与共享协作设计（会话 / 工作流 / 定时任务）
 
-> 按当前实现整理（2026-11-28）。代码：`core/node_identity.py`、`core/session_owner.py`、
-> `core/session.py`、`web/routes_workspace.py`、`web/routes_chat.py`、`web/static/{sidebar,chat}.js`。
+> 按当前实现整理（2026-12-01）。代码：`core/node_identity.py`、`core/session_owner.py`、
+> `core/session.py`、`core/workflows/`、`core/cron/`、`web/routes_workspace.py`、
+> `web/routes_chat.py`、`web/routes_workflows.py`、`web/static/{sidebar,chat,workflow-pane}.js`。
 
 ## 一、目标
 
@@ -19,10 +20,17 @@
 - 可用 `CILI_NODE_ID` / `CILI_NODE_NAME` 覆盖（`ensure_node_identity` 会写回环境变量）；
 - 只是设备标识，不是凭证，不含用户名/密钥/路径；节点身份也用于 cron 归属、课件记录分文件等。
 
-## 三、会话归属字段
+## 三、归属字段（三处共用）
 
-新建会话时由 `SessionStore.create_new_session` 合并 `owner_metadata(metadata)` 写入
-`meta.json -> metadata`：
+`core.session_owner.OWNER_KEYS` 是唯一的归属字段定义，会话 / 工作流 / 定时任务都使用它：
+
+| 存放位置 | 形态 |
+|---|---|
+| 会话 | `meta.json -> metadata` 顶层四个字段 |
+| 工作流 | `workflow.json -> owner` 对象（嵌套保存，字段名不变） |
+| 定时任务 | `job.json` 顶层四个字段 |
+
+新建时统一由 `owner_metadata()` 补齐：
 
 | 字段 | 来源 |
 |---|---|
@@ -62,7 +70,9 @@
 
 - **组织托管**：加入组织后 `owner_user_id` 取组织用户；退出组织后旧会话仍按 node id 归属；
 - **通道会话**（QQ/微信/CLI）：`metadata.channel_account/account_id` 在无组织用户时作为用户标识；
-- **cron**：定时任务另有 `owner_node_id`，由 `core/cron/service.py` 写入、`engine.py` 只在本节点调度；
+- **cron**：定时任务使用同一组归属字段（`core/cron/service.py` 创建时写入），`engine.py` 只在本节点调度；
+  旧任务没有 owner 时由当前节点接管并补全字段；
+- **工作流**：`workflow.json` 的 `owner` 使用同一组字段；非创建者不能 update/delete，可 fork 一份自己的；
 - **青少年模式**：会话删除/隐藏/撤销仍额外受 teen 硬禁/策略约束，优先级高于归属判断。
 
 ## 七、测试

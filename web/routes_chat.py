@@ -1141,5 +1141,11 @@ async def resume_queue(workspace_uuid: str, session_id: str, ws_dir: Path = Depe
     validate_session_id(session_id)
     key = session_key(workspace_uuid, session_id)
     turn_queue.resume(key)
+    # 工作流运行结束后会话可能已从注册表移除（监督者已清理）：
+    # 先确保 master runner 存在，后台泵才有执行者。
+    try:
+        await _get_or_create_runner(workspace_uuid, session_id)
+    except Exception as exc:  # noqa: BLE001 —— 建 runner 失败时保持原样，让用户重试
+        logger.warning("[queue] resume 时创建 runner 失败: %s", exc)
     _start_pump(key)
     return {"success": True}

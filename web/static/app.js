@@ -15,14 +15,18 @@ function onWorkflowRelatedSession() {
     return !!(metadata.workflow_panel || metadata.run_results);
 }
 
+// 当前聊天区是否是工作流模式的「新建工作流」空状态（此时 currentSession 仍是旧会话，
+// 切回会话模式要重新加载，否则聊天区停在欢迎块）
+let _workflowPlaceholder = false;
+
 // 切换类型后让右侧聊天跟过来：
-// - 工作流模式且没打开工作流 → 新建空草稿工作流并打开它
+// - 工作流模式且没打开工作流 → 展示「新建工作流」空状态（不落草稿）
 // - 会话模式且停在会话工作流会话上 → 回到最近的普通会话
 async function syncChatToMode() {
     if (!currentWorkspace) return;
     if (sidebarFilter === 'workflow') {
         if (!window.WorkflowPane || typeof WorkflowPane.getCurrentWorkflowId !== 'function') return;
-        if (WorkflowPane.getCurrentWorkflowId()) return;
+        if (WorkflowPane.getCurrentWorkflowId()) { _workflowPlaceholder = false; return; }
         // 青少年模式禁止工作流时不自动创建面板会话，避免切页就报错
         const teenOn = window.teenStatus && window.teenStatus.enabled;
         const teenUnlocked = window.teenStatus && window.teenStatus.unlocked;
@@ -30,7 +34,7 @@ async function syncChatToMode() {
                 && ((window.teenStatus.policy || {}).workflows || 'deny') === 'deny') {
             return;
         }
-        // 回到上次打开的工作流（还在的话），否则新建空草稿工作流
+        // 回到上次打开的工作流（还在的话），否则展示空状态
         const entries = typeof WorkflowPane.getSidebarEntries === 'function'
             ? WorkflowPane.getSidebarEntries() : [];
         if (_lastWorkflowModeId && entries.some(item => item.id === _lastWorkflowModeId)) {
@@ -43,12 +47,23 @@ async function syncChatToMode() {
             }
             return;
         }
-        await WorkflowPane.newWorkflow();
+        // 不自动落草稿：只切到「新建工作流」空状态，等用户点「新建」或发第一条消息再创建。
+        WorkflowPane.openNew();
+        chatMessages.innerHTML = newSessionWelcomeHtml();
+        _workflowPlaceholder = true;
+        if (typeof updateComposerButtons === 'function') updateComposerButtons();
         return;
     }
     if (window.WorkflowPane && typeof WorkflowPane.getCurrentWorkflowId === 'function') {
         const workflowId = WorkflowPane.getCurrentWorkflowId();
         if (workflowId) _lastWorkflowModeId = workflowId;
+    }
+    // 从「新建工作流」空状态切回会话模式：聊天区停在欢迎块，重新加载原会话
+    if (_workflowPlaceholder) {
+        _workflowPlaceholder = false;
+        if (_lastSessionModeSessionId) await loadSession(_lastSessionModeSessionId);
+        if (typeof updateComposerButtons === 'function') updateComposerButtons();
+        return;
     }
     if (currentSession && onWorkflowRelatedSession() && _lastSessionModeSessionId
             && _lastSessionModeSessionId !== currentSession.session_id) {

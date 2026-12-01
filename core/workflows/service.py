@@ -4,14 +4,17 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 from pathlib import Path
 from typing import Any
 
 from core.config import get_workspace_cwd
 from core.event_bus import get_event_bus
+from core.session_owner import is_mine, owner_fields, owner_label
 from core.workflows import runner as runner_mod
 from core.workflows import store
 from core.workflows.model import (
+    MAX_WORKFLOW_NAME,
     Workflow,
     WorkflowState,
     WorkflowValidationError,
@@ -32,6 +35,22 @@ class WorkflowNotFoundError(LookupError):
     """工作流不存在。"""
 
 
+class WorkflowForbiddenError(PermissionError):
+    """不是创建者，不允许修改/删除。"""
+
+
+def public_dict(workflow: Workflow) -> dict[str, Any]:
+    """对外序列化：定义 + 归属字段（owner_mine / owner_label）。"""
+    return {**workflow.to_dict(), "owner": owner_fields(workflow.owner)}
+
+
+def _assert_owner(workflow: Workflow) -> None:
+    if is_mine(workflow.owner) is False:
+        owner = owner_label(workflow.owner) or "其他节点"
+        raise WorkflowForbiddenError(
+            f"这是 {owner} 创建的工作流，不能修改；可以先复制一份再改")
+
+
 def _publish_changed(workspace_uuid: str, workflow_id: str, action: str) -> None:
     """广播工作流变更。只在写盘成功后调用，前端据此刷新而不是推断 LLM 是否成功。"""
     get_event_bus().publish({
@@ -45,6 +64,8 @@ def _publish_changed(workspace_uuid: str, workflow_id: str, action: str) -> None
 def list_workflows(workspace_uuid: str = "") -> list[dict[str, Any]]:
     items = store.list_workflows(workspace_uuid)
     for item in items:
+        owner = item["workflow"].get("owner")
+        item["workflow"]["owner"] = owner_fields(owner if isinstance(owner, dict) else {})
         workflow_id = item["workflow"]["id"]
         if item["state"].get("status") == "running" and not runner_mod.is_workflow_running(
                 workspace_uuid, workflow_id):
@@ -76,6 +97,9 @@ def get_or_create_draft(workspace_uuid: str) -> Workflow:
             workflow = store.load_workflow(workspace_uuid, str(data.get("id") or ""))
             if workflow is None or workflow.steps:
                 continue
+            # 别人的草稿不复用（否则新建后无法修改）
+            if is_mine(workflow.owner) is False:
+                continue
             # 只复用「原样未动」的草稿；用户改过名称/描述/输入项就另建，避免覆盖。
             if (workflow.name != DRAFT_WORKFLOW_NAME
                     or workflow.description or workflow.inputs):
@@ -96,49 +120,25 @@ def get_state(workspace_uuid: str, workflow_id: str) -> WorkflowState:
     return state
 
 
-def collect_result_files(workspace_uuid: str, workflow_id: str,
-                         run_id: str | None = None) -> list[dict[str, str]]:
-    """收集一次运行的步骤结果文件：默认 result.md + 声明的 outputs。"""
-    workflow = get_workflow(workspace_uuid, workflow_id)
+def collect_result_files(workspace_uuid: str, workflow_id: str) -> list[dict[str, str]]:
+    """用户可见结果只有一个：工作流主目录下的 summary.md。"""
     state = store.load_state(workspace_uuid, workflow_id)
-    run_id = run_id or state.run_id
-    if not run_id:
+    if not state.results_dir:
         return []
-    data = store.read_run_json(workspace_uuid, workflow_id, run_id) or {}
-    items = data.get("items")
-    if not isinstance(items, dict):
-        items = {sid: st.to_dict() for sid, st in state.items.items()}
     cwd = Path(get_workspace_cwd(workspace_uuid))
-    out: list[dict[str, str]] = []
-    seen: set[str] = set()
-    for index, step in enumerate(workflow.steps, 1):
-        item = items.get(step.id) if isinstance(items.get(step.id), dict) else {}
-        candidates: list[str] = []
-        artifact = str(item.get("artifact") or "")
-        if artifact:
-            candidates.append(artifact)
-        candidates.extend(step.outputs)
-        for raw in candidates:
-            path = Path(raw)
-            if not path.is_absolute():
-                path = cwd / path
-            try:
-                resolved = path.resolve()
-                inside = os.path.commonpath([str(resolved), str(cwd.resolve())]) == str(cwd.resolve())
-            except (OSError, ValueError):
-                continue
-            if not inside or not resolved.is_file():
-                continue
-            key = os.path.normcase(str(resolved))
-            if key in seen:
-                continue
-            seen.add(key)
-            out.append({"path": str(resolved), "note": f"第 {index} 步：{step.name}"})
-    return out
+    path = cwd / state.results_dir / "summary.md"
+    try:
+        resolved = path.resolve()
+        inside = os.path.commonpath([str(resolved), str(cwd.resolve())]) == str(cwd.resolve())
+    except (OSError, ValueError):
+        return []
+    if not inside or not resolved.is_file():
+        return []
+    return [{"path": str(resolved), "note": "运行总结"}]
 
 
 def _mark_interrupted(workspace_uuid: str, workflow_id: str, state: WorkflowState) -> None:
-    """运行中但进程内没有 runner → 标记中断并补运行日志。"""
+    """运行中但进程内没有 runner → 标记中断并写收件箱。"""
     from core.time_utils import now_str
     state.status = "interrupted"
     state.finished_at = now_str()
@@ -148,18 +148,6 @@ def _mark_interrupted(workspace_uuid: str, workflow_id: str, state: WorkflowStat
             step.phase = ""
             step.current_tool = ""
     store.save_state(workspace_uuid, workflow_id, state)
-    if state.run_id:
-        try:
-            store.append_event(workspace_uuid, workflow_id, state.run_id,
-                               {"ts": state.finished_at, "type": "interrupted",
-                                "reason": "host restarted"}, fsync=True)
-            run = store.read_run_json(workspace_uuid, workflow_id, state.run_id) or {}
-            run.update({"status": state.status, "finished_at": state.finished_at,
-                        "reason": "host restarted",
-                        "steps": {k: v.to_dict() for k, v in state.items.items()}})
-            store.write_run_json(workspace_uuid, workflow_id, state.run_id, run)
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("[workflow] 标记中断失败: %s", exc)
     _publish_changed(workspace_uuid, workflow_id, "interrupted")
 
     # 进程重启导致的中断也要进收件箱（与 runner 正常终态通知同一模型）。
@@ -172,7 +160,7 @@ def _mark_interrupted(workspace_uuid: str, workflow_id: str, state: WorkflowStat
         workspace_name = str(
             get_workspace_meta(workspace_uuid).get("workspace_name") or ""
         )
-        run_id = state.run_id or state.finished_at or "unknown"
+        run_key = state.finished_at or "unknown"
         get_inbox_store().add(
             f"工作流「{name}」已中断",
             "进程重启，运行被中断。",
@@ -180,13 +168,12 @@ def _mark_interrupted(workspace_uuid: str, workflow_id: str, state: WorkflowStat
             source_type="workflow",
             workspace_uuid=workspace_uuid,
             workspace_name=workspace_name,
-            session_id=str(state.origin_session_id or state.results_session_id or ""),
-            dedupe_key=f"workflow:{workspace_uuid}:{workflow_id}:{run_id}",
+            session_id=str(state.origin_session_id or state.panel_session_id or ""),
+            dedupe_key=f"workflow:{workspace_uuid}:{workflow_id}:{run_key}",
             payload={
                 "workflow_id": workflow_id,
-                "run_id": run_id,
                 "status": "interrupted",
-                "results_dir": "",
+                "results_dir": state.results_dir,
             },
             max_body_chars=MAX_SYSTEM_BODY_CHARS,
         )
@@ -204,9 +191,10 @@ def create_workflow(workspace_uuid: str, payload: dict[str, Any]) -> Workflow:
 def update_workflow(workspace_uuid: str, workflow_id: str, payload: dict[str, Any]) -> Workflow:
     """只改定义，不动上次运行状态。
 
-    保留 run_id/items 才能「改完某一步 → 只重跑该步」；真正开始新运行
+    保留 items 才能「改完某一步 → 只重跑该步」；真正开始新运行
     时再由 WorkflowRunner._loop 的 state.reset_run() 清空。
     """
+    _assert_owner(get_workflow(workspace_uuid, workflow_id))
     if runner_mod.is_workflow_running(workspace_uuid, workflow_id):
         raise WorkflowBusyError("工作流正在运行，无法修改")
     with store.store_lock():
@@ -216,7 +204,8 @@ def update_workflow(workspace_uuid: str, workflow_id: str, payload: dict[str, An
 
 
 def set_hidden(workspace_uuid: str, workflow_id: str, hidden: bool) -> Workflow:
-    """设置侧栏隐藏状态（允许运行中操作，不影响执行）。"""
+    """设置侧栏隐藏状态（允许运行中操作，不影响执行）；hidden 是共享定义字段。"""
+    _assert_owner(get_workflow(workspace_uuid, workflow_id))
     with store.store_lock():
         workflow = store.set_hidden(workspace_uuid, workflow_id, hidden)
     _publish_changed(workspace_uuid, workflow_id, "updated")
@@ -224,6 +213,7 @@ def set_hidden(workspace_uuid: str, workflow_id: str, hidden: bool) -> Workflow:
 
 
 def delete_workflow(workspace_uuid: str, workflow_id: str) -> None:
+    _assert_owner(get_workflow(workspace_uuid, workflow_id))
     if runner_mod.is_workflow_running(workspace_uuid, workflow_id):
         raise WorkflowBusyError("工作流正在运行，无法删除")
     with store.store_lock():
@@ -256,15 +246,15 @@ def run_workflow(workspace_uuid: str, workflow_id: str,
 
 def run_workflow_step(workspace_uuid: str, workflow_id: str,
                       step: Any) -> WorkflowState:
-    """只重跑某一步：复用上次运行的目录与上游产物，下游步骤不重跑。"""
+    """只重跑某一步：复用工作流主目录与上游产物，下游步骤不重跑。"""
     workflow = get_workflow(workspace_uuid, workflow_id)
     if not workflow.steps:
         raise WorkflowValidationError("工作流还没有步骤")
     state = store.load_state(workspace_uuid, workflow_id)
     if runner_mod.is_workflow_running(workspace_uuid, workflow_id):
         raise WorkflowBusyError("工作流正在运行")
-    if not state.run_id:
-        raise WorkflowValidationError("还没有运行记录：请先完整运行一次工作流，再按步重跑")
+    if not state.items or not state.results_dir:
+        raise WorkflowValidationError("还没有运行过：请先完整运行一次工作流，再按步重跑")
     index = resolve_step_index(workflow, step)
     started = runner_mod.start_workflow_step_runner(
         workspace_uuid, workflow, state, index)
@@ -272,6 +262,37 @@ def run_workflow_step(workspace_uuid: str, workflow_id: str,
         raise WorkflowBusyError("工作流正在运行或启动失败")
     _publish_changed(workspace_uuid, workflow_id, "step_started")
     return store.load_state(workspace_uuid, workflow_id)
+
+
+_COPY_SUFFIX_RE = re.compile(r"（副本(?: \d+)?）$")
+
+
+def _copy_name(base: str, existing: set[str]) -> str:
+    """副本名：去掉已有副本后缀，再追加「（副本）」「（副本 2）」直到不重名。"""
+    stem = _COPY_SUFFIX_RE.sub("", base).strip() or base
+    index = 1
+    while True:
+        suffix = "（副本）" if index == 1 else f"（副本 {index}）"
+        candidate = stem[: max(1, MAX_WORKFLOW_NAME - len(suffix))] + suffix
+        if candidate not in existing:
+            return candidate
+        index += 1
+
+
+def fork_workflow(workspace_uuid: str, workflow_id: str) -> Workflow:
+    """复制一份到自己名下：定义与步骤原样保留，归属当前节点/用户。"""
+    source = get_workflow(workspace_uuid, workflow_id)
+    existing = {
+        str(item.get("workflow", {}).get("name") or "")
+        for item in store.list_workflows(workspace_uuid)
+    }
+    name = _copy_name(source.name, existing)
+    return create_workflow(workspace_uuid, {
+        "name": name,
+        "description": source.description,
+        "inputs": source.inputs,
+        "steps": [step.to_dict() for step in source.steps],
+    })
 
 
 def stop_workflow(workspace_uuid: str, workflow_id: str) -> bool:

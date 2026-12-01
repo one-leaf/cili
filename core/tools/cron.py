@@ -18,7 +18,7 @@ class CronTool(Tool):
     search_keywords = ("定时任务", "定时", "计划任务", "cron", "schedule")
     description = (
         "**action is REQUIRED** — always include it.\n"
-        "Manage scheduled tasks: create / list / update / delete / run / enable / disable / history.\n"
+        "Manage scheduled tasks: create / list / update / delete / run / enable / disable / copy / history.\n"
         "Tasks persist across restarts and run in their own '[Cron] <name>' session via the master agent.\n\n"
         "## Schedule\n"
         '- interval: {"type": "interval", "minutes": N} (optional initial_delay_minutes)\n'
@@ -35,6 +35,7 @@ class CronTool(Tool):
         "- Default to one-time: unless the user explicitly wants recurring, create one_time=true tasks "
         "(deleted after the first run); use action=\"run\" for immediate execution.\n"
         "- Managed global tasks (managed=true) are read-only: only list/history are allowed.\n"
+        "- Non-creators may only list/history/copy a task; copy creates a disabled job under your account.\n"
         "- update only touches the fields provided.\n"
         "- workspace_uuid=\"system\" runs the task in the System workspace."
     )
@@ -54,6 +55,7 @@ class CronTool(Tool):
                         "run",
                         "enable",
                         "disable",
+                        "copy",
                         "history",
                     ],
                     "description": "Action to perform. REQUIRED.",
@@ -171,7 +173,7 @@ class CronTool(Tool):
                     error=True,
                 )
 
-        if action in ("create", "update", "delete", "enable", "disable") and cron_run_active.get():
+        if action in ("create", "copy", "update", "delete", "enable", "disable") and cron_run_active.get():
             return ToolResult(
                 "Error: cron tasks cannot be created or modified from inside a cron run",
                 error=True,
@@ -180,7 +182,7 @@ class CronTool(Tool):
         from core.teen_mode import get_teen_mode
 
         tm = get_teen_mode()
-        if action in ("create", "update", "delete", "enable", "disable") \
+        if action in ("create", "copy", "update", "delete", "enable", "disable") \
                 and tm.is_enabled() and (tm.policy().get("cron") or "deny") == "deny" \
                 and not tm.is_unlocked():
             tm.audit("deny", action="cron_modify", target=name or "", source="tool")
@@ -222,6 +224,13 @@ class CronTool(Tool):
                 workspace, job = self._resolve(name, workspace_uuid)
                 service.delete_job(workspace, job.id)
                 return ToolResult(f"Deleted scheduled task '{job.name}'.")
+            if action == "copy":
+                if not name:
+                    return ToolResult("Error: 'name' is required for copy", error=True)
+                workspace, job = self._resolve(name, workspace_uuid)
+                copied = service.copy_job(workspace, job.id)
+                return ToolResult(
+                    f"Copied task '{job.name}' to '{copied.name}' (id={copied.id}, disabled).")
             if action in ("enable", "disable"):
                 if not name:
                     return ToolResult(f"Error: 'name' is required for {action}", error=True)
@@ -241,7 +250,7 @@ class CronTool(Tool):
                     f"Updated task '{updated.name}': {', '.join(sorted(updates))}"
                 )
             return ToolResult(f"Error: unknown action '{action}'", error=True)
-        except (CronValidationError, service.CronError) as exc:
+        except (CronValidationError, service.CronError, service.CronForbiddenError) as exc:
             return ToolResult(f"Error: {exc}", error=True)
         except Exception as exc:  # noqa: BLE001
             logger.exception("[cron_tool] action %s failed", action)

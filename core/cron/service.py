@@ -17,6 +17,10 @@ class CronError(RuntimeError):
     """业务错误（可直接展示给用户）。"""
 
 
+class CronForbiddenError(PermissionError):
+    """不是创建者：只能查看与复制。"""
+
+
 def _engine():
     """延迟导入 engine（engine 依赖 SessionRunner → tools，避免循环导入）。"""
     from core.cron.engine import get_engine
@@ -43,8 +47,20 @@ def _ensure_not_managed(job: Job) -> None:
         raise CronError("受管任务只读：只能查看列表与历史")
 
 
+def _ensure_owner(job: Job) -> None:
+    from core.session_owner import is_mine, owner_label
+
+    data = job.to_dict()
+    if is_mine(data) is False:
+        label = owner_label(data) or "其他节点"
+        raise CronForbiddenError(f"这是 {label} 创建的任务，只能查看或复制")
+
+
 def _enrich(workspace_uuid: str, job: Job, state: JobState) -> dict[str, Any]:
+    from core.session_owner import owner_fields
+
     item = job.to_dict()
+    item.update(owner_fields(item))   # 平坦归属字段 + owner_mine，与会话列表一致
     item["workspace_uuid"] = workspace_uuid
     item["schedule_summary"] = schedule.schedule_summary(job)
     item["state"] = {
@@ -103,14 +119,9 @@ def create_job(
     data["workspace_uuid"] = workspace_uuid
     data["scope"] = "workspace"
     data["managed"] = False
-    if not data.get("owner_node_id"):
-        from core.node_identity import get_node_identity
-        identity = get_node_identity()
-        data["owner_node_id"] = identity["id"]
-        data["owner_name"] = identity["name"]
-    elif not data.get("owner_name"):
-        from core.node_identity import get_node_name
-        data["owner_name"] = get_node_name()
+    from core.session_owner import owner_metadata
+    # 创建者一律取当前身份，忽略请求体里自带的 owner（防止伪造归属）。
+    data.update(owner_metadata())
     if origin and not data.get("delivery"):
         data["delivery"] = {
             "mode": "origin",
@@ -143,6 +154,7 @@ def update_job(workspace_uuid: str, job_id: str, updates: dict[str, Any]) -> Job
     with store.store_lock(), store.job_lock(workspace_uuid, job_id):
         job = get_job(workspace_uuid, job_id)
         _ensure_not_managed(job)
+        _ensure_owner(job)
         allowed = {
             "name",
             "description",
@@ -183,10 +195,47 @@ def update_job(workspace_uuid: str, job_id: str, updates: dict[str, Any]) -> Job
     return job
 
 
+_COPY_SUFFIX_RE = re.compile(r"（副本(?: \d+)?）$")
+
+
+def _copy_name(base: str, existing: set[str]) -> str:
+    """副本名：去掉已有副本后缀，再追加「（副本）」「（副本 2）」直到不重名。"""
+    stem = _COPY_SUFFIX_RE.sub("", base).strip() or base
+    index = 1
+    while True:
+        suffix = "（副本）" if index == 1 else f"（副本 {index}）"
+        candidate = f"{stem}{suffix}"
+        if candidate not in existing:
+            return candidate
+        index += 1
+
+
+def copy_job(workspace_uuid: str, job_id: str) -> Job:
+    """复制一份到自己名下：停用、不投递到原会话，可在副本上继续改。"""
+    import copy as _copy
+
+    source = get_job(workspace_uuid, job_id)
+    existing = {job.name for job in store.list_jobs(workspace_uuid)}
+    name = _copy_name(source.name, existing)
+    return create_job({
+        "name": name,
+        "description": source.description,
+        "schedule": _copy.deepcopy(source.schedule),
+        "misfire": _copy.deepcopy(source.misfire),
+        "content": _copy.deepcopy(source.content),
+        "execution": _copy.deepcopy(source.execution),
+        "delivery": {"mode": "none"},
+        "one_time": source.one_time,
+        "enabled": False,
+        "workspace_uuid": workspace_uuid,
+    })
+
+
 def delete_job(workspace_uuid: str, job_id: str) -> None:
     with store.store_lock(), store.job_lock(workspace_uuid, job_id):
         job = get_job(workspace_uuid, job_id)
         _ensure_not_managed(job)
+        _ensure_owner(job)
         store.delete_job(workspace_uuid, job_id)
     _engine().reload()
 
@@ -195,6 +244,7 @@ def set_enabled(workspace_uuid: str, job_id: str, enabled: bool) -> Job:
     with store.store_lock(), store.job_lock(workspace_uuid, job_id):
         job = get_job(workspace_uuid, job_id)
         _ensure_not_managed(job)
+        _ensure_owner(job)
         job.enabled = bool(enabled)
         job.updated_at = now_str()
         store.save_job(job)
@@ -210,6 +260,7 @@ def set_enabled(workspace_uuid: str, job_id: str, enabled: bool) -> Job:
 def run_now(workspace_uuid: str, job_id: str) -> None:
     job = get_job(workspace_uuid, job_id)
     _ensure_not_managed(job)
+    _ensure_owner(job)
     if not _engine().run_now(workspace_uuid, job_id):
         raise CronError("任务正在运行或调度器未就绪，无法立即执行")
 

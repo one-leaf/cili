@@ -30,33 +30,14 @@ function shortStepName(name) {
     return base.length > 12 ? base.slice(0, 12) : base;
 }
 
-// 工作流会话（编辑/运行结果）的示例：围绕当前工作流可执行的操作
+// 工作流会话的示例：编辑与运行共用一套对话，围绕当前工作流可执行的操作
 function workflowSessionExamples(metadata) {
-    const results = metadata.run_results;
     const panel = metadata.workflow_panel;
     const pane = window.WorkflowPane;
     const workflow = pane && pane.getCurrentWorkflow();
-    const state = (pane && pane.getCurrentState()) || {};
-    const boundId = (results && results.workflow_id) || (panel && panel.workflow_id) || '';
+    const boundId = (panel && panel.workflow_id) || '';
     const sameWorkflow = workflow && (!boundId || workflow.id === boundId);
     const steps = sameWorkflow && Array.isArray(workflow.steps) ? workflow.steps : [];
-
-    if (results) {
-        // 失败步骤优先作为「只重跑第 N 步」示例
-        let target = -1;
-        steps.forEach((step, index) => {
-            const item = state.items && state.items[step.id];
-            if (target < 0 && item && item.status === 'failed') target = index;
-        });
-        if (target < 0) target = 0;
-        const targetName = steps[target] ? shortStepName(steps[target].name) : '';
-        return [
-            '执行当前工作流',
-            targetName ? `只重跑第 ${target + 1} 步：${targetName}` : '只重跑某一步',
-            '把执行结果推送给我',
-            '总结这次运行的问题',
-        ];
-    }
     const firstName = steps[0] ? shortStepName(steps[0].name) : '';
     return [
         '运行当前工作流',
@@ -90,9 +71,8 @@ function newSessionWelcomeHtml() {
         && openWorkflow.id === panel.workflow_id
         && !(openWorkflow.steps || []).length);
     if (blankDraft) return workflowCreationWelcomeHtml();
-    if (metadata.run_results || (panel && panel.workflow_id)) {
-        const isResults = !!metadata.run_results;
-        return `<div class="welcome-message"><h2>${isResults ? '这次运行的结果' : '编辑工作流'}</h2>`
+    if (panel && panel.workflow_id) {
+        return `<div class="welcome-message"><h2>编辑工作流</h2>`
             + `<p>可以直接提问，或点击示例：</p>`
             + `<div class="welcome-examples">${examplesHtml(workflowSessionExamples(metadata))}</div></div>`;
     }

@@ -179,6 +179,18 @@ async def session_message_view(workspace_uuid: str, session_id: str, msg_ids: st
     return response
 
 
+@app.get("/v/{workspace_uuid}")
+async def workspace_file_view(workspace_uuid: str, path: str = ""):
+    """独立文件查看页：按 Markdown 渲染工作区文件（工作流 summary.md 等）。
+
+    这是应用内查看（与右侧预览面板同权限），不是对外分享出口，
+    因此不受青少年模式的 deny_share 约束。
+    """
+    response = FileResponse(str(WEB_DIR / "static" / "file-view.html"))
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
 @app.get("/api/health")
 async def health_check():
     """健康检查端点"""

@@ -362,9 +362,9 @@ def _instruction(is_empty: bool, exclude: list[str] | None = None,
         for index, step in enumerate(wf.steps, 1):
             item = st.items.get(step.id)
             steps.append(f"{index}.{step.name}（{item.status if item else 'pending'}）")
-        where = "运行结果" if workflow_ctx["kind"] == "results" else "编辑"
+        where = "运行结果" if workflow_ctx["kind"] == "results" else "工作流"
         lines.append(
-            f"当前是工作流「{wf.name}」的{where}标签（运行状态：{st.status}）。"
+            f"当前是工作流「{wf.name}」的{where}对话（编辑与运行共用；运行状态：{st.status}）。"
             + ("步骤：" + "；".join(steps) if steps else "")
         )
         if workflow_ctx["kind"] == "results":

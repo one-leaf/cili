@@ -43,8 +43,11 @@ class Job:
     enabled: bool = True
     scope: str = "workspace"
     workspace_uuid: str = ""
+    # 创建者归属：与会话/工作流同一模型（core.session_owner.OWNER_KEYS）
     owner_node_id: str = ""
-    owner_name: str = ""
+    owner_node_name: str = ""
+    owner_user_id: str = ""
+    owner_user_label: str = ""
     schedule: dict[str, Any] = field(default_factory=dict)
     misfire: dict[str, Any] = field(
         default_factory=lambda: {"policy": "once", "grace_minutes": 120}
@@ -92,7 +95,10 @@ class Job:
             scope=str(data.get("scope") or "workspace"),
             workspace_uuid=str(data.get("workspace_uuid") or workspace_uuid or ""),
             owner_node_id=str(data.get("owner_node_id") or ""),
-            owner_name=str(data.get("owner_name") or ""),
+            owner_node_name=str(
+                data.get("owner_node_name") or data.get("owner_name") or ""),
+            owner_user_id=str(data.get("owner_user_id") or ""),
+            owner_user_label=str(data.get("owner_user_label") or ""),
             schedule=merged_schedule,
             misfire=misfire,
             content=copy.deepcopy(data.get("content")),
@@ -180,7 +186,9 @@ class Job:
             "scope": self.scope,
             "workspace_uuid": self.workspace_uuid,
             "owner_node_id": self.owner_node_id,
-            "owner_name": self.owner_name,
+            "owner_node_name": self.owner_node_name,
+            "owner_user_id": self.owner_user_id,
+            "owner_user_label": self.owner_user_label,
             "schedule": copy.deepcopy(self.schedule),
             "misfire": copy.deepcopy(self.misfire),
             "content": copy.deepcopy(self.content),

@@ -229,40 +229,6 @@
     line-height: 1.5;
 }
 
-/* 聊天区工作流标签栏 */
-.wf-chat-tabs {
-    display: flex;
-    gap: 2px;
-    padding: 6px 16px 0;
-    border-bottom: 1px solid var(--border-color);
-    flex-shrink: 0;
-}
-
-.wf-chat-tabs[hidden] {
-    display: none;
-}
-
-.wf-chat-tab {
-    border: none;
-    background: transparent;
-    padding: 6px 14px;
-    font-size: 13px;
-    color: var(--text-secondary, #666);
-    cursor: pointer;
-    border-bottom: 2px solid transparent;
-}
-
-.wf-chat-tab.active {
-    color: var(--primary-color, #007bff);
-    border-bottom-color: var(--primary-color, #007bff);
-}
-
-.wf-tab-progress {
-    margin-left: 4px;
-    font-size: 11px;
-    color: inherit;
-}
-
 @media (max-width: 1100px) {
     .workflow-pane {
         width: 300px;
@@ -387,67 +353,3 @@
     font-size: 13px;
     color: var(--text-color);
 }
-
-/* 运行历史弹框 */
-.wf-history-list {
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-    max-height: 220px;
-    overflow-y: auto;
-    margin-bottom: 10px;
-}
-.wf-history-row {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    width: 100%;
-    padding: 7px 9px;
-    border: 1px solid transparent;
-    border-radius: 5px;
-    background: transparent;
-    color: var(--text-color);
-    font: inherit;
-    font-size: 12px;
-    text-align: left;
-    cursor: pointer;
-}
-.wf-history-row:hover { background: var(--surface-card, #f5f5f5); }
-.wf-history-row.active { border-color: var(--border-color); background: var(--accent-tint, #eef3ff); }
-.wf-history-time { flex: 1; color: var(--text-secondary, #666); }
-.wf-history-status { min-width: 60px; }
-.wf-history-count { color: var(--text-secondary, #666); }
-.wf-history-detail {
-    border-top: 1px solid var(--border-color);
-    padding-top: 10px;
-}
-.wf-history-detail-head {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 10px;
-    font-size: 12px;
-    margin-bottom: 8px;
-}
-.wf-history-run-id { color: var(--text-secondary, #888); }
-.wf-history-section-title {
-    margin: 10px 0 4px;
-    font-size: 12px;
-    font-weight: 600;
-    color: var(--text-secondary, #666);
-}
-.wf-history-key { font-family: monospace; }
-.wf-history-error { color: var(--ms-danger, #dc2626); font-size: 12px; margin: 4px 0; }
-.wf-history-artifact { color: var(--text-secondary, #666); font-size: 11px; }
-.wf-history-step {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 8px;
-    padding: 5px 0;
-    border-bottom: 1px dashed var(--border-color);
-    font-size: 12px;
-}
-.wf-history-step-idx { color: var(--text-secondary, #888); min-width: 16px; }
-.wf-history-step-name { font-weight: 500; }
-.wf-history-step-status { margin-left: auto; }

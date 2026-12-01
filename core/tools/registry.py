@@ -154,10 +154,9 @@ TOOL_REGISTRY: dict[str, Factory] = {
 
 
 def _workflow_tool_allowed(session) -> bool:
-    """工作流工具：维护会话、结果会话、普通 master 可用；步骤会话不可用。
+    """工作流工具：工作流对话（编辑与运行共用）、普通 master 可用；步骤会话不可用。
 
-    结果会话只开放运行类动作（run/run_step/stop/status/send_to_user 等），
-    create/update/delete 由工具自身按面板会话门控。
+    旧结果会话仍兼容（只开放运行类动作）；create/update/delete 由工具自身按面板会话门控。
     """
     metadata = getattr(session, "metadata", None)
     if not isinstance(metadata, dict):

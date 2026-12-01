@@ -39,7 +39,10 @@ def test_archived_is_readable_but_not_findable(tools):
     assert t.store.archive("archive-probe")["archived"] is True
 
     found = t.execute(action="find", query="archive-probe")
-    assert "No memory matches" in found.output
+    # 归档条目不参与默认检索：提示里应明确指出它存在并给出 restore 指引
+    assert "No active memory matches" in found.output
+    assert "archived entry" in found.output
+    assert "restore" in found.output
 
     listed = t.execute(action="list", memory_type="fact", status="archived")
     assert "archive-probe" in listed.output

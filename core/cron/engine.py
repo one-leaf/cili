@@ -105,8 +105,12 @@ class CronEngine:
                         continue
                     if not job.owner_node_id and node["id"]:
                         # 旧任务没有 owner：由当前节点接管并持久化，避免多机重复执行。
-                        job.owner_node_id = node["id"]
-                        job.owner_name = node["name"]
+                        from core.session_owner import owner_metadata
+                        meta = owner_metadata()
+                        job.owner_node_id = meta["owner_node_id"]
+                        job.owner_node_name = meta["owner_node_name"]
+                        job.owner_user_id = job.owner_user_id or meta["owner_user_id"]
+                        job.owner_user_label = job.owner_user_label or meta["owner_user_label"]
                         try:
                             store.save_job(job)
                         except Exception:

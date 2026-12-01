@@ -145,6 +145,12 @@ function handleBusEvent(e) {
         scheduleWorkflowRefresh();
         // 面板会话可能被重命名/新建，侧栏会话列表一并刷新
         scheduleLoadSessions();
+        if (window.WorkflowPane && WorkflowPane.onBusEvent) WorkflowPane.onBusEvent(e);
+        return;
+    }
+    if (e.type === 'workflow_run_announcement') {
+        // 运行开始时后端往会话里插了一条 user 消息，重拉当前会话显示它
+        if (window.WorkflowPane && WorkflowPane.onBusEvent) WorkflowPane.onBusEvent(e);
         return;
     }
     if (e.type === 'session_changed') {

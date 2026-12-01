@@ -67,9 +67,12 @@
     const s = item.state || {};
     const key = escapeHtml(jobKey(item));
     const managed = !!item.managed;
+    const mine = item.owner_mine !== false;
     const badges = [];
     if (managed) {
       badges.push('<span class="cron-badge readonly">全局任务 · 只读</span>');
+    } else if (!mine) {
+      badges.push('<span class="cron-badge readonly">他人任务 · 只读</span>');
     } else {
       badges.push(
         '<span class="cron-badge ' + (item.enabled ? 'on' : 'off') + '">' +
@@ -86,15 +89,18 @@
 
     const trashIcon = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6M14 11v6"/></svg>';
     const actions = [];
-    if (!managed) {
+    if (!managed && mine) {
       actions.push('<label class="cron-toggle"><input type="checkbox" data-action="toggle" ' +
         (item.enabled ? 'checked' : '') + '> 启用</label>');
       actions.push('<button type="button" class="btn-secondary" data-action="run">立即运行</button>');
     }
     actions.push('<button type="button" class="btn-ghost" data-action="history">历史</button>');
-    if (!managed) {
+    if (!managed && mine) {
       actions.push('<button type="button" class="btn-ghost" data-action="edit">编辑</button>');
       actions.push('<button type="button" class="icon-btn danger" title="删除任务" data-action="delete">' + trashIcon + '</button>');
+    }
+    if (managed || !mine) {
+      actions.push('<button type="button" class="btn-ghost" data-action="copy">复制</button>');
     }
 
     return '' +
@@ -139,6 +145,10 @@
       } else if (action === 'run') {
         await api(base + '/run', { method: 'POST' });
         setStatus('已触发，稍后刷新查看结果', 'info');
+      } else if (action === 'copy') {
+        await api(base + '/copy', { method: 'POST' });
+        setStatus('已复制到你名下（未启用）', 'success');
+        await load();
       } else if (action === 'delete') {
         if (!confirm('确定删除该定时任务？历史运行记录会一并删除。')) return;
         await api(base, { method: 'DELETE' });

@@ -315,11 +315,49 @@ class TestService:
         assert job.id == "new-task"
         assert job.delivery["mode"] == "origin"
         assert job.origin["session_id"] == "sess-1"
-        from core.node_identity import get_node_id
+        from core.node_identity import get_node_id, get_node_name
+        from core.session_owner import OWNER_KEYS
         assert job.owner_node_id == get_node_id()
+        assert job.owner_node_name == get_node_name()
+        # 归属字段与会话/工作流同一模型（core.session_owner.OWNER_KEYS）
+        assert set(OWNER_KEYS) <= set(job.to_dict())
         assert store.job_path(ws, job.id).exists()
         state = store.load_state(ws, job.id)
         assert state.next_run and state.remaining == 9999
+
+    def test_non_owner_can_only_view_and_copy(self, cron_env):
+        ws = cron_env["workspace_uuid"]
+        job = service.create_job({
+            "name": "别人的任务", "workspace_uuid": ws,
+            "schedule": {"type": "interval", "minutes": 10},
+            "content": {"task": "x"},
+        })
+        job.owner_node_id = "other-node"
+        job.owner_node_name = "Other"
+        job.owner_user_id = "other-user"
+        job.owner_user_label = "Other"
+        store.save_job(job)
+
+        with pytest.raises(service.CronForbiddenError):
+            service.update_job(ws, job.id, {"description": "改"})
+        with pytest.raises(service.CronForbiddenError):
+            service.set_enabled(ws, job.id, False)
+        with pytest.raises(service.CronForbiddenError):
+            service.run_now(ws, job.id)
+        with pytest.raises(service.CronForbiddenError):
+            service.delete_job(ws, job.id)
+
+        listed = service.list_jobs([ws])
+        item = next(item for item in listed if item["id"] == job.id)
+        assert item["owner_mine"] is False
+
+        copied = service.copy_job(ws, job.id)
+        assert copied.id != job.id
+        assert copied.name.endswith("（副本）")
+        assert copied.enabled is False
+        assert copied.delivery["mode"] == "none"
+        from core.session_owner import is_mine
+        assert is_mine(copied.to_dict()) is True
 
     def test_unique_id_suffix(self, cron_env):
         ws = cron_env["workspace_uuid"]
@@ -690,3 +728,63 @@ class TestTool:
         result = tool.execute(action="disable", name="memory-consolidation")
         assert result.error
         assert "只读" in result.output
+
+
+class TestToolOwnership:
+    def _tool(self, ws):
+        from core.tools.cron import CronTool
+
+        return CronTool(
+            cwd=str(Path(ws) / "x"),
+            workspace_uuid=ws,
+            session=SimpleNamespace(session_id="sess-tool", session_dir=None),
+        )
+
+    def test_non_owner_can_only_copy(self, cron_env):
+        ws = cron_env["workspace_uuid"]
+        job = service.create_job({
+            "name": "另一节点任务", "workspace_uuid": ws,
+            "schedule": {"type": "interval", "minutes": 10},
+            "content": {"task": "x"},
+        })
+        job.owner_node_id = "other-node"
+        job.owner_node_name = "Other"
+        job.owner_user_id = "other-user"
+        store.save_job(job)
+
+        tool = self._tool(ws)
+        copied = tool.execute(action="copy", name=job.id)
+        assert not copied.error
+        assert "Copied" in copied.output
+
+        run = tool.execute(action="run", name=job.id)
+        assert run.error and "只能查看或复制" in run.output
+
+        history = tool.execute(action="history", name=job.id)
+        assert not history.error
+
+
+class TestCopyNaming:
+    def test_create_ignores_spoofed_owner(self, cron_env):
+        from core.session_owner import is_mine
+
+        ws = cron_env["workspace_uuid"]
+        job = service.create_job({
+            "name": "伪造归属", "workspace_uuid": ws,
+            "schedule": {"type": "interval", "minutes": 10},
+            "content": {"task": "x"},
+            "owner_node_id": "other-node", "owner_user_id": "other-user",
+        })
+        assert is_mine(job.to_dict()) is True
+
+    def test_copies_get_unique_names(self, cron_env):
+        ws = cron_env["workspace_uuid"]
+        job = service.create_job({
+            "name": "来源", "workspace_uuid": ws,
+            "schedule": {"type": "interval", "minutes": 10},
+            "content": {"task": "x"},
+        })
+        first = service.copy_job(ws, job.id)
+        second = service.copy_job(ws, job.id)
+        assert first.name.endswith("（副本）")
+        assert second.name.endswith("（副本 2）")

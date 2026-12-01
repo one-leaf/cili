@@ -69,37 +69,17 @@ def test_invalid_workflow_id_is_rejected():
     assert store.load_workflow(WS, "no-such") is None
 
 
-def test_run_events_append_and_offset():
+def test_create_sets_owner_and_update_preserves():
     workflow = store.create_workflow(WS, sample_payload())
-    run_id = store.new_run_id(WS, workflow.id)
-    store.ensure_run_dir(WS, workflow.id, run_id)
-    store.append_event(WS, workflow.id, run_id, {"type": "run_started", "run_id": run_id})
-    store.append_event(WS, workflow.id, run_id, {"type": "step_started", "step_id": "x"})
-    store.append_event(WS, workflow.id, run_id, {"type": "run_finished", "status": "completed"},
-                       fsync=True)
-    events = store.read_events(WS, workflow.id, run_id)
-    assert [e["type"] for e in events] == ["run_started", "step_started", "run_finished"]
-    tail = store.read_events(WS, workflow.id, run_id, offset=1)
-    assert [e["type"] for e in tail] == ["step_started", "run_finished"]
+    assert workflow.owner.get("owner_node_id")
 
-    store.write_run_json(WS, workflow.id, run_id, {"run_id": run_id, "status": "completed",
-                                               "started_at": "2026-11-19 10:00:00"})
-    data = store.read_run_json(WS, workflow.id, run_id)
-    assert data["status"] == "completed"
-    runs = store.list_runs(WS, workflow.id)
-    assert runs and runs[0]["run_id"] == run_id
+    workflow.owner = {
+        "owner_node_id": "other-node", "owner_node_name": "Other",
+        "owner_user_id": "", "owner_user_label": "",
+    }
+    store.save_workflow(WS, workflow)
 
-
-def test_prune_keeps_latest_runs():
-    workflow = store.create_workflow(WS, sample_payload())
-    for i in range(3):
-        run_id = store.new_run_id(WS, workflow.id)
-        store.ensure_run_dir(WS, workflow.id, run_id)
-        store.write_run_json(WS, workflow.id, run_id, {
-            "run_id": run_id, "status": "completed",
-            "started_at": f"2026-11-19 10:0{i}:00",
-        })
-    store.prune_runs(WS, workflow.id, keep=2)
-    runs = store.list_runs(WS, workflow.id)
-    assert len(runs) == 2
-    assert all(r["started_at"] != "2026-11-19 10:00:00" for r in runs)
+    updated = store.update_workflow(WS, workflow.id, {
+        "name": "改名", "steps": [{"name": "一", "requirement": "做", "sources": []}],
+    })
+    assert updated.owner["owner_node_id"] == "other-node"

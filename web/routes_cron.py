@@ -18,7 +18,7 @@ logger = logging.getLogger(__name__)
 
 def _handle_error(exc: Exception) -> HTTPException:
     message = str(exc)
-    if "只读" in message:
+    if isinstance(exc, service.CronForbiddenError) or "只读" in message:
         return HTTPException(status_code=403, detail=message)
     if isinstance(exc, (CronValidationError, service.CronError)):
         return HTTPException(status_code=400, detail=message)
@@ -105,6 +105,19 @@ async def run_cron_job(
     except Exception as exc:  # noqa: BLE001
         raise _handle_error(exc) from exc
     return {"ok": True, "status": "triggered"}
+
+
+@router.post("/api/workspaces/{workspace_uuid}/cron/jobs/{job_id}/copy")
+async def copy_cron_job(
+    workspace_uuid: str, job_id: str, request: Request,
+    ws_dir: Path = Depends(require_workspace_data_dir),
+):
+    _teen_guard(request)
+    try:
+        job = service.copy_job(workspace_uuid, job_id)
+    except Exception as exc:  # noqa: BLE001
+        raise _handle_error(exc) from exc
+    return {"ok": True, "job": {"id": job.id, "name": job.name, "enabled": job.enabled}}
 
 
 @router.post("/api/workspaces/{workspace_uuid}/cron/jobs/{job_id}/enable")

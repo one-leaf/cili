@@ -41,6 +41,8 @@ function workflowSidebarEntry(item) {
         status: item.status || 'idle',
         progress: item.progress || '',
         updated_at: item.updated_at || '',
+        owner_mine: item.owner_mine,
+        owner_label: item.owner_label || '',
     };
 }
 
@@ -240,6 +242,19 @@ function buildWorkflowRow(entry) {
 
     const preview = document.createElement('div');
     preview.className = 'session-preview';
+    // 归属小图标（与工作流/会话共用同一套样式）：明确谁能修改
+    if (entry.owner_mine === true || entry.owner_mine === false) {
+        const ownerState = entry.owner_mine ? 'mine' : 'others';
+        const badge = document.createElement('span');
+        badge.className = `session-owner-badge ${ownerState}`;
+        badge.title = entry.owner_mine
+            ? '我的工作流'
+            : `${entry.owner_label || '他人'} 的工作流（可复制后修改）`;
+        badge.innerHTML = ownerState === 'mine'
+            ? '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="5" r="2.2"/><path d="M1.8 13.2c.5-2.2 2.1-3.4 4.2-3.4 1.5 0 2.7.6 3.4 1.8"/><path d="M11 8.6l1.4 1.4 2.4-2.4"/></svg>'
+            : '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="5" r="2.4"/><path d="M3 13.2c.6-2.5 2.5-3.8 5-3.8s4.4 1.3 5 3.8"/></svg>';
+        preview.appendChild(badge);
+    }
     preview.appendChild(document.createTextNode(entry.name));
     div.appendChild(preview);
 
@@ -435,10 +450,14 @@ function toggleWorkflowItemMenu(entry, btn) {
     dropdown.className = 'session-dropdown show';
     dropdown.dataset.workflowMenu = entry.id;
     const hideLabel = entry.hidden ? '取消隐藏' : '隐藏工作流';
+    const ownItems = entry.owner_mine === false
+        ? ''
+        : `<div class="session-dropdown-item" data-wf-action="hide">${entry.hidden ? MENU_ICONS.show : MENU_ICONS.hide}<span>${hideLabel}</span></div>
+           <div class="session-dropdown-item" data-wf-action="delete">${MENU_ICONS.delete}<span>删除工作流</span></div>`;
     dropdown.innerHTML = `
-        <div class="session-dropdown-item" data-wf-action="hide">${entry.hidden ? MENU_ICONS.show : MENU_ICONS.hide}<span>${hideLabel}</span></div>
+        ${ownItems}
+        <div class="session-dropdown-item" data-wf-action="fork">${MENU_ICONS.fork}<span>复制工作流</span></div>
         <div class="session-dropdown-item" data-wf-action="export">${MENU_ICONS.export}<span>导出工作流</span></div>
-        <div class="session-dropdown-item" data-wf-action="delete">${MENU_ICONS.delete}<span>删除工作流</span></div>
     `;
 
     dropdown.querySelectorAll('.session-dropdown-item').forEach(item => {
@@ -448,6 +467,7 @@ function toggleWorkflowItemMenu(entry, btn) {
             dropdown.remove();
             if (!window.WorkflowPane) return;
             if (action === 'hide') WorkflowPane.setHidden(entry.id, !entry.hidden);
+            else if (action === 'fork') WorkflowPane.forkWorkflow(entry.id);
             else if (action === 'export') WorkflowPane.exportWorkflow(entry.id);
             else if (action === 'delete') WorkflowPane.removeWorkflow(entry.id);
         });

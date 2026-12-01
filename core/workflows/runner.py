@@ -2,22 +2,24 @@
 
 设计见 workspace/default/workflow-design-2026-11-19.md。
 
-- 结果会话使用 ``workflow`` 监督者角色（与 master 同级，但没有业务工具）。
+- 编辑与运行共用工作流唯一对话（面板会话）；运行前插入一条 user 消息，
+  监督者输出与步骤卡片都写进这个会话。
+- 监督者使用 ``workflow`` 角色（与 master 同级，但没有业务工具）。
 - 监督者只看到步骤序号与名称，调用 ``workflow_agent(step=N)``。
 - 工具从步骤定义解析执行器、输入产物路径和输出契约，启动一个
   worker/lite 会话执行该步骤；步骤之间不做 fork，依赖只通过文件读取。
-- 执行器写 ``workflows/{name}-{id}/{YYYYMMDD_HHmmSS}_{run_id}/steps/{i}/result.md``；
-  监督者只读运行清单。
+- 执行器写 ``workflows/{name}-{id}/steps/{i}/result.md``；
+  运行结束时在同一主目录写 ``summary.md``（唯一用户可见结果）。
+  没有 run_id / 运行历史：每次运行复用主目录，会话本身就是记录。
 """
 
 from __future__ import annotations
 
-import hashlib
-import json
 import logging
 import re
 import shutil
 import threading
+import time
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -53,7 +55,7 @@ from core.workflows.model import (
     input_fields,
 )
 from core.workflows.sessions import (
-    ensure_results_session,
+    ensure_panel_session,
     workflow_metadata,
 )
 
@@ -61,6 +63,8 @@ logger = logging.getLogger(__name__)
 
 STEP_TIMEOUT_SECONDS = 3600
 _SUMMARY_MAX = 20000
+# 工作流对话被正在进行中的用户回合占用时，等它结束再开始写（期间可 /stop）
+CONVERSATION_WAIT_SECONDS = 600
 
 _BLOCKED_RE = re.compile(r"状态\s*[:：]\s*受阻\s*[:：]\s*(.+)")
 _DONE_RE = re.compile(r"状态\s*[:：]\s*完成")
@@ -82,15 +86,13 @@ class WorkflowRunner:
         self._supervisor: SessionRunner | None = None
         self._current_step_runner: SessionRunner | None = None
         self._step_timed_out = False
-        self._run_id = ""
+        self._conversation_session_id = ""
+        self._conversation_key = ""
         self._expected_index = -1
         self._executing = False
         self._final_summary_text = ""
         self._inbox_notified = False
         self._terminal_published = False
-        self._workflow_snapshot_sha = ""
-        self._workflow_changed_at_rerun = False
-        self._run_reason = ""
 
     @property
     def key(self) -> str:
@@ -133,6 +135,51 @@ class WorkflowRunner:
         self.thread.start()
         return True
 
+    # ── 工作流对话（编辑 + 运行共用） ─────────────────────────
+
+    def _ensure_conversation(self) -> SessionStore:
+        session = ensure_panel_session(self.workspace_uuid, self.workflow, self.state)
+        self._conversation_session_id = session.session_id
+        self._conversation_key = session_key(self.workspace_uuid, session.session_id)
+        return session
+
+    def _acquire_conversation(self) -> bool:
+        """等对话空闲（用户回合结束）再认领执行权，整轮运行期间持有。"""
+        key = self._conversation_key
+        if not key:
+            return False
+        deadline = time.monotonic() + CONVERSATION_WAIT_SECONDS
+        while not self._stop.is_set():
+            if registry.claim(key):
+                return True
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(1)
+        return False
+
+    def _announce(self, session: SessionStore, text: str) -> None:
+        """运行开始：往对话里插一条 user 消息，并通知前端重拉会话。"""
+        session.add_message("user", text, meta={"workflow_run": {
+            "workflow_id": self.workflow.id}})
+        session.save()
+        get_event_bus().publish({
+            "type": "workflow_run_announcement",
+            "workspace_uuid": self.workspace_uuid,
+            "session_id": session.session_id,
+        })
+
+    def _run_announcement_text(self) -> str:
+        lines = [f"▶ 运行工作流「{self.workflow.name}」"]
+        for field in input_fields(self.workflow.inputs):
+            value = self._run_inputs.get(field["key"])
+            if value is None or value == "" or value == []:
+                continue
+            lines.append(f"- {field['label']}：{format_input_value(value)}")
+        return "\n".join(lines)
+
+    def _step_announcement_text(self, index: int, step_def: WorkflowStep) -> str:
+        return f"▶ 重跑第 {index + 1} 步「{step_def.name}」"
+
     # ── 主流程 ─────────────────────────────────────────────
 
     def start_step(self, index: int) -> bool:
@@ -167,29 +214,36 @@ class WorkflowRunner:
             self._publish_terminal()
             self._cleanup()
             _unregister_runner(self.key, self)
-            self._publish_workflow_changed("step_finished")
-            self._publish_files_changed(self.state.results_session_id)
+            # 单步重跑也是这次运行的终态：发 run_finished，前端据此唤醒排队消息。
+            self._publish_workflow_changed("run_finished")
+            self._publish_files_changed(self.state.panel_session_id)
 
     def _run_step_impl(self, index: int, prev_status: str) -> None:
-        workflow, state, ws = self.workflow, self.state, self.workspace_uuid
+        workflow, state = self.workflow, self.state
         step_def = workflow.steps[index]
-        self._run_id = state.run_id
-        self._ensure_workflow_snapshot()
+        self._prepare_results_dir()
         state.status = "running"
         state.current_index = index
         self._expected_index = index
         state.items.pop(step_def.id, None)  # 允许重跑：清掉旧状态
         self._save_state()
-        self._append_event({"type": "step_rerun_started", "step_id": step_def.id,
-                            "index": index}, fsync=True)
 
-        # 新建结果会话：与进行中的 master 回合隔离，避免同一会话被两个 runner 写
-        results = ensure_results_session(ws, workflow, state, fresh=True)
-        state.results_session_id = results.session_id
+        # 重跑也写进工作流唯一对话；等对话空闲再认领，避免与用户回合交错。
+        self._ensure_conversation()
+        if not self._acquire_conversation():
+            if self._stop.is_set():
+                state.status = "stopped"
+                state.finished_at = now_str()
+                return
+            raise RuntimeError("工作流对话长时间被占用，无法开始")
+        # 认领前读到的可能是触发回合开始前的快照：认领后重载，避免 save() 覆盖掉
+        # 该回合刚写入的消息（jsonl 在，index 却不含它们）。
+        conversation = self._ensure_conversation()
+        self._announce(conversation, self._step_announcement_text(index, step_def))
         self._save_state()
-        self._supervisor = self._make_supervisor(results)
+        self._supervisor = self._make_supervisor(conversation)
         if self._supervisor is None:
-            raise RuntimeError("结果会话 runner 创建失败")
+            raise RuntimeError("工作流对话 runner 创建失败")
 
         self._supervisor.run(user_input=self._build_supervisor_prompt(index, step_def))
         state_step = state.items.get(step_def.id)
@@ -202,8 +256,6 @@ class WorkflowRunner:
 
         self._settle_status(prev_status)
         state.finished_at = now_str()
-        self._append_event({"type": "step_rerun_finished", "step_id": step_def.id,
-                            "status": state_step.status}, fsync=True)
         self._publish_terminal()
 
     def _settle_status(self, prev_status: str) -> None:
@@ -231,9 +283,6 @@ class WorkflowRunner:
             logger.exception("[workflow] 工作流异常: %s", exc)
             self.state.status = "failed"
             self.state.finished_at = now_str()
-            self._append_event({"type": "run_finished", "status": "failed",
-                                "error": str(exc)})
-            self._finalize_run_json(reason=str(exc))
             self._publish_terminal()
         finally:
             self._save_state()
@@ -244,40 +293,35 @@ class WorkflowRunner:
             self._publish_files_changed()
 
     def _loop(self) -> None:
-        workflow, state, ws = self.workflow, self.state, self.workspace_uuid
-        run_id = store.new_run_id(ws, workflow.id)
-        self._run_id = run_id
-        state.reset_run(run_id)
+        workflow, state = self.workflow, self.state
+        state.reset_run()
         state.run_inputs = dict(self._run_inputs)
         state.origin_session_id = self._origin_session_id or state.panel_session_id
-        store.ensure_run_dir(ws, workflow.id, run_id)
-        self._write_workflow_snapshot()
-        self._write_run_inputs_file()
-        self._write_run_json(initial=True)
-        self._append_event({"type": "run_started", "run_id": run_id,
-                            "total": len(workflow.steps)})
+        self._prepare_results_dir(reset=True)
         self._save_state()
 
         try:
-            results = ensure_results_session(ws, workflow, state, fresh=True)
-        except Exception as exc:  # noqa: BLE001
-            self._append_event({"type": "run_finished", "status": "failed",
-                                "error": f"结果会话不可用: {exc}"})
+            self._ensure_conversation()
+        except Exception:  # noqa: BLE001
             state.status = "failed"
             state.finished_at = now_str()
-            self._finalize_run_json(reason="results session failed")
             self._publish_terminal()
             return
-        state.results_session_id = results.session_id
+        if not self._acquire_conversation():
+            stopped = self._stop.is_set()
+            state.status = "stopped" if stopped else "failed"
+            state.finished_at = now_str()
+            self._publish_terminal()
+            return
+        # 认领后重载会话：触发回合（如果同会话）刚写完的消息必须进入快照。
+        conversation = self._ensure_conversation()
+        self._announce(conversation, self._run_announcement_text())
         self._save_state()
 
-        self._supervisor = self._make_supervisor(results)
+        self._supervisor = self._make_supervisor(conversation)
         if self._supervisor is None:
-            self._append_event({"type": "run_finished", "status": "failed",
-                                "error": "结果会话 runner 创建失败"})
             state.status = "failed"
             state.finished_at = now_str()
-            self._finalize_run_json(reason="supervisor failed")
             self._publish_terminal()
             return
 
@@ -322,17 +366,10 @@ class WorkflowRunner:
             self._run_final_summary()
         state.finished_at = now_str()
         self._append_terminal_notice()
-        self._append_event({
-            "type": "run_finished",
-            "status": state.status,
-            "duration_ms": _duration_ms(state.started_at, state.finished_at),
-            "completed": sum(1 for s in state.items.values() if s.status == "done"),
-        }, fsync=True)
-        self._finalize_run_json()
         self._publish_terminal()
 
     def _append_terminal_notice(self) -> None:
-        """失败/停止时在结果会话补一条可见说明，避免界面「直接结束」。"""
+        """失败/停止时在工作流对话补一条可见说明，避免界面「直接结束」。"""
         if self.state.status == "completed" or self._supervisor is None:
             return
         reason = self._summary_text()
@@ -375,11 +412,11 @@ class WorkflowRunner:
         except Exception as exc:  # noqa: BLE001
             logger.warning("[workflow] 最终总结回合失败: %s", exc)
 
-    # ── 监督者会话（结果会话）─────────────────────────────────
+    # ── 监督者会话（工作流对话）───────────────────────────────
 
     def _publish_parent(self, ev_type: str, exec_id: str, **extra: Any) -> None:
-        """把执行器事件以结果会话 + exec_id 发布，供结果页渲染子代理卡。"""
-        parent = self.state.results_session_id
+        """把执行器事件以工作流对话 + exec_id 发布，供对话里的步骤卡渲染。"""
+        parent = self._conversation_session_id or self.state.panel_session_id
         if not parent or not exec_id:
             return
         try:
@@ -393,32 +430,36 @@ class WorkflowRunner:
         except Exception:  # noqa: BLE001
             logger.debug("[workflow] 发布步骤事件失败: %s", ev_type, exc_info=True)
 
-    def _make_supervisor(self, results) -> SessionRunner | None:
+    def _make_supervisor(self, conversation) -> SessionRunner | None:
         try:
             config = load_config()
             runner = SessionRunner(
                 config, role="workflow", cwd=workspace_cwd(self.workspace_uuid),
-                workspace_uuid=self.workspace_uuid, initial_session=results,
+                workspace_uuid=self.workspace_uuid, initial_session=conversation,
             )
             tool = WorkflowAgentTool(
                 cwd=workspace_cwd(self.workspace_uuid),
                 workspace_uuid=self.workspace_uuid,
-                session=results,
+                session=conversation,
                 executor=self._tool_execute,
             )
             runner.tools.append(tool)
             runner._apply_tool_visibility()
             from core.default_sink import bind_default_sink
-            bind_default_sink(runner, self.workspace_uuid, results.session_id)
-            try:
-                registry.remove(session_key(self.workspace_uuid, results.session_id))
-            except Exception:  # noqa: BLE001
-                pass
+            bind_default_sink(runner, self.workspace_uuid, conversation.session_id)
+            # 直接替换（而不是先 remove）：remove 会释放认领，给并发回合留下窗口。
+            key = session_key(self.workspace_uuid, conversation.session_id)
+            previous = registry.get(key)
             registry.register_hosted(
-                self.workspace_uuid, results.session_id, runner, claim=True)
+                self.workspace_uuid, conversation.session_id, runner, claim=True)
+            if previous is not None and previous is not runner:
+                try:
+                    previous.close()
+                except Exception:  # noqa: BLE001
+                    pass
             return runner
         except Exception as exc:  # noqa: BLE001
-            logger.exception("[workflow] 创建结果会话 runner 失败: %s", exc)
+            logger.exception("[workflow] 创建工作流对话 runner 失败: %s", exc)
             return None
 
     # ── workflow_agent 工具执行 ─────────────────────────────────
@@ -458,11 +499,9 @@ class WorkflowRunner:
         self.state.items[step_def.id] = state_step
         self._step_timed_out = False
         self._save_state()
-        self._append_event({"type": "step_started", "step_id": step_def.id,
-                            "index": index, "executor": step_def.executor})
 
         try:
-            step_dir = (self._results_run_dir()
+            step_dir = (self._results_root()
                         / "steps" / str(index + 1))
             step_dir.mkdir(parents=True, exist_ok=True)
             state_step.attempt = self._archive_step_result(step_dir)
@@ -497,7 +536,7 @@ class WorkflowRunner:
                 workspace_uuid=self.workspace_uuid,
                 initial_session=session,
                 run_mode="interactive",
-                master_session_id=self.state.results_session_id,
+                master_session_id=self._conversation_session_id or self.state.panel_session_id,
             )
             self._current_step_runner = runner
             runner._event_publisher = lambda ev_type, **kw: self._on_step_event(
@@ -588,15 +627,6 @@ class WorkflowRunner:
                 tool_call_count=int(getattr(runner, "_tool_call_count", 0) or 0),
             ).to_dict()
         self._save_state()
-        self._append_event({
-            "type": "step_finished",
-            "step_id": step_def.id,
-            "status": outcome,
-            "executor": step_def.executor,
-            "duration_ms": state_step.duration_ms,
-            "artifact": state_step.artifact,
-            "error": assess_error,
-        }, fsync=True)
         self._publish_workflow_changed("step_finished")
         self._publish_files_changed(session.session_id)
 
@@ -638,7 +668,7 @@ class WorkflowRunner:
             sessions_dir,
             f"[工作流步骤] {self.workflow.name} · {index + 1} {step_def.name}",
             metadata=workflow_metadata(
-                self.workflow.id, run_id=self._run_id, step_id=step_def.id,
+                self.workflow.id, step_id=step_def.id,
                 executor=step_def.executor),
         )
 
@@ -663,7 +693,6 @@ class WorkflowRunner:
                                         or state_step.iterations or 0)
         except (TypeError, ValueError):
             pass
-        import time
         now = time.time()
         if now - getattr(self, "_last_progress_save", 0) >= 2:
             self._last_progress_save = now
@@ -839,53 +868,58 @@ class WorkflowRunner:
         ]
         return "\n".join(lines)
 
-    def _results_root(self) -> Path:
-        """用户可见的结果目录：{workspace}/workflows/{name}-{id}/。"""
+    def _compute_results_rel(self) -> str:
         safe = re.sub(r'[<>:"/\|?*]', "_", self.workflow.name)
         safe = "".join(ch for ch in safe if ch >= " ").strip(" .")
         safe = (safe or "workflow")[:40]
-        return Path(workspace_cwd(self.workspace_uuid)) / "workflows" / f"{safe}-{self.workflow.id}"
+        return f"workflows/{safe}-{self.workflow.id}"
 
-    def _results_run_dir(self) -> Path:
-        """可见结果目录名：YYYYMMDD_HHmmSS_{run_id}（本次运行开始时间）。"""
-        stamp = ""
-        try:
-            stamp = datetime.strptime(
-                self.state.started_at, "%Y-%m-%d %H:%M:%S").strftime("%Y%m%d_%H%M%S")
-        except (TypeError, ValueError):
-            stamp = ""
-        name = f"{stamp}_{self._run_id}" if stamp else self._run_id
-        return self._results_root() / name
+    def _prepare_results_dir(self, *, reset: bool = False) -> None:
+        """确定工作流主目录（工作区相对路径）。完整运行按当前名称重算；单步重跑沿用。"""
+        if reset or not self.state.results_dir:
+            self.state.results_dir = self._compute_results_rel()
+
+    def _results_root(self) -> Path:
+        """工作流主目录：{workspace}/workflows/{name}-{id}/。"""
+        return Path(workspace_cwd(self.workspace_uuid)) / (
+            self.state.results_dir or self._compute_results_rel())
 
     def _default_result_rel(self, index: int) -> str:
-        path = (self._results_run_dir() / "steps"
-                / str(index + 1) / "result.md")
-        try:
-            return path.relative_to(workspace_cwd(self.workspace_uuid)).as_posix()
-        except ValueError:
-            return path.as_posix()
+        rel = self.state.results_dir or self._compute_results_rel()
+        return f"{rel}/steps/{index + 1}/result.md"
 
     def _write_visible_summary(self) -> None:
-        """在结果目录写一份用户可直接查看的 summary.md。"""
+        """在工作流主目录写唯一用户可见结果 summary.md（含运行参数与步骤产物）。"""
         try:
-            root = self._results_run_dir()
+            root = self._results_root()
             root.mkdir(parents=True, exist_ok=True)
             lines = [
-                f"# {self.workflow.name} · {self._run_id}",
+                f"# {self.workflow.name}",
                 "",
                 f"- 状态：{self.state.status}",
                 f"- 开始：{self.state.started_at}",
                 f"- 结束：{self.state.finished_at}",
                 "",
-                "## 步骤产物",
+                "## 运行参数",
                 "",
             ]
+            picked = []
+            for field in input_fields(self.workflow.inputs):
+                value = self.state.run_inputs.get(field["key"])
+                if value is None or value == "" or value == []:
+                    continue
+                picked.append(f"- {field['label']}：{format_input_value(value)}")
+            lines += picked or ["（无）"]
+            lines += ["", "## 步骤产物", ""]
+            prefix = f"{self.state.results_dir}/" if self.state.results_dir else ""
             for index, step_def in enumerate(self.workflow.steps):
                 state_step = self.state.items.get(step_def.id)
                 status = state_step.status if state_step else "pending"
                 artifact = state_step.artifact if state_step else ""
-                lines.append(f"{index + 1}. {step_def.name}（{step_def.executor}）— {status}"
-                             + (f"：{artifact}" if artifact else ""))
+                # 相对主目录的链接：查看页会把相对路径继续按 Markdown 渲染
+                link = artifact[len(prefix):] if prefix and artifact.startswith(prefix) else artifact
+                tail = f"：[{link}]({link})" if artifact else ""
+                lines.append(f"{index + 1}. {step_def.name}（{step_def.executor}）— {status}{tail}")
             summary = (self._final_summary_text or self._summary_text()).strip()
             if summary:
                 lines += ["", "## 总结", "", summary]
@@ -908,144 +942,24 @@ class WorkflowRunner:
             lines.append(line)
         return "\n".join(lines)
 
-    # ── 运行日志 / 状态 ────────────────────────────────────
-
-    def _append_event(self, event: dict[str, Any], *, fsync: bool = False) -> None:
-        if not self._run_id:
-            return
-        event = {"ts": now_str(), **event}
-        try:
-            store.append_event(self.workspace_uuid, self.workflow.id, self._run_id,
-                               event, fsync=fsync)
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("[workflow] 写运行日志失败: %s", exc)
-
-    def _write_run_inputs_file(self) -> None:
-        if not self._run_inputs:
-            return
-        try:
-            root = self._results_run_dir()
-            root.mkdir(parents=True, exist_ok=True)
-            lines = ["# 运行参数", ""]
-            for field in input_fields(self.workflow.inputs):
-                value = self._run_inputs.get(field["key"])
-                if value is None or value == "" or value == []:
-                    continue
-                lines.append(
-                    f"- **{field['label']}**（{field['key']}）：{format_input_value(value)}")
-            (root / "inputs.md").write_text(
-                "\n".join(lines) + "\n", encoding="utf-8")
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("[workflow] 写 inputs.md 失败: %s", exc)
+    # ── 状态 ──────────────────────────────────────────────
 
     def _publish_terminal(self) -> None:
-        """终态统一收口：state / run.json / summary / history / inbox / 维护会话。
+        """终态统一收口：state / summary / inbox / 维护会话。
 
         完整运行与单步重跑都走这里；只发布一次，避免重复写通知。
         """
         if self._terminal_published:
             return
-        if not self._run_id:
-            return
         self._terminal_published = True
         try:
             self._save_state()
-            self._write_run_json()
             self._write_visible_summary()
-            self._push_history()
-            self._save_state()  # history 是后改的；单步重跑没有外层 finally 再存一次
+            self._save_state()
             self._notify_inbox_terminal()
             self._notify_maintenance(self._final_summary_text or self._summary_text())
         except Exception as exc:  # noqa: BLE001 —— 收口失败不影响终态落盘
             logger.warning("[workflow] 终态收口失败: %s", exc, exc_info=True)
-
-    def _push_history(self) -> None:
-        record = {
-            "run_id": self.state.run_id,
-            "status": self.state.status,
-            "started_at": self.state.started_at,
-            "finished_at": self.state.finished_at,
-            "workflow_updated_at": self.workflow.updated_at,
-            "names": [s.name for s in self.workflow.steps],
-        }
-        for index, item in enumerate(self.state.history):
-            if item.get("run_id") == record["run_id"]:
-                self.state.history[index] = record
-                return
-        self.state.push_history(record)
-
-    def _write_workflow_snapshot(self) -> None:
-        try:
-            self._workflow_snapshot_sha = store.write_workflow_snapshot(
-                self.workspace_uuid, self.workflow.id, self._run_id,
-                self.workflow.to_dict(),
-            )
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("[workflow] 写定义快照失败: %s", exc)
-
-    def _ensure_workflow_snapshot(self) -> None:
-        """重跑时沿用首次运行的快照；若当前定义已变化，记录警告但按快照继续。"""
-        if not self._run_id:
-            return
-        path = store.workflow_snapshot_path(self.workspace_uuid, self.workflow.id, self._run_id)
-        if not path.exists():
-            self._write_workflow_snapshot()
-            return
-        try:
-            self._workflow_snapshot_sha = hashlib.sha256(path.read_bytes()).hexdigest()
-            snapshot = json.loads(path.read_text(encoding="utf-8"))
-            if snapshot != self.workflow.to_dict():
-                self._workflow_changed_at_rerun = True
-                logger.warning(
-                    "[workflow] 重跑时定义已变更（run=%s），本次按运行开始时的快照继续",
-                    self._run_id,
-                )
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("[workflow] 读取定义快照失败: %s", exc)
-
-    def _write_run_json(self, *, initial: bool = False, reason: str = "") -> None:
-        state = self.state
-        items = {sid: step.to_dict() for sid, step in state.items.items()}
-        data = {
-            "version": 2,
-            "run_id": self._run_id,
-            "workflow_id": self.workflow.id,
-            "workflow_updated_at": self.workflow.updated_at,
-            "workflow_snapshot": (
-                "workflow.snapshot.json" if self._workflow_snapshot_sha else ""
-            ),
-            "workflow_snapshot_sha256": self._workflow_snapshot_sha,
-            "workflow_changed_at_rerun": self._workflow_changed_at_rerun,
-            "started_at": state.started_at,
-            "finished_at": "" if initial else state.finished_at,
-            "status": "running" if initial else state.status,
-            "reason": reason or self._run_reason,
-            "results_session_id": state.results_session_id,
-            "origin_session_id": state.origin_session_id,
-            "run_inputs": dict(state.run_inputs),
-            "steps": [
-                {"id": s.id, "name": s.name, "sources": list(s.sources),
-                 "executor": s.executor, "reads": list(s.reads),
-                 "outputs": list(s.outputs)}
-                for s in self.workflow.steps
-            ],
-            "items": items,
-        }
-        try:
-            store.write_run_json(self.workspace_uuid, self.workflow.id, self._run_id, data)
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("[workflow] 写 run.json 失败: %s", exc)
-
-    def _finalize_run_json(self, reason: str = "") -> None:
-        if not self._run_id:
-            return
-        if reason:
-            self._run_reason = reason
-        self._write_run_json(reason=self._run_reason)
-        try:
-            store.prune_runs(self.workspace_uuid, self.workflow.id)
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("[workflow] 清理旧运行失败: %s", exc)
 
     def _save_state(self) -> None:
         try:
@@ -1090,20 +1004,11 @@ class WorkflowRunner:
         self._inbox_notified = True
         level, suffix = titles[status]
 
-        run_id = self._run_id or self.state.run_id
-        if not run_id:
-            run_id = now_str().replace(" ", "_").replace(":", "")
-        self._run_id = run_id
-
         body = str(self._final_summary_text or self._summary_text() or "").strip()
-        results_dir = ""
-        try:
-            results_dir = self._results_run_dir().relative_to(
-                Path(workspace_cwd(self.workspace_uuid))
-            ).as_posix()
+        results_dir = str(self.state.results_dir or "")
+        if results_dir:
             body = f"{body}\n\n结果目录：`{results_dir}`".strip()
-        except Exception:  # noqa: BLE001 —— 路径展示失败不影响通知
-            logger.debug("[workflow] 计算结果目录失败", exc_info=True)
+        run_key = self.state.finished_at or self.state.started_at or now_str()
 
         try:
             workspace_name = str(
@@ -1113,7 +1018,7 @@ class WorkflowRunner:
             workspace_name = ""
 
         session_id = str(
-            self.state.origin_session_id or self.state.results_session_id or ""
+            self.state.origin_session_id or self.state.panel_session_id or ""
         )
         try:
             get_inbox_store().add(
@@ -1124,10 +1029,9 @@ class WorkflowRunner:
                 workspace_uuid=self.workspace_uuid,
                 workspace_name=workspace_name,
                 session_id=session_id,
-                dedupe_key=f"workflow:{self.workspace_uuid}:{self.workflow.id}:{run_id}",
+                dedupe_key=f"workflow:{self.workspace_uuid}:{self.workflow.id}:{run_key}",
                 payload={
                     "workflow_id": self.workflow.id,
-                    "run_id": run_id,
                     "status": status,
                     "results_dir": results_dir,
                 },
@@ -1138,8 +1042,9 @@ class WorkflowRunner:
             logger.warning("[workflow] 写收件箱失败: %s", self.workflow.id, exc_info=True)
 
     def _notify_maintenance(self, text: str) -> None:
+        """从其它会话触发运行时，把终态通知发回发起会话；对话内触发不必重复。"""
         sid = self.state.origin_session_id or self.state.panel_session_id
-        if not sid:
+        if not sid or sid == self.state.panel_session_id:
             return
         try:
             session = SessionStore.load_session(
@@ -1154,11 +1059,19 @@ class WorkflowRunner:
 
     def _cleanup(self) -> None:
         ids = [step.session_id for step in self.state.items.values() if step.session_id]
-        if self.state.results_session_id:
-            ids.append(self.state.results_session_id)
         for sid in ids:
             try:
                 registry.remove(session_key(self.workspace_uuid, sid))
+            except Exception:  # noqa: BLE001
+                pass
+        # 工作流对话：只清掉自己的监督者并释放认领，把会话交还给 master。
+        if self._conversation_key:
+            try:
+                hosted = registry.get(self._conversation_key)
+                if self._supervisor is not None and hosted is self._supervisor:
+                    registry.remove(self._conversation_key)
+                else:
+                    registry.release(self._conversation_key)
             except Exception:  # noqa: BLE001
                 pass
         for runner in (self._supervisor, self._current_step_runner):
@@ -1245,7 +1158,7 @@ def start_workflow_runner(workspace_uuid: str, workflow: Workflow,
 def start_workflow_step_runner(workspace_uuid: str, workflow: Workflow,
                                state: WorkflowState,
                                step_index: int) -> WorkflowRunner | None:
-    """只重跑第 step_index 步（沿用 state.run_id 的运行目录与上游产物）。"""
+    """只重跑第 step_index 步（沿用工作流主目录与上游产物）。"""
     key = f"{workspace_uuid}:{workflow.id}"
     with _start_lock(key):
         old = get_runner(workspace_uuid, workflow.id)

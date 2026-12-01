@@ -27,7 +27,6 @@ MAX_WORKFLOW_NAME = 50
 MAX_WORKFLOW_DESC = 2000
 MAX_STEP_NAME = 60
 MAX_REQ = 8000
-MAX_HISTORY = 20
 MAX_WORKFLOW_INPUTS = 20
 MAX_INPUT_VALUE = 4000
 MAX_INPUT_TITLE = 60
@@ -50,8 +49,8 @@ WORKFLOW_STATUSES = {"idle", "running", "completed", "failed", "stopped", "inter
 STEP_STATUSES = {"pending", "running", "done", "failed", "stopped", "interrupted"}
 
 _ID_RE = re.compile(r"^[0-9a-f]{8}$")
-# 步骤结果文件路径（如 runs/{run_id}/steps/0/result.md、steps/1/result.md），
-# 由 runner 生成，不属于步骤定义里可声明的额外产物。
+# 步骤结果文件路径（如 steps/0/result.md），由 runner 生成，
+# 不属于步骤定义里可声明的额外产物。
 _STEP_RESULT_RE = re.compile(r"(?:^|/)steps/\d+/result\.md$", re.IGNORECASE)
 # 未解析的占位符（{run_id}、<YYYY-MM-DD> 等）无法做存在性检查。
 _PLACEHOLDER_RE = re.compile(r"\{[^{}]*\}|<[^<>]*>")
@@ -497,6 +496,8 @@ class Workflow:
     version: int = 1
     # 侧栏隐藏（与会话 hidden 同一语义）；更新工作流时未携带该字段则沿用原值
     hidden: bool = False
+    # 创建者归属（与会话 owner 同一模型：node_id/name + user_id/label）
+    owner: dict[str, str] = field(default_factory=dict)
 
     @classmethod
     def from_dict(cls, data: dict[str, Any], *, workflow_id: str | None = None) -> "Workflow":
@@ -593,6 +594,11 @@ class Workflow:
             updated_at=str(data.get("updated_at") or now),
             version=int(data.get("version") or 1),
             hidden=bool(data.get("hidden", False)),
+            owner={
+                str(key): str((data.get("owner") or {}).get(key) or "")
+                for key in ("owner_node_id", "owner_node_name",
+                            "owner_user_id", "owner_user_label")
+            } if isinstance(data.get("owner"), dict) else {},
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -606,6 +612,7 @@ class Workflow:
             "created_at": self.created_at,
             "updated_at": self.updated_at,
             "hidden": self.hidden,
+            "owner": dict(self.owner),
         }
 
     def index_of(self, step_id: str) -> int:
@@ -697,16 +704,15 @@ class StepState:
 @dataclass
 class WorkflowState:
     status: str = "idle"
-    run_id: str = ""
     started_at: str = ""
     finished_at: str = ""
     current_index: int = 0
     panel_session_id: str = ""
-    results_session_id: str = ""
     origin_session_id: str = ""
+    # 工作流主目录（工作区相对路径）：每次运行复用，summary.md 与步骤产物都在这里
+    results_dir: str = ""
     run_inputs: dict[str, Any] = field(default_factory=dict)
     items: dict[str, StepState] = field(default_factory=dict)
-    history: list[dict[str, Any]] = field(default_factory=list)
     version: int = 1
 
     @classmethod
@@ -720,20 +726,17 @@ class WorkflowState:
         if isinstance(raw_items, dict):
             for key, value in raw_items.items():
                 items[str(key)] = StepState.from_dict(value)
-        history = data.get("history")
         return cls(
             status=status,
-            run_id=str(data.get("run_id") or ""),
             started_at=str(data.get("started_at") or ""),
             finished_at=str(data.get("finished_at") or ""),
             current_index=int(data.get("current_index") or 0),
             panel_session_id=str(data.get("panel_session_id") or ""),
-            results_session_id=str(data.get("results_session_id") or ""),
             origin_session_id=str(data.get("origin_session_id") or ""),
+            results_dir=str(data.get("results_dir") or ""),
             run_inputs={str(k): v for k, v in (data.get("run_inputs") or {}).items()}
             if isinstance(data.get("run_inputs"), dict) else {},
             items=items,
-            history=[dict(x) for x in history] if isinstance(history, list) else [],
             version=int(data.get("version") or 1),
         )
 
@@ -741,26 +744,19 @@ class WorkflowState:
         return {
             "version": self.version,
             "status": self.status,
-            "run_id": self.run_id,
             "started_at": self.started_at,
             "finished_at": self.finished_at,
             "current_index": self.current_index,
             "panel_session_id": self.panel_session_id,
-            "results_session_id": self.results_session_id,
             "origin_session_id": self.origin_session_id,
+            "results_dir": self.results_dir,
             "run_inputs": dict(self.run_inputs),
             "items": {k: v.to_dict() for k, v in self.items.items()},
-            "history": [dict(x) for x in self.history],
         }
 
-    def push_history(self, record: dict[str, Any], max_kept: int = MAX_HISTORY) -> None:
-        self.history.insert(0, dict(record))
-        del self.history[max_kept:]
-
-    def reset_run(self, run_id: str) -> None:
-        """开始新一次运行：清空步骤状态，保留会话 id 与历史。"""
+    def reset_run(self) -> None:
+        """开始新一次运行：清空步骤状态，保留会话 id 与结果目录。"""
         self.status = "running"
-        self.run_id = run_id
         self.started_at = now_str()
         self.finished_at = ""
         self.current_index = 0

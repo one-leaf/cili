@@ -734,12 +734,11 @@ const AgentCardStore = (() => {
                 }
                 _ensureCard(model, _liveContainer());
             });
-            // 工作流结果会话：步骤不在 agent exec 日志里；刷新时按工作流 state
+            // 工作流对话：步骤不在 agent exec 日志里；刷新时按工作流 state
             // 恢复正在运行步骤的卡片，避免「刷新几次卡一会有一会没有」。
-            const wfId = currentSession
-                && currentSession.metadata
-                && currentSession.metadata.run_results
-                && currentSession.metadata.run_results.workflow_id;
+            const wfMeta = currentSession && currentSession.metadata;
+            const wfId = (wfMeta && wfMeta.workflow_panel && wfMeta.workflow_panel.workflow_id)
+                || (wfMeta && wfMeta.run_results && wfMeta.run_results.workflow_id);
             if (wfId) {
                 try {
                     const wfResp = await fetch(`/api/workspaces/${ws}/workflows/${wfId}`);
@@ -748,8 +747,8 @@ const AgentCardStore = (() => {
                         const detail = await wfResp.json();
                         const wf = detail.workflow || {};
                         const st = detail.state || {};
-                        // 只给「本次运行」的结果会话补挂；旧结果会话不能拿当前 state 卡片
-                        if (st.results_session_id && st.results_session_id !== sid) return;
+                        // 只给工作流当前对话补挂；旧结果会话不能拿当前 state 卡片
+                        if (st.panel_session_id && st.panel_session_id !== sid) return;
                         (wf.steps || []).forEach((step, index) => {
                             const item = (st.items || {})[step.id];
                             if (!item || item.status === 'pending') return;

@@ -99,9 +99,9 @@ def test_cron_interrupted_recovery_notifies(inbox_store, cron_env):
 
 
 def _workflow_notify(store, *, status="completed"):
-    state = WorkflowState(status=status, run_id="run-1", started_at=now_str())
+    state = WorkflowState(status=status, started_at="2026-12-01 10:00:00",
+                          results_dir="workflows/周报-wf-1")
     runner = WorkflowRunner("test-uuid", Workflow(id="wf-1", name="周报"), state)
-    runner._run_id = "run-1"
     runner._final_summary_text = "三步全部完成"
     runner._notify_inbox_terminal()
     return store.list(status="all")[0]
@@ -145,7 +145,6 @@ def test_workflow_interrupted_recovery_notifies(inbox_store):
     )
     state = store.load_state("test", workflow.id)
     state.status = "running"
-    state.run_id = "run-interrupted"
     state.origin_session_id = "sess-1"
     store.save_state("test", workflow.id, state)
 
@@ -157,9 +156,8 @@ def test_workflow_interrupted_recovery_notifies(inbox_store):
 
 
 def test_workflow_run_finally_notifies_on_exception(inbox_store, monkeypatch):
-    state = WorkflowState(status="idle", run_id="run-1", started_at=now_str())
+    state = WorkflowState(status="idle", started_at=now_str())
     runner = WorkflowRunner("test-uuid", Workflow(id="wf-1", name="周报"), state)
-    runner._run_id = "run-1"
 
     def boom():
         raise RuntimeError("boom")

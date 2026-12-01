@@ -32,6 +32,7 @@
 | `origin` | 来源会话信息（delivery=origin 时回投） |
 | `one_time` | 一次性任务（执行后失效） |
 | `managed` / `seed_revision` / `seed_checksum` | 种子任务托管字段 |
+| `owner_node_id` / `owner_node_name` / `owner_user_id` / `owner_user_label` | 创建者归属（`core.session_owner.OWNER_KEYS`，与会话/工作流同一模型）；非创建者只能查看/复制，`copy` 生成停用、不投递的副本 |
 
 `JobState`：`next_ts`、`last_run`、`history`（保留 max_runs_kept 条）、`cron_session_id` 等。
 `validate_schedule(job)` 校验类型与参数；`compute_next_run` 计算下次时间（支持时区）。

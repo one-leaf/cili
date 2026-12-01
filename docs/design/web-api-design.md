@@ -180,14 +180,15 @@ CSRF：写操作端点使用 `csrf_protect`（校验 Origin/Referer 为本站）
 | GET/POST | `/api/workspaces/{uuid}/workflows` | 列表/新建 |
 | GET/PUT/DELETE | `…/workflows/{wid}` | 读取/保存/删除 |
 | POST | `…/workflows/{wid}/hidden` | 隐藏 |
+| POST | `…/workflows/{wid}/fork` | 复制到自己名下（非创建者修改前使用） |
 | POST | `…/workflows/{wid}/run`、`/stop` | 运行/停止 |
 | GET | `…/workflows/{wid}/state` | 运行状态 |
 | POST | `…/workflows/panel-sessions`、`GET …/by-session/{sid}` | 面板会话创建/查找 |
-| POST | `…/workflows/{wid}/results-session`、`/send-results` | 结果会话/发送结果 |
-| GET | `…/workflows/{wid}/runs`、`/runs/{run_id}`、`/runs/{run_id}/events` | 运行记录与事件 |
+| GET | `/v/{ws}?path=…` | 独立文件查看页（Markdown 渲染工作流结果） |
 | GET/POST | `/api/workspaces/{uuid}/cron/jobs` | 任务列表/新建 |
 | PUT/DELETE | `…/cron/jobs/{id}` | 更新/删除 |
 | POST | `…/cron/jobs/{id}/run|enable|disable` | 立即运行/启停 |
+| POST | `…/cron/jobs/{id}/copy` | 复制到自己名下（停用、不投递） |
 | GET | `…/cron/jobs/{id}/history` | 执行历史 |
 | GET | `/api/textbooks/options?stage&subject&edition&grade&semester&edition_grade` | 可选教材 |
 | POST | `/api/textbooks/download` | 创建下载任务 |

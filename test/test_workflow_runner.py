@@ -75,6 +75,15 @@ class FakeRegistry:
     def register_hosted(self, *args, **kwargs):
         pass
 
+    def claim(self, *args, **kwargs):
+        return True
+
+    def release(self, *args, **kwargs):
+        pass
+
+    def get(self, *args, **kwargs):
+        return None
+
 
 @pytest.fixture(autouse=True)
 def patch_runner(monkeypatch):
@@ -111,7 +120,6 @@ def test_supervisor_prompt_is_business_agnostic():
 def test_step_prompt_uses_default_reads_and_outputs():
     workflow = make_workflow()
     runner = WorkflowRunner(WS, workflow, WorkflowState())
-    runner._run_id = "abcd1234"
     prompt = runner._build_step_prompt(1, workflow.steps[1])
     assert "接着做" in prompt
     assert "steps/1/result.md" in prompt   # 默认读取上游产物
@@ -129,7 +137,6 @@ def test_step_prompt_prefers_declared_paths():
         }],
     })
     runner = WorkflowRunner(WS, workflow, WorkflowState())
-    runner._run_id = "abcd1234"
     prompt = runner._build_step_prompt(0, workflow.steps[0])
     assert "data/in.json" in prompt and "out/result.md" in prompt
 
@@ -144,7 +151,6 @@ def test_step_prompt_always_includes_source_results():
         ],
     })
     runner = WorkflowRunner(WS, workflow, WorkflowState())
-    runner._run_id = "abcd1234"
     prompt = runner._build_step_prompt(1, workflow.steps[1])
     assert "steps/1/result.md" in prompt          # 上游默认产物始终加入
     assert "data/extra.csv" in prompt             # 声明的具体读取路径保留
@@ -160,7 +166,6 @@ def test_step_prompt_drops_result_contract_outputs():
         }],
     })
     runner = WorkflowRunner(WS, workflow, WorkflowState())
-    runner._run_id = "abcd1234"
     prompt = runner._build_step_prompt(0, workflow.steps[0])
     assert "{run_id}" not in prompt
     assert "steps/1/result.md" in prompt
@@ -170,7 +175,6 @@ def test_step_prompt_drops_result_contract_outputs():
 def test_tool_execute_runs_worker_and_returns_short_receipt(tmp_path):
     workflow = make_workflow()
     runner = WorkflowRunner(WS, workflow, WorkflowState())
-    runner._run_id = "abcd1234"
     runner._expected_index = 0
     FakeRunner.result_path = tmp_path / "steps" / "1" / "result.md"
     # 让默认产物路径落在 tmp_path 下
@@ -196,7 +200,6 @@ def test_tool_execute_runs_worker_and_returns_short_receipt(tmp_path):
 def test_tool_execute_uses_lite_executor(tmp_path):
     workflow = make_workflow()
     runner = WorkflowRunner(WS, workflow, WorkflowState())
-    runner._run_id = "abcd1234"
     runner._expected_index = 1
     FakeRunner.result_path = tmp_path / "steps" / "2" / "result.md"
     runner._default_result_rel = lambda index: str(FakeRunner.result_path)
@@ -222,7 +225,6 @@ def test_missing_declared_output_fails(tmp_path):
         }],
     })
     runner = WorkflowRunner(WS, workflow, WorkflowState())
-    runner._run_id = "abcd1234"
     runner._expected_index = 0
     FakeRunner.result_path = tmp_path / "steps" / "1" / "result.md"
     runner._default_result_rel = lambda index: str(FakeRunner.result_path)
@@ -242,7 +244,6 @@ def test_result_contract_outputs_are_ignored(tmp_path):
         }],
     })
     runner = WorkflowRunner(WS, workflow, WorkflowState())
-    runner._run_id = "abcd1234"
     runner._expected_index = 0
     FakeRunner.result_path = tmp_path / "steps" / "1" / "result.md"
     runner._default_result_rel = lambda index: str(FakeRunner.result_path)
@@ -259,7 +260,7 @@ def test_timeout_is_failed():
     assert runner._assess_step(None, "", make_workflow().steps[0], 0)[0] == "failed"
 
 
-class FakeResultsStore:
+class FakeConversationStore:
     def __init__(self, session_id="results"):
         self.session_id = session_id
         self.messages = []
@@ -274,7 +275,7 @@ class FakeResultsStore:
 class FakeSupervisor:
     def __init__(self, runner):
         self.runner = runner
-        self.session = FakeResultsStore()
+        self.session = FakeConversationStore()
         self.runs = 0
 
     def run(self, user_input=None, sink=None):
@@ -291,8 +292,8 @@ def test_loop_runs_steps_in_order_and_summarizes(monkeypatch, tmp_path):
     state = WorkflowState()
     FakeRunner.result_path = tmp_path / "step-result.md"
 
-    monkeypatch.setattr(runner_mod, "ensure_results_session",
-                        lambda ws, wf, st, fresh=False: FakeResultsStore())
+    monkeypatch.setattr(runner_mod, "ensure_panel_session",
+                        lambda ws, wf, st: FakeConversationStore())
     supervisor = FakeSupervisor(None)
 
     def fake_make_supervisor(self, results):
@@ -315,30 +316,27 @@ def test_loop_runs_steps_in_order_and_summarizes(monkeypatch, tmp_path):
     assert [s.status for s in state.items.values()] == ["done", "done"]
     assert supervisor.runs == 3          # 两步 + 最终总结
     assert FakeRunner.roles == ["worker", "lite"]
-    run_json = store.read_run_json(WS, workflow.id, state.run_id)
-    assert run_json["status"] == "completed"
-    assert run_json["items"][workflow.steps[0].id]["executor"] == "worker"
-    events = store.read_events(WS, workflow.id, state.run_id)
-    assert events[0]["type"] == "run_started"
-    assert events[-1]["type"] == "run_finished"
+    assert state.results_dir.startswith("workflows/")
+    assert state.results_dir.endswith(f"-{workflow.id}")
 
 
 def test_loop_fails_when_supervisor_does_not_call_tool(monkeypatch):
     workflow = make_workflow()
     state = WorkflowState()
 
-    monkeypatch.setattr(runner_mod, "ensure_results_session",
-                        lambda ws, wf, st, fresh=False: FakeResultsStore())
+    conversation = FakeConversationStore(session_id="conv1")
+    monkeypatch.setattr(runner_mod, "ensure_panel_session",
+                        lambda ws, wf, st: conversation)
 
     class NoCallSupervisor:
         def __init__(self):
-            self.session = FakeResultsStore()
+            self.session = FakeConversationStore()
 
         def run(self, user_input=None, sink=None):
             pass
 
     monkeypatch.setattr(WorkflowRunner, "_make_supervisor",
-                        lambda self, results: NoCallSupervisor())
+                        lambda self, conv: NoCallSupervisor())
     monkeypatch.setattr(WorkflowRunner, "_notify_maintenance", lambda self, text: None)
     monkeypatch.setattr(WorkflowRunner, "_write_visible_summary", lambda self: None)
 
@@ -350,25 +348,27 @@ def test_loop_fails_when_supervisor_does_not_call_tool(monkeypatch):
     assert "未调用 workflow_agent" in step_state.error
     notice = runner._supervisor.session.messages[-1]["content"]
     assert "工作流终止" in notice and "第一步" in notice
+    # 编辑与运行共用一套对话：运行开始时先插入一条 user 消息
+    first = conversation.messages[0]
+    assert first["role"] == "user" and "运行工作流" in first["content"]
 
 
 def test_results_live_under_visible_workflows_dir(monkeypatch, tmp_path):
     workflow = make_workflow()
     state = WorkflowState()
     state.status = "completed"
-    state.run_id = "abcd1234"
     state.started_at = "2026-11-20 10:00:00"
     state.finished_at = "2026-11-20 10:01:00"
     runner = WorkflowRunner(WS, workflow, state)
-    runner._run_id = "abcd1234"
     monkeypatch.setattr(runner_mod, "workspace_cwd", lambda ws: str(tmp_path))
+    runner._prepare_results_dir()
     root = runner._results_root()
     assert root.parent == tmp_path / "workflows"
     assert root.name.endswith(f"-{workflow.id}")
     rel = runner._default_result_rel(0)
-    assert rel == f"workflows/{root.name}/20261120_100000_abcd1234/steps/1/result.md"
+    assert rel == f"workflows/{root.name}/steps/1/result.md"
     runner._write_visible_summary()
-    summary = (root / "20261120_100000_abcd1234" / "summary.md").read_text(encoding="utf-8")
+    summary = (root / "summary.md").read_text(encoding="utf-8")
     assert "# 测试工作流" in summary and "## 步骤产物" in summary
 
 
@@ -381,56 +381,38 @@ def test_step_prompt_injects_run_inputs(monkeypatch, tmp_path):
     })
     runner = WorkflowRunner(WS, workflow, WorkflowState(),
                             run_inputs={"document_no": "PO-2026-1"})
-    runner._run_id = "abcd1234"
     monkeypatch.setattr(runner_mod, "workspace_cwd", lambda ws: str(tmp_path))
     prompt = runner._build_step_prompt(0, workflow.steps[0])
     assert "运行参数（用户提供）" in prompt
     assert "单据号：PO-2026-1" in prompt
-    runner._write_run_inputs_file()
-    text = (tmp_path / "workflows" / f"带参数-{workflow.id}" / "abcd1234" / "inputs.md").read_text(
-        encoding="utf-8")
-    assert "PO-2026-1" in text
-
-
-def test_run_json_contains_inputs_and_origin(monkeypatch, tmp_path):
-    workflow = Workflow.from_dict({
-        "name": "参数",
-        "inputs": {"type": "object", "properties": {
-            "n": {"type": "string", "title": "编号"}}},
-        "steps": [{"name": "a", "requirement": "b"}],
-    })
-    state = WorkflowState(run_inputs={"n": "x"}, origin_session_id="chat1")
-    runner = WorkflowRunner(WS, workflow, state)
-    runner._run_id = "abcd1234"
-    monkeypatch.setattr(runner_mod.store, "write_run_json",
-                        lambda ws, wid, rid, data: setattr(runner, "_saved", data))
-    runner._write_run_json(initial=True)
-    assert runner._saved["run_inputs"] == {"n": "x"}
-    assert runner._saved["origin_session_id"] == "chat1"
+    runner.state.run_inputs = {"document_no": "PO-2026-1"}
+    runner._prepare_results_dir()
+    runner._write_visible_summary()
+    text = (runner._results_root() / "summary.md").read_text(encoding="utf-8")
+    assert "单据号：PO-2026-1" in text
 
 
 def test_single_step_rerun_publishes_terminal_state(monkeypatch, tmp_path):
-    """E1/E2/E3：单步重跑完成后 summary/inbox/history 必须同步为 completed。"""
+    """E1/E2/E3：单步重跑完成后 summary/inbox 必须同步为 completed。"""
     workflow = Workflow.from_dict({
         "name": "回归",
         "steps": [{"name": "唯一步骤", "requirement": "做事", "executor": "worker"}],
     })
     state = WorkflowState(
-        run_id="abcd1234",
         started_at="2026-12-01 10:00:00",
         panel_session_id="panel",
         origin_session_id="origin",
     )
     runner = WorkflowRunner(WS, workflow, state)
-    runner._run_id = state.run_id
     monkeypatch.setattr(runner_mod, "workspace_cwd", lambda ws: str(tmp_path))
 
-    run_dir = runner._results_run_dir()
+    runner._prepare_results_dir()
+    run_dir = runner._results_root()
     FakeRunner.result_path = run_dir / "steps" / "1" / "result.md"
     monkeypatch.setattr(WorkflowRunner, "_default_result_rel",
                         lambda self, index: str(FakeRunner.result_path))
-    monkeypatch.setattr(runner_mod, "ensure_results_session",
-                        lambda ws, wf, st, fresh=False: FakeResultsStore())
+    monkeypatch.setattr(runner_mod, "ensure_panel_session",
+                        lambda ws, wf, st: FakeConversationStore())
     monkeypatch.setattr(WorkflowRunner, "_notify_maintenance", lambda self, text: None)
     monkeypatch.setattr(runner_mod, "get_workspace_meta",
                         lambda ws: {"workspace_name": "Test"})
@@ -458,9 +440,9 @@ def test_single_step_rerun_publishes_terminal_state(monkeypatch, tmp_path):
     runner._run_single_step(0, "failed")
 
     assert state.status == "completed"
-    assert state.history[0]["status"] == "completed"
     saved = store.load_state(WS, workflow.id)
-    assert saved.history[0]["status"] == "completed"  # history 必须已落盘
+    assert saved.status == "completed"
+    assert saved.items[workflow.steps[0].id].status == "done"
     summary = (run_dir / "summary.md").read_text(encoding="utf-8")
     assert "状态：completed" in summary
     assert inbox.calls and inbox.calls[-1][2].get("replace_existing") is True
@@ -491,23 +473,6 @@ def test_archive_previous_result(tmp_path):
     assert archived.read_text(encoding="utf-8") == "上一轮"
 
 
-def test_workflow_snapshot_records_definition(monkeypatch, tmp_path):
-    """E5：运行开始时落定义快照；重跑时定义变化能被识别。"""
-    workflow = make_workflow()
-    state = WorkflowState(run_id="abcd1234")
-    runner = WorkflowRunner(WS, workflow, state)
-    runner._run_id = "abcd1234"
-    runner._write_workflow_snapshot()
-    path = store.workflow_snapshot_path(WS, workflow.id, "abcd1234")
-    assert path.exists()
-    assert runner._workflow_snapshot_sha
-
-    workflow.name = "改了名字"
-    runner._workflow_changed_at_rerun = False
-    runner._ensure_workflow_snapshot()
-    assert runner._workflow_changed_at_rerun is True
-
-
 def test_terminal_notification_prefers_origin_session(monkeypatch):
     workflow = make_workflow()
     state = WorkflowState(origin_session_id="chat1", panel_session_id="panel1")
@@ -535,7 +500,6 @@ def test_terminal_notification_prefers_origin_session(monkeypatch):
 def test_step_publishes_card_events_and_result_meta(monkeypatch, tmp_path):
     workflow = make_workflow()
     runner = WorkflowRunner(WS, workflow, WorkflowState())
-    runner._run_id = "abcd1234"
     runner._expected_index = 0
     FakeRunner.result_path = tmp_path / "steps" / "1" / "result.md"
     runner._default_result_rel = lambda index: str(FakeRunner.result_path)

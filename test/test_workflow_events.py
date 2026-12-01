@@ -1,6 +1,6 @@
 """工作流/会话/文件变更事件：只在真实写盘成功后广播。
 
-回归背景：前端原先靠「回合结束」推断工作流是否创建成功，面板会话/结果会话
+回归背景：前端原先靠「回合结束」推断工作流是否创建成功，工作流对话会话
 由服务端直接创建也不广播，导致侧栏、文件树不刷新。事件必须以服务层实际
 变更结果为准。
 """
@@ -11,7 +11,7 @@ from types import SimpleNamespace
 from core.default_sink import bind_default_sink
 from core.event_bus import get_event_bus
 from core.workflows import service, store
-from core.workflows.sessions import ensure_results_session
+from core.workflows.sessions import ensure_panel_session
 
 WS = "test-workflow-events"
 
@@ -89,11 +89,11 @@ def test_run_and_stop_publish_workflow_changed(monkeypatch):
         get_event_bus().unsubscribe(q)
 
 
-def test_results_session_publishes_session_changed():
+def test_panel_session_publishes_session_changed():
     wf = service.create_workflow(WS, _payload())
     q = _subscribe(WS)
     try:
-        session = ensure_results_session(WS, wf, store.load_state(WS, wf.id))
+        session = ensure_panel_session(WS, wf, store.load_state(WS, wf.id))
         assert _has(_drain(q), "session_changed", session_id=session.session_id)
     finally:
         get_event_bus().unsubscribe(q)
@@ -125,8 +125,11 @@ def test_run_step_requires_previous_run():
 
 def test_run_step_publishes_and_resolves_by_name(monkeypatch):
     wf = service.create_workflow(WS, _payload())
+    from core.workflows.model import StepState
+
     state = store.load_state(WS, wf.id)
-    state.run_id = "abcd1234"
+    state.items[wf.steps[0].id] = StepState(status="done")
+    state.results_dir = f"workflows/x-{wf.id}"
     store.save_state(WS, wf.id, state)
 
     monkeypatch.setattr(service.runner_mod, "is_workflow_running",

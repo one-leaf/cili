@@ -171,7 +171,7 @@ def test_normal_chat_run_passes_inputs_and_origin(monkeypatch):
     def fake_run(workspace_uuid, workflow_id, inputs=None, origin_session_id=""):
         captured.update(workspace=workspace_uuid, workflow=workflow_id,
                         inputs=inputs, origin=origin_session_id)
-        return SimpleNamespace(run_id="abcd1234", results_session_id="res1")
+        return SimpleNamespace(panel_session_id="res1")
 
     monkeypatch.setattr(service, "run_workflow", fake_run)
     tool = make_tool(FakeSession({}, session_id="chat1"))
@@ -205,20 +205,13 @@ def test_update_inputs_action_replaces_definitions():
     assert updated.inputs["properties"]["day"]["format"] == "date"
 
 
-def test_runs_get_run_and_delete_actions():
+def test_delete_action_unbinds_panel():
     workflow = store.create_workflow(WS, {
-        "name": "历史与删除",
+        "name": "删除",
         "steps": [{"name": "一", "requirement": "做事", "sources": []}],
     })
-    store.ensure_run_dir(WS, workflow.id, "abcd1234")
-    store.write_run_json(WS, workflow.id, "abcd1234", {"run_id": "abcd1234", "status": "completed"})
     session = FakeSession({"workflow_panel": {"workflow_id": workflow.id}})
     tool = make_tool(session)
-
-    runs = json.loads(tool.execute(action="runs").output)
-    assert runs["runs"] and runs["runs"][0]["run_id"] == "abcd1234"
-    detail = json.loads(tool.execute(action="get_run", run_id="abcd1234").output)
-    assert detail["run"]["status"] == "completed"
 
     deleted = tool.execute(action="delete")
     assert not deleted.is_error
@@ -252,14 +245,14 @@ def test_send_to_user_enqueues_step_files(monkeypatch):
     from core.workflows import service
 
     monkeypatch.setattr(service, "collect_result_files",
-                        lambda ws, wid, rid=None: [
-                            {"path": "C:/ws/steps/1/result.md", "note": "第 1 步"},
+                        lambda ws, wid: [
+                            {"path": "C:/ws/summary.md", "note": "运行总结"},
                         ])
     captured = {}
 
     def fake_enqueue(session_key, entries, limit=None):
         captured.update(key=session_key, entries=entries)
-        return SimpleNamespace(accepted=["C:/ws/steps/1/result.md"],
+        return SimpleNamespace(accepted=["C:/ws/summary.md"],
                                duplicates=[], overflow=False)
 
     monkeypatch.setattr(outbox, "enqueue_files", fake_enqueue)
@@ -267,7 +260,7 @@ def test_send_to_user_enqueues_step_files(monkeypatch):
     result = tool.execute(action="send_to_user", workflow_id="wf1")
     assert not result.is_error
     assert captured["key"] == f"{WS}:chat1"
-    assert captured["entries"][0][0].endswith("result.md")
+    assert captured["entries"][0][0].endswith("summary.md")
 
 
 def test_results_session_binds_workflow_and_blocks_edit():
@@ -302,7 +295,7 @@ def test_run_step_dispatches_with_bound_workflow(monkeypatch):
     monkeypatch.setattr(
         service, "run_workflow_step",
         lambda ws, wid, step: calls.append((ws, wid, step)) or SimpleNamespace(
-            status="running", run_id="abcd1234", results_session_id="res2"))
+            status="running", panel_session_id="res2"))
 
     result = tool.execute(action="run_step", step="一")
     assert not result.is_error
@@ -317,3 +310,39 @@ def test_results_session_gets_workflow_tool():
         SimpleNamespace(metadata={"run_results": {"workflow_id": "wf1"}}))
     assert not _workflow_tool_allowed(
         SimpleNamespace(metadata={"workflow": {"workflow_id": "wf1"}}))
+
+
+def test_fork_action_copies_to_own_account(monkeypatch):
+    from types import SimpleNamespace
+
+    from core.workflows import service
+
+    calls = []
+
+    def fake_fork(workspace_uuid, workflow_id):
+        calls.append((workspace_uuid, workflow_id))
+        return SimpleNamespace(id="new12345", name="工作流（副本）")
+
+    monkeypatch.setattr(service, "fork_workflow", fake_fork)
+    tool = make_tool(FakeSession({}, session_id="chat1"))
+    result = tool.execute(action="fork", workflow_id="wf1")
+    assert not result.is_error
+    payload = json.loads(result.output)
+    assert payload["workflow_id"] == "new12345"
+    assert calls == [(WS, "wf1")]
+
+
+def test_update_forbidden_is_reported():
+    workflow = store.create_workflow(WS, {
+        "name": "他人的工作流",
+        "steps": [{"name": "一", "requirement": "做事", "sources": []}],
+    })
+    workflow.owner = {
+        "owner_node_id": "other-node", "owner_node_name": "Other",
+        "owner_user_id": "other-user", "owner_user_label": "Other",
+    }
+    store.save_workflow(WS, workflow)
+    tool = make_tool(FakeSession({"workflow_panel": {"workflow_id": workflow.id}}))
+    result = tool.execute(action="update", steps=[])
+    assert result.is_error
+    assert "不能修改" in result.output

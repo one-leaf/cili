@@ -2,16 +2,13 @@
 
 布局：
     {workspace}/.cili/workflows/
-      {workflow_id}/workflow.json
-      {workflow_id}/state.json
-      {workflow_id}/runs/{run_id}/run.json
-      {workflow_id}/runs/{run_id}/events.jsonl
+      {workflow_id}/workflow.json           定义
+    {workspace}/.cili/runtime/workflows/
+      {workflow_id}/state.json              运行状态
 """
 
 from __future__ import annotations
 
-import hashlib
-import json
 import logging
 import re
 import shutil
@@ -33,11 +30,9 @@ from core.workspace_layout import workspace_runtime_dir
 logger = logging.getLogger(__name__)
 
 _ID_RE = re.compile(r"^[0-9a-f]{8}$")
-MAX_RUNS_KEPT = 20
 
 _global_lock = threading.RLock()
 _workflow_locks: dict[tuple[str, str], threading.RLock] = {}
-_run_locks: dict[tuple[str, str, str], threading.RLock] = {}
 _locks_guard = threading.Lock()
 
 
@@ -53,16 +48,6 @@ def workflow_lock(workspace_uuid: str, workflow_id: str) -> threading.RLock:
         if lock is None:
             lock = threading.RLock()
             _workflow_locks[key] = lock
-        return lock
-
-
-def _run_lock(workspace_uuid: str, workflow_id: str, run_id: str) -> threading.RLock:
-    with _locks_guard:
-        key = (workspace_uuid or "", workflow_id, run_id)
-        lock = _run_locks.get(key)
-        if lock is None:
-            lock = threading.RLock()
-            _run_locks[key] = lock
         return lock
 
 
@@ -89,35 +74,6 @@ def state_path(workspace_uuid: str, workflow_id: str) -> Path:
     return runtime_dir(workspace_uuid, workflow_id) / "state.json"
 
 
-def runs_root(workspace_uuid: str, workflow_id: str) -> Path:
-    return runtime_dir(workspace_uuid, workflow_id) / "runs"
-
-
-def run_dir(workspace_uuid: str, workflow_id: str, run_id: str) -> Path:
-    return runs_root(workspace_uuid, workflow_id) / run_id
-
-
-def run_json_path(workspace_uuid: str, workflow_id: str, run_id: str) -> Path:
-    return run_dir(workspace_uuid, workflow_id, run_id) / "run.json"
-
-
-def workflow_snapshot_path(workspace_uuid: str, workflow_id: str, run_id: str) -> Path:
-    return run_dir(workspace_uuid, workflow_id, run_id) / "workflow.snapshot.json"
-
-
-def write_workflow_snapshot(workspace_uuid: str, workflow_id: str, run_id: str,
-                            data: dict) -> str:
-    """把本次运行使用的定义快照写入运行目录，返回 sha256。"""
-    path = workflow_snapshot_path(workspace_uuid, workflow_id, run_id)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    atomic_write_json(path, data)
-    return hashlib.sha256(path.read_bytes()).hexdigest()
-
-
-def events_path(workspace_uuid: str, workflow_id: str, run_id: str) -> Path:
-    return run_dir(workspace_uuid, workflow_id, run_id) / "events.jsonl"
-
-
 # ─── 工作流与状态 ────────────────────────────────────────────
 
 
@@ -127,14 +83,6 @@ def new_workflow_id(workspace_uuid: str = "") -> str:
         if not workflow_dir(workspace_uuid, workflow_id).exists():
             return workflow_id
     raise RuntimeError("无法生成唯一的工作流 id")
-
-
-def new_run_id(workspace_uuid: str, workflow_id: str) -> str:
-    for _ in range(100):
-        run_id = new_short_id()
-        if not run_dir(workspace_uuid, workflow_id, run_id).exists():
-            return run_id
-    raise RuntimeError("无法生成唯一的运行 id")
 
 
 def load_workflow(workspace_uuid: str, workflow_id: str) -> Workflow | None:
@@ -162,9 +110,12 @@ def save_workflow(workspace_uuid: str, workflow: Workflow) -> None:
 
 
 def create_workflow(workspace_uuid: str, payload: dict[str, Any]) -> Workflow:
-    """从 payload 创建工作流（id 冲突时重新生成）。"""
+    """从 payload 创建工作流（id 冲突时重新生成）；创建者归属当前节点/用户。"""
     workflow = Workflow.from_dict(payload)
     workflow.id = new_workflow_id(workspace_uuid) if workflow_dir(workspace_uuid, workflow.id).exists() else workflow.id
+    from core.session_owner import owner_metadata
+    # 创建者一律取当前身份，忽略请求体里自带的 owner（防止伪造归属）。
+    workflow.owner = owner_metadata()
     workflow_dir(workspace_uuid, workflow.id).mkdir(parents=True, exist_ok=True)
     save_workflow(workspace_uuid, workflow)
     save_state(workspace_uuid, workflow.id, WorkflowState())
@@ -179,6 +130,7 @@ def update_workflow(workspace_uuid: str, workflow_id: str, payload: dict[str, An
     # 面板编辑只提交定义字段；未携带 hidden 时保留侧栏隐藏状态
     if "hidden" not in payload:
         workflow.hidden = existing.hidden
+    workflow.owner = existing.owner  # 归属不随编辑变化
     workflow.created_at = existing.created_at
     workflow.updated_at = existing.updated_at  # from_dict 已设为 now? 这里保持原值再刷新
     from core.time_utils import now_str
@@ -236,121 +188,12 @@ def list_workflows(workspace_uuid: str = "") -> list[dict[str, Any]]:
             "workflow": workflow.to_dict(),
             "state": {
                 "status": state.status,
-                "run_id": state.run_id,
                 "current_index": state.current_index,
                 "panel_session_id": state.panel_session_id,
-                "results_session_id": state.results_session_id,
+                "results_dir": state.results_dir,
                 "run_inputs": dict(state.run_inputs),
                 "items": {k: v.to_dict() for k, v in state.items.items()},
-                "history": state.history[:5],
             },
         })
     out.sort(key=lambda item: item["workflow"].get("updated_at", ""), reverse=True)
     return out
-
-
-# ─── 运行日志 ──────────────────────────────────────────────
-
-
-def ensure_run_dir(workspace_uuid: str, workflow_id: str, run_id: str) -> Path:
-    directory = run_dir(workspace_uuid, workflow_id, run_id)
-    directory.mkdir(parents=True, exist_ok=True)
-    return directory
-
-
-def append_event(workspace_uuid: str, workflow_id: str, run_id: str,
-                 event: dict[str, Any], *, fsync: bool = False) -> None:
-    """追加一条运行事件（一行 JSON）。"""
-    path = events_path(workspace_uuid, workflow_id, run_id)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    line = json.dumps(event, ensure_ascii=False)
-    with _run_lock(workspace_uuid, workflow_id, run_id):
-        with open(path, "a", encoding="utf-8") as handle:
-            handle.write(line + "\n")
-            handle.flush()
-            if fsync:
-                import os
-                os.fsync(handle.fileno())
-
-
-def write_run_json(workspace_uuid: str, workflow_id: str, run_id: str,
-                   data: dict[str, Any]) -> None:
-    atomic_write_json(run_json_path(workspace_uuid, workflow_id, run_id), data)
-
-
-def read_run_json(workspace_uuid: str, workflow_id: str, run_id: str) -> dict[str, Any] | None:
-    data = load_json_or_backup(run_json_path(workspace_uuid, workflow_id, run_id), {})
-    return data if isinstance(data, dict) and data else None
-
-
-def read_events(workspace_uuid: str, workflow_id: str, run_id: str,
-                offset: int = 0) -> list[dict[str, Any]]:
-    path = events_path(workspace_uuid, workflow_id, run_id)
-    if not path.is_file():
-        return []
-    events: list[dict[str, Any]] = []
-    with _run_lock(workspace_uuid, workflow_id, run_id):
-        with open(path, encoding="utf-8") as handle:
-            lines = handle.readlines()
-    for index, line in enumerate(lines):
-        if index < max(0, int(offset)):
-            continue
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            item = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        if isinstance(item, dict):
-            events.append(item)
-    return events
-
-
-def _run_started_at(directory: Path) -> str:
-    data = load_json_or_backup(directory / "run.json", {})
-    if isinstance(data, dict):
-        return str(data.get("started_at") or "")
-    return ""
-
-
-def list_runs(workspace_uuid: str, workflow_id: str) -> list[dict[str, Any]]:
-    base = runs_root(workspace_uuid, workflow_id)
-    if not base.is_dir():
-        return []
-    runs: list[dict[str, Any]] = []
-    for directory in base.iterdir():
-        if not directory.is_dir() or not _ID_RE.match(directory.name):
-            continue
-        data = load_json_or_backup(directory / "run.json", {})
-        if not isinstance(data, dict) or not data:
-            continue
-        runs.append({
-            "run_id": directory.name,
-            "status": data.get("status", ""),
-            "started_at": data.get("started_at", ""),
-            "finished_at": data.get("finished_at", ""),
-            "reason": data.get("reason", ""),
-            "step_count": len(data.get("steps") or []),
-        })
-    runs.sort(key=lambda item: (item.get("started_at", ""), item.get("run_id", "")),
-              reverse=True)
-    return runs
-
-
-def prune_runs(workspace_uuid: str, workflow_id: str, keep: int = MAX_RUNS_KEPT) -> None:
-    base = runs_root(workspace_uuid, workflow_id)
-    if not base.is_dir():
-        return
-    dirs = [
-        d for d in base.iterdir()
-        if d.is_dir() and _ID_RE.match(d.name)
-    ]
-    if len(dirs) <= keep:
-        return
-    dirs.sort(key=lambda d: (_run_started_at(d), d.name))
-    for directory in dirs[:len(dirs) - keep]:
-        try:
-            shutil.rmtree(directory)
-        except OSError as exc:
-            logger.warning("[workflows] 清理旧运行目录失败 %s: %s", directory, exc)

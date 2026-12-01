@@ -1193,7 +1193,24 @@ async function sendMessage() {
     }
     if (!message && attachments.length === 0) return;
 
-    if (!currentWorkspace || !currentSession) {
+    if (!currentWorkspace) {
+        alert('请先选择工作区并创建会话');
+        return;
+    }
+
+    // 工作流视图下尚未打开工作流：等到发第一条消息才落草稿，
+    // 避免只是切到工作流视图就凭空多一个工作流。
+    // 已是面板会话（含旧版未绑定的空面板会话）时照旧发进该会话，不再另建。
+    const workflowPanelSession = !!(currentSession && currentSession.metadata
+        && currentSession.metadata.workflow_panel);
+    if (!workflowPanelSession && sidebarFilter === 'workflow' && window.WorkflowPane
+            && typeof WorkflowPane.getCurrentWorkflowId === 'function'
+            && !WorkflowPane.getCurrentWorkflowId()) {
+        await WorkflowPane.newWorkflow();
+        if (!WorkflowPane.getCurrentWorkflowId()) return;  // 创建失败：不误发到旧会话
+    }
+
+    if (!currentSession) {
         alert('请先选择工作区并创建会话');
         return;
     }

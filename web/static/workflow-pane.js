@@ -15,11 +15,8 @@
         currentWorkflowId: '',
         currentWorkflow: null,
         currentState: null,
-        activeTab: 'edit',
-        autoSwitchedRunId: '',
         polling: null,
         bound: false,
-        drafts: {},
         dragIndex: -1,
     };
 
@@ -27,7 +24,6 @@
 
     const PLACEHOLDER_DEFAULT = '输入消息... (Shift+Enter 换行, Ctrl+V 粘贴文件)';
     const PLACEHOLDER_EDIT = '告诉 AI 如何修改工作流…';
-    const PLACEHOLDER_RESULTS = '问关于这次运行的问题，或做临时讨论…';
 
     function setComposerPlaceholder(text) {
         try {
@@ -88,8 +84,6 @@
         state.currentWorkflowId = '';
         state.currentWorkflow = null;
         state.currentState = null;
-        state.activeTab = 'edit';
-        state.drafts = {};
         if (!keepWorkspace) state.workspaceUuid = '';
         close();
     }
@@ -97,11 +91,6 @@
     function bindOnce() {
         if (state.bound) return;
         state.bound = true;
-
-        $('chat-workflow-tabs')?.addEventListener('click', (event) => {
-            const tab = event.target.closest('.wf-chat-tab');
-            if (tab) switchTab(tab.dataset.tab);
-        });
 
         window.addEventListener('cili:turn-complete', (event) => {
             const sid = event.detail?.session_id || '';
@@ -215,14 +204,25 @@
 
     // 供合并渲染器读取的侧栏条目（会话/工作流按 updated_at 混排）
     function getSidebarEntries() {
-        return state.workflows.map((item) => ({
-            id: item.workflow.id,
-            name: workflowName(item),
-            hidden: !!item.workflow.hidden,
-            status: workflowStatus(item),
-            progress: progressText(item),
-            updated_at: item.workflow.updated_at || '',
-        }));
+        return state.workflows.map((item) => {
+            const owner = (item.workflow && item.workflow.owner) || {};
+            return {
+                id: item.workflow.id,
+                name: workflowName(item),
+                hidden: !!item.workflow.hidden,
+                status: workflowStatus(item),
+                progress: progressText(item),
+                updated_at: item.workflow.updated_at || '',
+                owner_mine: owner.owner_mine,
+                owner_label: owner.owner_user_label || owner.owner_node_name
+                    || owner.owner_node_id || '',
+            };
+        });
+    }
+
+    function ownerMine(workflow) {
+        const owner = (workflow && workflow.owner) || {};
+        return owner.owner_mine !== false;   // 未归属/自己 = 可修改
     }
 
     async function setHidden(workflowId, hidden) {
@@ -320,7 +320,7 @@
                 body: '{}',
             });
             if (data.session_id) await loadSession(data.session_id);
-            if (data.workflow_id) await open(data.workflow_id, 'edit');
+            if (data.workflow_id) await open(data.workflow_id);
             await loadWorkflows();
         } catch (error) { toast('新建工作流失败：' + error.message); }
     }
@@ -347,29 +347,28 @@
         const metadata = session?.metadata || {};
         if (metadata.workflow_panel) {
             const workflowId = String(metadata.workflow_panel.workflow_id || '');
-            if (workflowId) open(workflowId, 'edit');
+            if (workflowId) open(workflowId);
             else openNew();
             return;
         }
         if (metadata.run_results && metadata.run_results.workflow_id) {
-            open(String(metadata.run_results.workflow_id), 'results');
+            // 旧结果会话（历史数据）：只展示对应工作流面板，不再新建
+            open(String(metadata.run_results.workflow_id));
             return;
         }
         close();
     }
 
-    async function open(workflowId, tab) {
+    async function open(workflowId) {
         state.currentWorkflowId = workflowId;
-        state.activeTab = tab || 'edit';
         try {
             const data = await api(`/api/workspaces/${ws()}/workflows/${workflowId}`);
             state.currentWorkflow = data.workflow;
             state.currentState = data.state;
             showPane();
-            setComposerPlaceholder(state.activeTab === 'results'
-                ? PLACEHOLDER_RESULTS : PLACEHOLDER_EDIT);
+            setComposerPlaceholder(ownerMine(data.workflow) ? PLACEHOLDER_EDIT
+                : '这是他人的工作流，可复制后再修改…');
             renderPanel();
-            renderTabs();
             renderSidebar();
             // 空会话欢迎块：工作流数据到位后示例可带上具体步骤名
             try {
@@ -383,17 +382,13 @@
                     chatMessages.innerHTML = newSessionWelcomeHtml();
                 }
             } catch (e) { /* ignore */ }
-            if (state.currentState?.status === 'running') {
-                startPolling();
-                maybeAutoSwitchResults();
-            }
+            if (state.currentState?.status === 'running') startPolling();
         } catch (error) {
             state.currentWorkflow = null;
             state.currentState = null;
             showPane();
             const cards = $('wf-cards');
             if (cards) cards.innerHTML = `<div class="wf-sidebar-empty">工作流已不存在或加载失败：${esc(error.message)}</div>`;
-            renderTabs();
         }
     }
 
@@ -401,7 +396,6 @@
         state.currentWorkflowId = '';
         state.currentWorkflow = null;
         state.currentState = null;
-        state.activeTab = 'edit';
         showPane();
         setComposerPlaceholder(PLACEHOLDER_EDIT);
         const title = $('wf-workflow-title');
@@ -416,7 +410,6 @@
         if (cards) {
             cards.innerHTML = '<div class="wf-sidebar-empty">描述你的目标，AI 会在对话里生成步骤。</div>';
         }
-        hideTabs();
         renderSidebar();
         setTimeout(() => { try { chatInput?.focus(); } catch (e) { /* ignore */ } }, 50);
     }
@@ -443,7 +436,6 @@
         if (pane) pane.hidden = true;
         const handle = $('workflow-resize-handle');
         if (handle) handle.hidden = true;
-        hideTabs();
         setComposerPlaceholder(PLACEHOLDER_DEFAULT);
         const preview = $('preview-pane');
         if (restorePreview && preview && state.previewWasOpen) {
@@ -460,109 +452,10 @@
         renderSidebar();
     }
 
-    // ── 标签 ───────────────────────────────────────────────
-
-    function showTabs() {
-        const tabs = $('chat-workflow-tabs');
-        if (tabs) tabs.hidden = false;
-    }
-
-    function hideTabs() {
-        const tabs = $('chat-workflow-tabs');
-        if (!tabs) return;
-        tabs.hidden = true;
-        tabs.querySelectorAll('.wf-chat-tab').forEach((tab) => {
-            tab.classList.toggle('active', tab.dataset.tab === 'edit');
-        });
-    }
-
-    function renderTabs() {
-        const tabs = $('chat-workflow-tabs');
-        if (!tabs) return;
-        if (!state.currentWorkflow) { hideTabs(); return; }
-        tabs.hidden = false;
-        tabs.querySelectorAll('.wf-chat-tab').forEach((tab) => {
-            tab.classList.toggle('active', tab.dataset.tab === state.activeTab);
-        });
-        const st = state.currentState || {};
-        const progress = $('wf-tab-progress');
-        if (progress) {
-            const total = (state.currentWorkflow.steps || []).length;
-            progress.hidden = st.status !== 'running';
-            progress.textContent = st.status === 'running'
-                ? `${Math.min(total, (st.current_index || 0) + 1)}/${total}` : '';
-        }
-    }
-
-    function switchTab(tab) {
-        if (!state.currentWorkflow || !state.currentWorkflowId) return;
-        if (tab === state.activeTab && currentSession && sessionMatches(tab)) return;
-        rememberDraft();
-        state.activeTab = tab;
-        renderTabs();
-        const target = tab === 'results'
-            ? ensureResultsThenLoad()
-            : loadPanelSession();
-        return target;
-    }
-
-    function rememberDraft() {
-        try {
-            if (currentSession && chatInput) state.drafts[currentSession.session_id] = chatInput.value;
-        } catch (e) { /* ignore */ }
-    }
-
-    function restoreDraft(sessionId) {
-        try {
-            if (chatInput) {
-                chatInput.value = state.drafts[sessionId] || '';
-                chatInput.dispatchEvent(new Event('input'));
-            }
-        } catch (e) { /* ignore */ }
-    }
-
-    function sessionMatches(tab) {
-        const st = state.currentState || {};
-        const sid = tab === 'results' ? st.results_session_id : st.panel_session_id;
-        return currentSession && currentSession.session_id === sid;
-    }
-
-    async function loadPanelSession() {
-        const st = state.currentState || {};
-        const sid = st.panel_session_id;
-        if (!sid) return;
-        rememberDraft();
-        await loadSession(sid);
-        restoreDraft(sid);
-    }
-
-    async function ensureResultsThenLoad() {
-        const st = state.currentState || {};
-        let sid = st.results_session_id;
-        if (!sid) {
-            try {
-                const data = await api(`/api/workspaces/${ws()}/workflows/${state.currentWorkflowId}/results-session`, {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: '{}',
-                });
-                sid = data.session_id;
-                st.results_session_id = sid;
-            } catch (error) {
-                toast('打开运行结果失败：' + error.message);
-                return;
-            }
-        }
-        rememberDraft();
-        await loadSession(sid);
-        restoreDraft(sid);
-        renderTabs();
-    }
-
     // ── 运行 / 停止 ────────────────────────────────────────
 
     async function launchRun(workflowId, inputs) {
-        // 结果会话由 runner 在本次运行开始时新建（只展示最近一次运行）
+        // 编辑与运行共用同一个对话：运行开始时由后端插入一条 user 消息
         await api(`/api/workspaces/${ws()}/workflows/${workflowId}/run`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -570,10 +463,9 @@
         });
         toast('已开始运行');
         await loadWorkflows();
-        if (state.currentWorkflowId === workflowId) {
-            await open(workflowId, 'results');
-            await switchTab('results');
-        }
+        await open(workflowId);
+        // 切到工作流对话（会话已由后端绑定），刷新后可见本次运行的 user 消息
+        await openWorkflowById(workflowId);
     }
 
     async function startRunFor(workflowId) {
@@ -630,12 +522,6 @@
                 defaultValue: prop.default,
             };
         });
-    }
-
-    function formatRunValue(value) {
-        if (Array.isArray(value)) return value.join('、');
-        if (typeof value === 'boolean') return value ? '是' : '否';
-        return String(value == null ? '' : value);
     }
 
     function runFieldValue(field, last) {
@@ -834,18 +720,23 @@
         const actions = $('wf-workflow-actions');
         if (actions) {
             const canRun = (workflow.steps || []).length > 0;
+            const mine = ownerMine(workflow);
             const runBtn = canRun
                 ? '<button class="btn btn-small" data-act="run">运行</button>' : '';
+            const resultBtn = st.results_dir && st.status !== 'running'
+                ? '<button class="btn btn-small" data-act="results">结果</button>' : '';
+            // 非创建者不能改/删，只能复制一份自己的
+            const editBtn = mine
+                ? '<button class="btn btn-small" data-act="edit-workflow">编辑</button>' : '';
+            const deleteBtn = mine
+                ? '<button class="btn btn-small btn-danger" data-act="delete">删除</button>' : '';
+            const forkBtn = mine
+                ? '' : '<button class="btn btn-small" data-act="fork">复制</button>';
             if (st.status === 'running') {
                 actions.innerHTML = '<button class="btn btn-small" data-act="stop">停止</button>' +
-                    '<button class="btn btn-small" data-act="edit-workflow">编辑</button>' +
-                    '<button class="btn btn-small" data-act="history">历史</button>' +
-                    '<button class="btn btn-small btn-danger" data-act="delete">删除</button>';
+                    editBtn + resultBtn + forkBtn + deleteBtn;
             } else {
-                actions.innerHTML = runBtn +
-                    '<button class="btn btn-small" data-act="edit-workflow">编辑</button>' +
-                    '<button class="btn btn-small" data-act="history">历史</button>' +
-                    '<button class="btn btn-small btn-danger" data-act="delete">删除</button>';
+                actions.innerHTML = runBtn + editBtn + resultBtn + forkBtn + deleteBtn;
             }
             actions.querySelectorAll('[data-act]').forEach((btn) => {
                 btn.addEventListener('click', () => {
@@ -853,7 +744,8 @@
                     if (act === 'run') startRunFor(workflow.id);
                     else if (act === 'stop') stopRunFor(workflow.id);
                     else if (act === 'edit-workflow') openWorkflowEdit(workflow);
-                    else if (act === 'history') openRunHistory(workflow);
+                    else if (act === 'results') openResults();
+                    else if (act === 'fork') forkWorkflow(workflow.id);
                     else if (act === 'delete') deleteWorkflow(workflow.id);
                 });
             });
@@ -878,6 +770,7 @@
         const st = state.currentState || {};
         const items = st.items || {};
         const byId = indexMap(workflow);
+        const canEdit = ownerMine(workflow);
         container.innerHTML = workflow.steps.map((stepDef, index) => {
             const run = items[stepDef.id] || { status: 'pending' };
             const status = run.status || 'pending';
@@ -892,8 +785,12 @@
                 ? `<div class="wf-card-tool">当前：${esc(run.current_tool)}</div>` : '';
             const openBtn = run.session_id
                 ? `<button data-act="open" data-session="${esc(run.session_id)}" title="打开会话">会话</button>` : '';
-            const repairBtn = status === 'failed'
+            const repairBtn = status === 'failed' && canEdit
                 ? `<button data-act="repair">修复</button>` : '';
+            const editBtns = canEdit
+                ? '<button data-act="manual-edit">编辑</button>'
+                  + '<button data-act="edit">在对话中修改</button>'
+                : '';
             return `<div class="wf-card ${status}" data-index="${index}" data-step="${esc(stepDef.id)}">
                 <div class="wf-card-head">
                     <span class="wf-card-drag" draggable="true" title="拖动调整顺序">⠿</span>
@@ -907,8 +804,7 @@
                     ${sources}${duration}
                     <span class="wf-card-actions">
                         ${repairBtn}
-                        <button data-act="manual-edit">编辑</button>
-                        <button data-act="edit">在对话中修改</button>
+                        ${editBtns}
                         ${openBtn}
                     </span>
                 </div>
@@ -934,7 +830,7 @@
             if (handle) {
                 handle.addEventListener('click', (event) => event.stopPropagation());
                 handle.addEventListener('dragstart', (event) => {
-                    if (st.status === 'running') { event.preventDefault(); return; }
+                    if (st.status === 'running' || !canEdit) { event.preventDefault(); return; }
                     state.dragIndex = index;
                     card.classList.add('dragging');
                     event.dataTransfer.effectAllowed = 'move';
@@ -1001,7 +897,7 @@
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ name: workflow.name, description: workflow.description, inputs: workflow.inputs || {}, steps }),
             });
-            await open(workflow.id, state.activeTab);
+            await open(workflow.id);
             toast('步骤顺序已更新');
         } catch (error) {
             toast('调整顺序失败：' + (error.message || '未知错误'));
@@ -1009,136 +905,29 @@
         }
     }
 
-    function openRunHistory(workflow) {
-        const modal = document.createElement('div');
-        modal.className = 'modal';
-        modal.innerHTML = `
-            <div class="modal-backdrop"></div>
-            <div class="modal-content wf-edit-modal">
-                <div class="modal-header">
-                    <h2>运行历史 · ${esc(workflow.name)}</h2>
-                    <button type="button" class="modal-close" aria-label="关闭">×</button>
-                </div>
-                <div class="modal-body">
-                    <div class="wf-history-list">加载中…</div>
-                    <div class="wf-history-detail" hidden></div>
-                </div>
-                <div class="modal-footer">
-                    <span class="wf-edit-status"></span>
-                    <span class="wf-edit-footer-actions">
-                        <button type="button" class="btn wf-history-close">关闭</button>
-                    </span>
-                </div>
-            </div>`;
-        const list = modal.querySelector('.wf-history-list');
-        const detail = modal.querySelector('.wf-history-detail');
-        const close = () => {
-            modal.remove();
-            document.removeEventListener('keydown', onKey);
-        };
-        const onKey = (event) => { if (event.key === 'Escape') close(); };
-        document.addEventListener('keydown', onKey);
-        modal.querySelector('.modal-backdrop').addEventListener('click', close);
-        modal.querySelector('.modal-close').addEventListener('click', close);
-        modal.querySelector('.wf-history-close').addEventListener('click', close);
+    async function forkWorkflow(workflowId) {
+        try {
+            const data = await api(`/api/workspaces/${ws()}/workflows/${workflowId}/fork`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: '{}',
+            });
+            const workflow = data.workflow || {};
+            toast(`已复制工作流「${workflow.name || '副本'}」`);
+            await loadWorkflows();
+            if (workflow.id) await openWorkflowById(workflow.id);
+        } catch (error) { toast('复制失败：' + error.message); }
+    }
 
-        const showDetail = async (runId) => {
-            detail.hidden = false;
-            detail.innerHTML = '<div class="wf-edit-hint">加载中…</div>';
-            try {
-                const data = await api(`/api/workspaces/${ws()}/workflows/${workflow.id}/runs/${runId}`);
-                const run = data.run || {};
-                const items = (run.items && typeof run.items === 'object') ? run.items
-                    : (Array.isArray(run.steps) ? {} : (run.steps || {}));
-                const stepDefs = Array.isArray(run.steps) ? run.steps : [];
-                const inputs = run.run_inputs || {};
-                const inputLines = Object.keys(inputs).length
-                    ? Object.entries(inputs).map(([k, v]) => `<div><span class="wf-history-key">${esc(k)}</span>：${esc(formatRunValue(v))}</div>`).join('')
-                    : '<div class="wf-edit-hint">无运行参数</div>';
-                const stepLines = stepDefs.map((step, index) => {
-                    const item = items[step.id] || {};
-                    const status = item.status || 'pending';
-                    const err = item.error ? `<div class="wf-history-error">${esc(item.error)}</div>` : '';
-                    const artifact = item.artifact ? `<div class="wf-history-artifact">产物：${esc(item.artifact)}</div>` : '';
-                    return `<div class="wf-history-step">
-                        <span class="wf-history-step-idx">${index + 1}</span>
-                        <span class="wf-history-step-name">${esc(step.name || '')}</span>
-                        <span class="wf-history-step-status ${iconClass(status)}">${icon(status)} ${esc(statusLabel(status))}</span>
-                        ${err}${artifact}
-                    </div>`;
-                }).join('') || '<div class="wf-edit-hint">没有步骤快照</div>';
-                const resultLink = run.results_session_id
-                    ? `<button type="button" class="btn btn-small wf-history-open-results" data-session="${esc(run.results_session_id)}">打开结果会话</button>`
-                    : '';
-                const sendBtn = `<button type="button" class="btn btn-small wf-history-send">发送结果</button>`;
-                detail.innerHTML = `
-                    <div class="wf-history-detail-head">
-                        <span class="${iconClass(run.status)}">${icon(run.status)} ${esc(statusLabel(run.status))}</span>
-                        <span>${esc(run.started_at || '')} → ${esc(run.finished_at || '')}</span>
-                        <span class="wf-history-run-id">${esc(runId)}</span>
-                        ${sendBtn}
-                        ${resultLink}
-                    </div>
-                    ${run.reason ? `<div class="wf-history-error">${esc(run.reason)}</div>` : ''}
-                    <div class="wf-history-section-title">运行参数</div>
-                    ${inputLines}
-                    <div class="wf-history-section-title">步骤</div>
-                    ${stepLines}
-                `;
-                detail.querySelector('.wf-history-open-results')?.addEventListener('click', (event) => {
-                    const sid = event.currentTarget.dataset.session;
-                    if (sid) window.open(`${window.location.origin}/s/${state.workspaceUuid}/${sid}`, '_blank', 'noopener,noreferrer');
-                });
-                detail.querySelector('.wf-history-send')?.addEventListener('click', async (event) => {
-                    const sid = currentSession && currentSession.session_id;
-                    if (!sid) { toast('请先打开一个会话'); return; }
-                    const btn = event.currentTarget;
-                    btn.disabled = true;
-                    try {
-                        await api(`/api/workspaces/${ws()}/workflows/${workflow.id}/send-results`, {
-                            method: 'POST',
-                            headers: { 'Content-Type': 'application/json' },
-                            body: JSON.stringify({ run_id: runId, session_id: sid }),
-                        });
-                        toast('结果文件已发送');
-                        close();
-                    } catch (error) {
-                        btn.disabled = false;
-                        toast('发送失败：' + (error.message || '未知错误'));
-                    }
-                });
-            } catch (error) {
-                detail.innerHTML = `<div class="wf-history-error">加载失败：${esc(error.message || '未知错误')}</div>`;
-            }
-        };
-
-        (async () => {
-            try {
-                const data = await api(`/api/workspaces/${ws()}/workflows/${workflow.id}/runs`);
-                const runs = data.runs || [];
-                if (!runs.length) {
-                    list.innerHTML = '<div class="wf-edit-hint">还没有运行记录。</div>';
-                    return;
-                }
-                list.innerHTML = runs.map((run) => `
-                    <button type="button" class="wf-history-row" data-run-id="${esc(run.run_id)}">
-                        <span class="${iconClass(run.status)}">${icon(run.status)}</span>
-                        <span class="wf-history-time">${esc(run.started_at || '')}</span>
-                        <span class="wf-history-status">${esc(statusLabel(run.status))}</span>
-                        <span class="wf-history-count">${Number(run.step_count) || 0} 步</span>
-                    </button>`).join('');
-                list.querySelectorAll('.wf-history-row').forEach((row) => {
-                    row.addEventListener('click', () => {
-                        list.querySelectorAll('.wf-history-row').forEach((r) => r.classList.remove('active'));
-                        row.classList.add('active');
-                        showDetail(row.dataset.runId);
-                    });
-                });
-            } catch (error) {
-                list.innerHTML = `<div class="wf-history-error">加载失败：${esc(error.message || '未知错误')}</div>`;
-            }
-        })();
-        document.body.appendChild(modal);
+    function openResults() {
+        const st = state.currentState || {};
+        if (!st.results_dir) {
+            toast('还没有运行结果');
+            return;
+        }
+        const rel = `${st.results_dir}/summary.md`;
+        const url = `/v/${encodeURIComponent(state.workspaceUuid)}?path=${encodeURIComponent(rel)}`;
+        window.open(url, '_blank', 'noopener,noreferrer');
     }
 
     function openWorkflowEdit(workflow) {
@@ -1211,7 +1000,7 @@
                     }),
                 });
                 close();
-                await open(workflow.id, state.activeTab);
+                await open(workflow.id);
                 toast('工作流已保存');
             } catch (error) {
                 btn.disabled = false;
@@ -1301,7 +1090,7 @@
                     body: JSON.stringify({ name: workflow.name, description: workflow.description, inputs: workflow.inputs || {}, steps }),
                 });
                 close();
-                await open(workflow.id, state.activeTab);
+                await open(workflow.id);
                 toast('步骤已保存');
             } catch (error) {
                 btn.disabled = false;
@@ -1310,28 +1099,6 @@
         });
         document.body.appendChild(modal);
         modal.querySelector('.wf-edit-name').focus();
-    }
-
-    function ensureLatestResultsSession() {
-        // 每次运行新建结果会话；如果当前正停留在旧的结果会话，切到最新的一个
-        const st = state.currentState || {};
-        if (state.activeTab !== 'results' || !st.results_session_id) return;
-        if (!currentSession) return;
-        const meta = currentSession.metadata || {};
-        if (!meta.run_results) return;   // 编辑/普通会话不劫持
-        if (currentSession.session_id === st.results_session_id) return;
-        rememberDraft();
-        loadSession(st.results_session_id).then(() => {
-            restoreDraft(st.results_session_id);
-        }).catch(() => { /* ignore */ });
-    }
-
-    function maybeAutoSwitchResults() {
-        const st = state.currentState || {};
-        if (st.status !== 'running' || !st.run_id) return;
-        if (state.autoSwitchedRunId === st.run_id) return;
-        state.autoSwitchedRunId = st.run_id;
-        if (state.activeTab !== 'results') switchTab('results');
     }
 
     function fillComposer(text) {
@@ -1365,9 +1132,6 @@
                 state.currentWorkflow = data.workflow;
                 state.currentState = data.state;
                 renderPanel();
-                renderTabs();
-                maybeAutoSwitchResults();
-                ensureLatestResultsSession();
             }
         } catch (error) { /* 下一轮重试 */ }
         const running = state.workflows.some((item) => workflowStatus(item) === 'running')
@@ -1390,7 +1154,7 @@
             try {
                 const data = await api(`/api/workspaces/${ws()}/workflows/panel-sessions/by-session/${encodeURIComponent(sessionId)}`);
                 if (data.workflow_id) {
-                    await open(data.workflow_id, 'edit');
+                    await open(data.workflow_id);
                     await loadWorkflows();
                 }
             } catch (e) { /* ignore */ }
@@ -1401,11 +1165,39 @@
             state.currentWorkflow = data.workflow;
             state.currentState = data.state;
             renderPanel();
-            renderTabs();
             loadWorkflowsQuiet();
-            maybeAutoSwitchResults();
-            ensureLatestResultsSession();
         } catch (e) { /* ignore */ }
+    }
+
+    // ── 跨会话事件（sse-client 转发） ──────────────────────
+
+    function onBusEvent(event) {
+        if (!event || !state.workspaceUuid) return;
+        if (event.type === 'workflow_run_announcement') {
+            // 运行开始时后端往对话里插了一条 user 消息：重拉会话显示它
+            if (currentSession && event.session_id === currentSession.session_id) {
+                loadSession(currentSession.session_id);
+            }
+            return;
+        }
+        if (event.type === 'workflow_changed' && event.action === 'run_finished') {
+            resumePanelQueue(event.workflow_id);
+        }
+    }
+
+    async function resumePanelQueue(workflowId) {
+        // 运行期间用户发的消息被排队；工作流结束后会话空闲，主动唤醒后台泵
+        const panel = currentSession && currentSession.metadata && currentSession.metadata.workflow_panel;
+        if (!panel || String(panel.workflow_id || '') !== String(workflowId || '')) return;
+        const sid = currentSession.session_id;
+        try {
+            const data = await api(`/api/workspaces/${ws()}/sessions/${encodeURIComponent(sid)}/queue`);
+            if (!currentSession || currentSession.session_id !== sid) return;
+            if (!(data.items || []).length) return;
+            await api(`/api/workspaces/${ws()}/sessions/${encodeURIComponent(sid)}/queue/resume`, {
+                method: 'POST',
+            });
+        } catch (error) { /* 用户下一次发送时也会尝试投递 */ }
     }
 
     window.WorkflowPane = {
@@ -1416,7 +1208,8 @@
         openForSession,
         openWorkflowById,
         newWorkflow: newWorkflow,
-        switchTab,
+        forkWorkflow,
+        onBusEvent,
         startRun: () => startRunFor(state.currentWorkflowId),
         close,
         refresh: () => loadWorkflows(),

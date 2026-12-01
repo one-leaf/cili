@@ -9,22 +9,32 @@ function hasDraft() {
         || (typeof getActiveEditorContext === 'function' && getActiveEditorContext() !== null);
 }
 
+// 工作流模式的「新建工作流」空状态：还没有会话，但允许先输入目标（发送时才落草稿）
+function workflowPlaceholderActive() {
+    return !!(currentWorkspace && sidebarFilter === 'workflow' && window.WorkflowPane
+        && typeof WorkflowPane.getCurrentWorkflowId === 'function'
+        && !WorkflowPane.getCurrentWorkflowId());
+}
+
 // 右下角单按钮图标（Claude Code 插件式）：发送=纸飞机，停止=方块
 const COMPOSER_SEND_ICON = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 2L11 13"></path><path d="M22 2l-7 20-4-9-9-4 20-7z"></path></svg>';
 const COMPOSER_STOP_ICON = '<svg width="10" height="10" viewBox="0 0 10 10" fill="currentColor"><rect x="1" y="1" width="8" height="8" rx="1.5"></rect></svg>';
 
 function updateComposerButtons() {
     const hasSession = !!currentSession;
+    // 工作流空状态下没有会话也允许输入/发送（发送时懒创建草稿）
+    const placeholder = workflowPlaceholderActive();
+    const composable = hasSession || placeholder;
     const draft = hasDraft();
     const bgActive = !!(sessionBackground && sessionBackground.active > 0);
     // 红只表示 master；黄只表示后台；有草稿永远是发送。
     let state = 'disabled';
-    if (hasSession) {
+    if (composable) {
         if (draft) {
             state = 'send';
-        } else if (sessionRunning) {
+        } else if (hasSession && !placeholder && sessionRunning) {
             state = 'stop';           // 红：停 master
-        } else if (bgActive) {
+        } else if (hasSession && !placeholder && bgActive) {
             state = 'stop-bg';        // 黄：停全部后台
         }
     }
@@ -44,7 +54,7 @@ function updateComposerButtons() {
     composerBtn.setAttribute('aria-label', title);
     composerBtn.disabled = state === 'disabled' || (state === 'stop' && isStopping);
     // 有会话时输入框常开（运行中也能输入）；无会话才禁用
-    chatInput.disabled = !hasSession;
+    chatInput.disabled = !composable;
     // 模型下拉：无会话或运行中（含前台请求/后台回合）不可切换
     if (!hasSession && modelSelect.dataset.currentRef) {
         modelSelect.dataset.currentRef = '';

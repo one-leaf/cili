@@ -1,11 +1,11 @@
 """Workflow tool - 维护或运行工作流。
 
 两种模式：
-- 工作流面板会话（``metadata.workflow_panel``）：绑定一个已存在的工作流，
-  可 get/update/update_inputs/run/stop/status；
+- 工作流对话会话（``metadata.workflow_panel``）：绑定一个已存在的工作流，
+  编辑与运行共用；可 get/update/update_inputs/run/run_step/stop/status 等；
 - 普通 master 会话：list/get/run/stop/status，用于通过对话调用工作流。
 
-结果会话与步骤执行器不挂载该工具。
+旧结果会话（``metadata.run_results``，已不再新建）仍可读；步骤执行器不挂载该工具。
 """
 
 from __future__ import annotations
@@ -35,16 +35,18 @@ def _svc():
 class WorkflowTool(Tool):
     name = "workflow"
     description = (
-        "Manage or run workflows in this workspace. In a panel/results session the workflow is bound; "
+        "Manage or run workflows in this workspace. In a workflow conversation the workflow is bound; "
         "in normal chat pass workflow_id.\n\n"
-        "Actions (required): list, get, run, run_step, stop, status, runs, get_run, send_to_user; "
+        "Actions (required): list, get, run, run_step, stop, status, fork, send_to_user; "
         "update/update_inputs/delete are panel-only. A panel session is always bound to an "
         "existing workflow (freshly created panels are empty drafts); edit it with update.\n"
         "- run: params workflow_id, inputs {key: value}; missing required inputs returns "
         "{\"error\":\"missing_inputs\",\"missing\":[...]} — ask once and retry.\n"
         "- run_step: re-run one step (params step, workflow_id); requires a previous full run; "
         "downstream steps and summary are NOT re-run.\n"
-        "- send_to_user: send per-step result files to the current chat.\n\n"
+        "- fork: copy the workflow to your own account; use it when you are not the creator.\n"
+        "- send_to_user: send the run summary (summary.md) to the current chat.\n"
+        "Only the creator can update/update_inputs/delete; others can fork a copy.\n\n"
         "input_schema: JSON Schema form (type=\"object\", properties + required). "
         "Field types: string (format \"textarea\" | \"date\" | \"date-time\", or enum for a dropdown), "
         "array (items.enum for multi-select), boolean, integer, number. "
@@ -75,7 +77,7 @@ class WorkflowTool(Tool):
                     "type": "string",
                     "enum": ["list", "get", "run", "run_step", "stop", "status",
                              "update", "update_inputs",
-                             "delete", "runs", "get_run", "send_to_user"],
+                             "delete", "fork", "send_to_user"],
                     "description": "Action to perform. REQUIRED.",
                 },
                 "step": {
@@ -85,10 +87,6 @@ class WorkflowTool(Tool):
                 "workflow_id": {
                     "type": "string",
                     "description": "Target workflow id (normal chat; omitted in a bound panel).",
-                },
-                "run_id": {
-                    "type": "string",
-                    "description": "Run id for get_run.",
                 },
                 "inputs": {
                     "type": "object",
@@ -149,7 +147,6 @@ class WorkflowTool(Tool):
                 workflow_id: str | None = None,
                 inputs: Any = None,
                 input_schema: dict[str, Any] | None = None,
-                run_id: str | None = None,
                 step: Any = None,
                 **kwargs) -> ToolResult:
         action = str(action or "").strip()
@@ -186,14 +183,10 @@ class WorkflowTool(Tool):
                 return self._stop(workflow_id)
             if action == "status":
                 return self._status(workflow_id)
-            if action == "runs":
-                return self._runs(workflow_id)
-            if action == "get_run":
-                if not run_id:
-                    return ToolResult("Error: get_run 需要 run_id", error=True)
-                return self._get_run(workflow_id, str(run_id))
             if action == "send_to_user":
-                return self._send_to_user(workflow_id, run_id)
+                return self._send_to_user(workflow_id)
+            if action == "fork":
+                return self._fork(workflow_id)
             if action == "delete":
                 if panel is None:
                     return ToolResult("Error: delete 仅在工作流面板会话可用", error=True)
@@ -209,6 +202,8 @@ class WorkflowTool(Tool):
         except service.WorkflowBusyError as exc:
             return ToolResult(f"Error: {exc}", error=True)
         except service.WorkflowNotFoundError as exc:
+            return ToolResult(f"Error: {exc}", error=True)
+        except service.WorkflowForbiddenError as exc:
             return ToolResult(f"Error: {exc}", error=True)
         return ToolResult(f"Error: unknown action {action!r}", error=True)
 
@@ -228,6 +223,7 @@ class WorkflowTool(Tool):
                 "status": st.get("status"),
                 "input_fields": input_fields(wf.get("inputs")),
                 "steps": len(wf.get("steps") or []),
+                "owner_mine": (wf.get("owner") or {}).get("owner_mine"),
             })
         return ToolResult(json.dumps({"workflows": out}, ensure_ascii=False),
                           completed=True)
@@ -237,17 +233,17 @@ class WorkflowTool(Tool):
         workflow = service.get_workflow(self.workspace_uuid, workflow_id)
         state = store.load_state(self.workspace_uuid, workflow_id)
         return ToolResult(json.dumps({
-            "workflow": workflow.to_dict(),
+            "workflow": service.public_dict(workflow),
             "index": {s.id: i for i, s in enumerate(workflow.steps)},
             "state": {
                 "status": state.status,
-                "run_id": state.run_id,
                 "started_at": state.started_at,
                 "finished_at": state.finished_at,
                 "current_index": state.current_index,
                 "panel_session_id": state.panel_session_id,
-                "results_session_id": state.results_session_id,
+                "conversation_session_id": state.panel_session_id,
                 "origin_session_id": state.origin_session_id,
+                "results_dir": state.results_dir,
                 "run_inputs": dict(state.run_inputs),
                 "items": {sid: st.to_dict() for sid, st in state.items.items()},
             },
@@ -294,8 +290,8 @@ class WorkflowTool(Tool):
         state = service.run_workflow(self.workspace_uuid, workflow_id,
                                      inputs=values, origin_session_id=origin)
         return ToolResult(json.dumps({
-            "ok": True, "status": "running", "run_id": state.run_id,
-            "results_session_id": state.results_session_id,
+            "ok": True, "status": "running",
+            "conversation_session_id": state.panel_session_id,
         }, ensure_ascii=False), completed=True)
 
     def _run_step(self, workflow_id: str, step: Any) -> ToolResult:
@@ -305,8 +301,8 @@ class WorkflowTool(Tool):
         self._teen_guard()
         state = service.run_workflow_step(self.workspace_uuid, workflow_id, step)
         return ToolResult(json.dumps({
-            "ok": True, "status": state.status, "run_id": state.run_id,
-            "results_session_id": state.results_session_id,
+            "ok": True, "status": state.status,
+            "conversation_session_id": state.panel_session_id,
             "note": "只重跑了该步骤，下游步骤与汇总未重跑",
         }, ensure_ascii=False), completed=True)
 
@@ -336,34 +332,19 @@ class WorkflowTool(Tool):
             })
         return ToolResult(json.dumps({
             "status": state.status,
-            "run_id": state.run_id,
             "started_at": state.started_at,
             "finished_at": state.finished_at,
             "current_index": state.current_index,
-            "results_session_id": state.results_session_id,
+            "conversation_session_id": state.panel_session_id,
             "run_inputs": dict(state.run_inputs),
             "items": items,
         }, ensure_ascii=False), completed=True)
 
-    def _runs(self, workflow_id: str) -> ToolResult:
-        _service, store = _svc()
-        return ToolResult(json.dumps({
-            "runs": store.list_runs(self.workspace_uuid, workflow_id),
-        }, ensure_ascii=False), completed=True)
-
-    def _get_run(self, workflow_id: str, run_id: str) -> ToolResult:
-        _service, store = _svc()
-        data = store.read_run_json(self.workspace_uuid, workflow_id, run_id)
-        if data is None:
-            return ToolResult("Error: 运行记录不存在", error=True)
-        return ToolResult(json.dumps({"run": data}, ensure_ascii=False), completed=True)
-
-    def _send_to_user(self, workflow_id: str, run_id: str | None = None) -> ToolResult:
+    def _send_to_user(self, workflow_id: str) -> ToolResult:
         service, _store = _svc()
-        files = service.collect_result_files(
-            self.workspace_uuid, workflow_id, str(run_id) if run_id else None)
+        files = service.collect_result_files(self.workspace_uuid, workflow_id)
         if not files:
-            return ToolResult("Error: 这次运行没有可发送的结果文件", error=True)
+            return ToolResult("Error: 还没有可发送的运行总结", error=True)
         session = self.session
         session_id = getattr(session, "session_id", "") or ""
         if not session_id:
@@ -386,6 +367,17 @@ class WorkflowTool(Tool):
         return ToolResult(json.dumps({
             "ok": True, "count": len(result.accepted), "files": rels,
             "note": "文件会在本回合结束后自动出现在会话中",
+        }, ensure_ascii=False), completed=True)
+
+    def _fork(self, workflow_id: str) -> ToolResult:
+        service, _store = _svc()
+        self._teen_guard()
+        workflow = service.fork_workflow(self.workspace_uuid, workflow_id)
+        return ToolResult(json.dumps({
+            "ok": True,
+            "workflow_id": workflow.id,
+            "name": workflow.name,
+            "note": "已复制到你名下；后续修改请针对新工作流 id。",
         }, ensure_ascii=False), completed=True)
 
     def _delete(self, workflow_id: str) -> ToolResult:
@@ -420,7 +412,7 @@ class WorkflowTool(Tool):
         return panel if isinstance(panel, dict) else None
 
     def _results_meta(self) -> dict | None:
-        """结果会话绑定：只开放运行类动作（update 仍限面板）。"""
+        """旧结果会话绑定（已不再新建）：只开放运行类动作。"""
         session = self.session
         metadata = getattr(session, "metadata", None)
         if not isinstance(metadata, dict):
