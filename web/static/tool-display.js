@@ -98,7 +98,7 @@
         workflow_agent(i = {}) {
             return { icon: '◈', label: '工作流步骤', detail: clip(text(i.task)) };
         },
-        todo(i = {}) {
+        todo_write(i = {}) {
             const n = Array.isArray(i.todos) ? i.todos.length : 0;
             return { icon: '#', label: '更新任务清单', detail: n ? `${n} 项` : '' };
         },
@@ -300,14 +300,17 @@
             case 'send_user_file':
                 if (isNum(m.num_files)) detail = `${m.num_files} 个文件`;
                 break;
-            case 'todo':
-                if (m.counts && isNum(m.counts.total)) {
-                    detail = `${m.counts.completed || 0}/${m.counts.total} 已完成`;
-                }
-                break;
             case 'session_search':
                 if (isNum(m.num_sessions)) detail = `${m.num_sessions} 个会话`;
                 break;
+        }
+
+        if (name === 'todo_write') {
+            const counts = m.counts || {};
+            const done = isNum(counts.completed) ? counts.completed : 0;
+            const total = isNum(counts.total) ? counts.total : 0;
+            const progress = total ? `${done}/${total} 已完成` : '';
+            return { icon: '✓', label: '任务清单设置成功', detail: join(progress, duration) };
         }
 
         const action = callLabel(name).replace(/^运行\s+/, '');
@@ -373,9 +376,57 @@
         contentDiv.appendChild(details);
     }
 
+    function renderTodoCard(todos, counts) {
+        const total = counts && isNum(counts.total) ? counts.total : todos.length;
+        const completed = counts && isNum(counts.completed)
+            ? counts.completed
+            : todos.filter(t => t && t.status === 'completed').length;
+        const card = document.createElement('div');
+        card.className = 'todo-result-card';
+
+        const bar = document.createElement('div');
+        bar.className = 'todo-result-bar';
+        const fill = document.createElement('div');
+        fill.className = 'todo-result-fill';
+        fill.style.width = `${total ? Math.round((completed / total) * 100) : 0}%`;
+        bar.appendChild(fill);
+        card.appendChild(bar);
+
+        const list = document.createElement('div');
+        list.className = 'todo-result-list';
+        todos.forEach(todo => {
+            if (!todo || typeof todo.content !== 'string') return;
+            const status = ['pending', 'in_progress', 'completed'].includes(todo.status)
+                ? todo.status : 'pending';
+            const row = document.createElement('div');
+            row.className = `todo-result-item ${status.replace('_', '-')}`;
+            const icon = document.createElement('span');
+            icon.className = 'todo-result-icon';
+            icon.textContent = status === 'completed' ? '✓' :
+                status === 'in_progress' ? '◉' : '○';
+            const label = document.createElement('span');
+            label.className = 'todo-result-text';
+            label.textContent = todo.content;
+            row.appendChild(icon);
+            row.appendChild(label);
+            list.appendChild(row);
+        });
+        card.appendChild(list);
+        return card;
+    }
+
     // 结果卡：摘要标题行 + 原有正文
     function renderResult(contentDiv, name, content, meta, isError) {
         contentDiv.appendChild(titleEl(result(name, content, meta, isError)));
+        // todo_write 成功：标题显示「任务清单设置成功 + 进度」，正文改成
+        // 当前任务清单卡片，不再展示工具的英文回执。
+        if (name === 'todo_write' && !isError) {
+            const todos = meta && Array.isArray(meta.todos) ? meta.todos : [];
+            if (todos.length) {
+                contentDiv.appendChild(renderTodoCard(todos, meta.counts || {}));
+            }
+            return;
+        }
         const pre = document.createElement('pre');
         pre.textContent = typeof content === 'string' ? content : JSON.stringify(content, null, 2);
         contentDiv.appendChild(pre);

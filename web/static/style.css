@@ -257,16 +257,6 @@ ul, ol {
 [data-theme="dark"] .sa-title { color: #e4e4e7; }
 [data-theme="dark"] .sa-meta { color: #71717a; }
 
-/* Todo 进度条 */
-[data-theme="dark"] .todo-progress-bar { background-color: #3f3f46; }
-[data-theme="dark"] .todo-progress-fill { background-color: #4ade80; }
-
-/* Todo 文字 */
-[data-theme="dark"] .todo-title { color: #e4e4e7; }
-[data-theme="dark"] .todo-progress { color: #a1a1aa; }
-[data-theme="dark"] .todo-item { border-bottom-color: #3f3f46; }
-[data-theme="dark"] .todo-text { color: #e4e4e7; }
-
 /* 文件预览 */
 
 /* 询问用户选项 */
@@ -300,11 +290,6 @@ ul, ol {
     background-color: #292524;
     border-color: #3f3f46;
     border-left-color: #f97316;
-}
-
-/* Todo 列表 */
-[data-theme="dark"] .todo-item.todo-in-progress {
-    background-color: #3f3f46;
 }
 
 /* 询问用户卡片 */
@@ -2931,133 +2916,6 @@ html:not([data-theme="dark"]) .message.thinking {
 [data-theme="dark"] .sa-msg pre {
     background-color: #18181b;
     color: #e4e4e7;
-}
-
-/* ===== Todo List Styles ===== */
-/* TodoWrite UI styles */
-
-/* 与普通助手消息气泡一致：左侧对齐、内容自适应宽度（上限同气泡的 80%）。
-   在聊天区顶部插入，视觉上就是一条常驻的助手气泡。 */
-.todo-list-container {
-    background-color: var(--assistant-message-bg);
-    border: 1px solid var(--border-card);
-    border-left: 2px solid var(--accent-call);
-    border-radius: 8px;
-    margin: 0 0 20px 0;
-    padding: 15px 15px 15px 14px;
-    max-width: 80%;
-    width: fit-content;
-    min-width: 0;
-    overflow-wrap: break-word;
-}
-
-.todo-header {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    margin-bottom: 8px;
-}
-
-.todo-title {
-    font-weight: 600;
-    font-size: 14px;
-    color: #24292e;
-}
-
-.todo-progress {
-    font-size: 12px;
-    color: #586069;
-    font-weight: 500;
-}
-
-.todo-progress-bar {
-    height: 4px;
-    background-color: #e1e4e8;
-    border-radius: 2px;
-    margin-bottom: 12px;
-    overflow: hidden;
-}
-
-.todo-progress-fill {
-    height: 100%;
-    background-color: #28a745;
-    border-radius: 2px;
-    transition: width 0.3s ease;
-}
-
-.todo-items {
-    list-style: none;
-    margin: 0;
-    padding: 0;
-}
-
-.todo-item {
-    display: flex;
-    align-items: flex-start;
-    padding: 6px 0;
-    font-size: 13px;
-    line-height: 1.5;
-    border-bottom: 1px solid #f0f0f0;
-}
-
-.todo-item:last-child {
-    border-bottom: none;
-}
-
-.todo-status {
-    flex-shrink: 0;
-    width: 20px;
-    text-align: center;
-    margin-right: 8px;
-    font-size: 14px;
-}
-
-.todo-text {
-    flex: 1;
-    color: #24292e;
-}
-
-/* Pending state */
-.todo-item.todo-pending .todo-status {
-    color: #959da5;
-}
-
-.todo-item.todo-pending .todo-text {
-    color: #586069;
-}
-
-/* In progress state */
-.todo-item.todo-in-progress {
-    background-color: #fffbdd;
-    margin: 0 -8px;
-    padding: 6px 8px;
-    border-radius: 4px;
-    border-bottom: none;
-}
-
-.todo-item.todo-in-progress .todo-status {
-    color: #f9a825;
-    animation: pulse 1.5s ease-in-out infinite;
-}
-
-.todo-item.todo-in-progress .todo-text {
-    color: #24292e;
-    font-weight: 500;
-}
-
-/* Completed state */
-.todo-item.todo-completed .todo-status {
-    color: #28a745;
-}
-
-.todo-item.todo-completed .todo-text {
-    color: #6a737d;
-    text-decoration: line-through;
-}
-
-@keyframes pulse {
-    0%, 100% { opacity: 1; }
-    50% { opacity: 0.5; }
 }
 
 /* ── AskUser 问题卡片 ──────────────────────────────────────────────────────── */
@@ -7196,8 +7054,6 @@ html:not([data-theme="dark"]) .message.thinking {
 /* 其余高饱和语义色统一降饱和 */
 :root .welcome-message h2 { color: var(--accent-ink); }
 #memory-modal .memory-stat-stale { color: var(--context-warn); }
-:root .todo-progress-fill { background-color: #5f8f70; }
-[data-theme="dark"] .todo-progress-fill { background-color: #8fbf9f; }
 :root .settings-status.success { color: #4f7d5f; }
 :root .settings-status.error { color: var(--accent-error); }
 [data-theme="dark"] .settings-status.success { color: #93b89f; }
@@ -7549,3 +7405,58 @@ html:not([data-theme="dark"]) .message.thinking {
     color: var(--ms-danger, #dc2626);
 }
 
+
+/* 任务清单结果气泡内嵌卡片（不再有独立常驻面板） */
+.todo-result-card {
+    margin-top: 8px;
+    padding: 10px 12px;
+    border: 1px solid var(--border-card);
+    border-radius: 8px;
+    background: var(--assistant-message-bg);
+}
+.todo-result-bar {
+    height: 4px;
+    background: var(--border-card-dashed);
+    border-radius: 2px;
+    overflow: hidden;
+    margin-bottom: 8px;
+}
+.todo-result-fill {
+    height: 100%;
+    background: var(--accent-call);
+    border-radius: 2px;
+    transition: width 0.2s ease;
+}
+.todo-result-list {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+}
+.todo-result-item {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    font-size: 13px;
+    line-height: 1.45;
+    color: var(--text-body);
+}
+.todo-result-icon {
+    flex: 0 0 16px;
+    text-align: center;
+    color: var(--text-meta);
+}
+.todo-result-text {
+    flex: 1;
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+.todo-result-item.completed .todo-result-icon { color: #4f9d69; }
+.todo-result-item.completed .todo-result-text {
+    color: var(--text-meta);
+    text-decoration: line-through;
+}
+.todo-result-item.in-progress .todo-result-icon { color: var(--accent-call); }
+.todo-result-item.in-progress .todo-result-text {
+    color: var(--text-strong);
+    font-weight: 500;
+}

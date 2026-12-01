@@ -416,41 +416,14 @@ class CronEngine:
         workspace_uuid = job.workspace_uuid or SYSTEM_WORKSPACE_UUID
         key = (workspace_uuid, job.id)
         delivery_receipt: dict[str, Any] = {}
-        state: JobState | None = None
         with self._lock:
             loaded = self._jobs.get(key)
-            if loaded is None:
-                # run_now() 可以手动执行本节点未托管（owner 在别的节点）的任务：
-                # 这类任务不在 _jobs 里，但结果仍必须落 state，否则 running 永远清不掉。
-                if store.load_job(workspace_uuid, job.id) is None:
-                    logger.info("[cron] %s removed during run, dropping result", job.id)
-                    return
-                state = store.load_state(workspace_uuid, job.id)
-                state.running = None
-                state.last_run = now_str()
-                state.last_status = result.status
-                state.last_error = result.error
-                state.last_duration_ms = result.duration_ms
-                delivery_receipt = delivery.deliver(job, state, result)
-                state.last_delivery = delivery_receipt
-                state.push_history(
-                    {
-                        "slot": dispatch.slot,
-                        "started_at": (dispatch.state.running or {}).get("started_at"),
-                        "duration_ms": result.duration_ms,
-                        "status": result.status,
-                        "error": result.error,
-                        "delivery": delivery_receipt.get("status"),
-                        "extra": dispatch.extra,
-                    },
-                    int(job.execution.get("max_runs_kept", 20)),
-                )
-                store.save_state(workspace_uuid, job.id, state)
-                # 不在调度表里的手动任务也要进收件箱；这里是低频路径，
-                # 直接调用避免再拆一套锁外收尾。
-                self._notify_inbox(job, state, result, dispatch, workspace_uuid, delivery_receipt)
-                logger.info("[cron] %s finished without loaded scheduler entry; state saved", job.id)
+            # run_now() 可以手动执行本节点未托管（owner 在别的节点）的任务：
+            # 这类任务不在 _jobs 里，但结果仍必须落 state。
+            if loaded is None and store.load_job(workspace_uuid, job.id) is None:
+                logger.info("[cron] %s removed during run, dropping result", job.id)
                 return
+
             state = store.load_state(workspace_uuid, job.id)
             state.running = None
             state.last_run = now_str()
@@ -473,7 +446,6 @@ class CronEngine:
 
             delivery_receipt = delivery.deliver(job, state, result)
             state.last_delivery = delivery_receipt
-
             state.push_history(
                 {
                     "slot": dispatch.slot,
@@ -487,19 +459,18 @@ class CronEngine:
                 int(job.execution.get("max_runs_kept", 20)),
             )
             store.save_state(workspace_uuid, job.id, state)
-            loaded.state = state
-            loaded.next_ts = self._state_next_ts(job, state)
 
-            # 手动触发（extra）不消耗一次性任务：执行痕迹与 history 保留，
-            # 否则用户看到「triggered」后任务连同记录一起消失。
-            if job.one_time and result.status != "skipped" and not dispatch.extra:
-                store.delete_job(workspace_uuid, job.id)
-                self._jobs.pop(key, None)
-                logger.info("[cron] one-time task %s deleted after run", job.id)
+            if loaded is not None:
+                loaded.state = state
+                loaded.next_ts = self._state_next_ts(job, state)
+                # 手动触发（extra）不消耗一次性任务：执行痕迹与 history 保留。
+                if job.one_time and result.status != "skipped" and not dispatch.extra:
+                    store.delete_job(workspace_uuid, job.id)
+                    self._jobs.pop(key, None)
+                    logger.info("[cron] one-time task %s deleted after run", job.id)
 
         # 收件箱写入放到引擎锁之外：文件 I/O 与事件发布不阻塞调度线程。
-        if state is not None:
-            self._notify_inbox(job, state, result, dispatch, workspace_uuid, delivery_receipt)
+        self._notify_inbox(job, state, result, dispatch, workspace_uuid, delivery_receipt)
 
     def _notify_inbox(
         self,

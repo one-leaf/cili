@@ -38,6 +38,19 @@ def test_preview_has_copy_local_path_action():
     assert "localPath" in file_tree
 
 
+def test_todo_has_no_standalone_list_renderer():
+    """任务清单不再单独渲染，只在 todo_write 成功气泡里显示进度。"""
+    display = _read("web/static/tool-display.js")
+    assert "todo_write(i = {})" in display
+    assert "任务清单设置成功" in display
+    assert "renderTodoCard" in display
+    chat = _read("web/static/chat.js")
+    assert "renderTodoList" not in chat
+    style = _read("web/static/style.css")
+    assert ".todo-list-container" not in style
+    assert ".todo-result-card" in style
+
+
 def test_fetch_has_timeout_fallback():
     utils = _read("web/static/utils.js")
     assert "function patchFetchWithTimeout" in utils

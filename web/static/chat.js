@@ -618,6 +618,10 @@ function renderMessages(messages) {
                     anchoredCalls.add(block.id);
                     return;
                 }
+                if (block.name === 'todo_write') {
+                    // 任务清单更新不展示调用参数，只保留结果成功气泡
+                    return;
+                }
                 const div = addMessage('assistant', '', msgId, msg._meta?.created_at);
                 div.classList.add('tool');
                 const contentDiv = div.querySelector('.message-content');
@@ -836,6 +840,7 @@ function prependMessages(messages) {
                 fragment.appendChild(div);
             } else if (block.kind === 'tool_call') {
                 if (_isHiddenLegacyPlaceholder(block)) return;
+                if (block.name === 'todo_write') return;
                 const div = addMessage('assistant', '', msgId, msg._meta?.created_at, null);
                 div.classList.add('tool');
                 const contentDiv = div.querySelector('.message-content');
@@ -916,63 +921,6 @@ chatMessages.addEventListener('scroll', () => {
         loadMoreMessages();
     }
 });
-
-// 渲染任务清单（Todo List）
-// TodoWrite UI 渲染逻辑
-// 显示在聊天区域顶部，实时更新
-function renderTodoList(todos) {
-    if (!todos || !Array.isArray(todos) || todos.length === 0) {
-        const existing = document.getElementById('todo-list');
-        if (existing) existing.remove();
-        return;
-    }
-
-    // 计算统计
-    const total = todos.length;
-    const completed = todos.filter(t => t.status === 'completed').length;
-
-    // 查找或创建 todo 容器
-    let container = document.getElementById('todo-list');
-    if (!container) {
-        container = document.createElement('div');
-        container.id = 'todo-list';
-        container.className = 'todo-list-container';
-        // 插入到聊天区域顶部
-        chatMessages.insertBefore(container, chatMessages.firstChild);
-    }
-
-    // 构建 HTML
-    const progress = total > 0 ? Math.round((completed / total) * 100) : 0;
-
-    let html = `
-        <div class="todo-header">
-            <span class="todo-title">📋 任务清单</span>
-            <span class="todo-progress">${completed}/${total} 完成</span>
-        </div>
-        <div class="todo-progress-bar">
-            <div class="todo-progress-fill" style="width: ${progress}%"></div>
-        </div>
-        <ul class="todo-items">
-    `;
-
-    todos.forEach(todo => {
-        const statusClass = `todo-${todo.status.replace('_', '-')}`;
-        const statusIcon = todo.status === 'completed' ? '✓' :
-                          todo.status === 'in_progress' ? '◉' : '○';
-        const displayText = todo.content;
-        html += `
-            <li class="todo-item ${statusClass}">
-                <span class="todo-status">${statusIcon}</span>
-                <span class="todo-text">${escapeHtml(displayText)}</span>
-            </li>
-        `;
-    });
-
-    html += '</ul>';
-    container.innerHTML = html;
-    // 清单在消息区顶部，插入/增高会把内容整体下推：贴底时跟随到底
-    scrollChatIfNearBottom();
-}
 
 // ── 单回合流式渲染器（sendMessage 与 ask-user/answers 共用） ──
 // 两个入口的 SSE 事件分派曾各写一份并已漂移；统一在这里维护。
@@ -1090,6 +1038,12 @@ function createTurnStreamRenderer({ sessionId, turnContainer, addTurnMessage, sc
                     return;
                 }
             }
+            if (event.tool === 'todo_write') {
+                // 不渲染调用参数卡；只保留下面 tool_result 的成功气泡
+                toolStartTimes.set(event.tool_use_id, Date.now());
+                finalizeAssistantBlock();
+                return;
+            }
             const div = addTurnMessage('assistant', '');
             div.classList.add('tool');
             const contentDiv = div.querySelector('.message-content');
@@ -1148,11 +1102,13 @@ function createTurnStreamRenderer({ sessionId, turnContainer, addTurnMessage, sc
                 div.classList.add('tool-result');
             }
             const contentDiv = div.querySelector('.message-content');
+            const resultMeta = startedAt ? { duration_ms: Date.now() - startedAt } : {};
+            if (Array.isArray(event.todos)) resultMeta.todos = event.todos;
             ToolDisplay.renderResult(
                 contentDiv,
                 event.tool,
                 text,
-                startedAt ? { duration_ms: Date.now() - startedAt } : null,
+                resultMeta,
                 event.is_error,
             );
             finalizeAssistantBlock();
@@ -1162,9 +1118,6 @@ function createTurnStreamRenderer({ sessionId, turnContainer, addTurnMessage, sc
             if (isCurrentSession()) renderAgentRunStart(event.exec_id, event.task_summary);
         } else if (event.type === 'session_complete') {
             if (isCurrentSession()) renderAgentRunComplete(event.exec_id, event.stats, event.status);
-        } else if (event.type === 'todo_update') {
-            // 任务清单渲染在全局消息区顶部：旧会话的帧不得写进新会话
-            if (isCurrentSession()) renderTodoList(event.todos);
         } else if (event.type === 'file') {
             const fileNote = event.note ? ` —— ${escapeHtml(event.note)}` : '';
             addTurnMessage('assistant', `📎 [${escapeHtml(event.name)}](${event.path})${fileNote}`);

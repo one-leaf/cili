@@ -18,7 +18,7 @@ from fastapi.responses import StreamingResponse
 from core.base_session_runner import RETRY_CLEAR_SENTINEL
 from core.output_sink import OutputSink
 from core.stream_executor import get_stream_executor
-from core.todo_store import todo_update_event
+from core.todo_store import get_todos_from_session
 
 logger = logging.getLogger(__name__)
 
@@ -101,13 +101,15 @@ def make_sse_callbacks(event_queue: queue.Queue[str | None], runner) -> OutputSi
         if tool_name in ("ask_user", "agent"):
             return
         base.on_tool_result(tool_name, output, is_error, tool_use_id)
-        event = json.dumps({"type": "tool_result", "tool": tool_name, "content": output, "is_error": is_error, "tool_use_id": tool_use_id, "session_id": sid}, ensure_ascii=False)
-        _put(f"data: {event}\n\n")
-
-        # todo 更新事件（工具名判断与数据提取在 core，传输层只做序列化）
-        todo_ev = todo_update_event(tool_name, is_error, runner.session, runner.workspace_uuid or "")
-        if todo_ev:
-            _put(f"data: {json.dumps(todo_ev, ensure_ascii=False)}\n\n")
+        payload = {
+            "type": "tool_result", "tool": tool_name, "content": output,
+            "is_error": is_error, "tool_use_id": tool_use_id, "session_id": sid,
+        }
+        if tool_name == "todo_write" and not is_error:
+            todos = get_todos_from_session(runner.session, runner.workspace_uuid or "")
+            if todos is not None:
+                payload["todos"] = todos
+        _put(f"data: {json.dumps(payload, ensure_ascii=False)}\n\n")
 
     def on_session_start(exec_id: str, task_summary: str) -> None:
         event = json.dumps({"type": "session_start", "exec_id": exec_id, "task_summary": task_summary, "session_id": sid}, ensure_ascii=False)
