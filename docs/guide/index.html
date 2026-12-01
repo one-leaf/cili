@@ -1,0 +1,797 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>草履虫 · 操作指南</title>
+<style>
+:root{
+  --paper:#f7f6f1;
+  --ink:#22302a;
+  --ink-soft:#44544b;
+  --muted:#7c8981;
+  --green:#4f7a62;
+  --green-deep:#2f5240;
+  --green-soft:#e7efe9;
+  --line:#dde3dc;
+  --card:#fffefb;
+  --amber:#a9762f;
+  --amber-soft:#f7eedf;
+  --max:1080px;
+  --radius:16px;
+  --serif:"Noto Serif SC","Source Han Serif SC","Songti SC",Georgia,"Times New Roman",serif;
+  --sans:"Microsoft YaHei","PingFang SC","Hiragino Sans GB",system-ui,-apple-system,sans-serif;
+}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+body{
+  margin:0;
+  background:
+    radial-gradient(circle at 12% 8%, rgba(79,122,98,.08), transparent 32%),
+    radial-gradient(circle at 88% 42%, rgba(169,118,47,.06), transparent 30%),
+    var(--paper);
+  color:var(--ink);
+  font-family:var(--sans);
+  font-size:16px;
+  line-height:1.75;
+  -webkit-font-smoothing:antialiased;
+}
+img{display:block;max-width:100%}
+a{color:var(--green-deep)}
+code{font-family:"Cascadia Code",Consolas,monospace;font-size:.9em;background:rgba(79,122,98,.09);padding:1px 5px;border-radius:5px}
+
+.wrap{max-width:var(--max);margin:0 auto;padding:0 28px}
+
+/* ── 页头 ── */
+.hero{
+  padding:76px 0 54px;
+  border-bottom:1px solid var(--line);
+}
+.hero .wrap{
+  display:grid;
+  grid-template-columns:minmax(0,1.35fr) minmax(0,.65fr);
+  gap:36px;
+  align-items:center;
+}
+.eyebrow{
+  margin:0 0 18px;
+  font-size:12px;
+  letter-spacing:.28em;
+  font-weight:700;
+  color:var(--green);
+  text-transform:uppercase;
+}
+.hero h1{
+  margin:0;
+  font-family:var(--serif);
+  font-weight:700;
+  font-size:clamp(38px,5.4vw,68px);
+  line-height:1.16;
+  letter-spacing:.01em;
+}
+.hero h1 em{
+  font-style:normal;
+  color:var(--green);
+  position:relative;
+  white-space:nowrap;
+}
+.hero h1 em::after{
+  content:"";
+  position:absolute;left:0;right:0;bottom:.06em;height:.18em;
+  background:rgba(79,122,98,.18);z-index:-1;border-radius:2px;
+}
+.lede{
+  margin:22px 0 0;
+  max-width:34em;
+  font-size:17px;
+  color:var(--ink-soft);
+}
+.hero-meta{
+  margin-top:26px;
+  font-size:13px;
+  color:var(--muted);
+  letter-spacing:.04em;
+}
+.hero-mark{
+  position:relative;
+  justify-self:center;
+  width:min(260px,100%);
+  aspect-ratio:1;
+  display:grid;
+  place-items:center;
+}
+.hero-mark::before{
+  content:"";
+  position:absolute;inset:6%;
+  border-radius:48% 52% 56% 44% / 52% 44% 56% 48%;
+  background:rgba(79,122,98,.10);
+  border:1px solid rgba(79,122,98,.16);
+  animation:drift 14s ease-in-out infinite alternate;
+}
+.hero-mark img{width:78%;filter:drop-shadow(0 12px 22px rgba(43,80,60,.18))}
+@keyframes drift{
+  from{transform:rotate(-4deg) scale(1)}
+  to{transform:rotate(5deg) scale(1.04)}
+}
+
+/* ── 目录 ── */
+nav.toc{
+  position:sticky;top:0;z-index:20;
+  background:rgba(247,246,241,.88);
+  backdrop-filter:blur(10px);
+  border-bottom:1px solid var(--line);
+}
+nav.toc .wrap{
+  display:flex;gap:6px;overflow-x:auto;
+  padding-top:10px;padding-bottom:10px;
+  scrollbar-width:none;
+}
+nav.toc .wrap::-webkit-scrollbar{display:none}
+nav.toc a{
+  flex:0 0 auto;
+  padding:5px 11px;
+  border-radius:999px;
+  font-size:13px;
+  color:var(--ink-soft);
+  text-decoration:none;
+  white-space:nowrap;
+  transition:background .15s,color .15s;
+}
+nav.toc a:hover{background:var(--green-soft);color:var(--green-deep)}
+
+/* ── 章节 ── */
+main{padding-bottom:20px}
+section{padding:66px 0 10px;border-top:1px dashed var(--line)}
+section:first-of-type{border-top:0}
+.section-head{margin-bottom:30px;max-width:46em}
+.num{
+  display:inline-block;
+  font-family:var(--serif);
+  font-size:15px;
+  font-weight:700;
+  letter-spacing:.12em;
+  color:var(--green);
+  margin-bottom:8px;
+}
+.section-head h2{
+  margin:0;
+  font-family:var(--serif);
+  font-size:clamp(26px,3.2vw,36px);
+  line-height:1.3;
+  letter-spacing:.01em;
+}
+.section-head p{margin:8px 0 0;color:var(--ink-soft)}
+
+p{margin:0 0 14px}
+.keep{max-width:44em}
+
+/* ── 图 ── */
+figure{
+  margin:26px 0;
+  background:var(--card);
+  border:1px solid var(--line);
+  border-radius:var(--radius);
+  overflow:hidden;
+  box-shadow:0 14px 34px -22px rgba(34,48,42,.35);
+}
+figure img{width:100%;cursor:zoom-in}
+figcaption{
+  padding:11px 16px 13px;
+  font-size:13px;
+  color:var(--muted);
+  border-top:1px solid var(--line);
+  background:#fcfbf7;
+}
+figcaption b{color:var(--ink-soft);font-weight:600}
+
+/* 标注图 */
+.shot{position:relative;line-height:0}
+.pin{
+  position:absolute;
+  width:26px;height:26px;
+  left:calc(var(--x) - 13px);
+  top:calc(var(--y) - 13px);
+  border-radius:50%;
+  background:var(--green);
+  color:#fff;
+  font:700 13px/26px var(--sans);
+  text-align:center;
+  box-shadow:0 2px 7px rgba(0,0,0,.28),0 0 0 4px rgba(79,122,98,.18);
+  cursor:default;
+}
+.legend{
+  display:grid;
+  grid-template-columns:repeat(3,1fr);
+  gap:8px 22px;
+  margin:18px 0 6px;
+  padding:0;
+  list-style:none;
+  font-size:14px;
+  color:var(--ink-soft);
+}
+.legend li{display:flex;gap:9px;align-items:flex-start}
+.legend .dot{
+  flex:0 0 auto;
+  width:20px;height:20px;
+  margin-top:3px;
+  border-radius:50%;
+  background:var(--green);
+  color:#fff;
+  font:700 11px/20px var(--sans);
+  text-align:center;
+}
+
+/* ── 步骤 ── */
+ol.steps{list-style:none;counter-reset:step;margin:22px 0 8px;padding:0}
+ol.steps li{
+  counter-increment:step;
+  position:relative;
+  padding:0 0 22px 56px;
+  max-width:42em;
+}
+ol.steps li::before{
+  content:counter(step);
+  position:absolute;left:0;top:2px;
+  width:34px;height:34px;
+  border-radius:50%;
+  background:var(--card);
+  border:1.5px solid var(--green);
+  color:var(--green-deep);
+  font:700 15px/31px var(--serif);
+  text-align:center;
+}
+ol.steps li::after{
+  content:"";
+  position:absolute;left:16px;top:40px;bottom:6px;
+  width:1px;background:var(--line);
+}
+ol.steps li:last-child::after{display:none}
+ol.steps b{font-weight:700;color:var(--ink)}
+
+/* ── 提示 ── */
+.note{
+  margin:24px 0;
+  padding:15px 18px;
+  background:var(--green-soft);
+  border-left:3px solid var(--green);
+  border-radius:0 12px 12px 0;
+  font-size:15px;
+  color:var(--ink-soft);
+}
+.note .tag{
+  display:block;
+  font-size:11px;
+  font-weight:700;
+  letter-spacing:.2em;
+  color:var(--green);
+  margin-bottom:4px;
+}
+.note.amber{background:var(--amber-soft);border-left-color:var(--amber)}
+.note.amber .tag{color:var(--amber)}
+
+/* ── 双栏 ── */
+.split{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.15fr);gap:34px;align-items:start}
+.split.rev{grid-template-columns:minmax(0,1.15fr) minmax(0,1fr)}
+.split .col figure{margin-top:0}
+@media(max-width:820px){
+  .split,.split.rev{grid-template-columns:1fr;gap:10px}
+}
+
+/* ── 小卡片 ── */
+.cards{display:grid;grid-template-columns:repeat(3,1fr);gap:14px;margin:22px 0}
+.card{
+  background:var(--card);
+  border:1px solid var(--line);
+  border-radius:14px;
+  padding:16px 17px 14px;
+}
+.card h3{margin:0 0 6px;font-size:15px;font-family:var(--sans);letter-spacing:.01em}
+.card p{margin:0;font-size:14px;color:var(--ink-soft)}
+.card .k{font-size:12px;color:var(--green);font-weight:700;letter-spacing:.14em}
+@media(max-width:820px){.cards{grid-template-columns:1fr}}
+
+/* ── 表格 ── */
+.sheet{
+  width:100%;
+  border-collapse:collapse;
+  margin:18px 0 8px;
+  font-size:14.5px;
+  background:var(--card);
+  border:1px solid var(--line);
+  border-radius:14px;
+  overflow:hidden;
+}
+.sheet th,.sheet td{padding:11px 14px;text-align:left;border-bottom:1px solid var(--line);vertical-align:top}
+.sheet th{background:#fbfaf5;font-size:12px;letter-spacing:.12em;color:var(--muted);font-weight:700}
+.sheet tr:last-child td{border-bottom:0}
+.sheet td:first-child{white-space:nowrap;font-weight:600;color:var(--ink)}
+.sheet kbd{
+  display:inline-block;
+  padding:1px 7px;
+  border:1px solid var(--line);
+  border-bottom-width:2px;
+  border-radius:6px;
+  background:#fff;
+  font:600 12.5px/1.6 var(--sans);
+  color:var(--ink-soft);
+}
+
+/* ── 生存法则 ── */
+.rules{
+  margin:26px 0 8px;
+  padding:26px 28px;
+  background:var(--green-deep);
+  color:#eef4ef;
+  border-radius:var(--radius);
+}
+.rules h3{
+  margin:0 0 16px;
+  font-family:var(--serif);
+  font-size:20px;
+  color:#fff;
+  letter-spacing:.02em;
+}
+.rules ol{margin:0;padding-left:22px}
+.rules li{margin:0 0 10px;font-size:15px;color:#dbe7de}
+.rules li b{color:#fff}
+
+footer{
+  margin-top:70px;
+  padding:34px 0 48px;
+  border-top:1px solid var(--line);
+  font-size:13px;
+  color:var(--muted);
+  display:flex;gap:12px;align-items:center;flex-wrap:wrap;
+}
+footer img{width:26px;opacity:.7}
+footer .spacer{flex:1}
+
+/* 灯箱 */
+#lightbox{
+  position:fixed;inset:0;z-index:99;
+  display:none;place-items:center;
+  padding:28px;
+  background:rgba(18,26,21,.86);
+  cursor:zoom-out;
+}
+#lightbox.on{display:grid}
+#lightbox img{max-width:96vw;max-height:92vh;border-radius:10px;box-shadow:0 30px 80px rgba(0,0,0,.5)}
+#lightbox .hint{position:absolute;bottom:16px;left:0;right:0;text-align:center;color:#cfdbd2;font-size:12px;letter-spacing:.1em}
+
+@media(max-width:820px){
+  .hero .wrap{grid-template-columns:1fr}
+  .hero-mark{display:none}
+  .legend{grid-template-columns:1fr 1fr}
+  section{padding-top:52px}
+  .rules{padding:22px}
+}
+@media(max-width:560px){
+  .pin{display:none}
+}
+
+/* 打印 / PDF：保留版式与配色，避免图、表、提示块被拆页 */
+@media print{
+  html{scroll-behavior:auto}
+  body{background:#fff;font-size:11pt}
+  nav.toc{position:static;background:#fff;backdrop-filter:none}
+  nav.toc .wrap{overflow:visible;flex-wrap:wrap}
+  .hero{min-height:150mm}
+  section{padding:6mm 0 0}
+  .section-head{margin-bottom:6mm;break-inside:avoid}
+  .section-head,.section-head h2,.card h3,h3{break-after:avoid}
+  figure,.note,.card,.rules,.sheet,.split,ol.steps li{break-inside:avoid}
+  figure{max-width:740px;margin-left:auto;margin-right:auto}
+  figcaption{break-before:avoid}
+  .sheet th,.sheet td{padding:8px 12px}
+  .rules{padding:20px 24px}
+  .rules,img{-webkit-print-color-adjust:exact;print-color-adjust:exact}
+  a{color:inherit;text-decoration:none}
+  #lightbox{display:none!important}
+  footer{margin-top:12mm;padding-bottom:6mm}
+}
+</style>
+</head>
+<body>
+
+<header class="hero">
+  <div class="wrap">
+    <div>
+      <p class="eyebrow">Cili Agent · 操作指南</p>
+      <h1>草履虫，<br>从今天开始<em>替你动手</em>。</h1>
+      <p class="lede">这不是把所有按钮讲一遍的说明书。它只讲你真正会用到的：怎么开口、怎么盯进度、怎么让它自己跑起来。</p>
+      <p class="hero-meta">适用版本 v20261201 · 2026-12-01 · 默认工作区</p>
+    </div>
+    <div class="hero-mark">
+      <img src="shots/paramecium.png" alt="草履虫标志">
+    </div>
+  </div>
+</header>
+
+<nav class="toc" aria-label="目录">
+  <div class="wrap">
+    <a href="#start">01 三分钟开张</a>
+    <a href="#map">02 界面地图</a>
+    <a href="#turn">03 一次对话</a>
+    <a href="#files">04 文件</a>
+    <a href="#workspace">05 工作区</a>
+    <a href="#automate">06 自动化</a>
+    <a href="#channels">07 多端</a>
+    <a href="#safety">08 安全</a>
+    <a href="#settings">09 模型与设置</a>
+    <a href="#cheat">10 速查</a>
+  </div>
+</nav>
+
+<main class="wrap">
+
+<!-- 01 -->
+<section id="start">
+  <div class="section-head">
+    <span class="num">01 / START</span>
+    <h2>三分钟开张</h2>
+    <p>第一次打开，只做三件事。</p>
+  </div>
+
+  <ol class="steps">
+    <li><b>双击 <code>start.cmd</code>。</b>首次启动会自动准备 Git Bash、Python 与 PowerShell 7，随后浏览器打开 <code>http://localhost:1618</code>。以后每次一样，不用管环境。</li>
+    <li><b>左上角选一个工作区。</b>工作区就是你的项目房间：会话、文件、记忆都各自独立。没有合适的就点工作区菜单里的「+ 新建工作区」。</li>
+    <li><b>点「新建」，直接用中文说你要什么。</b>不用先学语法，也不用挑工具。比如「给电脑做一次体检」「小学一年级语文第一课是什么」。</li>
+  </ol>
+
+  <div class="note">
+    <span class="tag">草履虫笔记</span>
+    新建项目时，向导会顺手生成一份 <code>AGENTS.md</code>（项目提示词）。以后这个房间里的每个会话都会先读它——把项目规矩写在里面，比每次重复交代省事。
+  </div>
+</section>
+
+<!-- 02 -->
+<section id="map">
+  <div class="section-head">
+    <span class="num">02 / MAP</span>
+    <h2>界面地图</h2>
+    <p>六个区域，各管一件事。剩下的都是它们的延伸。</p>
+  </div>
+
+  <figure>
+    <div class="shot">
+      <img src="shots/01-overview.png" alt="草履虫主界面，标注了六个区域">
+      <span class="pin" style="--x:10.5%;--y:2.4%" title="工作区">1</span>
+      <span class="pin" style="--x:27%;--y:16%" title="会话 / 工作流列表">2</span>
+      <span class="pin" style="--x:18%;--y:45.2%" title="文件树">3</span>
+      <span class="pin" style="--x:31.6%;--y:3.2%" title="对话区">4</span>
+      <span class="pin" style="--x:31.6%;--y:86.5%" title="输入区">5</span>
+      <span class="pin" style="--x:27%;--y:96.4%" title="设置与主题">6</span>
+    </div>
+    <figcaption><b>图 1</b>　主界面。点图可放大。</figcaption>
+  </figure>
+
+  <ul class="legend">
+    <li><span class="dot">1</span><span><b>工作区切换</b>：右边两个按钮是收件箱与工作区菜单（工作区设置、技能、定时任务、记忆管理、新建工作区）。</span></li>
+    <li><span class="dot">2</span><span><b>会话 / 工作流</b>：点标题切换两类；条目右侧三点有修改名称、分支、关于、隐藏、导出、分享、删除。</span></li>
+    <li><span class="dot">3</span><span><b>文件树</b>：点文件即预览，右键有更多操作，搜索与刷新在标题栏。</span></li>
+    <li><span class="dot">4</span><span><b>对话区</b>：回答、思考、工具调用、任务清单都在这里发生。</span></li>
+    <li><span class="dot">5</span><span><b>输入区</b>：模型下拉、附件、特殊指令、上下文占用、语音、发送。</span></li>
+    <li><span class="dot">6</span><span><b>设置与主题</b>：左下角齿轮进系统设置，月亮切亮/暗色。</span></li>
+  </ul>
+
+  <div class="note amber">
+    <span class="tag">两个隐藏动作</span>
+    拖动侧栏与文件区之间的分隔条可改宽度，双击复位；把文件拖到窗口任意位置会上传到工作区，并把文件名插进输入框。
+  </div>
+</section>
+
+<!-- 03 -->
+<section id="turn">
+  <div class="section-head">
+    <span class="num">03 / A TURN</span>
+    <h2>一次对话里会发生什么</h2>
+    <p>它会自己拆任务、调工具、交文件。你要做的只有两件事：说清楚，必要时拍板。</p>
+  </div>
+
+  <div class="split">
+    <div class="col">
+      <p>回答是流式的。需要长思考时，会出现可折叠的「思考过程」；需要动手时，会出现 <code>[调用工具: …]</code> 卡片，参数与结果都留在会话里，随时回看。</p>
+      <p>多步任务会自动生成<b>任务清单</b>，完成一项勾一项，右上角显示进度。你不必催它——进度就挂在那里。</p>
+      <p>遇到要你决定的事，它会停下来：<b>提问卡</b>让你选，<b>审批卡</b>让你批准或拒绝危险操作。卡片出现时，回合是阻塞的。</p>
+    </div>
+    <div class="col">
+      <figure>
+        <img src="shots/09-todo.png" alt="任务清单卡片，显示 13/13 完成">
+        <figcaption><b>图 2</b>　多步任务自动生成任务清单。</figcaption>
+      </figure>
+    </div>
+  </div>
+
+  <div class="split rev">
+    <div class="col">
+      <figure>
+        <img src="shots/10-answer.png" alt="对话回答与文件交付卡">
+        <figcaption><b>图 3</b>　回答、结论表格与文件交付卡。</figcaption>
+      </figure>
+    </div>
+    <div class="col">
+      <p>回合结束后，输入框左下角的星标按钮会给出<b>推荐输入</b>——通常是自然的下一步。点一下只填入输入框，不会直接发送，你可以改完再发。</p>
+      <p>它跑着的时候你也能继续打字：再点发送会<b>排队</b>，等这一轮收尾自动接上。发送按钮变红表示「停止当前回合」，变黄表示「停止全部后台任务」。</p>
+      <p>想复盘，就打开会话三点菜单里的「关于会话」：一条时间线列出每条消息、每次工具调用、每次压缩，还能按「工具 / 压缩」筛选。</p>
+    </div>
+  </div>
+
+  <figure>
+    <img src="shots/11-about.png" alt="关于会话的时间线与筛选">
+    <figcaption><b>图 4</b>　「关于会话」把一次会话摊开：对话、工具、压缩分类查看，会话 ID 可复制。</figcaption>
+  </figure>
+</section>
+
+<!-- 04 -->
+<section id="files">
+  <div class="section-head">
+    <span class="num">04 / FILES</span>
+    <h2>文件就在手边</h2>
+    <p>不用切到资源管理器。点开就看，改动直接落盘。</p>
+  </div>
+
+  <div class="split">
+    <div class="col">
+      <p>文件树里点 Markdown、HTML、PDF、图片，都会在中间栏打开：Markdown 带排版与代码高亮，HTML 直接渲染，PDF 与图片原样查看。</p>
+      <p>预览工具栏可以<b>最大化、编辑、保存、下载、重新加载</b>。编辑是就地改，保存即写入工作区，不需要另开编辑器。</p>
+      <p>对话里产出的报告、表格、图片，会以<b>文件交付卡</b>出现在回答下方，点文件名即可预览或下载。</p>
+    </div>
+    <div class="col">
+      <figure>
+        <img src="shots/02-preview.png" alt="文件预览最大化，显示 Markdown 文档">
+        <figcaption><b>图 5</b>　Markdown 预览，可最大化阅读，也可直接进入编辑。</figcaption>
+      </figure>
+    </div>
+  </div>
+
+  <div class="note">
+    <span class="tag">草履虫笔记</span>
+    粘贴图片用 <kbd>Ctrl+V</kbd>；拖文件到窗口任意处等于上传。大文件、长报告都建议放进工作区再让它读——比在对话里贴全文可靠得多。
+  </div>
+</section>
+
+<!-- 05 -->
+<section id="workspace">
+  <div class="section-head">
+    <span class="num">05 / WORKSPACE</span>
+    <h2>工作区是一个房间</h2>
+    <p>一个项目一个房间。文件、会话、记忆、自动化都只在这个房间里生效。</p>
+  </div>
+
+  <div class="split rev">
+    <div class="col">
+      <figure>
+        <img src="shots/12-wizard.png" alt="新建工作区向导，选择项目类型">
+        <figcaption><b>图 6</b>　新建工作区先选类型，向导再补齐目录、提示词与初始文件。</figcaption>
+      </figure>
+    </div>
+    <div class="col">
+      <p>新建时有五类房间：<b>学习、日常办公、科研、编程、空白</b>。学习项目按「一个科目一个工作区」展开，同一学习组的进度与记忆互相打通；编程项目会先问语言与项目类型，再生成对应的编码准则。</p>
+      <p>房间的细节都在「工作区设置」里：名称与目录、数据迁移、项目提示词、版本管理、教材下载、MCP 服务器、敏感词。工作区菜单里还有「技能 Skills」——安装 GitHub / ZIP 技能或让 AI 创建，同名覆盖内置、安装即生效——以及「定时任务」。</p>
+      <p>要搬家，别手动剪切。用「数据迁移」：同盘秒级重命名，跨盘复制校验，中断还能恢复。</p>
+    </div>
+  </div>
+
+  <div class="split">
+    <div class="col">
+      <p><b>记忆管理</b>在工作区菜单里。它把跨会话有用的东西分成四类：事实、偏好、技能、参考，按工作区隔离。</p>
+      <p>你正常聊天就行——回合结束后它在后台提取候选，定期整合成条目。你可以按类型、状态、关键词筛选，查看、归档、恢复或删除；也可以点「立即整合」马上收拢。</p>
+      <p>想让它记住某件事，直接说「把这条结论记进记忆」；想让它忘掉，就在记忆管理里删掉那一条。</p>
+    </div>
+    <div class="col">
+      <figure>
+        <img src="shots/07-memory.png" alt="记忆管理界面，左侧条目列表，右侧详情">
+        <figcaption><b>图 7</b>　记忆管理：四类条目、待验证与已归档状态、全文搜索。</figcaption>
+      </figure>
+    </div>
+  </div>
+</section>
+
+<!-- 06 -->
+<section id="automate">
+  <div class="section-head">
+    <span class="num">06 / AUTOMATE</span>
+    <h2>让它自己干活</h2>
+    <p>三件套：定时任务负责「到点做」，工作流负责「按步骤做」，收件箱负责「做完告诉你」。</p>
+  </div>
+
+  <div class="split">
+    <div class="col">
+      <p><b>定时任务</b>可以一句话创建：「每 60 分钟检查一次服务状态」「每天早上 9 点汇总 AI 新闻」。也可以在工作区菜单的「定时任务」里新建、暂停、改周期。</p>
+      <p>同一个工作区的任务串行执行，不会互相踩。任务跑完，结果送到创建它的会话，同时写一条收件箱通知；系统工作区还有几个只读的内置任务，随版本更新。</p>
+      <p><b>工作流</b>适合固定套路：监督者把目标拆成步骤，每一步交给全新的 worker / lite 会话执行，上一步的产物作为下一步的输入。编辑和运行都在同一个对话里——想改哪一步直接说，也能只重跑失败的那一步。</p>
+    </div>
+    <div class="col">
+      <figure>
+        <img src="shots/08-workflow.png" alt="工作流面板，显示多个步骤与数据来源">
+        <figcaption><b>图 8</b>　工作流面板：左侧是步骤，右侧在同一对话里编辑与运行，步骤状态和结果都回到对话中。</figcaption>
+      </figure>
+    </div>
+  </div>
+
+  <div class="split rev">
+    <div class="col">
+      <figure>
+        <img src="shots/06-inbox.png" alt="收件箱，左侧通知列表，右侧详情">
+        <figcaption><b>图 9</b>　收件箱跨工作区汇总通知，未读角标挂在顶栏信封上。</figcaption>
+      </figure>
+    </div>
+    <div class="col">
+      <p><b>收件箱</b>是全局的：定时任务成功或失败、工作流跑完、AI 主动提醒，都会落在这里，不打断你正在做的事。</p>
+      <p>顶部信封按钮带未读角标。点开通知可以查看正文、跳到对应会话、标为未读或删除；「全部标为已读」一键清账。</p>
+      <p>它是 Web 专属的收件口——QQ、微信、邮件、终端都只干活，不替你读通知。</p>
+    </div>
+  </div>
+</section>
+
+<!-- 07 -->
+<section id="channels">
+  <div class="section-head">
+    <span class="num">07 / CHANNELS</span>
+    <h2>换个入口继续聊</h2>
+    <p>同一个 Agent、同一个工作区，可以在网页、QQ、微信、邮件和终端之间接力。</p>
+  </div>
+
+  <div class="split">
+    <div class="col">
+      <p>在「设置 → QQ 接入端 / 微信接入端」里扫码绑定，即刻生效，不用重启。每个账号可以绑定各自的默认工作区，记忆互相隔离。</p>
+      <p>会话有两种模式：<b>独立会话</b>（每个账号或聊天各一条，按标记找回）与<b>接着最新会话</b>（与 Web 连续，适合手机上接着电脑聊）。锁定的账号只能用当前会话。</p>
+      <p>聊天里发 <code>/h</code> 看指令：<code>/w</code> 切工作区、<code>/s</code> 切会话、<code>/new</code> 新建、<code>/mode</code> 切模式、<code>/status</code> 看用量、<code>/stop</code> 停止。</p>
+    </div>
+    <div class="col">
+      <figure>
+        <img src="shots/05-channels.png" alt="QQ 接入端设置，账号、工作区与会话模式">
+        <figcaption><b>图 10</b>　QQ 接入端：多账号、绑定默认工作区、独立或连续会话。</figcaption>
+      </figure>
+    </div>
+  </div>
+
+  <div class="note">
+    <span class="tag">还有两个入口</span>
+    <b>邮件</b>只回白名单里的发件人，一回合回一封纯文本邮件，附件通过文件交付转寄；<b>终端</b>用 <code>cli.cmd</code> 启动，当前目录就是工作区，<kbd>Ctrl+C</kbd> 停回合，<code>/h</code> 看命令。
+  </div>
+</section>
+
+<!-- 08 -->
+<section id="safety">
+  <div class="section-head">
+    <span class="num">08 / SAFETY</span>
+    <h2>安全与边界</h2>
+    <p>默认能干活，关键处会问你。规则可改，但不是靠猜。</p>
+  </div>
+
+  <div class="split rev">
+    <div class="col">
+      <figure>
+        <img src="shots/04-permissions.png" alt="权限设置：默认策略、外部访问、只读白名单">
+        <figcaption><b>图 11</b>　权限页：默认策略、工作区外读写删、浏览器导航与只读白名单。</figcaption>
+      </figure>
+    </div>
+    <div class="col">
+      <p>权限按动作判定：工作区内的常规操作默认允许；工作区外的<b>读取</b>默认允许，<b>写入与删除</b>默认询问；纯只读命令走白名单，不进判定。</p>
+      <p>规则可以写成 allow / ask / deny，优先级是 <code>deny &gt; ask &gt; allow</code>。命中规则的直接执行，没命中的按默认策略走。</p>
+      <p><b>青少年模式</b>是另一层：家长密码开关、记录不可删除、审批更严格、受保护路径硬禁，还能限制可用时段与时长。</p>
+    </div>
+  </div>
+</section>
+
+<!-- 09 -->
+<section id="settings">
+  <div class="section-head">
+    <span class="num">09 / SETTINGS</span>
+    <h2>模型与设置</h2>
+    <p>一个供应商可以挂多个模型，不同角色各用各的。</p>
+  </div>
+
+  <div class="split">
+    <div class="col">
+      <p>「设置 → 模型列表」里维护供应商：协议、鉴权、Base URL、API Key、启用开关，以及它下面的模型清单。每个模型可以单独设上下文预算、输出上限与输入模态。</p>
+      <p>「Agents」页把 master / worker / lite / workflow 四个角色分别指到某个模型。常规对话用 master，后台批处理用便宜快的模型，这就是省钱的开关。</p>
+      <p>改完点「检测模型」验证连通性。输入框右下角实时显示上下文占用，到 80% 会自动压缩旧消息。</p>
+    </div>
+    <div class="col">
+      <figure>
+        <img src="shots/03-models.png" alt="设置中的模型列表">
+        <figcaption><b>图 12</b>　模型列表：一个供应商下挂多个模型，随时检测连通性。</figcaption>
+      </figure>
+    </div>
+  </div>
+
+  <div class="split rev">
+    <div class="col">
+      <figure>
+        <img src="shots/13-dark.png" alt="暗色主题下的主界面">
+        <figcaption><b>图 13</b>　暗色主题，左下角月亮一键切换。</figcaption>
+      </figure>
+    </div>
+    <div class="col">
+      <p>界面支持亮色与暗色，选择记在本地，下次打开还是那套。</p>
+      <p>其他常用的还在「设置 → 系统参数」：浏览器路径、搜索引擎、并发上限、管理员访问令牌（绑非本机地址时必填）。「设置 → 组织」用于加入公司组织：设备令牌只存本机，共享工作区与会话、记忆、定时任务自动同步。</p>
+      <p>升级不用手动：启动后会自己检查新版本并覆盖代码，只保留 <code>data/</code> 与 <code>workspaces/</code>。想冻结版本，在 <code>setting.json</code> 里把 <code>system.auto_update</code> 设为 <code>false</code>。</p>
+    </div>
+  </div>
+</section>
+
+<!-- 10 -->
+<section id="cheat">
+  <div class="section-head">
+    <span class="num">10 / CHEAT SHEET</span>
+    <h2>速查</h2>
+    <p>记不住就回来看这一页。</p>
+  </div>
+
+  <div class="cards">
+    <div class="card"><span class="k">法则一</span><h3>工作区即房间</h3><p>一个项目一个房间。记忆和文件各自沉淀，别把不相关的事混进来。</p></div>
+    <div class="card"><span class="k">法则二</span><h3>说结果，不说步骤</h3><p>它自己会拆任务、挑工具。你只要把「做成什么样」说清楚。</p></div>
+    <div class="card"><span class="k">法则三</span><h3>停下来是在等你</h3><p>提问卡与审批卡不是报错，是它在等一个决定。看一眼再回。</p></div>
+  </div>
+
+  <h3 style="font-family:var(--serif);font-size:20px;margin:32px 0 4px">键盘与输入</h3>
+  <table class="sheet">
+    <tr><th>操作</th><th>效果</th></tr>
+    <tr><td><kbd>Shift</kbd> + <kbd>Enter</kbd></td><td>换行；单独 <kbd>Enter</kbd> 发送</td></tr>
+    <tr><td><kbd>Ctrl</kbd> + <kbd>V</kbd></td><td>粘贴图片到输入框</td></tr>
+    <tr><td>拖入文件</td><td>上传到工作区，文件名自动插入输入框</td></tr>
+    <tr><td><kbd>Alt</kbd> + <kbd>1</kbd> / <kbd>2</kbd></td><td>切换侧栏：会话 / 工作流</td></tr>
+    <tr><td><code>/help</code></td><td>网页端特殊指令帮助</td></tr>
+    <tr><td>双击分隔条</td><td>侧栏、文件区、预览宽度复位</td></tr>
+  </table>
+
+  <h3 style="font-family:var(--serif);font-size:20px;margin:32px 0 4px">常用句式</h3>
+  <table class="sheet">
+    <tr><th>想做</th><th>就这么说</th></tr>
+    <tr><td>系统体检</td><td>给电脑做一次体检，只读采集，最后给我一份带风险分级的报告</td></tr>
+    <tr><td>学习</td><td>我想学初三物理的电学，用学习阶梯带我从零开始</td></tr>
+    <tr><td>查证</td><td>帮我查 XX 的最新政策，只采信官方一手来源，给出引用链接</td></tr>
+    <tr><td>固定自动化</td><td>每天 9 点汇总 AI 新闻，发到收件箱</td></tr>
+    <tr><td>工作流</td><td>创建一个代码质量巡检工作流：扫描问题、归类、给修复建议</td></tr>
+    <tr><td>成稿</td><td>把这份 Markdown 做成一份 10 页的课件，并导出 PDF</td></tr>
+  </table>
+
+  <div class="rules">
+    <h3>出问题，先看这三处</h3>
+    <ol>
+      <li><b>模型连不上：</b>设置 → 模型列表 → 检测模型，先确认 Base URL 与协议。</li>
+      <li><b>上下文快满：</b>输入框右下角看占用；到 80% 会自动压缩。压缩记录在「关于会话 → 压缩」。</li>
+      <li><b>数据在哪：</b>系统配置在 <code>data/</code>，工作区在 <code>workspaces/&lt;名字&gt;/</code>。要搬房间，走「工作区设置 → 数据迁移」，不要手动剪切。</li>
+    </ol>
+  </div>
+</section>
+
+</main>
+
+<footer class="wrap">
+  <img src="shots/paramecium.png" alt="">
+  <span>草履虫 · 操作指南</span>
+  <span class="spacer"></span>
+  <span>截图取自 v20261201 的实际界面</span>
+</footer>
+
+<div id="lightbox" aria-hidden="true">
+  <img src="" alt="">
+  <div class="hint">点击任意处关闭 · ESC</div>
+</div>
+
+<script>
+(() => {
+  const box = document.getElementById('lightbox');
+  const pic = box.querySelector('img');
+  document.querySelectorAll('figure img').forEach(img => {
+    img.addEventListener('click', () => {
+      pic.src = img.src;
+      pic.alt = img.alt;
+      box.classList.add('on');
+      box.setAttribute('aria-hidden', 'false');
+    });
+  });
+  const close = () => {
+    box.classList.remove('on');
+    box.setAttribute('aria-hidden', 'true');
+    pic.src = '';
+  };
+  box.addEventListener('click', close);
+  document.addEventListener('keydown', e => { if (e.key === 'Escape') close(); });
+})();
+</script>
+</body>
+</html>
