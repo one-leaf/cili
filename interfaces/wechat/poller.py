@@ -95,16 +95,19 @@ class Poller:
 
         data = await rt.client.get_updates(rt.account.get_updates_buf)
 
-        # 游标必须落盘：丢了重启后会把积压消息重收一遍（按账号分文件，§5.1）
+        # 游标在整批派发成功后再落盘：单条畸形报文只丢这一条，不能让整批
+        # 剩余消息因为异常退出而被跳过（重拉时由 _seen 去重）。
         new_cursor = str(data.get("get_updates_buf", "") or "")
-        if new_cursor and new_cursor != rt.account.get_updates_buf:
-            rt.account.get_updates_buf = new_cursor
-            save_account(rt.account_id, rt.account)
-
         for msg in data.get("msgs") or []:
             if not isinstance(msg, dict):
                 continue
-            await self._dispatch(msg)
+            try:
+                await self._dispatch(msg)
+            except Exception as exc:  # noqa: BLE001 —— 坏报文不能拖垮整批
+                logger.warning("[wechat/poller] 跳过无法解析的消息: %s", exc, exc_info=True)
+        if new_cursor and new_cursor != rt.account.get_updates_buf:
+            rt.account.get_updates_buf = new_cursor
+            save_account(rt.account_id, rt.account)
 
     async def _dispatch(self, msg: dict[str, Any]) -> None:
         inbound = parse_inbound(msg)

@@ -130,6 +130,13 @@ class TestQQSinkTranscript:
         sink.on_text("<thinking>只有推理</thinking>")
         assert pushed == []
 
+    def test_scaffolding_is_stripped_before_send(self):
+        """正文里夹带的内部标签必须清洗后再下发。"""
+        sink, pushed = self._sink()
+        sink.on_text("答案<system-reminder>内部</system-reminder>")
+        assert "内部" not in pushed[-1][0]
+        assert "答案" in pushed[-1][0]
+
     def test_build_returns_output_sink(self):
         from core.output_sink import OutputSink
         sink, _ = self._sink()

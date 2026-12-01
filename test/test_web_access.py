@@ -59,8 +59,68 @@ class TestTokenCookieAuth:
         resp = self._run_middleware(monkeypatch, self._request(query="token=wrong"))
         assert resp.status_code == 403
 
+    def test_non_ascii_token_returns_403_not_500(self, monkeypatch):
+        """非 ASCII token 不能让 compare_digest 抛 TypeError → 500。"""
+        resp = self._run_middleware(monkeypatch, self._request(query="token=中文"))
+        assert resp.status_code == 403
+
     def test_header_token_does_not_set_cookie(self, monkeypatch):
         resp = self._run_middleware(
             monkeypatch, self._request(headers={"X-Access-Token": "secret"}))
         assert resp.status_code == 200
         assert "set-cookie" not in {k.lower() for k in resp.headers.keys()}
+
+
+class TestCsrfMiddleware:
+    """P1-5：非只读请求统一做 CSRF 来源校验，不再依赖每个路由记得加 Depends。"""
+
+    @staticmethod
+    def _request(method="POST", headers=None):
+        from starlette.requests import Request as StarletteRequest
+
+        raw = []
+        for k, v in (headers or {}).items():
+            raw.append((k.lower().encode("latin-1"), v.encode("latin-1")))
+        scope = {
+            "type": "http", "method": method, "path": "/api/update/download",
+            "headers": raw, "query_string": b"",
+            "client": ("127.0.0.1", 1), "scheme": "http",
+            "server": ("127.0.0.1", 80),
+        }
+        return StarletteRequest(scope)
+
+    @staticmethod
+    def _run(request):
+        from fastapi.responses import JSONResponse
+
+        import web.web_api as wa
+
+        async def call_next(req):
+            return JSONResponse({"ok": True})
+
+        return asyncio.run(wa.csrf_middleware(request, call_next))
+
+    def test_cross_site_origin_blocked(self):
+        resp = self._run(self._request(headers={
+            "Origin": "http://evil.example",
+            "Host": "127.0.0.1:1618",
+        }))
+        assert resp.status_code == 403
+
+    def test_local_origin_allowed(self):
+        resp = self._run(self._request(headers={
+            "Origin": "http://127.0.0.1:1618",
+            "Host": "127.0.0.1:1618",
+        }))
+        assert resp.status_code == 200
+
+    def test_no_origin_allowed_for_cli(self):
+        resp = self._run(self._request())
+        assert resp.status_code == 200
+
+    def test_get_skips_check(self):
+        resp = self._run(self._request(
+            method="GET",
+            headers={"Origin": "http://evil.example", "Host": "127.0.0.1:1618"},
+        ))
+        assert resp.status_code == 200

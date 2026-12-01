@@ -68,8 +68,9 @@ def is_mine(metadata: dict | None) -> bool | None:
         return None
     node = get_node_identity()
     user_id, _ = _org_user()
-    if owner_user and user_id and owner_user == user_id:
-        return True
+    # 双方都有用户身份时只比用户；否则同节点换账号会把别人的会话认成自己的。
+    if owner_user and user_id:
+        return owner_user == user_id
     if owner_node and owner_node == node["id"]:
         return True
     return False

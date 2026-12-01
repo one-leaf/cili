@@ -323,8 +323,13 @@ class InboxStore:
         dedupe_key: str = "",
         payload: dict[str, Any] | None = None,
         max_body_chars: int = MAX_SYSTEM_BODY_CHARS,
+        replace_existing: bool = False,
     ) -> InboxItem | None:
-        """新增一条通知；``dedupe_key`` 命中时返回已有条目（不修改内容）。"""
+        """新增一条通知；``dedupe_key`` 命中时返回已有条目。
+
+        ``replace_existing=True`` 时把命中的条目更新为本次内容并重新标记未读
+        （用于同一次工作流运行「失败 → 完成」的终态刷新）。
+        """
         safe_title = _truncate(title, MAX_TITLE_CHARS)
         if not safe_title:
             raise ValueError("通知标题不能为空")
@@ -332,9 +337,23 @@ class InboxStore:
         with self._lock:
             self._ensure_loaded()
             if dedupe_key:
-                for existing in self._items:
-                    if existing.dedupe_key == dedupe_key:
+                for index, existing in enumerate(self._items):
+                    if existing.dedupe_key != dedupe_key:
+                        continue
+                    if not replace_existing:
                         return existing
+                    updated = replace(
+                        existing,
+                        level=level if level in LEVELS else "info",
+                        title=safe_title,
+                        body=_truncate(body, max_body_chars),
+                        payload=dict(payload or {}),
+                        read_at="",
+                    )
+                    items = list(self._items)
+                    items[index] = updated
+                    self._commit(items, "updated")
+                    return updated
 
             item = InboxItem(
                 id=_new_id(),

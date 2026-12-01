@@ -21,7 +21,10 @@
 
 from __future__ import annotations
 
+import logging
 import re
+
+logger = logging.getLogger(__name__)
 
 # QQ 的默认值（与 SDK 的 MAX_MESSAGE_LENGTH 对齐）；其它接入端传自己的 limit
 MAX_CHUNK_CHARS = 4000
@@ -115,6 +118,17 @@ def chunk_markdown(text: str, limit: int = MAX_CHUNK_CHARS) -> list[str]:
     cur_len = 0
     fence_open: str | None = None  # 当前片末尾未闭合的围栏标记
 
+    def append_chunk(body: str) -> None:
+        """落盘一片；兜底保证每片 ≤ limit（正常路径由装箱预留保证）。"""
+        if len(body) <= limit:
+            chunks.append(body)
+            return
+        logger.warning(
+            "[text_chunk] 片段仍超过 limit=%s（%s 字符），按字符兜底切分",
+            limit, len(body),
+        )
+        chunks.extend(body[i:i + limit] for i in range(0, len(body), limit))
+
     def flush() -> None:
         """把当前片落盘；若围栏未闭合则补闭合，并让下一片重新打开。"""
         nonlocal cur, cur_len
@@ -123,13 +137,15 @@ def chunk_markdown(text: str, limit: int = MAX_CHUNK_CHARS) -> list[str]:
         body = "\n".join(cur)
         if fence_open:
             body += "\n" + fence_open
-        chunks.append(body)
+        append_chunk(body)
         cur = [fence_open] if fence_open else []
         cur_len = (len(fence_open) + 1) if fence_open else 0
 
     for unit in units:
         extra = len(unit) + (1 if cur else 0)
-        if cur and cur_len + extra > limit:
+        # 围栏补丁要计入本片容量，否则 max(len(chunk)) 会超过 limit。
+        reserve = len("\n" + fence_open) if fence_open else 0
+        if cur and cur_len + extra + reserve > limit:
             flush()
             extra = len(unit) + (1 if cur else 0)
         cur.append(unit)
@@ -140,6 +156,6 @@ def chunk_markdown(text: str, limit: int = MAX_CHUNK_CHARS) -> list[str]:
             fence_open = None if fence_open else marker
 
     if cur:
-        chunks.append("\n".join(cur))
+        append_chunk("\n".join(cur))
 
     return chunks or [text]

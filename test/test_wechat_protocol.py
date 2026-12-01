@@ -190,6 +190,19 @@ class TestParseInbound:
         msg = parse_inbound({"item_list": [item]})
         assert msg.text == "这张图不错"
 
+    def test_malformed_item_shapes_do_not_raise(self):
+        """iLink 字段类型变化时，坏元素只丢自己，不影响同批其它消息。"""
+        from interfaces.wechat.protocol import parse_inbound
+        msg = parse_inbound({
+            "from_user_id": "u1",
+            "item_list": [
+                {"type": 2, "image_item": ["not", "a", "dict"]},
+                {"type": 1, "text_item": ["not", "a", "dict"]},
+                _text_item("ok"),
+            ],
+        })
+        assert msg.text == "ok"
+
     def test_image_uses_item_level_hex_aeskey(self):
         from interfaces.wechat.protocol import parse_inbound
         item = {

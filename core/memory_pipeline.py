@@ -509,14 +509,16 @@ def _apply_update(store: MemoryStore, op: dict) -> dict | None:
     if not name:
         return None
     try:
+        desc = op.get("description")
         store.update(
             name,
             title=op.get("title"),
-            description=str(op.get("description") or "")[:MAX_DESCRIPTION_LEN],
+            # 缺失 description 传 None（保持原值），不能转成空串把人工描述清掉。
+            description=None if desc is None else str(desc)[:MAX_DESCRIPTION_LEN],
             content=op.get("content"),
             tags=op.get("tags"),
             refs=op.get("refs"),
-            source="derived",
+            # 更新不改 source；只有新建条目才标记 derived。
         )
     except ValueError as e:
         if "no memory entry named" not in str(e):

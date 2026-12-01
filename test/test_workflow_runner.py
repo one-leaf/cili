@@ -1,5 +1,6 @@
 """工作流编排器：业务无关监督者 + worker/lite 执行器 + 产物契约。"""
 
+import os
 from pathlib import Path
 
 import pytest
@@ -303,7 +304,8 @@ def test_loop_runs_steps_in_order_and_summarizes(monkeypatch, tmp_path):
     monkeypatch.setattr(WorkflowRunner, "_default_result_rel",
                         lambda self, index: str(tmp_path / f"step-{index + 1}.md"))
     monkeypatch.setattr(WorkflowRunner, "_notify_maintenance", lambda self, text: None)
-    monkeypatch.setattr(WorkflowRunner, "_missing_outputs", lambda self, step, index: "")
+    monkeypatch.setattr(WorkflowRunner, "_missing_outputs",
+                        lambda self, step, index, started_at="": "")
     monkeypatch.setattr(WorkflowRunner, "_write_visible_summary", lambda self: None)
 
     runner = WorkflowRunner(WS, workflow, state)
@@ -405,6 +407,103 @@ def test_run_json_contains_inputs_and_origin(monkeypatch, tmp_path):
     runner._write_run_json(initial=True)
     assert runner._saved["run_inputs"] == {"n": "x"}
     assert runner._saved["origin_session_id"] == "chat1"
+
+
+def test_single_step_rerun_publishes_terminal_state(monkeypatch, tmp_path):
+    """E1/E2/E3：单步重跑完成后 summary/inbox/history 必须同步为 completed。"""
+    workflow = Workflow.from_dict({
+        "name": "回归",
+        "steps": [{"name": "唯一步骤", "requirement": "做事", "executor": "worker"}],
+    })
+    state = WorkflowState(
+        run_id="abcd1234",
+        started_at="2026-12-01 10:00:00",
+        panel_session_id="panel",
+        origin_session_id="origin",
+    )
+    runner = WorkflowRunner(WS, workflow, state)
+    runner._run_id = state.run_id
+    monkeypatch.setattr(runner_mod, "workspace_cwd", lambda ws: str(tmp_path))
+
+    run_dir = runner._results_run_dir()
+    FakeRunner.result_path = run_dir / "steps" / "1" / "result.md"
+    monkeypatch.setattr(WorkflowRunner, "_default_result_rel",
+                        lambda self, index: str(FakeRunner.result_path))
+    monkeypatch.setattr(runner_mod, "ensure_results_session",
+                        lambda ws, wf, st, fresh=False: FakeResultsStore())
+    monkeypatch.setattr(WorkflowRunner, "_notify_maintenance", lambda self, text: None)
+    monkeypatch.setattr(runner_mod, "get_workspace_meta",
+                        lambda ws: {"workspace_name": "Test"})
+
+    class FakeInbox:
+        def __init__(self):
+            self.calls = []
+
+        def add(self, title, body="", **kw):
+            self.calls.append((title, body, kw))
+            return None
+
+    inbox = FakeInbox()
+    monkeypatch.setattr(runner_mod, "get_inbox_store", lambda: inbox)
+
+    supervisor = FakeSupervisor(runner)
+
+    def fake_make_supervisor(self, results):
+        supervisor.runner = self
+        self._supervisor = supervisor
+        return supervisor
+
+    monkeypatch.setattr(WorkflowRunner, "_make_supervisor", fake_make_supervisor)
+
+    runner._run_single_step(0, "failed")
+
+    assert state.status == "completed"
+    assert state.history[0]["status"] == "completed"
+    summary = (run_dir / "summary.md").read_text(encoding="utf-8")
+    assert "状态：completed" in summary
+    assert inbox.calls and inbox.calls[-1][2].get("replace_existing") is True
+
+
+def test_stale_result_does_not_satisfy_missing_outputs(monkeypatch, tmp_path):
+    """E4：旧 result.md 不能冒充本步新产物。"""
+    workflow = make_workflow()
+    runner = WorkflowRunner(WS, workflow, WorkflowState())
+    result = tmp_path / "result.md"
+    result.write_text("旧结果", encoding="utf-8")
+    os.utime(result, (0, 0))
+    monkeypatch.setattr(runner, "_default_result_rel", lambda index: str(result))
+    missing = runner._missing_outputs(workflow.steps[0], 0, "2026-12-01 10:00:00")
+    assert "旧产物" in missing
+
+
+def test_archive_previous_result(tmp_path):
+    """E4：重跑前把旧 result.md 归档到 attempts/，不删除。"""
+    workflow = make_workflow()
+    runner = WorkflowRunner(WS, workflow, WorkflowState())
+    step_dir = tmp_path / "steps" / "1"
+    step_dir.mkdir(parents=True)
+    (step_dir / "result.md").write_text("上一轮", encoding="utf-8")
+    stamp = runner._archive_step_result(step_dir)
+    assert not (step_dir / "result.md").exists()
+    archived = step_dir / "attempts" / stamp / "result.md"
+    assert archived.read_text(encoding="utf-8") == "上一轮"
+
+
+def test_workflow_snapshot_records_definition(monkeypatch, tmp_path):
+    """E5：运行开始时落定义快照；重跑时定义变化能被识别。"""
+    workflow = make_workflow()
+    state = WorkflowState(run_id="abcd1234")
+    runner = WorkflowRunner(WS, workflow, state)
+    runner._run_id = "abcd1234"
+    runner._write_workflow_snapshot()
+    path = store.workflow_snapshot_path(WS, workflow.id, "abcd1234")
+    assert path.exists()
+    assert runner._workflow_snapshot_sha
+
+    workflow.name = "改了名字"
+    runner._workflow_changed_at_rerun = False
+    runner._ensure_workflow_snapshot()
+    assert runner._workflow_changed_at_rerun is True
 
 
 def test_terminal_notification_prefers_origin_session(monkeypatch):

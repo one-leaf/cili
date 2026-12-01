@@ -167,6 +167,77 @@ class TestReadonlyWhitelist:
         assert policy.command_verdict("bash", "rm -rf /").action == "deny"
         assert policy.command_verdict("bash", "ls -la").action == "allow"
 
+    def test_newline_does_not_hide_commands(self):
+        assert not is_readonly_command("bash", "cat a.txt\nrm -rf build")
+        assert is_readonly_command("bash", "cat a.txt\nls")
+        assert is_readonly_command("bash", "cat a.txt \\\nls")
+        assert is_readonly_command("bash", "echo \"a\nb\"")
+
+    def test_readonly_option_denylist(self):
+        assert not is_readonly_command("bash", "rg --pre cmd pattern .")
+        assert not is_readonly_command("bash", "rg --pre=cmd pattern .")
+        assert not is_readonly_command("bash", "sort -o out a.txt")
+        assert not is_readonly_command("bash", "sort -oout a.txt")
+        assert not is_readonly_command("bash", "tree -o out .")
+        assert is_readonly_command("bash", "sort a.txt")
+
+    def test_heredoc_body_detection(self):
+        # 引号定界符：体是字面量，不看命令替换
+        assert is_readonly_command("bash", "cat <<'EOF'\n$(rm -rf /)\nEOF")
+        # 未引号定界符：体会展开，命令替换必须拦
+        assert not is_readonly_command("bash", "cat <<EOF\n$(rm -rf /)\nEOF")
+        assert not is_readonly_command("bash", "bash <<EOF\nrm -rf /\nEOF")
+
+    def test_unparseable_command_falls_back_to_ask(self, tmp_path):
+        policy = _policy(tmp_path)
+        assert policy.command_verdict("bash", "echo 'unclosed").action == "ask"
+        assert not is_readonly_command("bash", "echo 'unclosed")
+
+    def test_decision_text_only_accepts_explicit_labels(self):
+        """P2-11：普通指令不能被待答审批卡的「未知文本=拒绝」吞掉。"""
+        from core.approval_cards import is_decision_text
+        from core.tools.permission import APPROVE_LABEL, REJECT_LABEL
+
+        assert is_decision_text(APPROVE_LABEL)
+        assert is_decision_text(REJECT_LABEL)
+        assert not is_decision_text("帮我看看别的")
+        assert not is_decision_text("")
+
+    def test_card_payload_wins_over_newer_pending(self, tmp_path):
+        """P2-12：结算旧卡片时只按卡片自身的 decision_id，不施加到更新的 pending。"""
+        from types import SimpleNamespace
+
+        from core.approval_cards import apply_answer
+        from core.tools.permission import PermissionStore
+
+        tool_use_id = "call_x"
+        card_permission = {"decision_id": "card-a", "command": "cmd-a", "tool": "bash"}
+        messages = [
+            {"role": "assistant", "content": [{
+                "type": "tool_use", "id": tool_use_id, "name": "ask_user",
+                "input": {"questions": [{
+                    "question": "确认操作", "header": "权限确认",
+                    "options": [{"label": "允许", "description": ""}],
+                }]},
+            }]},
+            {"role": "user", "content": [{
+                "type": "tool_result", "tool_use_id": tool_use_id,
+                "content": "Waiting", "is_error": False,
+                "_meta": {"tool_name": "ask_user", "completed": False,
+                          "kind": "approval", "pending_approval": card_permission},
+            }]},
+        ]
+        session = SimpleNamespace(
+            messages=messages, session_dir=tmp_path,
+            save=lambda: None, mark_dirty=lambda: None,
+        )
+        store = PermissionStore()
+        store.set_pending({"decision_id": "store-b", "command": "cmd-b", "tool": "bash"})
+        outcome = apply_answer(session, tool_use_id, decision="approve", permission_store=store)
+        assert outcome == "answered"
+        assert store.is_approved("card-a")
+        assert not store.is_approved("store-b")
+
 
 class TestPolicy:
     def test_default_modes(self, tmp_path):

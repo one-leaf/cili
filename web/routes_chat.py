@@ -648,7 +648,7 @@ async def send_message(workspace_uuid: str, session_id: str, request: SendMessag
             raise
 
     # Use a queue to bridge sync runner callbacks → async SSE generator
-    event_queue: queue.Queue[str | None] = queue.Queue()
+    event_queue: queue.Queue[str | None] = queue.Queue(maxsize=512)
     cb = make_sse_callbacks(event_queue, runner)
 
     if delivered is not None:

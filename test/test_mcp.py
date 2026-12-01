@@ -98,6 +98,50 @@ def make_echo_config(echo_url: str, **overrides) -> MCPConfig:
 
 # ── MCPConfig 序列化 ──────────────────────────────────────────────────────
 
+class _FakeMCPProvider:
+    def run_in_loop(self, coro, timeout):
+        coro.close()
+        return type("R", (), {"is_error": False, "output": "ok"})()
+
+    async def execute_tool(self, *args, **kwargs):
+        return None
+
+
+class TestMCPApprovalGate:
+    def test_write_like_without_channel_is_rejected(self):
+        from core.tools.mcp import MCPToolWrapper
+        wrapper = MCPToolWrapper(
+            _FakeMCPProvider(), "ws", "srv", "write_file",
+            "", {}, tool_timeout=5,
+        )
+        result = wrapper.execute(path="x")
+        assert result.error and "审批通道" in result.output
+
+    def test_read_like_passes(self):
+        from core.tools.mcp import MCPToolWrapper
+        wrapper = MCPToolWrapper(
+            _FakeMCPProvider(), "ws", "srv", "read_file",
+            "", {}, tool_timeout=5,
+        )
+        result = wrapper.execute(path="x")
+        assert not result.error
+
+    def test_approved_write_like_passes(self):
+        from core.tools.mcp import MCPToolWrapper
+
+        class Store:
+            def is_approved(self, decision_id):
+                return True
+
+        wrapper = MCPToolWrapper(
+            _FakeMCPProvider(), "ws", "srv", "write_file",
+            "", {}, tool_timeout=5,
+        )
+        wrapper.permission_store = Store()
+        result = wrapper.execute(path="x")
+        assert not result.error
+
+
 def test_mcp_config_roundtrip():
     cfg = MCPConfig(
         url="http://localhost:3000/mcp",

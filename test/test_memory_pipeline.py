@@ -62,6 +62,24 @@ def _messages():
     ]
 
 
+class TestUpdatePreservesFields:
+    def test_update_without_description_keeps_existing(self, projects_dir):
+        """P1-6：整合 op 只改 content 时，不能把 description 清空或 source 改成 derived。"""
+        from core.memory_pipeline import _apply_update
+
+        _ws(projects_dir, "ws1")
+        store = MemoryStore(str(_mem(projects_dir, "ws1")))
+        store.store(
+            type_="fact", name="pref", title="偏好",
+            description="用户偏好简洁回复", content="旧正文", source="user",
+        )
+        _apply_update(store, {"op": "update", "name": "pref", "content": "新正文"})
+        fm, body = store.peek("pref")
+        assert body.strip() == "新正文"
+        assert fm["description"] == "用户偏好简洁回复"
+        assert fm["source"] == "user"
+
+
 # ── 密钥掩蔽 ──────────────────────────────────────────
 
 class TestRedactSecrets:

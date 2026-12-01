@@ -42,6 +42,58 @@ class TestCheckDownloadUrl:
         assert check_download_url("https://internal.example.com/a")
 
 
+class TestPeerVerification:
+    class _Stream:
+        def __init__(self, resp):
+            self._resp = resp
+
+        async def __aenter__(self):
+            return self._resp
+
+        async def __aexit__(self, *exc):
+            return False
+
+    class _Client:
+        def __init__(self, resp):
+            self._resp = resp
+
+        def stream(self, *a, **kw):
+            return TestPeerVerification._Stream(self._resp)
+
+    class _Resp:
+        status_code = 200
+
+        def __init__(self, peer):
+            self.extensions = {
+                "network_stream": type("S", (), {
+                    "get_extra_info": staticmethod(lambda key: (peer, 443)),
+                })(),
+            }
+
+        async def aiter_bytes(self, size):
+            yield b"data"
+
+    def _run(self, tmp_path, monkeypatch, peer):
+        monkeypatch.setattr(mf, "_check_download_url", lambda url: (
+            None, frozenset({"93.184.216.34"}),
+        ))
+        return asyncio.run(download_to_uploads(
+            "https://cdn.example.com/a.bin",
+            "a.bin",
+            client=self._Client(self._Resp(peer)),
+            uploads_dir=tmp_path / "uploads",
+            max_bytes=1024,
+        ))
+
+    def test_peer_mismatch_rejected(self, tmp_path, monkeypatch):
+        assert self._run(tmp_path, monkeypatch, "10.0.0.8") is None
+
+    def test_peer_match_allowed(self, tmp_path, monkeypatch):
+        path = self._run(tmp_path, monkeypatch, "93.184.216.34")
+        assert path is not None
+        assert Path(path).read_bytes() == b"data"
+
+
 class TestClassify:
     @pytest.mark.parametrize("content_type,filename,expected", [
         ("image/png", "", "image"),

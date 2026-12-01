@@ -26,6 +26,7 @@ def test_is_mine_user_or_node_or_unknown(monkeypatch):
     monkeypatch.setattr(so, "_org_user", lambda: ("u1", "张三"))
     assert so.is_mine({"owner_node_id": "node-aaaaaaaaaaaa"}) is True
     assert so.is_mine({"owner_user_id": "u1", "owner_node_id": "node-other"}) is True
+    assert so.is_mine({"owner_user_id": "u2", "owner_node_id": "node-aaaaaaaaaaaa"}) is False
     assert so.is_mine({"owner_node_id": "node-other"}) is False
     assert so.is_mine({}) is None
 

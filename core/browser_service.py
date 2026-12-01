@@ -1700,6 +1700,12 @@ class BrowserService:
                 else:
                     return ToolResult("Error: download requires 'ref' (trigger) or 'url'", error=True)
             download = dl_info.value
+            # 下载 URL 可能由 ref 点击后重定向得到，落盘前再校验一次。
+            download_url = getattr(download, "url", "")
+            if isinstance(download_url, str) and download_url:
+                block = check_navigate_url(download_url)
+                if block:
+                    return ToolResult(f"Error: download URL blocked: {block}", error=True)
             suggested = download.suggested_filename
             if save_path:
                 abs_path = save_path if os.path.isabs(save_path) else os.path.join(self._project_root, save_path)

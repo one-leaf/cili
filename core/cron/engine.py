@@ -377,7 +377,15 @@ class CronEngine:
                     0, self._queue_depth.get(workspace_uuid, 1) - 1
                 )
 
-        pool.submit(_run)
+        try:
+            pool.submit(_run)
+        except Exception:
+            # submit 失败时 _run 永远不会执行；必须在这里回滚计数，否则累计到上限
+            # 后该工作区的所有定时任务会静默停摆。
+            self._queue_depth[workspace_uuid] = max(
+                0, self._queue_depth.get(workspace_uuid, 1) - 1
+            )
+            raise
 
     def _executor_for(self, workspace_uuid: str) -> ThreadPoolExecutor:
         with self._lock:

@@ -342,7 +342,21 @@ class PackStore:
                     "JOIN books b ON b.cid = c.cid "
                     "WHERE chapters_fts MATCH ?" + cond +
                     " ORDER BY score LIMIT ?")
-                rows = con.execute(sql, [query, *params, limit]).fetchall()
+                try:
+                    # 用户输入当短语处理：引号/减号/冒号等不再被当成 FTS 运算符。
+                    phrase = '"' + query.replace('"', '""') + '"'
+                    rows = con.execute(sql, [phrase, *params, limit]).fetchall()
+                except sqlite3.OperationalError as exc:
+                    logger.warning("[textbooks] FTS 查询失败，回退到 instr：%s", exc)
+                    sql = (
+                        "SELECT b.cid, b.title, b.stage, b.subject, b.edition, "
+                        "b.grade, b.volume, c.idx, c.title AS ch_title, "
+                        "substr(c.content, max(1, instr(c.content, ?) - 40), 120) AS snip, "
+                        "0 AS score "
+                        "FROM chapters c JOIN books b ON b.cid = c.cid "
+                        "WHERE instr(c.content, ?) > 0" + cond +
+                        " LIMIT ?")
+                    rows = con.execute(sql, [query, query, *params, limit]).fetchall()
             else:
                 sql = (
                     "SELECT b.cid, b.title, b.stage, b.subject, b.edition, "

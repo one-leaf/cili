@@ -21,6 +21,7 @@ Usage:
 from __future__ import annotations
 
 import logging
+import secrets
 import threading
 import time
 from dataclasses import dataclass, field
@@ -36,9 +37,11 @@ class BusMessage:
     timestamp: float = field(default_factory=time.time)
     message_type: str = "text"  # "text", "command", "status"
     read: bool = False
+    message_id: str = field(default_factory=lambda: secrets.token_hex(4))
 
     def to_dict(self) -> dict:
         return {
+            "message_id": self.message_id,
             "sender_session_id": self.sender_session_id,
             "content": self.content,
             "timestamp": self.timestamp,
@@ -136,11 +139,13 @@ class AgentMailbox:
                         msg.read = True
             return unread
 
-    def mark_read(self, session_id: str) -> None:
-        """将会话全部待读消息标记为已读（配合 receive(mark_read=False) 延迟确认）。"""
+    def mark_read(self, session_id: str, message_ids: list[str] | None = None) -> None:
+        """标记已读；传 ``message_ids`` 时只确认这一批，避免把注入期间新到的消息吞掉。"""
+        ids = set(message_ids or [])
         with self._lock:
             for msg in self._messages.get(session_id, []):
-                msg.read = True
+                if not ids or msg.message_id in ids:
+                    msg.read = True
 
     def has_unread(self, session_id: str) -> bool:
         """Check if a session has unread messages."""

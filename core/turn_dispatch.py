@@ -33,6 +33,7 @@ from core.approval_cards import (
     classify_pending,
     decision_from_text,
     find_pending_approval,
+    is_decision_text,
     is_expired,
 )
 from core.output_sink import OutputSink
@@ -93,6 +94,12 @@ def prepare_turn(
             return PreparedTurn(runner=runner, mode="run",
                                 user_input=user_input if user_input is not None else content)
 
+        if not is_decision_text(content):
+            # 有待答审批卡时，普通指令不能被「未知文本=拒绝」吞掉；保留卡片，
+            # 让用户先处理它，或把这条输入当作新回合正常执行。
+            logger.info("[turn_dispatch] 审批卡待答，本次输入不是决定，按普通消息处理")
+            return PreparedTurn(runner=runner, mode="run",
+                                user_input=user_input if user_input is not None else content)
         decision = decision_from_text(content)
         outcome = apply_answer(
             runner.session, pending_id, decision=decision,

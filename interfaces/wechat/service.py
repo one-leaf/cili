@@ -106,6 +106,9 @@ class WechatHost(HostBase):
             logger.exception(f"[wechat/service] 账号 {self.cfg.id} 长轮询异常退出")
         finally:
             self.ready = False
+            # 轮询协程退出后宿主 loop 仍在 run_forever；不主动 stop 会泄漏
+            # 线程 + loop + httpx 连接池，下一次 start_accounts 还会再起一个。
+            self.request_loop_stop()
 
     async def _async_stop(self) -> None:
         if self.poller is not None:

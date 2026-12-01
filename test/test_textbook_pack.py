@@ -80,6 +80,13 @@ def test_search_fts_and_like(mini_pack):
     assert hits == []
 
 
+def test_search_special_chars_do_not_raise(mini_pack):
+    """FTS 运算符字符按短语处理，不能把合法查询变成 no such column。"""
+    store = pack_store.PackStore()
+    for query in ("-勾股", "勾股 OR", '"勾股"', "勾股*", "勾股:定理"):
+        store.search(query)   # 不抛 sqlite3.OperationalError
+
+
 def test_original_missing(mini_pack):
     store = pack_store.PackStore()
     with pytest.raises(pack_store.PackUnavailable):

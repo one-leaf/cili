@@ -284,7 +284,12 @@ class PythonTool(Tool):
 
         # Set MPLCONFIGDIR to use Cili's matplotlib config
         mpl_config_dir = _resolve_mpl_config_dir(self.cwd)
-        cmd = f'MPLCONFIGDIR="{mpl_config_dir}" PYTHONIOENCODING=utf-8 "{python_exe}" "{path}"'
+        # 路径可能包含空格、$、反引号等字符；整条命令都在 bash 里执行，必须逐个 quote。
+        cmd = (
+            f"MPLCONFIGDIR={shlex.quote(str(mpl_config_dir))} "
+            f"PYTHONIOENCODING=utf-8 "
+            f"{shlex.quote(str(python_exe))} {shlex.quote(str(path))}"
+        )
         if args:
             # 逐个 token 引用：整体 quote 会把整串当成单个参数传给脚本
             cmd += " " + " ".join(shlex.quote(a) for a in args.split())
@@ -599,6 +604,10 @@ class PythonTool(Tool):
 
     def _check_packages(self, packages: str) -> ToolResult:
         """Check if packages are installed and show their versions."""
+        # 包名会被拼进被执行的 Python 源码，必须先过与 pip 动作同一套白名单。
+        bad = _first_invalid_package(packages)
+        if bad:
+            return ToolResult(f"Error: invalid package name '{bad}'", error=True)
         python_exe = _resolve_python_exe()
         pkg_list = packages.split()
         check_names = ', '.join(f'"{p}"' for p in pkg_list)

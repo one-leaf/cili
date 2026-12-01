@@ -504,7 +504,12 @@ class SessionRunner(BaseSessionRunner):
                 from core.mcp_client import get_provider
                 provider = get_provider()
                 provider.ensure_connected(self.workspace_uuid, mcp_servers)
-                self.tools.extend(provider.get_wrappers(self.workspace_uuid))
+                wrappers = provider.get_wrappers(self.workspace_uuid)
+                for wrapper in wrappers:
+                    wrapper.permission_store = self.permission_store
+                    wrapper.permission_rules = self.permission_rules
+                    wrapper.permission_policy = self.permission_policy
+                self.tools.extend(wrappers)
 
         # DeepSeek 服务端联网工具：注入实时模型（切模型后立即生效）与
         # 能力缺失回调（上游拒绝后重算可见性，后续轮次不再下发）。

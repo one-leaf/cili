@@ -33,6 +33,11 @@ class TestExtractText:
         text = extract_text(_msg(plain="纯文本正文", html="<p>HTML 正文</p>"))
         assert text == "纯文本正文"
 
+    def test_blank_plain_falls_back_to_html(self):
+        """P1-13：multipart 里只有空白 text/plain 时，不能丢 HTML 正文。"""
+        text = extract_text(_msg(plain="   \n\t", html="<p>HTML 正文</p>"))
+        assert "HTML 正文" in text
+
     def test_quoted_lines_stripped(self):
         text = extract_text(_msg(plain="新内容\n> 旧内容\n> 更多旧内容"))
         assert "新内容" in text

@@ -166,7 +166,7 @@ if (typeof mermaid !== 'undefined') {
     mermaid.initialize({
         startOnLoad: false,
         theme: mermaidTheme,
-        securityLevel: 'loose',
+        securityLevel: 'strict',
     });
 
     // 存储每个元素对应的原始源码，用于主题切换时重新渲染
@@ -187,7 +187,9 @@ if (typeof mermaid !== 'undefined') {
                 if (!source) continue;
                 const id = 'mmd-' + Math.random().toString(36).slice(2, 9);
                 const { svg } = await mermaid.render(id, source);
-                el.innerHTML = svg;
+                el.innerHTML = (typeof DOMPurify !== 'undefined')
+                    ? DOMPurify.sanitize(svg, { ADD_TAGS: ['foreignObject'], ADD_ATTR: ['xmlns'] })
+                    : escapeHtml(svg);
                 el.removeAttribute('data-mermaid-error');
             } catch (e) {
                 el.setAttribute('data-mermaid-error', 'true');
@@ -273,3 +275,20 @@ function patchFetchWithToken() {
     };
 }
 patchFetchWithToken();
+
+// 全局 fetch 超时兜底：没有显式 signal 时默认 5 分钟，避免长时间挂起。
+// 长流式请求如果自带 signal 则完全尊重调用方。
+function patchFetchWithTimeout(timeoutMs = 300000) {
+    const originalFetch = window.fetch;
+    if (originalFetch.__ciliTimeout) return;
+    window.fetch = function (input, init) {
+        init = init || {};
+        if (init.signal) return originalFetch.call(this, input, init);
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), timeoutMs);
+        return originalFetch.call(this, input, { ...init, signal: controller.signal })
+            .finally(() => clearTimeout(timer));
+    };
+    window.fetch.__ciliTimeout = true;
+}
+patchFetchWithTimeout();

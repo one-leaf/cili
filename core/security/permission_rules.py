@@ -338,10 +338,15 @@ def is_revert_command(tool: str, command: str) -> bool:
     if not command.strip():
         return False
     mode = "pwsh" if tool == "pwsh" else "bash"
-    segments = [canonical_text(s) for s in _split_command(command, mode) if canonical_text(s)]
-    if not segments:
-        segments = [canonical_text(command)]
-    return any(_is_revert_segment(tool, seg) for seg in segments)
+    from core.security.command_lexer import _split_segments_checked
+
+    segments, ok = _split_segments_checked(command, mode)
+    if not ok:
+        return True  # 无法安全解析，按回退类保守拒绝
+    normalized = [canonical_text(s) for s in segments if canonical_text(s)]
+    if not normalized:
+        normalized = [canonical_text(command)]
+    return any(_is_revert_segment(tool, seg) for seg in normalized)
 
 
 # ─── 只读 / 安全创建判定 ────────────────────────────────────────────────
@@ -374,11 +379,35 @@ def _readonly_git_segment(tokens: list[str]) -> bool:
     return True
 
 
+_READONLY_OPTION_DENY: dict[str, frozenset[str]] = {
+    # 会执行外部命令或写文件的选项：命中即不能算只读。
+    "rg": frozenset({"--pre", "--pre-glob", "--hostname-bin"}),
+    "sort": frozenset({"-o", "--output", "--compress-program"}),
+    "tree": frozenset({"-o", "--output"}),
+}
+
+
+def _has_denied_readonly_option(head: str, tokens: list[str]) -> bool:
+    denied = _READONLY_OPTION_DENY.get(head)
+    if not denied:
+        return False
+    for tok in tokens[1:]:
+        low = tok.lower()
+        for opt in denied:
+            if low == opt or low.startswith(opt + "="):
+                return True
+            if not opt.startswith("--") and low.startswith(opt) and len(low) > len(opt):
+                return True  # -oFILE
+    return False
+
+
 def _readonly_segment(tool: str, seg: str) -> bool:
     tokens = seg.split()
     if not tokens:
         return False
     head = _head_token(tokens[0])
+    if _has_denied_readonly_option(head, tokens):
+        return False
     if head in _READONLY_NAV_HEADS:
         return True
     if tool == "pwsh" and head in _READONLY_PWSH_HEADS:
@@ -401,11 +430,19 @@ def is_readonly_command(tool: str, command: str) -> bool:
     - touch/mkdir 不算纯只读（由 :func:`is_safe_create_command` 单独判断）。
     """
     command = command or ""
-    if not command.strip() or _has_substitution(command):
+    if not command.strip():
         return False
     mode = "pwsh" if tool == "pwsh" else "bash"
-    segments = [s for s in _split_command(command, mode) if s.strip()]
+    from core.security.command_lexer import _split_segments_checked
+
+    segments, ok = _split_segments_checked(command, mode)
+    if not ok:
+        return False  # 未闭合引号/here-doc：无法确认，按非只读处理
+    segments = [s for s in segments if s.strip()]
     if not segments:
+        return False
+    # 逐段检查命令替换：已被正确解析并剥离的「引号定界 here-doc 体」不应误报。
+    if any(_has_substitution(seg) for seg in segments):
         return False
     return all(_readonly_segment(tool, seg) for seg in segments)
 
@@ -413,11 +450,16 @@ def is_readonly_command(tool: str, command: str) -> bool:
 def is_safe_create_command(tool: str, command: str) -> bool:
     """安全区创建命令（touch/mkdir 等）：每段都是只读或安全创建。"""
     command = command or ""
-    if not command.strip() or _has_substitution(command):
+    if not command.strip():
         return False
     mode = "pwsh" if tool == "pwsh" else "bash"
-    segments = [s for s in _split_command(command, mode) if s.strip()]
-    if not segments:
+    from core.security.command_lexer import _split_segments_checked
+
+    segments, ok = _split_segments_checked(command, mode)
+    if not ok:
+        return False
+    segments = [s for s in segments if s.strip()]
+    if not segments or any(_has_substitution(seg) for seg in segments):
         return False
     for seg in segments:
         tokens = seg.split()

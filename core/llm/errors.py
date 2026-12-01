@@ -121,13 +121,22 @@ def _extract_type_code(text: str | None) -> tuple[str | None, str | None]:
     return _normalize_token(data.get("type")), _normalize_token(data.get("code"))
 
 
+RETRY_AFTER_MIN = 1.0
+RETRY_AFTER_MAX = 60.0
+
+
+def _clamp_retry_after(value: float) -> float:
+    """Retry-After 是不可信外部输入：下限 1s、上限 60s，避免 0 绕过退避或 86400 挂死。"""
+    return min(RETRY_AFTER_MAX, max(RETRY_AFTER_MIN, value))
+
+
 def _extract_retry_after(body_text: str | None, headers) -> float | None:
     """提取重试等待秒数：优先 Retry-After 头，其次响应体 retry_after 字段。"""
     if headers is not None:
         try:
             raw = headers.get("retry-after")
             if raw:
-                return max(0.0, float(raw))
+                return _clamp_retry_after(float(raw))
         except (ValueError, TypeError):
             pass
     if not body_text:
@@ -142,7 +151,7 @@ def _extract_retry_after(body_text: str | None, headers) -> float | None:
             if val is None:
                 val = data.get(key)
             if val is not None:
-                return max(0.0, float(val))
+                return _clamp_retry_after(float(val))
     except (ValueError, TypeError, json.JSONDecodeError):
         pass
     return None

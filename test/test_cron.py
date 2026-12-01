@@ -56,6 +56,19 @@ class TestRules:
         base = schedule.parse_iso("2026-11-14T08:30:00")
         assert schedule.compute_next_run(job, base) == datetime(2026, 11, 14, 9, 0, 0)
 
+    def test_impossible_cron_is_rejected_not_fallback(self):
+        """366 天内无命中的表达式必须报错，不能静默回退成每 60 分钟。"""
+        job = Job.from_dict({
+            "id": "j", "name": "j",
+            "schedule": {"type": "cron", "expr": "0 0 29 2 *"},
+            "content": {"task": "x"},
+        })
+        now = datetime(2026, 1, 1, 10, 0, 0)
+        with pytest.raises(CronValidationError):
+            schedule.compute_next_run(job, now, now=now)
+        with pytest.raises(CronValidationError):
+            schedule.validate_schedule(job)
+
     def test_cron_timezone_offset(self):
         job = Job.from_dict({
             "id": "j", "name": "j",
@@ -183,6 +196,35 @@ class TestMigration:
         state = store.load_state("system", "memory-consolidation")
         assert state.run_count == 2 and state.cron_session_id == "sess-sys"
         assert not (system_state / "memory-consolidation.json").exists()
+
+
+# ─── store：job_id 校验 ──────────────────────────────────────────
+
+
+class TestStoreJobIdValidation:
+    def test_invalid_job_id_rejected_by_path_helpers(self, cron_env):
+        ws = cron_env["workspace_uuid"]
+        for bad in ("..\\..\\Windows\\Temp", "../x", "a/b", "", "a.b", "a" * 65):
+            with pytest.raises(CronValidationError):
+                store.job_dir(ws, bad)
+            with pytest.raises(CronValidationError):
+                store.state_path(ws, bad)
+
+    def test_delete_traversal_is_rejected_without_touching_target(self, cron_env):
+        ws = cron_env["workspace_uuid"]
+        victim = Path(cron_env["root"]) / "victim"
+        victim.mkdir(parents=True)
+        (victim / "job.json").write_text("{}", encoding="utf-8")
+        with pytest.raises(CronValidationError):
+            store.delete_job(ws, "..\\victim")
+        assert victim.exists()
+
+    def test_delete_requires_real_job_dir(self, cron_env):
+        ws = cron_env["workspace_uuid"]
+        orphan = store.cron_root(ws) / "orphan"
+        orphan.mkdir(parents=True)
+        store.delete_job(ws, "orphan")
+        assert orphan.exists()  # 没有 job.json，不按任务删除
 
 
 # ─── seeds ──────────────────────────────────────────────────────

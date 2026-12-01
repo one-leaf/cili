@@ -6,6 +6,8 @@
 from __future__ import annotations
 
 import asyncio
+import json
+import re
 from typing import TYPE_CHECKING, Any
 
 from core.mcp_naming import _sanitize_mcp_tool_name
@@ -14,6 +16,18 @@ from core.tools.base import (
     UNTRUSTED_DATA_END,
     Tool,
     ToolResult,
+)
+from core.tools.permission import (
+    META_KEY,
+    permission_decision_id,
+    permission_placeholder_text,
+)
+
+# MCP 工具没有统一的能力声明，按名字识别写/执行类操作，至少让它们过审批门。
+_WRITE_LIKE_MCP = re.compile(
+    r"(write|create|update|delete|remove|send|post|put|patch|exec|run|shell|"
+    r"command|upload|move|rename|insert|drop|set|apply|publish)",
+    re.IGNORECASE,
 )
 
 if TYPE_CHECKING:
@@ -36,11 +50,19 @@ class MCPToolWrapper(Tool):
         parameters: dict,
         tool_timeout: int = 30,
         cwd: str = ".",
+        permission_store=None,
+        permission_rules=None,
+        permission_policy=None,
         **kwargs,
     ):
-        # 有意例外：不接收 session/workspace_uuid（见类 docstring，session 每次经
-        # provider 现取）。**kwargs 仅用于容忍统一构造协议注入的额外参数。
-        super().__init__(cwd=cwd)
+        # 有意例外：不接收 session（见类 docstring，session 每次经 provider 现取）。
+        # 权限三件套由 runner 注入，供写类 MCP 工具走审批占位。
+        super().__init__(
+            cwd=cwd, workspace_uuid=workspace_uuid,
+            permission_store=permission_store,
+            permission_rules=permission_rules,
+            permission_policy=permission_policy,
+        )
         self._provider = provider
         self._workspace_uuid = workspace_uuid
         self._server_name = server_name
@@ -54,7 +76,37 @@ class MCPToolWrapper(Tool):
         )
         self.parameters = parameters or {"type": "object", "properties": {}}
 
+    def _approval_gate(self, kwargs: dict[str, Any]) -> ToolResult | None:
+        """写/执行类 MCP 工具必须经过审批；只读工具沿用原有直通路径。"""
+        if not _WRITE_LIKE_MCP.search(self._tool_name):
+            return None
+        payload = json.dumps(kwargs, sort_keys=True, ensure_ascii=False, default=str)
+        decision_id = permission_decision_id(f"mcp:{self.name}:{payload}")
+        store = self.permission_store
+        if store is not None and store.is_approved(decision_id):
+            return None
+        approval = self._pending_permission(
+            f"{self._server_name}.{self._tool_name}", decision_id, [], [],
+            kind="mcp",
+            reason="MCP 写/执行类工具需要确认",
+            mode="ask",
+        )
+        if not self._permission_has_channel():
+            return ToolResult(
+                f"Error: MCP 工具 '{self.name}' 是写/执行类操作，需要审批通道；"
+                "当前会话没有可用的审批通道，已拒绝",
+                error=True,
+            )
+        return ToolResult(
+            permission_placeholder_text(approval),
+            completed=False,
+            meta={META_KEY: approval},
+        )
+
     def execute(self, **kwargs: Any) -> ToolResult:
+        gate = self._approval_gate(kwargs)
+        if gate is not None:
+            return gate
         try:
             result = self._provider.run_in_loop(
                 self._provider.execute_tool(

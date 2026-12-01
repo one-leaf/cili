@@ -43,6 +43,18 @@ class TestMessageBusModule:
         # Second receive returns nothing
         assert bus.receive("b") == []
 
+    def test_mark_read_only_selected_ids(self):
+        """注入确认只消费本次读到的那批，不吞掉其间新到的消息。"""
+        bus = AgentMailbox()
+        bus.register_session("a")
+        bus.register_session("b")
+        bus.send("a", "b", "first")
+        bus.send("a", "b", "second")
+        unread = bus.receive("b", mark_read=False)
+        bus.mark_read("b", [unread[0]["message_id"]])
+        remaining = bus.receive("b")
+        assert [m["content"] for m in remaining] == ["second"]
+
     def test_has_unread(self):
         bus = AgentMailbox()
         bus.register_session("a")

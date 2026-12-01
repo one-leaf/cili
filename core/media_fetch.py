@@ -27,6 +27,8 @@ from pathlib import Path
 from typing import Callable
 from urllib.parse import urlparse
 
+import httpx
+
 from core.fs_utils import safe_upload_filename
 
 logger = logging.getLogger(__name__)
@@ -59,26 +61,21 @@ class InboundMedia:
 # ─── URL 安全校验（SSRF） ─────────────────────────────────────────────
 
 
-def check_download_url(url: str) -> str | None:
-    """校验下载 URL。返回 None 表示放行；否则返回拒绝原因。
+def _check_download_url(url: str) -> tuple[str | None, frozenset[str]]:
+    """校验下载 URL，返回 (拒绝原因 | None, 校验通过的 IP 集合)。
 
-    策略：
-    - 仅 https（官方 TS 插件同样强制 https）
-    - 云元数据端点硬拒绝
-    - **解析 DNS 后逐个校验**：任一解析结果是私网/环回/链路本地/保留地址即拒绝。
-      这是与 cili 既有浏览器导航校验的关键差异——那边把域名交给浏览器解析、
-      无法静态预判；我们服务端自己发请求，必须先解析再判定。
+    IP 集合用于下载后复查实际连接的对端地址，缩小「校验后 DNS 重绑定」窗口。
     """
     if not url:
-        return "URL 为空"
+        return "URL 为空", frozenset()
     parsed = urlparse(url)
     if parsed.scheme != "https":
-        return f"仅允许 https（收到 {parsed.scheme or '空'}）"
+        return f"仅允许 https（收到 {parsed.scheme or '空'}）", frozenset()
     host = (parsed.hostname or "").lower()
     if not host:
-        return "URL 缺少主机名"
+        return "URL 缺少主机名", frozenset()
     if host in _METADATA_HOSTS:
-        return f"{host} 是云元数据端点，拒绝下载"
+        return f"{host} 是云元数据端点，拒绝下载", frozenset()
 
     # 字面 IP 直接判定
     try:
@@ -86,21 +83,44 @@ def check_download_url(url: str) -> str | None:
     except ValueError:
         addr = None
     if addr is not None:
-        return None if addr.is_global else f"{host} 不是公网地址，拒绝下载"
+        if addr.is_global:
+            return None, frozenset({str(addr)})
+        return f"{host} 不是公网地址，拒绝下载", frozenset()
 
     # 域名：解析后逐个判定（防止域名指向内网）
     try:
         infos = socket.getaddrinfo(host, None)
     except OSError as e:
-        return f"域名解析失败：{e}"
+        return f"域名解析失败：{e}", frozenset()
+    allowed: set[str] = set()
     for info in infos:
         ip = info[4][0]
         try:
             if not ipaddress.ip_address(ip).is_global:
-                return f"{host} 解析到非公网地址 {ip}，拒绝下载"
+                return f"{host} 解析到非公网地址 {ip}，拒绝下载", frozenset()
         except ValueError:
-            return f"{host} 解析出无法识别的地址 {ip}"
-    return None
+            return f"{host} 解析出无法识别的地址 {ip}", frozenset()
+        allowed.add(ip)
+    return None, frozenset(allowed)
+
+
+def check_download_url(url: str) -> str | None:
+    """校验下载 URL。返回 None 表示放行；否则返回拒绝原因。"""
+    return _check_download_url(url)[0]
+
+
+def _peer_ip(resp: httpx.Response) -> str:
+    """取本次响应实际连接的对端 IP；传输层不提供时返回空串。"""
+    stream = (getattr(resp, "extensions", None) or {}).get("network_stream")
+    if stream is None:
+        return ""
+    try:
+        addr = stream.get_extra_info("server_addr")
+    except Exception:  # noqa: BLE001 —— 不同传输实现可能不支持
+        return ""
+    if isinstance(addr, tuple) and addr:
+        return str(addr[0])
+    return str(addr) if addr else ""
 
 
 # ─── 下载 ─────────────────────────────────────────────────────────────
@@ -137,10 +157,16 @@ async def download_to_uploads(
     边写边校验大小（``max_bytes``），避免大文件吃内存；先写 ``.part`` 再原子改名。
     ``transform`` 见模块 docstring（微信用它做 AES 流式解密）。
     """
-    reason = await asyncio.to_thread(check_download_url, url)
+    reason, allowed_ips = await asyncio.to_thread(_check_download_url, url)
     if reason:
         logger.warning(f"[{interface}] 拒绝下载 {url[:80]}：{reason}")
         return None
+    allowed_addr = set()
+    for raw in allowed_ips:
+        try:
+            allowed_addr.add(ipaddress.ip_address(raw))
+        except ValueError:
+            pass
 
     uploads_dir.mkdir(parents=True, exist_ok=True)
     ext = Path(urlparse(url).path).suffix or Path(filename_hint or "").suffix or ".bin"
@@ -155,6 +181,19 @@ async def download_to_uploads(
                     f"[{interface}] 下载失败 status={resp.status_code} url={url[:80]}"
                 )
                 return None
+            # 校验与连接之间 DNS 可能被重绑定；能拿到对端地址时复查一次。
+            peer = _peer_ip(resp)
+            if peer and allowed_addr:
+                try:
+                    if ipaddress.ip_address(peer) not in allowed_addr:
+                        logger.warning(
+                            f"[{interface}] 实际连接地址 {peer} 不在校验结果 {sorted(allowed_ips)}，"
+                            f"按 DNS 重绑定拒绝：{url[:80]}"
+                        )
+                        return None
+                except ValueError:
+                    logger.warning(f"[{interface}] 无法识别对端地址 {peer}，拒绝下载")
+                    return None
             with open(tmp, "wb") as f:
                 # 需要「预读一块」才能告诉转换器哪一块是最后一块（PKCS7 填充在末尾）
                 pending: bytes | None = None

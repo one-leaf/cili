@@ -40,6 +40,41 @@ print(f"Python {sys.version_info.major}.{sys.version_info.minor}")
         assert "Python" in result.output
         assert "Installed packages" in result.output
 
+    def test_check_packages_rejects_injection(self, tools):
+        """check 动作与 pip 动作共用包名白名单，不能把包名拼进源码执行。"""
+        from core.tools import get_tool_by_name
+
+        python_tool = get_tool_by_name(tools, "python")
+        result = python_tool.execute(
+            action="check",
+            packages='a"];__import__("os").system("id");y=["',
+        )
+        assert result.error
+        assert "invalid package name" in result.output
+
+    def test_execute_file_quotes_path(self, tools, test_workspace, monkeypatch):
+        """脚本文件名里的 $() 必须被 shlex.quote 保护，不能进入命令替换。"""
+        from pathlib import Path
+
+        from core.tools import get_tool_by_name
+        from core.tools.base import ToolResult
+
+        python_tool = get_tool_by_name(tools, "python")
+        name = "a$(id).py"
+        Path(test_workspace, name).write_text("print('ok')", encoding="utf-8")
+        captured = {}
+
+        def fake_run_bash(cmd, timeout=300, stdin=None):
+            captured["cmd"] = cmd
+            return ToolResult("ok")
+
+        monkeypatch.setattr(python_tool, "_run_bash", fake_run_bash)
+        result = python_tool.execute(action="execute_file", script_file=name)
+        assert not result.error
+        import shlex
+
+        assert shlex.quote(str(Path(test_workspace, name))) in captured["cmd"]
+
     def test_python_install_package(self, tools, monkeypatch):
         """测试 python 工具 - 安装包"""
         from types import SimpleNamespace

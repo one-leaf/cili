@@ -267,13 +267,18 @@ def message_id_of(msg: dict[str, Any]) -> str:
     return f"{msg.get('from_user_id', '')}_{msg.get('create_time_ms', '')}"
 
 
+def _as_dict(value: Any) -> dict[str, Any]:
+    """iLink 字段类型可能变化；非 dict 一律当空对象，避免一条坏报文拖垮整批。"""
+    return value if isinstance(value, dict) else {}
+
+
 def _text_of(item: dict[str, Any]) -> str:
     """取文本项内容；引用消息展开成 ``[引用: ...]`` 前缀。"""
-    text = str((item.get("text_item") or {}).get("text", "") or "")
+    text = str(_as_dict(item.get("text_item")).get("text", "") or "")
     if not text:
         return ""
-    ref = item.get("ref_msg") or {}
-    ref_item = ref.get("message_item") or {}
+    ref = _as_dict(item.get("ref_msg"))
+    ref_item = _as_dict(ref.get("message_item"))
     if not ref_item:
         return text
     if as_int(ref_item.get("type")) in _MEDIA_ITEM_KINDS:
@@ -283,7 +288,7 @@ def _text_of(item: dict[str, Any]) -> str:
     title = str(ref.get("title", "") or "")
     if title:
         parts.append(title)
-    ref_text = str((ref_item.get("text_item") or {}).get("text", "") or "")
+    ref_text = str(_as_dict(ref_item.get("text_item")).get("text", "") or "")
     if ref_text:
         parts.append(ref_text)
     if not parts:
@@ -296,8 +301,8 @@ def _media_ref(item: dict[str, Any], kind: str) -> MediaRef:
 
     图片的 aeskey 在 item 顶层（hex），其余在 ``media.aes_key``（base64）。
     """
-    typed = item.get(_MEDIA_ITEM_KEYS.get(as_int(item.get("type")), "")) or {}
-    media = typed.get("media") or {}
+    typed = _as_dict(item.get(_MEDIA_ITEM_KEYS.get(as_int(item.get("type")), "")))
+    media = _as_dict(typed.get("media"))
     return MediaRef(
         kind=kind,
         full_url=str(media.get("full_url", "") or ""),

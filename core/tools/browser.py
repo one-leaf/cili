@@ -391,6 +391,12 @@ Use web_search for simple lookups; use browser when results are insufficient or 
             save_path = kwargs.get("save_path")
             if not ref and not dl_url:
                 return ToolResult("Error: download requires 'ref' (trigger) or 'url'", error=True)
+            if dl_url:
+                from core.browser_url_policy import check_navigate_url
+
+                block = check_navigate_url(dl_url)
+                if block:
+                    return ToolResult(f"Error: download URL blocked: {block}", error=True)
             if save_path:
                 escape = self._relative_escape_guard(save_path)
                 if escape is not None:

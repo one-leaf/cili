@@ -631,6 +631,8 @@ def create_file(request: FileCreateRequest, request_raw: Request = None):
             violation = workflow_definition_violation(str(workspace_dir), str(target_path))
             if violation:
                 raise HTTPException(status_code=403, detail=violation)
+            if len(request.content or "") > _SAVE_MAX_BYTES:
+                raise HTTPException(status_code=422, detail="保存内容超过上限")
             target_path.parent.mkdir(parents=True, exist_ok=True)
             target_path.write_text(request.content, encoding="utf-8")
             return {"type": "file", "path": target_path.relative_to(workspace_dir).as_posix(), "name": request.name}
@@ -743,17 +745,18 @@ def update_file(request: FileUpdateRequest, request_raw: Request = None):
         # ── 可编辑门控：超大（预览必截断）/二进制/非 UTF-8 一律拒绝（422）──
         try:
             st = file_full_path.stat()
+            # 先判大小再读文件：否则超大文件会整块读进内存，成为 OOM 入口。
+            if st.st_size > _PREVIEW_MAX_BYTES:
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"文件过大（> {_PREVIEW_MAX_BYTES // 1024} KB），不支持在预览中编辑",
+                )
             raw = file_full_path.read_bytes()
         except PermissionError:
             raise HTTPException(status_code=403, detail="Permission denied")
         except OSError as e:
             raise HTTPException(status_code=500, detail=str(e))
 
-        if st.st_size > _PREVIEW_MAX_BYTES:
-            raise HTTPException(
-                status_code=422,
-                detail=f"文件过大（> {_PREVIEW_MAX_BYTES // 1024} KB），不支持在预览中编辑",
-            )
         if len(request.content) > _SAVE_MAX_BYTES:
             raise HTTPException(status_code=422, detail="保存内容超过上限")
         if b"\x00" in raw[:_PREVIEW_SNIFF_BYTES]:

@@ -283,7 +283,7 @@ class _FakeOutbound:
             # 进度心跳路径：模拟服务端 -2
             from interfaces.wechat.protocol import WechatQuotaError
             raise WechatQuotaError("sendmessage", ret=-2)
-        if self.budget <= 0:
+        if self.budget <= reserve:
             return False
         self.budget -= 1
         self.sent.append(text)
@@ -447,11 +447,19 @@ class TestWechatSink:
     def test_truncates_when_over_budget(self):
         """不静默丢内容：截断要显式标注。"""
         sink, outbound, _, loop = _sink(budget=3, chunk_limit=50)
-        sink.on_text("x" * 500)                  # 会切成 10 片，但预算只够 2 条
+        sink.on_text("x" * 500)                  # 会切成 10 片，预算只够 3 条
         sink.on_turn_complete()
         _flush_loop(loop)
-        assert len(outbound.sent) == 2
+        assert len(outbound.sent) == 3
         assert outbound.sent[-1].endswith("…（内容过长，已截断）")
+
+    def test_progress_budget_does_not_starve_final_text(self):
+        """只剩 1 条额度时，正文仍应发出（不能再次 reserve 1 把自己算成 0）。"""
+        sink, outbound, _, loop = _sink(budget=1)
+        sink.on_text("答案")
+        sink.on_turn_complete()
+        _flush_loop(loop)
+        assert outbound.sent == ["答案"]
 
     def test_fans_out_to_base(self):
         """微信驱动的回合必须在 Web 的全局事件流里可见。"""

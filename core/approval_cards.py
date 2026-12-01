@@ -7,9 +7,11 @@
 
 from __future__ import annotations
 
+import functools
 import logging
 import re
 import secrets
+import threading
 import time
 from typing import Any, Iterable
 
@@ -18,6 +20,17 @@ from core.security.permission_state import append_permission_audit
 from core.time_utils import now_str
 
 logger = logging.getLogger(__name__)
+
+# 用户批准与看门狗超时可能同时结算同一张卡；用可重入锁把占位符写入串行化。
+_SETTLE_LOCK = threading.RLock()
+
+
+def _serialized(fn):
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        with _SETTLE_LOCK:
+            return fn(*args, **kwargs)
+    return wrapper
 
 APPROVE_LABEL = "允许本次会话"
 REMEMBER_LABEL = "一直允许（此类操作）"
@@ -254,6 +267,17 @@ def _ends_with_affirmed(text: str, label: str) -> bool:
     return not _has_negation(prefix)
 
 
+def is_decision_text(text: str | None) -> bool:
+    """文本是否明确命中某个审批 label；未命中的应作为普通消息处理。"""
+    stripped = (text or "").strip()
+    if not stripped:
+        return False
+    return any(
+        _ends_with_affirmed(stripped, label)
+        for label in (ABORT_LABEL, REMEMBER_LABEL, APPROVE_LABEL, REJECT_LABEL)
+    )
+
+
 def decision_from_text(text: str | None) -> str:
     """旧客户端/IM 文本 → 决策；带否定的回复一律视为拒绝。"""
     stripped = (text or "").strip()
@@ -314,6 +338,7 @@ def _write_answer_file(session, tool_use_id: str, text: str) -> dict[str, Any]:
     }
 
 
+@_serialized
 def settle_placeholder(
     session,
     tool_use_id: str,
@@ -479,8 +504,6 @@ def apply_answer(
     permission = meta.get(APPROVAL_META_KEY)
     questions = _questions_of(session, tool_use_id)
     legacy_approval = _is_legacy_approval_card(questions)
-    store_pending = bool(
-        permission_store is not None and getattr(permission_store, "pending", None))
     # 类型以卡片自身为准，与 classify_pending 同一优先级：单槽 pending 残留时提问卡
     # 不能被判成审批，否则用户答案会被当成「未知文本＝拒绝」直接吃掉。
     hint = classify_pending(session, permission_store)
@@ -491,12 +514,15 @@ def apply_answer(
         or (hint is not None and hint[0] == "approval" and hint[1] == tool_use_id)
     )
     # 旧卡片缺失载荷（升级前发出、重启后 pending 已丢）：退化为自由文本答复，
-    # 不做任何批准/落盘副作用（fail closed）。
-    if is_approval and not permission and not store_pending:
+    # 不做任何批准/落盘副作用（fail closed）。即使 store 里还有单槽 pending，
+    # 也无法确认它属于这张卡，不能把 A 卡的决定施加到 B 命令。
+    if is_approval and not permission:
         is_approval = False
 
     if is_approval:
-        permission = dict(permission or getattr(permission_store, "pending", {}) or {})
+        # 卡片自带载荷时只按它自己的 decision_id 结算；不要回退到单槽 pending——
+        # 那是另一张卡的命令。缺失载荷的旧卡片在上方已降级为自由文本。
+        permission = dict(permission or {})
         pending = {"tool_use_id": tool_use_id, "permission": permission, "meta": meta,
                    "block": block}
         if decision is None:

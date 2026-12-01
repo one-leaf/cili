@@ -118,8 +118,14 @@ def migrate_workspace(workspace_uuid: str = "") -> dict[str, Any]:
 
         root = store.cron_root(workspace_uuid)
         if root.exists() and not store.migrate_marker(workspace_uuid).exists():
-            shutil.rmtree(root)
-        staging.rename(root)
+            # 已有 cron 数据（可能是 v2 任务）时只合并缺失项，不能 rmtree 覆盖。
+            for child in staging.iterdir():
+                target = root / child.name
+                if not target.exists():
+                    shutil.move(str(child), str(target))
+            shutil.rmtree(staging, ignore_errors=True)
+        else:
+            staging.rename(root)
     except Exception:
         shutil.rmtree(staging, ignore_errors=True)
         raise

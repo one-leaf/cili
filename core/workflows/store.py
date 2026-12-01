@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import re
@@ -98,6 +99,19 @@ def run_dir(workspace_uuid: str, workflow_id: str, run_id: str) -> Path:
 
 def run_json_path(workspace_uuid: str, workflow_id: str, run_id: str) -> Path:
     return run_dir(workspace_uuid, workflow_id, run_id) / "run.json"
+
+
+def workflow_snapshot_path(workspace_uuid: str, workflow_id: str, run_id: str) -> Path:
+    return run_dir(workspace_uuid, workflow_id, run_id) / "workflow.snapshot.json"
+
+
+def write_workflow_snapshot(workspace_uuid: str, workflow_id: str, run_id: str,
+                            data: dict) -> str:
+    """把本次运行使用的定义快照写入运行目录，返回 sha256。"""
+    path = workflow_snapshot_path(workspace_uuid, workflow_id, run_id)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    atomic_write_json(path, data)
+    return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
 def events_path(workspace_uuid: str, workflow_id: str, run_id: str) -> Path:

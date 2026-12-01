@@ -189,8 +189,10 @@ class WechatSink:
             logger.warning("[wechat/sink] 发送层未就绪，丢弃本次回复")
             return
 
-        # 留 1 条额度给回合末的 send_user_file（出站文件与文本共享同一份预算）
-        budget = rt.outbound.budget_left(self._user_id, reserve=1)
+        # 正文与进度消息共享同一份额度；这里不能再额外 reserve 1，否则
+        # 「进度用到 7/8 → budget=0 → 正文一条都发不出」。出站文件由
+        # _deliver_outbox 用剩余额度处理，发不完会显式通知。
+        budget = rt.outbound.budget_left(self._user_id, reserve=0)
         chunks = chunk_markdown(text, limit=rt.cfg.text_chunk_limit)
         if len(chunks) > max(1, budget):
             keep = max(1, budget)
@@ -203,7 +205,7 @@ class WechatSink:
 
         try:
             for chunk in chunks:
-                ok = await rt.outbound.send_text(self._user_id, chunk, reserve=1)
+                ok = await rt.outbound.send_text(self._user_id, chunk, reserve=0)
                 if not ok:
                     break
         except WechatAuthError:

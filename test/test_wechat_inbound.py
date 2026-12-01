@@ -276,6 +276,23 @@ class TestPoller:
         asyncio.run(poller._poll_once())
         assert [m.text for m in handler.handled] == ["一"]
 
+    def test_bad_dispatch_does_not_drop_rest_of_batch(self):
+        """单条消息派发异常只丢这一条，同批其余消息继续处理。"""
+        poller, _, handler, rt = self._poller([{
+            "get_updates_buf": "c2",
+            "msgs": [_text_msg("bad", mid="m1"), _text_msg("good", mid="m2")],
+        }])
+
+        async def handle(inbound):
+            if inbound.text == "bad":
+                raise RuntimeError("boom")
+            handler.handled.append(inbound)
+
+        handler.handle = handle
+        asyncio.run(poller._poll_once())
+        assert [m.text for m in handler.handled] == ["good"]
+        assert rt.account.get_updates_buf == "c2"
+
     def test_persists_cursor(self, tmp_path, monkeypatch):
         """游标丢了重启会把积压消息重收一遍。"""
         import interfaces.wechat.account as account_mod

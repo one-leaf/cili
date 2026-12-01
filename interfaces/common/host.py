@@ -45,7 +45,22 @@ class HostBase:
 
     def is_alive(self) -> bool:
         """宿主线程存活且启动成功（未就绪/已退出都返回 False）。"""
-        return self.ready and self._thread is not None and self._thread.is_alive()
+        return (
+            self.ready
+            and not self._stopping
+            and self._thread is not None
+            and self._thread.is_alive()
+        )
+
+    def request_loop_stop(self) -> None:
+        """从宿主 loop 内部或外部请求停止 run_forever；已关闭/正在关闭时静默。"""
+        loop = self.loop
+        if loop is None or loop.is_closed():
+            return
+        try:
+            loop.call_soon_threadsafe(loop.stop)
+        except RuntimeError:
+            pass
 
     def _thread_main(self) -> None:
         loop = asyncio.new_event_loop()
@@ -82,10 +97,9 @@ class HostBase:
     def stop(self) -> None:
         self.ready = False
         self._stopping = True
-        loop = self.loop
-        if loop is None or loop.is_closed():
+        if self.loop is None or self.loop.is_closed():
             return
-        loop.call_soon_threadsafe(loop.stop)
+        self.request_loop_stop()
         if self._thread is not None:
             self._thread.join(timeout=10.0)
         logger.info(f"[{self._log_tag}/service] 账号 {self.cfg.id} 已停止")

@@ -909,7 +909,11 @@ class Loop:
                             UNTRUSTED_DATA_BEGIN + combined + UNTRUSTED_DATA_END,
                             meta={"background_notification": True},
                         )
-                        mbus.mark_read(session_id)
+                        # 只确认本次注入的这批；注入期间新到的消息保持未读。
+                        mbus.mark_read(
+                            session_id,
+                            [m.get("message_id", "") for m in unread if m.get("message_id")],
+                        )
         except Exception as e:
             # message_bus 不可用时跳过；但不可静默——失败要留痕
             # （曾因参数名写错而整条路径失效）

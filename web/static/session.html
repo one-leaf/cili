@@ -386,7 +386,7 @@
                 // 渲染 mermaid 图表
                 if (typeof mermaid !== 'undefined') {
                     const mTheme = document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark' : 'default';
-                    mermaid.initialize({ startOnLoad: false, theme: mTheme, securityLevel: 'loose' });
+                    mermaid.initialize({ startOnLoad: false, theme: mTheme, securityLevel: 'strict' });
                     const mermaidEls = document.querySelectorAll('.mermaid');
                     for (const el of mermaidEls) {
                         try {
@@ -394,9 +394,13 @@
                             if (!source) continue;
                             const id = 'mmd-' + Math.random().toString(36).slice(2, 9);
                             const { svg } = await mermaid.render(id, source);
-                            el.innerHTML = svg;
+                            el.innerHTML = (typeof DOMPurify !== 'undefined')
+                                ? DOMPurify.sanitize(svg, { ADD_TAGS: ['foreignObject'], ADD_ATTR: ['xmlns'] })
+                                : escapeHtml(svg);
                         } catch (e) {
-                            el.innerHTML = '<pre class="mermaid-error">' + (e.message || 'Mermaid 渲染失败') + '\n\n' + el.textContent + '</pre>';
+                            el.innerHTML = '<pre class="mermaid-error">'
+                                + escapeHtml(e.message || 'Mermaid 渲染失败')
+                                + '\n\n' + escapeHtml(el.textContent) + '</pre>';
                         }
                     }
                 }

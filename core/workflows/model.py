@@ -631,6 +631,7 @@ class StepState:
     artifact: str = ""
     started_at: str = ""
     finished_at: str = ""
+    attempt: str = ""
     duration_ms: int = 0
     summary: str = ""
     error: str = ""
@@ -658,6 +659,7 @@ class StepState:
             artifact=str(data.get("artifact") or ""),
             started_at=str(data.get("started_at") or ""),
             finished_at=str(data.get("finished_at") or ""),
+            attempt=str(data.get("attempt") or ""),
             duration_ms=int(data.get("duration_ms") or 0),
             summary=str(data.get("summary") or ""),
             error=str(data.get("error") or ""),
@@ -678,6 +680,7 @@ class StepState:
             "artifact": self.artifact,
             "started_at": self.started_at,
             "finished_at": self.finished_at,
+            "attempt": self.attempt,
             "duration_ms": self.duration_ms,
             "summary": self.summary,
             "error": self.error,

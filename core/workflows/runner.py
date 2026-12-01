@@ -12,8 +12,11 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 import re
+import shutil
 import threading
 from datetime import datetime
 from pathlib import Path
@@ -84,6 +87,10 @@ class WorkflowRunner:
         self._executing = False
         self._final_summary_text = ""
         self._inbox_notified = False
+        self._terminal_published = False
+        self._workflow_snapshot_sha = ""
+        self._workflow_changed_at_rerun = False
+        self._run_reason = ""
 
     @property
     def key(self) -> str:
@@ -157,7 +164,7 @@ class WorkflowRunner:
             self.state.status = "failed"
             self.state.finished_at = now_str()
         finally:
-            self._save_state()
+            self._publish_terminal()
             self._cleanup()
             _unregister_runner(self.key, self)
             self._publish_workflow_changed("step_finished")
@@ -167,6 +174,7 @@ class WorkflowRunner:
         workflow, state, ws = self.workflow, self.state, self.workspace_uuid
         step_def = workflow.steps[index]
         self._run_id = state.run_id
+        self._ensure_workflow_snapshot()
         state.status = "running"
         state.current_index = index
         self._expected_index = index
@@ -196,8 +204,7 @@ class WorkflowRunner:
         state.finished_at = now_str()
         self._append_event({"type": "step_rerun_finished", "step_id": step_def.id,
                             "status": state_step.status}, fsync=True)
-        self._save_state()
-        self._write_run_json()
+        self._publish_terminal()
 
     def _settle_status(self, prev_status: str) -> None:
         """单步重跑后的整体状态：该步失败→failed；全部完成→completed；否则沿用旧状态。"""
@@ -227,6 +234,7 @@ class WorkflowRunner:
             self._append_event({"type": "run_finished", "status": "failed",
                                 "error": str(exc)})
             self._finalize_run_json(reason=str(exc))
+            self._publish_terminal()
         finally:
             self._save_state()
             self._notify_inbox_terminal()
@@ -243,6 +251,7 @@ class WorkflowRunner:
         state.run_inputs = dict(self._run_inputs)
         state.origin_session_id = self._origin_session_id or state.panel_session_id
         store.ensure_run_dir(ws, workflow.id, run_id)
+        self._write_workflow_snapshot()
         self._write_run_inputs_file()
         self._write_run_json(initial=True)
         self._append_event({"type": "run_started", "run_id": run_id,
@@ -254,9 +263,10 @@ class WorkflowRunner:
         except Exception as exc:  # noqa: BLE001
             self._append_event({"type": "run_finished", "status": "failed",
                                 "error": f"结果会话不可用: {exc}"})
-            self._finalize_run_json(reason="results session failed")
             state.status = "failed"
             state.finished_at = now_str()
+            self._finalize_run_json(reason="results session failed")
+            self._publish_terminal()
             return
         state.results_session_id = results.session_id
         self._save_state()
@@ -265,9 +275,10 @@ class WorkflowRunner:
         if self._supervisor is None:
             self._append_event({"type": "run_finished", "status": "failed",
                                 "error": "结果会话 runner 创建失败"})
-            self._finalize_run_json(reason="supervisor failed")
             state.status = "failed"
             state.finished_at = now_str()
+            self._finalize_run_json(reason="supervisor failed")
+            self._publish_terminal()
             return
 
         for index, step_def in enumerate(workflow.steps):
@@ -311,24 +322,14 @@ class WorkflowRunner:
             self._run_final_summary()
         state.finished_at = now_str()
         self._append_terminal_notice()
-        state.push_history({
-            "run_id": run_id,
-            "status": state.status,
-            "started_at": state.started_at,
-            "finished_at": state.finished_at,
-            "workflow_updated_at": workflow.updated_at,
-            "names": [s.name for s in workflow.steps],
-        })
         self._append_event({
             "type": "run_finished",
             "status": state.status,
             "duration_ms": _duration_ms(state.started_at, state.finished_at),
             "completed": sum(1 for s in state.items.values() if s.status == "done"),
         }, fsync=True)
-        self._save_state()
         self._finalize_run_json()
-        self._write_visible_summary()
-        self._notify_maintenance(self._final_summary_text or self._summary_text())
+        self._publish_terminal()
 
     def _append_terminal_notice(self) -> None:
         """失败/停止时在结果会话补一条可见说明，避免界面「直接结束」。"""
@@ -464,6 +465,8 @@ class WorkflowRunner:
             step_dir = (self._results_run_dir()
                         / "steps" / str(index + 1))
             step_dir.mkdir(parents=True, exist_ok=True)
+            state_step.attempt = self._archive_step_result(step_dir)
+            self._save_state()
             session = self._create_step_session(step_def, index)
         except Exception as exc:  # noqa: BLE001
             self._executing = False
@@ -697,7 +700,9 @@ class WorkflowRunner:
             limit = int(getattr(runner, "max_iterations", 0) or 0)
             if limit and iterations >= limit:
                 return "failed", "达到最大迭代次数，本步未完成", ""
-        missing = self._missing_outputs(step_def, index)
+        state_step = self.state.items.get(step_def.id)
+        missing = self._missing_outputs(
+            step_def, index, state_step.started_at if state_step else "")
         if missing:
             return "failed", f"缺少输出产物：{missing}", ""
         blocked = _BLOCKED_RE.search(text[-2000:] if text else "")
@@ -707,15 +712,43 @@ class WorkflowRunner:
             return "done", "", "done"
         return "done", "", ""
 
-    def _missing_outputs(self, step_def: WorkflowStep, index: int) -> str:
+    def _archive_step_result(self, step_dir: Path) -> str:
+        """把上一次尝试的 result.md 归档到 attempts/，避免旧产物冒充新产物。"""
+        stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+        result = step_dir / "result.md"
+        if result.is_file():
+            dest = step_dir / "attempts" / stamp
+            try:
+                dest.mkdir(parents=True, exist_ok=True)
+                shutil.move(str(result), str(dest / "result.md"))
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("[workflow] 归档旧产物失败: %s", exc)
+        return stamp
+
+    def _missing_outputs(self, step_def: WorkflowStep, index: int,
+                         started_at: str = "") -> str:
         cwd = Path(workspace_cwd(self.workspace_uuid))
-        paths = [self._default_result_rel(index)] + list(step_def.outputs)
+        default_result = self._default_result_rel(index)
+        paths = [default_result] + list(step_def.outputs)
+        start_ts = 0.0
+        if started_at:
+            try:
+                start_ts = datetime.strptime(started_at, "%Y-%m-%d %H:%M:%S").timestamp()
+            except (TypeError, ValueError):
+                start_ts = 0.0
         for item in paths:
             path = Path(item)
             if not path.is_absolute():
                 path = cwd / path
             if not path.is_file():
                 return item
+            # 默认结果必须是本步新写的；旧 result.md 不能冒充本次产物。
+            if item == default_result and start_ts:
+                try:
+                    if path.stat().st_mtime < start_ts:
+                        return f"{item}（旧产物，本步未重新生成）"
+                except OSError:
+                    pass
         return ""
 
     @staticmethod
@@ -905,6 +938,70 @@ class WorkflowRunner:
         except Exception as exc:  # noqa: BLE001
             logger.warning("[workflow] 写 inputs.md 失败: %s", exc)
 
+    def _publish_terminal(self) -> None:
+        """终态统一收口：state / run.json / summary / history / inbox / 维护会话。
+
+        完整运行与单步重跑都走这里；只发布一次，避免重复写通知。
+        """
+        if self._terminal_published:
+            return
+        if not self._run_id:
+            return
+        self._terminal_published = True
+        try:
+            self._save_state()
+            self._write_run_json()
+            self._write_visible_summary()
+            self._push_history()
+            self._notify_inbox_terminal()
+            self._notify_maintenance(self._final_summary_text or self._summary_text())
+        except Exception as exc:  # noqa: BLE001 —— 收口失败不影响终态落盘
+            logger.warning("[workflow] 终态收口失败: %s", exc, exc_info=True)
+
+    def _push_history(self) -> None:
+        record = {
+            "run_id": self.state.run_id,
+            "status": self.state.status,
+            "started_at": self.state.started_at,
+            "finished_at": self.state.finished_at,
+            "workflow_updated_at": self.workflow.updated_at,
+            "names": [s.name for s in self.workflow.steps],
+        }
+        for index, item in enumerate(self.state.history):
+            if item.get("run_id") == record["run_id"]:
+                self.state.history[index] = record
+                return
+        self.state.push_history(record)
+
+    def _write_workflow_snapshot(self) -> None:
+        try:
+            self._workflow_snapshot_sha = store.write_workflow_snapshot(
+                self.workspace_uuid, self.workflow.id, self._run_id,
+                self.workflow.to_dict(),
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[workflow] 写定义快照失败: %s", exc)
+
+    def _ensure_workflow_snapshot(self) -> None:
+        """重跑时沿用首次运行的快照；若当前定义已变化，记录警告但按快照继续。"""
+        if not self._run_id:
+            return
+        path = store.workflow_snapshot_path(self.workspace_uuid, self.workflow.id, self._run_id)
+        if not path.exists():
+            self._write_workflow_snapshot()
+            return
+        try:
+            self._workflow_snapshot_sha = hashlib.sha256(path.read_bytes()).hexdigest()
+            snapshot = json.loads(path.read_text(encoding="utf-8"))
+            if snapshot != self.workflow.to_dict():
+                self._workflow_changed_at_rerun = True
+                logger.warning(
+                    "[workflow] 重跑时定义已变更（run=%s），本次按运行开始时的快照继续",
+                    self._run_id,
+                )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[workflow] 读取定义快照失败: %s", exc)
+
     def _write_run_json(self, *, initial: bool = False, reason: str = "") -> None:
         state = self.state
         items = {sid: step.to_dict() for sid, step in state.items.items()}
@@ -913,10 +1010,15 @@ class WorkflowRunner:
             "run_id": self._run_id,
             "workflow_id": self.workflow.id,
             "workflow_updated_at": self.workflow.updated_at,
+            "workflow_snapshot": (
+                "workflow.snapshot.json" if self._workflow_snapshot_sha else ""
+            ),
+            "workflow_snapshot_sha256": self._workflow_snapshot_sha,
+            "workflow_changed_at_rerun": self._workflow_changed_at_rerun,
             "started_at": state.started_at,
             "finished_at": "" if initial else state.finished_at,
             "status": "running" if initial else state.status,
-            "reason": reason,
+            "reason": reason or self._run_reason,
             "results_session_id": state.results_session_id,
             "origin_session_id": state.origin_session_id,
             "run_inputs": dict(state.run_inputs),
@@ -936,7 +1038,9 @@ class WorkflowRunner:
     def _finalize_run_json(self, reason: str = "") -> None:
         if not self._run_id:
             return
-        self._write_run_json(reason=reason)
+        if reason:
+            self._run_reason = reason
+        self._write_run_json(reason=self._run_reason)
         try:
             store.prune_runs(self.workspace_uuid, self.workflow.id)
         except Exception as exc:  # noqa: BLE001
@@ -1027,6 +1131,7 @@ class WorkflowRunner:
                     "results_dir": results_dir,
                 },
                 max_body_chars=MAX_SYSTEM_BODY_CHARS,
+                replace_existing=True,
             )
         except Exception:  # noqa: BLE001 —— 通知失败不影响工作流终态
             logger.warning("[workflow] 写收件箱失败: %s", self.workflow.id, exc_info=True)

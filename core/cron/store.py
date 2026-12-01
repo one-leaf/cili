@@ -15,7 +15,7 @@ import threading
 from pathlib import Path
 
 from core.config import get_workspace_data_dir
-from core.cron.model import Job, JobState
+from core.cron.model import JOB_ID_RE, CronValidationError, Job, JobState
 from core.fs_utils import atomic_write_json, load_json_or_backup
 from core.workspace_layout import workspace_runtime_dir
 
@@ -41,12 +41,20 @@ def job_lock(workspace_uuid: str, job_id: str) -> threading.RLock:
         return lock
 
 
+def _validate_job_id(job_id: str) -> str:
+    """job_id 只允许 [A-Za-z0-9_-]{1,64}；所有拼路径的入口都必须先过这一关。"""
+    job_id = str(job_id or "")
+    if not JOB_ID_RE.fullmatch(job_id):
+        raise CronValidationError(f"invalid job id: {job_id!r}")
+    return job_id
+
+
 def cron_root(workspace_uuid: str = "") -> Path:
     return get_workspace_data_dir(workspace_uuid) / "cron"
 
 
 def job_dir(workspace_uuid: str, job_id: str) -> Path:
-    return cron_root(workspace_uuid) / job_id
+    return cron_root(workspace_uuid) / _validate_job_id(job_id)
 
 
 def job_path(workspace_uuid: str, job_id: str) -> Path:
@@ -54,7 +62,7 @@ def job_path(workspace_uuid: str, job_id: str) -> Path:
 
 
 def state_path(workspace_uuid: str, job_id: str) -> Path:
-    return workspace_runtime_dir(workspace_uuid) / "cron" / job_id / "state.json"
+    return workspace_runtime_dir(workspace_uuid) / "cron" / _validate_job_id(job_id) / "state.json"
 
 
 def legacy_state_path(workspace_uuid: str, job_id: str) -> Path:
@@ -111,6 +119,11 @@ def save_job(job: Job) -> Path:
 
 
 def delete_job(workspace_uuid: str, job_id: str) -> None:
+    job_id = _validate_job_id(job_id)
+    # 二次校验：只允许删除 cron 根下、带 job.json 的真实任务目录。
+    # job_dir 已经挡住 .. 与分隔符，这一层防的是直接调用 store 的路径绕过。
+    if job_id not in list_job_ids(workspace_uuid):
+        return
     path = job_dir(workspace_uuid, job_id)
     if path.exists():
         shutil.rmtree(path)

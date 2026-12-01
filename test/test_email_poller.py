@@ -111,6 +111,26 @@ class TestNormalPoll:
         assert status["last_uid"] == 12
 
 
+class TestFetchFailed:
+    def test_fetch_failed_does_not_advance_cursor(self, tmp_path, monkeypatch):
+        """P1-12：瞬态下载失败不能被当成已处理，否则这封信永久不再出现。"""
+        items = [
+            MailItem(uid=11, sender="me@example.com", reason="fetch_failed"),
+            MailItem(uid=12, sender="me@example.com", message_id="<m@x>", reason=None),
+        ]
+        client = FakeClient(PollResult(uidvalidity=7, last_uid=12, items=items))
+        runtime = _runtime(tmp_path, monkeypatch, client)
+        handler = FakeHandler()
+        save_cursor(ACCOUNT, CursorData(uidvalidity=7, last_uid=10))
+        _run(Poller(runtime, handler))
+
+        assert handler.items == []
+        cursor = load_cursor(ACCOUNT)
+        assert cursor.last_uid == 10
+        assert cursor.uidvalidity == 7
+        assert runtime.status["last_error"] == "邮件下载失败"
+
+
 class TestDecide:
     def _msg(self, sender="me@example.com", message_id="<abc@x>"):
         raw = (

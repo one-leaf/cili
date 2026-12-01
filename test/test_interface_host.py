@@ -49,6 +49,21 @@ class _FailHost(HostBase):
         pass
 
 
+class _PollerExitHost(HostBase):
+    """启动成功后，轮询任务自行退出（模拟登录失效）。"""
+
+    async def _async_start(self) -> None:
+        self.ready = True
+        self.loop.call_soon_threadsafe(lambda: asyncio.create_task(self._poll_exit()))
+
+    async def _poll_exit(self) -> None:
+        self.ready = False
+        self.request_loop_stop()
+
+    async def _async_stop(self) -> None:
+        pass
+
+
 def test_fast_start_ok(monkeypatch):
     monkeypatch.setattr(host_mod, "_START_TIMEOUT", 5.0)
     host = _FastHost(_Cfg())
@@ -67,6 +82,16 @@ def test_slow_start_times_out_then_stop_is_quiet(monkeypatch, caplog):
         host.stop()
     assert not host._thread.is_alive()
     assert not any("启动失败" in r.message for r in caplog.records)
+
+
+def test_poller_exit_stops_host_loop(monkeypatch):
+    """轮询协程退出后宿主线程/loop 必须收尾，不能留下 run_forever 的旧宿主。"""
+    monkeypatch.setattr(host_mod, "_START_TIMEOUT", 2.0)
+    host = _PollerExitHost(_Cfg())
+    host.start()          # 启动后轮询任务立刻退出；start() 的返回值取决于竞态
+    host._thread.join(timeout=2.0)
+    assert host._thread is not None and not host._thread.is_alive()
+    assert not host.is_alive()
 
 
 def test_real_start_failure_logs_error(monkeypatch, caplog):

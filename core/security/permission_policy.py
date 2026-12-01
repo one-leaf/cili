@@ -21,6 +21,7 @@ from dataclasses import dataclass
 
 from core.fs_utils import is_path_within, os_temp_root, path_key
 from core.permission_settings import PermissionConfig
+from core.security.command_lexer import shell_parse_ok
 from core.security.permission_rules import (
     PermissionRules,
     is_readonly_command,
@@ -143,6 +144,11 @@ class PermissionResolver:
             builtin = match_builtin_deny(tool, command)
             if builtin:
                 return PermissionVerdict("deny", builtin.get("note", "命中内置保护规则"), builtin)
+            # 引号/here-doc 未闭合时无法可靠分段，不能落到默认 allow；交给用户确认。
+            if not shell_parse_ok(command, "pwsh" if tool == "pwsh" else "bash"):
+                return PermissionVerdict(
+                    "ask", "命令包含未闭合的引号或 here-doc，无法安全判断", None
+                )
 
         verdict: PermissionVerdict | None = None
         if self.rules is not None:

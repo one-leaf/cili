@@ -134,11 +134,10 @@ def _next_cron_occurrence(
                 return candidate
         check += timedelta(minutes=1)
 
-    logger.warning("[cron] no valid time found for expression %r, fallback +60m", expr)
-    return (
-        after + timedelta(minutes=_FALLBACK_INTERVAL_MINUTES)
-        if after.tzinfo is not None
-        else after + timedelta(minutes=_FALLBACK_INTERVAL_MINUTES)
+    # 366 天都没有命中说明表达式在实际日历里不可达（如 2 月 29 日只在闰年）。
+    # 不能静默回退成「每 60 分钟」——那会让任务以错误频率运行且无人知晓。
+    raise CronValidationError(
+        f"cron 表达式在 366 天内没有可执行时刻：{expr!r}"
     )
 
 
@@ -196,7 +195,10 @@ def validate_schedule(job: Job) -> None:
     """完整校验调度（含时区与 cron 表达式）。"""
     schedule_type = job.schedule.get("type")
     if schedule_type == "cron":
-        parse_cron_expr(str(job.schedule.get("expr", "")))
+        expr = str(job.schedule.get("expr", ""))
+        parse_cron_expr(expr)
+        # 在创建/更新时就确认 366 天内有命中，避免运行期才发现不可达。
+        _next_cron_occurrence(expr, ts_to_now_for(job), timezone_for(job))
     if schedule_type == "at":
         parse_iso(str(job.schedule.get("time", "")), timezone_for(job))
     timezone_for(job)

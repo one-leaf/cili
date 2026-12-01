@@ -362,7 +362,7 @@ function toggleTheme() {
         mermaid.initialize({
             startOnLoad: false,
             theme: newTheme,
-            securityLevel: 'loose',
+            securityLevel: 'strict',
         });
         // renderMermaidIn 会保存原始源码并用新主题重新渲染
         if (typeof renderMermaidIn === 'function') {

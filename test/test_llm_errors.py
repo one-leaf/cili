@@ -208,6 +208,12 @@ class TestRetryAfter:
         info = classify_llm_error(_http_error(429, '{"error": {"retry_after": "abc"}}'))
         assert info.retry_after_s is None
 
+    def test_retry_after_is_clamped(self):
+        zero = classify_llm_error(_http_error(429, "", {"retry-after": "0"}))
+        assert zero.retry_after_s == 1.0
+        huge = classify_llm_error(_http_error(429, "", {"retry-after": "86400"}))
+        assert huge.retry_after_s == 60.0
+
 
 class TestFormatAndTransport:
     """format_llm_error 兼容 + transport.should_retry 语义。"""

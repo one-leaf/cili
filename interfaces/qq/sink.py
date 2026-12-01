@@ -195,7 +195,8 @@ class QQSink:
             return
         with self._lock:
             self._last_tool_line = None
-            self._buffer += text
+            # 真正下发的是清洗后的文本；clean 不能只用于判空。
+            self._buffer += clean
             snapshot = self._buffer
         self._controller.push(snapshot)
 

@@ -49,6 +49,21 @@ def test_dedupe_key_returns_existing(store):
     assert len(store.list()[0]) == 1
 
 
+def test_replace_existing_updates_content_and_unreads(store):
+    first = store.add("失败", "old", level="error", dedupe_key="workflow:r")
+    store.mark_read([first.id])
+    second = store.add(
+        "完成", "new", level="success", dedupe_key="workflow:r",
+        replace_existing=True,
+    )
+    assert second.id == first.id
+    assert second.title == "完成"
+    assert second.body == "new"
+    assert second.level == "success"
+    assert second.read_at == ""
+    assert len(store.list()[0]) == 1
+
+
 def test_dedupe_applies_to_deleted(store):
     first = store.add("t", dedupe_key="k")
     store.delete([first.id])

@@ -77,11 +77,13 @@ async def check_access_control(request, call_next, load_config):
         query_token = request.query_params.get("token") or ""
         cookie_token = request.cookies.get(ACCESS_TOKEN_COOKIE) or ""
         provided = header_token or query_token or cookie_token
-        if provided and hmac.compare_digest(provided, access_token):
+        if provided and hmac.compare_digest(
+                provided.encode("utf-8"), access_token.encode("utf-8")):
             response = await call_next(request)
             # ?token= 首次鉴权成功即下发 HttpOnly cookie，页面刷新/静态资源
             # 不再依赖 URL 携带令牌，收敛 Referer/浏览器历史泄露面
-            if query_token and hmac.compare_digest(query_token, access_token):
+            if query_token and hmac.compare_digest(
+                    query_token.encode("utf-8"), access_token.encode("utf-8")):
                 response.set_cookie(
                     ACCESS_TOKEN_COOKIE,
                     access_token,

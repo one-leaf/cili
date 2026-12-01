@@ -16,12 +16,122 @@ class _Tok:
 
 
 def _split_segments(command: str, mode: str) -> list[str]:
-    """按顶层分隔符切段（; && || |），忽略引号内与括号内的内容。"""
+    """按顶层分隔符切段（; && || | 换行），忽略引号内与括号内的内容。
+
+    这是兼容入口：返回尽力而为的分段结果。调用方需要区分「语法是否完整」
+    时用 :func:`_split_segments_checked` / :func:`shell_parse_ok`。
+    """
+    return _split_segments_checked(command, mode)[0]
+
+
+@dataclass
+class _HereDoc:
+    delimiter: str
+    strip_tabs: bool = False
+    quoted: bool = False
+
+
+def _parse_heredoc(command: str, i: int) -> tuple[_HereDoc, int] | None:
+    """解析 ``<<`` / ``<<-`` 定界符；返回 (doc, 指向定界符之后的 index)。"""
+    n = len(command)
+    if command[i:i + 2] != "<<":
+        return None
+    j = i + 2
+    strip_tabs = False
+    if j < n and command[j] == "-":
+        strip_tabs = True
+        j += 1
+    while j < n and command[j] in " \t":
+        j += 1
+    if j >= n:
+        return None
+    chars: list[str] = []
+    quote: str | None = None
+    quoted = False
+    while j < n:
+        c = command[j]
+        if quote is not None:
+            if c == quote:
+                quote = None
+                quoted = True
+                j += 1
+                continue
+            chars.append(c)
+            j += 1
+            continue
+        if c in "'\"":
+            quote = c
+            quoted = True
+            j += 1
+            continue
+        if c == "\\":
+            quoted = True
+            if j + 1 < n:
+                chars.append(command[j + 1])
+                j += 2
+            else:
+                j += 1
+            continue
+        if c.isspace() or c in ";&|<>":
+            break
+        chars.append(c)
+        j += 1
+    delimiter = "".join(chars)
+    if not delimiter:
+        return None
+    return _HereDoc(delimiter, strip_tabs, quoted), j
+
+
+def _consume_heredoc(command: str, i: int, doc: _HereDoc) -> tuple[int, bool, str]:
+    """从 i 开始消费 here-doc 体，返回 (下一行起点, 是否找到定界符, 体文本)。"""
+    n = len(command)
+    body: list[str] = []
+    while i < n:
+        newline = command.find("\n", i)
+        line = command[i:newline] if newline != -1 else command[i:]
+        check = line.lstrip("\t") if doc.strip_tabs else line
+        if check.endswith("\r"):
+            check = check[:-1]
+        if check == doc.delimiter:
+            return (newline + 1 if newline != -1 else n), True, "".join(body)
+        body.append(line + ("\n" if newline != -1 else ""))
+        if newline == -1:
+            break
+        i = newline + 1
+    return n, False, "".join(body)
+
+
+def _split_segments_checked(command: str, mode: str) -> tuple[list[str], bool]:
+    """切段并返回语法是否完整。
+
+    - bash：支持引号、括号、``\\`` 续行、注释、here-doc；
+    - pwsh：支持引号、括号、反引号续行、注释；
+    - 返回 ``ok=False`` 表示引号/here-doc 未闭合，调用方应 fail-closed。
+    """
     segments: list[str] = []
     cur: list[str] = []
+    pending: list[_HereDoc] = []
     i, n = 0, len(command)
     quote: str | None = None
     depth = 0
+    at_word_start = True
+    ok = True
+
+    def flush() -> None:
+        nonlocal cur
+        seg = "".join(cur).strip()
+        if seg:
+            segments.append(seg)
+        cur = []
+
+    def append_body(text: str) -> None:
+        if not text:
+            return
+        if segments:
+            segments[-1] += "\n" + text if not segments[-1].endswith("\n") else text
+        else:
+            cur.append(text)
+
     while i < n:
         c = command[i]
         if quote is not None:
@@ -29,31 +139,111 @@ def _split_segments(command: str, mode: str) -> list[str]:
                 if mode == "pwsh" and i + 1 < n and command[i + 1] == quote:
                     cur.append(command[i:i + 2]); i += 2; continue
                 quote = None
+                cur.append(c); i += 1; continue
+            # bash 双引号内的反斜杠续行；其余转义保留给 _lex 处理
+            if c == "\\" and quote == '"' and mode == "bash" and i + 1 < n:
+                nxt = command[i + 1]
+                if nxt == "\n":
+                    i += 2; continue
+                if nxt == "\r" and i + 2 < n and command[i + 2] == "\n":
+                    i += 3; continue
+                cur.append(command[i:i + 2]); i += 2; continue
+            if mode == "pwsh" and c == "`" and i + 1 < n:
+                nxt = command[i + 1]
+                if nxt == "\n":
+                    i += 2; continue
+                if nxt == "\r" and i + 2 < n and command[i + 2] == "\n":
+                    i += 3; continue
             cur.append(c); i += 1; continue
+
         if c in "'\"":
-            quote = c; cur.append(c); i += 1; continue
+            quote = c; cur.append(c); i += 1; at_word_start = False; continue
+
+        # 续行：bash 用 \，pwsh 用 `
+        if mode == "bash" and c == "\\" and i + 1 < n:
+            nxt = command[i + 1]
+            if nxt == "\n":
+                i += 2; continue
+            if nxt == "\r" and i + 2 < n and command[i + 2] == "\n":
+                i += 3; continue
+            cur.append(command[i:i + 2]); i += 2; at_word_start = False; continue
+        if mode == "pwsh" and c == "`" and i + 1 < n:
+            nxt = command[i + 1]
+            if nxt == "\n":
+                i += 2; continue
+            if nxt == "\r" and i + 2 < n and command[i + 2] == "\n":
+                i += 3; continue
+            cur.append(command[i:i + 2]); i += 2; at_word_start = False; continue
+
         if c == "(":
-            depth += 1; cur.append(c); i += 1; continue
+            depth += 1; cur.append(c); i += 1; at_word_start = True; continue
         if c == ")":
-            depth = max(0, depth - 1); cur.append(c); i += 1; continue
-        if depth == 0 and c == "#":
-            break  # 注释：其后全部忽略
+            depth = max(0, depth - 1); cur.append(c); i += 1; at_word_start = False; continue
+
+        if depth == 0 and c == "#" and at_word_start:
+            newline = command.find("\n", i)
+            if newline == -1:
+                i = n
+                break
+            i = newline
+            continue
+
         if depth == 0 and c in ";&|":
             two = command[i:i + 2]
-            if two in ("&&", "||"):
-                seg = "".join(cur).strip()
-                if seg:
-                    segments.append(seg)
-                cur = []; i += 2; continue
-            seg = "".join(cur).strip()
-            if seg:
-                segments.append(seg)
-            cur = []; i += 1; continue
-        cur.append(c); i += 1
-    seg = "".join(cur).strip()
-    if seg:
-        segments.append(seg)
-    return segments
+            flush()
+            i += 2 if two in ("&&", "||") else 1
+            at_word_start = True
+            continue
+
+        if depth == 0 and c in "\r\n":
+            flush()
+            if c == "\r" and i + 1 < n and command[i + 1] == "\n":
+                i += 2
+            else:
+                i += 1
+            at_word_start = True
+            if pending:
+                for doc in pending:
+                    i, found, body = _consume_heredoc(command, i, doc)
+                    if not doc.quoted:
+                        append_body(body)
+                    if not found:
+                        ok = False
+                        break
+                pending = []
+            continue
+
+        if (
+            mode == "bash"
+            and depth == 0
+            and c == "<"
+            and i + 1 < n
+            and command[i + 1] == "<"
+        ):
+            parsed = _parse_heredoc(command, i)
+            if parsed is not None:
+                doc, j = parsed
+                pending.append(doc)
+                cur.append(command[i:j])
+                i = j
+                at_word_start = False
+                continue
+            cur.append("<<"); i += 2; at_word_start = False; continue
+
+        if c.isspace():
+            cur.append(c); i += 1; at_word_start = True; continue
+
+        cur.append(c); i += 1; at_word_start = False
+
+    if quote is not None or pending:
+        ok = False
+    flush()
+    return segments, ok
+
+
+def shell_parse_ok(command: str, mode: str) -> bool:
+    """命令语法是否完整到可以做只读/deny 判定（未闭合引号/here-doc → False）。"""
+    return _split_segments_checked(command, mode)[1]
 
 
 def _lex(segment: str, mode: str) -> list[_Tok]:

@@ -254,7 +254,8 @@ class TestPrepareTurn:
         assert prepared.mode == "run"
         assert session.messages[1]["content"][0]["_meta"]["outcome"] == "expired"
 
-    def test_unknown_text_denies_and_resumes(self, tmp_path):
+    def test_unknown_text_is_new_message_and_keeps_card(self, tmp_path):
+        """P2-11：非审批 label 的输入是普通指令，不能被「未知文本=拒绝」吞掉。"""
         from core.turn_dispatch import prepare_turn
         messages, permission = _approval_messages(deadline_ts=time.time() + 3600)
         session = FakeSession(messages, tmp_path)
@@ -262,8 +263,9 @@ class TestPrepareTurn:
         runner.permission_store.set_pending(permission)
 
         prepared = prepare_turn(runner, content="换个方式做")
-        assert prepared.mode == "resume"
-        assert session.messages[1]["content"][0]["_meta"]["outcome"] == "denied"
+        assert prepared.mode == "run"
+        assert prepared.user_input == "换个方式做"
+        assert session.messages[1]["content"][0]["_meta"].get("outcome") is None
 
 
 # ─── 看门狗 ────────────────────────────────────────────────────────────

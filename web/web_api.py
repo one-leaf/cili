@@ -10,7 +10,7 @@ import logging
 from contextlib import asynccontextmanager
 from datetime import datetime
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
@@ -20,7 +20,7 @@ from core.config import PROJECT_ROOT, load_config
 from core.teen_mode import TeenLockedOut, TeenModeDenied, get_teen_mode
 from web.access_control import check_access_control as _check_access_control
 from web.access_control import install_access_control
-from web.deps import WEB_DIR, registry
+from web.deps import WEB_DIR, csrf_protect, registry
 from web.routes_ask_user import router as ask_user_router
 from web.routes_chat import router as chat_router
 from web.routes_chatgpt_oauth import router as siwc_router
@@ -93,10 +93,23 @@ async def _teen_locked_handler(request: Request, exc: TeenLockedOut):
 app.add_middleware(
     CORSMiddleware,
     allow_origin_regex=r"^https?://(localhost|127\.0\.0\.1)(:\d+)?$",
-    allow_credentials=True,
+    # 同源前端不需要跨源凭据；本机其它服务的页面不能借 cookie 读 API。
+    allow_credentials=False,
     allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
     allow_headers=["*"],
 )
+
+async def csrf_middleware(request: Request, call_next):
+    """所有非只读请求统一做 CSRF 来源校验（不依赖每个路由记得加 Depends）。"""
+    if request.method not in ("GET", "HEAD", "OPTIONS"):
+        try:
+            csrf_protect(request)
+        except HTTPException as exc:
+            return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
+    return await call_next(request)
+
+
+app.middleware("http")(csrf_middleware)
 
 # 访问控制必须在 CORS 之后注册：Starlette 里「最后添加的中间件在最外层」，
 # 否则预检 OPTIONS 会先被 CORS 放行、绕过令牌校验。

@@ -104,6 +104,16 @@ class Poller:
 
         cursor.uidvalidity = result.uidvalidity
         for item in result.items:
+            if item.reason == "fetch_failed":
+                # 瞬时下载失败不能当「已处理」推进游标：保留该 UID 及之后的消息，
+                # 下一轮从 last_uid 重新拉取；否则这封信永久消失。
+                save_cursor(rt.account_id, cursor)
+                self._set_error("邮件下载失败")
+                logger.warning(
+                    f"[email/poller] 账号 {rt.account_id} 下载失败，"
+                    f"保留 UID {item.uid} 等待下一轮重试"
+                )
+                return
             if item.reason:
                 record_ignored(rt.account_id, item.reason, item.sender)
                 logger.info(

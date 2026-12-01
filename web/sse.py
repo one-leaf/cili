@@ -63,27 +63,34 @@ def make_sse_callbacks(event_queue: queue.Queue[str | None], runner) -> OutputSi
     # 不属于当前会话的帧，否则切走后本回合输出会渲染到另一个会话界面上
     sid = getattr(runner, "current_session_id", "") or ""
 
+    def _put(frame: str) -> None:
+        """请求级队列满时丢帧（全局流仍保留完整输出），避免断连后内存无限增长。"""
+        try:
+            event_queue.put_nowait(frame)
+        except queue.Full:
+            logger.warning("[sse] 请求级队列已满，丢弃一帧（全局流仍保留）")
+
     def on_text(text: str) -> None:
         # Sentinel: 413 retry needs frontend to clear already-streamed text
         if text == RETRY_CLEAR_SENTINEL:
             # 控制信号只走请求级流：刷新后已渲染的正文会在回合结束时由
             # 重拉会话覆盖，不值得为这个罕见路径再引入一套全局清理协议
             event = json.dumps({"type": "retry_clear", "session_id": sid}, ensure_ascii=False)
-            event_queue.put(f"data: {event}\n\n")
+            _put(f"data: {event}\n\n")
             return
         base.on_text(text)
         event = json.dumps({"type": "text", "content": text, "session_id": sid}, ensure_ascii=False)
-        event_queue.put(f"data: {event}\n\n")
+        _put(f"data: {event}\n\n")
 
     def on_thinking(text: str) -> None:
         base.on_thinking(text)
         event = json.dumps({"type": "thinking", "content": text, "session_id": sid}, ensure_ascii=False)
-        event_queue.put(f"data: {event}\n\n")
+        _put(f"data: {event}\n\n")
 
     def on_tool_call(tool_name: str, tool_input: dict, tool_use_id: str) -> None:
         base.on_tool_call(tool_name, tool_input, tool_use_id)
         event = json.dumps({"type": "tool_use", "tool": tool_name, "input": tool_input, "tool_use_id": tool_use_id, "session_id": sid}, ensure_ascii=False)
-        event_queue.put(f"data: {event}\n\n")
+        _put(f"data: {event}\n\n")
 
     def on_tool_result(tool_name: str, output: str, is_error: bool, tool_use_id: str) -> None:
         # Skip tool_result SSE for placeholder tools (they have dedicated SSE events)
@@ -91,28 +98,28 @@ def make_sse_callbacks(event_queue: queue.Queue[str | None], runner) -> OutputSi
             return
         base.on_tool_result(tool_name, output, is_error, tool_use_id)
         event = json.dumps({"type": "tool_result", "tool": tool_name, "content": output, "is_error": is_error, "tool_use_id": tool_use_id, "session_id": sid}, ensure_ascii=False)
-        event_queue.put(f"data: {event}\n\n")
+        _put(f"data: {event}\n\n")
 
         # todo 更新事件（工具名判断与数据提取在 core，传输层只做序列化）
         todo_ev = todo_update_event(tool_name, is_error, runner.session, runner.workspace_uuid or "")
         if todo_ev:
-            event_queue.put(f"data: {json.dumps(todo_ev, ensure_ascii=False)}\n\n")
+            _put(f"data: {json.dumps(todo_ev, ensure_ascii=False)}\n\n")
 
     def on_session_start(exec_id: str, task_summary: str) -> None:
         event = json.dumps({"type": "session_start", "exec_id": exec_id, "task_summary": task_summary, "session_id": sid}, ensure_ascii=False)
-        event_queue.put(f"data: {event}\n\n")
+        _put(f"data: {event}\n\n")
 
     def on_session_complete(exec_id: str, status: str = "completed") -> None:
         event = json.dumps({"type": "session_complete", "exec_id": exec_id,
                             "status": status, "session_id": sid}, ensure_ascii=False)
-        event_queue.put(f"data: {event}\n\n")
+        _put(f"data: {event}\n\n")
 
     def on_user_message(payload: dict) -> None:
         # 排队消息投递：请求级流即时校正乐观气泡；全局流（后台泵）由
         # default_sink 负责，两路都带 item_ids，前端据此幂等去重。
         base.on_user_message(payload)
         event = json.dumps({"type": "user_message", "session_id": sid, **payload}, ensure_ascii=False)
-        event_queue.put(f"data: {event}\n\n")
+        _put(f"data: {event}\n\n")
 
     return OutputSink(
         on_text=on_text,
@@ -158,6 +165,18 @@ def sse_run_response(
         task = asyncio.ensure_future(loop.run_in_executor(get_stream_executor(), run_fn))
         try:
             while True:
+                # runner 线程已经结束且队列已空：不能再等下去，否则客户端会收到
+                # 永不完结的空流，runner 异常也被静默吞掉。
+                if task.done() and event_queue.empty():
+                    if not task.cancelled():
+                        exc = task.exception()
+                        if exc is not None:
+                            err = json.dumps(
+                                {"type": "error", "message": str(exc)},
+                                ensure_ascii=False,
+                            )
+                            yield f"data: {err}\n\n"
+                    break
                 try:
                     # 走专用池：避免阻塞的 queue.get 卡住事件循环，也不占用默认
                     # executor（长驻流会把请求期短任务饿死，见 core/stream_executor）

@@ -264,14 +264,18 @@ class TestStreamingController:
         assert target.restarts == 1
         assert target.last == "新的回答"
 
-    def test_longer_divergent_text_appends_tail_only(self):
-        """更长但前缀发散 → 只追加尾巴，不回退已下发内容。"""
+    def test_longer_divergent_text_restarts_without_snowball(self):
+        """更长但前缀发散 → 另开一条流；后续推送不能重复追加尾巴。"""
         ctl, target, clock = self._make(flush_interval=0.0)
         ctl.push("abcdef")
         clock.advance(1.0)
         ctl.push("abcXYZdefg")
-        assert target.restarts == 0
-        assert target.last == "abcdef" + "XYZdefg"
+        assert target.restarts == 1
+        assert target.last == "abcXYZdefg"
+        clock.advance(1.0)
+        ctl.push("abcXYZdefg and more")
+        assert target.last == "abcXYZdefg and more"
+        assert target.last.count("XYZdefg") == 1
 
     def test_whitespace_normalized_prefix_match(self):
         ctl, target, clock = self._make(flush_interval=0.0)

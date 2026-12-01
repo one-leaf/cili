@@ -97,7 +97,8 @@ def extract_text(msg: Message) -> str:
             elif content_type == "text/html":
                 html_parts.append(_part_text(part))
 
-    if plain_parts:
+    # 只有「非空白 plain」才优先；否则 HTML-only 邮件会被空白 text/plain 判空丢弃。
+    if any(t.strip() for t in plain_parts):
         text = "\n".join(t for t in plain_parts if t.strip())
     else:
         converter = _HtmlToText()

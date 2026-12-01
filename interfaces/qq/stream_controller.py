@@ -153,15 +153,14 @@ class StreamingController:
                 self._target.restart()
                 self._accepted = ""
             else:
-                # 更长但前缀发散 → 只追加发散出来的尾巴，不回退已下发内容
-                common = _common_prefix_len(self._accepted, text)
-                extra = text[common:]
-                merged = self._accepted + extra
+                # 更长但前缀发散 → 已下发内容无法再被 replace 更新，按新回复另开一条流。
+                # 继续“追加尾巴”会让下一片再次基于分叉文本比较，逐片重复追加。
                 logger.warning(
-                    f"[qq/stream_controller] 前缀发散（{len(self._accepted)}→{len(text)}，"
-                    f"公共前缀 {common}），改为追加尾巴 {len(extra)} 字符"
+                    f"[qq/stream_controller] 前缀发散且更长（{len(self._accepted)}→{len(text)}），"
+                    f"作为新回复另开一条流"
                 )
-                text = merged
+                self._target.restart()
+                self._accepted = ""
 
         self._target.push(text, final=final)
         self._accepted = text

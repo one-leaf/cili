@@ -5,12 +5,13 @@
 正文/思考/工具卡片就再也收不到，且跑完没有信号让界面重拉。
 """
 
+import asyncio
 import json
 import queue
 from types import SimpleNamespace
 
 from core.output_sink import OutputSink
-from web.sse import make_sse_callbacks
+from web.sse import make_sse_callbacks, sse_run_response
 
 
 def _drain(q: queue.Queue) -> list:
@@ -30,6 +31,29 @@ class _FakeRunner:
         self.session = None
         self.workspace_uuid = ""
         self.current_session_id = session_id
+
+
+class TestRunResponseTermination:
+    def test_stream_ends_when_runner_finishes_without_sentinel(self):
+        """runner 线程结束且队列为空时必须收尾，不能永久空转。"""
+        q: queue.Queue = queue.Queue()
+        response = sse_run_response(lambda: None, q, poll_timeout=0.05)
+
+        async def _collect():
+            return [chunk async for chunk in response.body_iterator]
+
+        chunks = asyncio.run(asyncio.wait_for(_collect(), timeout=2))
+        assert any("done" in chunk for chunk in chunks)
+
+
+class TestQueueBackpressure:
+    def test_full_queue_drops_frame_without_blocking(self):
+        """请求级队列满时丢帧，不能阻塞 runner 线程。"""
+        q: queue.Queue = queue.Queue(maxsize=1)
+        q.put("occupied")
+        sink = make_sse_callbacks(q, _FakeRunner(OutputSink()))
+        sink.on_text("hello")          # 不应抛 queue.Full / 阻塞
+        assert q.qsize() == 1
 
 
 class TestFanOutToDefaultSink:

@@ -287,8 +287,16 @@ class BackgroundMixin:
                 env=self._background_env(),
             )
 
-            # Create output queue and reader thread
-            output_queue: queue.Queue[str | None] = queue.Queue()
+            # Create output queue and reader thread.
+            # 队列必须有上限：消费端断开后 reader 不能无限积累内存；
+            # 丢帧是安全的，完整输出仍写入 output_file。
+            output_queue: queue.Queue[str | None] = queue.Queue(maxsize=1000)
+
+            def _put_line(line: str) -> None:
+                try:
+                    output_queue.put_nowait(line)
+                except queue.Full:
+                    logger.warning("[bg] 输出队列已满，丢弃一帧（文件仍保留完整输出）")
 
             def reader_thread():
                 # 复用单一句柄写输出文件，避免每行 open/close 的高开销（T23）
@@ -302,7 +310,7 @@ class BackgroundMixin:
                         f_out = None
                 try:
                     for line in proc.stdout:
-                        output_queue.put(line)
+                        _put_line(line)
                         # Write to output file in real-time
                         if f_out:
                             try:
