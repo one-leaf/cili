@@ -23,7 +23,11 @@ from typing import Any
 
 import httpx
 
-from core.compression import approx_token_count, truncate_middle, truncate_result
+from core.compression import (
+    approx_token_count,
+    truncate_middle_with_offset,
+    truncate_result,
+)
 from core.handoff import build_handoff_document
 from core.image_pipeline import (
     DEFAULT_MAX_BYTES,
@@ -753,17 +757,21 @@ class TurnExecutor:
                             block["content"] = "[工具正在执行中...]"
                             continue
 
-                        # Truncate + guide
+                        # Truncate + guide：只有真的截断才提示，offset 用实际头部字符数。
                         if truncated:
-                            truncated_content = truncate_middle(file_content, 8000)
-                            guide = (
-                                f"\n\n---\n"
-                                f"[提示] 工具输出过长（{file_size:,} 字节 / {len(file_content):,} 字符），已截断显示。"
-                                f'如需查看完整内容，请调用 read_tool_result('
-                                f'tool_use_id="{block.get("tool_use_id", "")}", offset=8000) '
-                                f"继续分段读取；完整输出也保存在文件: {file_path}。"
-                            )
-                            block["content"] = truncated_content + guide
+                            shown, offset = truncate_middle_with_offset(file_content, 8000)
+                            if offset:
+                                guide = (
+                                    f"\n\n---\n"
+                                    f"[提示] 工具输出过长（{file_size:,} 字节 / {len(file_content):,} 字符），已截断显示。"
+                                    f'如需查看完整内容，请调用 read_tool_result('
+                                    f'tool_use_id="{block.get("tool_use_id", "")}", offset={offset}) '
+                                    f"继续分段读取；完整输出也保存在文件: {file_path}。"
+                                )
+                                block["content"] = shown + guide
+                            else:
+                                # 外置只是因为超过 10KB，实际内容仍能完整展示。
+                                block["content"] = shown
                         else:
                             block["content"] = truncate_result(file_content, Tool.MAX_TOOL_RESULT_SIZE_CHARS)
 

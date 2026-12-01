@@ -42,8 +42,14 @@ BASE_HEADERS = {
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
         "(KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36"
     ),
-    "X-ND-AUTH": anonymous_nd_auth(),
 }
+
+
+def base_headers() -> dict[str, str]:
+    """每次取用时生成新的 X-ND-AUTH nonce，避免整个进程复用同一份签名。"""
+    headers = dict(BASE_HEADERS)
+    headers["X-ND-AUTH"] = anonymous_nd_auth()
+    return headers
 
 
 # ── 登录凭据与 MAC 签名 ────────────────────────────────────────────────────────

@@ -78,6 +78,16 @@ def validate_workspace_uuid(workspace_uuid: str) -> None:
         raise HTTPException(status_code=400, detail="Invalid workspace_uuid format")
 
 
+def validate_account_id(account_id: str) -> str:
+    """账号 id 会被拼进数据目录/凭证文件名，Web 路由入口统一挡路径分隔与 ..。"""
+    from core.account_ids import validate_account_id as _validate
+
+    try:
+        return _validate(account_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 def validate_exec_id(exec_id: str) -> None:
     """Validate exec_id format to prevent path traversal."""
     if not _SAFE_ID_RE.match(exec_id):

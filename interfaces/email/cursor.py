@@ -4,7 +4,7 @@
 
 - ``data/cili/tools/email/accounts/{id}.json``：UIDVALIDITY + last_uid（单条状态）；
 - ``data/cili/tools/email/accounts/{id}.ignored.jsonl``：拦截事件，一行一条、
-  只追加，不设条数上限；单行损坏只跳过该条，不影响其余记录与游标。
+  追加写；超过大小上限时保留最近若干行；单行损坏只跳过该条，不影响其余记录与游标。
 
 文件不存在 = 首次启动：轮询层据此跳过历史邮件（§3.7）。旧版把 ``ignored``
 内嵌在游标 JSON 里，首次加载自动迁移到 JSONL。
@@ -20,7 +20,10 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from core.config import DATA_DIR
-from core.fs_utils import atomic_write_json, load_json_or_backup
+from core.fs_utils import atomic_write_json, atomic_write_text, load_json_or_backup
+
+_MAX_IGNORED_BYTES = 5 * 1024 * 1024
+_KEEP_IGNORED_LINES = 5000
 
 logger = logging.getLogger(__name__)
 
@@ -64,12 +67,18 @@ def _lock_for(path: Path) -> threading.Lock:
 
 def cursor_path(account_id: str) -> Path:
     """游标文件路径（账号 id = 邮箱地址，已由配置层校验无路径分隔符）。"""
-    return DATA_DIR / "tools" / "email" / "accounts" / f"{account_id}.json"
+    from core.account_ids import validate_account_id
+
+    return DATA_DIR / "tools" / "email" / "accounts" / f"{validate_account_id(account_id)}.json"
 
 
 def ignored_events_path(account_id: str) -> Path:
     """拦截事件 JSONL 路径（与游标同目录，按账号分文件）。"""
-    return DATA_DIR / "tools" / "email" / "accounts" / f"{account_id}.ignored.jsonl"
+    from core.account_ids import validate_account_id
+
+    return DATA_DIR / "tools" / "email" / "accounts" / (
+        f"{validate_account_id(account_id)}.ignored.jsonl"
+    )
 
 
 def load_cursor(account_id: str) -> CursorData | None:
@@ -88,12 +97,12 @@ def load_cursor(account_id: str) -> CursorData | None:
     return cursor
 
 
-def save_cursor(account_id: str, cursor: CursorData) -> bool:
+def save_cursor(account_id: str, cursor: CursorData, *, fsync: bool = True) -> bool:
     path = cursor_path(account_id)
     try:
         with _lock_for(path):
             path.parent.mkdir(parents=True, exist_ok=True)
-            atomic_write_json(path, cursor.to_dict())
+            atomic_write_json(path, cursor.to_dict(), fsync=fsync)
         return True
     except OSError:
         return False
@@ -108,6 +117,15 @@ def _append_events(account_id: str, events: list[dict]) -> None:
             for event in events:
                 f.write(json.dumps(event, ensure_ascii=False) + "\n")
             f.flush()
+        # 文件按时间追加；超限时只保留最近一段，避免长期运行无限增长。
+        try:
+            if path.stat().st_size > _MAX_IGNORED_BYTES:
+                lines = path.read_text(encoding="utf-8").splitlines()
+                atomic_write_text(
+                    path, "\n".join(lines[-_KEEP_IGNORED_LINES:]) + "\n"
+                )
+        except OSError as e:
+            logger.warning("[email] 轮转拦截记录失败: %s（%s）", e, path)
 
 
 def _read_events(account_id: str) -> list[dict]:

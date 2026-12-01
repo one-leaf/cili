@@ -24,7 +24,9 @@ class SiwcTransientError(RuntimeError):
     oauth_kind = "transient"
 
 
-_LOCK = threading.Lock()
+_CACHE_LOCK = threading.RLock()
+_REFRESH_LOCKS: dict[str, threading.Lock] = {}
+_REFRESH_LOCKS_GUARD = threading.Lock()
 _CACHE: dict[str, Credentials] = {}
 
 
@@ -32,22 +34,37 @@ def _cache_key(credential: str) -> str:
     return credential.strip()
 
 
+def _refresh_lock(credential: str) -> threading.Lock:
+    """按 credential 分的刷新锁：不同供应商/账号不再互相串行。"""
+    key = _cache_key(credential)
+    with _REFRESH_LOCKS_GUARD:
+        lock = _REFRESH_LOCKS.get(key)
+        if lock is None:
+            lock = threading.Lock()
+            _REFRESH_LOCKS[key] = lock
+        return lock
+
+
 def _remember(credential: str, creds: Credentials) -> None:
-    _CACHE[_cache_key(credential)] = creds
+    with _CACHE_LOCK:
+        _CACHE[_cache_key(credential)] = creds
 
 
 def _lookup(credential: str) -> Credentials | None:
     key = _cache_key(credential)
-    creds = _CACHE.get(key)
+    with _CACHE_LOCK:
+        creds = _CACHE.get(key)
     if creds is None:
         creds = store.load(credential)
         if creds is not None:
-            _CACHE[key] = creds
+            with _CACHE_LOCK:
+                _CACHE[key] = creds
     return creds
 
 
 def _forget(credential: str) -> None:
-    _CACHE.pop(_cache_key(credential), None)
+    with _CACHE_LOCK:
+        _CACHE.pop(_cache_key(credential), None)
 
 
 def get_access_token(credential: str, *, force_refresh: bool = False) -> str:
@@ -58,10 +75,12 @@ def get_access_token(credential: str, *, force_refresh: bool = False) -> str:
     if not credential:
         raise SiwcAuthRequired("请先在设置页登录 ChatGPT")
 
-    if not _LOCK.acquire(timeout=const.REFRESH_TIMEOUT_SECONDS + 5):
+    lock = _refresh_lock(credential)
+    if not lock.acquire(timeout=const.REFRESH_TIMEOUT_SECONDS + 5):
         raise SiwcTransientError("ChatGPT 凭证刷新等待超时，请稍后重试")
 
     try:
+        # 等锁期间可能已被另一线程刷新：锁内二次读取，避免重复刷新。
         creds = _lookup(credential)
         if creds is None:
             raise SiwcAuthRequired("请先在设置页登录 ChatGPT")
@@ -100,14 +119,13 @@ def get_access_token(credential: str, *, force_refresh: bool = False) -> str:
         _remember(credential, new_creds)
         return new_creds.access_token
     finally:
-        _LOCK.release()
+        lock.release()
 
 
 def save_login_result(creds: Credentials) -> str:
     """登录换码成功后落盘（先写文件再返回 credential）。"""
     credential = store.save(creds)
-    with _LOCK:
-        _remember(credential, creds)
+    _remember(credential, creds)
     return credential
 
 
@@ -138,5 +156,5 @@ def logout(credential: str, *, revoke: bool = True) -> dict:
 
 
 def shutdown() -> None:
-    with _LOCK:
+    with _CACHE_LOCK:
         _CACHE.clear()

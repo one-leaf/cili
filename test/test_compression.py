@@ -6,7 +6,24 @@ from core.compression import (
     count_messages_tokens,
     count_tokens_approx,
     microcompact_mark_orphans_and_errors,
+    truncate_middle_with_offset,
 )
+
+
+class TestTruncateMiddleOffset:
+    def test_offset_is_head_char_length_not_token_budget(self):
+        """CJK 下 offset 必须是实际头部字符数，不能把 token/字节预算当 offset。"""
+        text = "中" * 20_000
+        shown, offset = truncate_middle_with_offset(text, 1_000)
+        assert offset > 0
+        assert text[:offset] == shown[:offset]
+        assert offset < len(text)
+
+    def test_no_truncation_returns_zero_offset(self):
+        text = "短文本"
+        shown, offset = truncate_middle_with_offset(text, 1_000)
+        assert shown == text
+        assert offset == 0
 
 
 class TestCountTokensApprox:

@@ -36,11 +36,15 @@ def clean_surrogates(text: str) -> str:
     return ''.join(c for c in text if not (0xD800 <= ord(c) <= 0xDFFF))
 
 
-def strip_scaffolding(text: str) -> str:
-    """剥离内部脚手架块与模型推理内容，返回去首尾空白的文本。"""
+def strip_scaffolding(text: str, *, strip: bool = True) -> str:
+    """剥离内部脚手架块与模型推理内容。
+
+    ``strip=False`` 保留首尾空白：QQ 流式回调按 delta 拼接，逐片 strip 会把
+    单词间的空格和换行吃掉。
+    """
     if not text:
         return ""
     result = text
     for pattern in _INTERNAL_PATTERNS:
         result = pattern.sub("", result)
-    return result.strip()
+    return result.strip() if strip else result

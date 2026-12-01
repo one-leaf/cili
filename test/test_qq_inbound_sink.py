@@ -137,6 +137,15 @@ class TestQQSinkTranscript:
         assert "内部" not in pushed[-1][0]
         assert "答案" in pushed[-1][0]
 
+    def test_delta_whitespace_is_preserved(self):
+        """逐 delta 回调不能 strip，否则单词粘连、空行丢失。"""
+        sink, pushed = self._sink()
+        sink.on_text("Hello")
+        sink.on_text(" world")
+        sink.on_text("\n\n")
+        sink.on_text("next")
+        assert pushed[-1][0] == "Hello world\n\nnext"
+
     def test_build_returns_output_sink(self):
         from core.output_sink import OutputSink
         sink, _ = self._sink()

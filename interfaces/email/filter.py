@@ -49,11 +49,10 @@ def sender_address(msg: Message) -> str:
 
 
 def is_allowed(sender: str, allowed_senders: list[str] | tuple[str, ...]) -> bool:
-    """白名单匹配（大小写不敏感）。空白名单 = 全部拒绝。"""
-    addr = (sender or "").strip().lower()
-    if not addr:
-        return False
-    return addr in {str(a).strip().lower() for a in allowed_senders or ()}
+    """白名单匹配（大小写不敏感，支持 fnmatch 通配）。空白名单 = 全部拒绝。"""
+    from core.mail.accounts import address_allowed
+
+    return address_allowed(sender, allowed_senders)
 
 
 def _parse_auth_results(msg: Message) -> dict[str, str]:

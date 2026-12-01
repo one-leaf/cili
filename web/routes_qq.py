@@ -18,7 +18,12 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Query
 
 from interfaces.qq.config import load_qq_accounts
-from web.deps import interface_restart, interface_running, teen_guard
+from web.deps import (
+    interface_restart,
+    interface_running,
+    teen_guard,
+    validate_account_id,
+)
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -72,6 +77,7 @@ async def qq_logout(account_id: str) -> dict[str, Any]:
     与微信「断开连接」（登出清凭证）同语义。启用开关不动——是否还留这个账号
     由用户的「启用」+ 保存决定。
     """
+    account_id = validate_account_id(account_id)
     try:
         from interfaces.qq import stop_qq_interface
 
@@ -101,6 +107,7 @@ async def qq_logout(account_id: str) -> dict[str, Any]:
              dependencies=[Depends(teen_guard("config_update"))])
 async def qq_login_start(account_id: str) -> dict[str, Any]:
     """建绑定任务、生成二维码。AppSecret 经服务端加密回传后只落配置文件。"""
+    account_id = validate_account_id(account_id)
     try:
         from interfaces.qq.login import get_login_store
 
@@ -115,6 +122,7 @@ async def qq_login_status(
     session_id: str = Query(""),
 ) -> dict[str, Any]:
     """轮询扫码绑定状态（前端每 2s 调一次）。完成时凭据已落库并尝试拉起宿主。"""
+    account_id = validate_account_id(account_id)
     if not session_id:
         raise HTTPException(status_code=400, detail="缺少 session_id")
     try:
@@ -139,6 +147,7 @@ async def qq_login_cancel(
     session_id: str = Query(""),
 ) -> dict[str, Any]:
     """取消扫码绑定（丢弃会话）。"""
+    account_id = validate_account_id(account_id)
     if not session_id:
         raise HTTPException(status_code=400, detail="缺少 session_id")
     from interfaces.qq.login import get_login_store

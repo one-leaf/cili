@@ -11,6 +11,7 @@ import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from core.coerce import coerce_int
 from core.config_migrations import migrate_legacy_config
 from core.fs_utils import atomic_write_json
 from core.paths import resolve_storage_path
@@ -266,15 +267,16 @@ class SystemConfig:
     @classmethod
     def from_dict(cls, data: dict) -> "SystemConfig":
         """Parse SystemConfig from a dict."""
-        max_concurrent_agents = int(data.get("max_concurrent_agents", 2))
-        max_concurrent_agents = max(1, min(10, max_concurrent_agents))
+        max_concurrent_agents = coerce_int(
+            data.get("max_concurrent_agents"), 2, minimum=1, maximum=10
+        )
         return cls(
             pip_mirror=data.get("pip_mirror", "https://repo.huaweicloud.com/repository/pypi/simple/"),
             allowed_ips=data.get("allowed_ips") or [],
             browser_path=data.get("browser_path", ""),
             search_engine=data.get("search_engine", "bing"),
             mineru_api_key=data.get("mineru_api_key", ""),
-            max_iterations=int(data.get("max_iterations", 200)),
+            max_iterations=coerce_int(data.get("max_iterations"), 200, minimum=1),
             max_concurrent_agents=max_concurrent_agents,
             access_token=data.get("access_token", ""),
             parallel_tools=bool(data.get("parallel_tools", True)),
@@ -312,7 +314,7 @@ class MCPConfig:
         return cls(
             url=data.get("url", ""),
             headers=dict(data.get("headers", {})),
-            tool_timeout=int(data.get("tool_timeout", 30)),
+            tool_timeout=coerce_int(data.get("tool_timeout"), 30, minimum=1),
             enabled_tools=list(data.get("enabled_tools", ["*"])),
         )
 
@@ -369,24 +371,26 @@ class ImageConfig:
             mode = "current_turn"
         return cls(
             history_mode=mode,
-            max_dimension=max(1, int(data.get("max_dimension", 4096))),
-            request_image_max_bytes=max(
-                1, int(data.get("request_image_max_bytes", 2 * 1024 * 1024))
+            max_dimension=coerce_int(data.get("max_dimension"), 4096, minimum=1),
+            request_image_max_bytes=coerce_int(
+                data.get("request_image_max_bytes"), 2 * 1024 * 1024, minimum=1
             ),
-            max_request_image_bytes=max(
-                1, int(data.get("max_request_image_bytes", 20 * 1024 * 1024))
+            max_request_image_bytes=coerce_int(
+                data.get("max_request_image_bytes"), 20 * 1024 * 1024, minimum=1
             ),
-            max_images_per_request=max(1, int(data.get("max_images_per_request", 100))),
-            outbound_image_hard_limit=max(
-                1, int(data.get("outbound_image_hard_limit", 100))
+            max_images_per_request=coerce_int(
+                data.get("max_images_per_request"), 100, minimum=1
             ),
-            max_images_per_tool_result=max(
-                1, int(data.get("max_images_per_tool_result", 8))
+            outbound_image_hard_limit=coerce_int(
+                data.get("outbound_image_hard_limit"), 100, minimum=1
             ),
-            eviction_batch=max(1, int(data.get("eviction_batch", 4))),
-            eviction_floor=max(0, int(data.get("eviction_floor", 3))),
+            max_images_per_tool_result=coerce_int(
+                data.get("max_images_per_tool_result"), 8, minimum=1
+            ),
+            eviction_batch=coerce_int(data.get("eviction_batch"), 4, minimum=1),
+            eviction_floor=coerce_int(data.get("eviction_floor"), 3, minimum=0),
             dedupe_inline_images=bool(data.get("dedupe_inline_images", True)),
-            jpeg_quality=max(1, min(100, int(data.get("jpeg_quality", 85)))),
+            jpeg_quality=coerce_int(data.get("jpeg_quality"), 85, minimum=1, maximum=100),
         )
 
     def to_dict(self) -> dict:
@@ -852,6 +856,8 @@ def get_all_workspace_uuids() -> list[str]:
 # update_config）的就地改写不会污染缓存。
 _GLOBAL_CONFIG_CACHE: dict = {}
 _GLOBAL_CONFIG_SIG: tuple | None = None
+# setting.json 的读-改-写必须串行：多个段的保存方并发时会互相覆盖。
+_GLOBAL_CONFIG_LOCK = threading.RLock()
 
 
 def load_global_config() -> dict:
@@ -888,13 +894,25 @@ def load_global_config() -> dict:
 
 def save_global_config(config: dict) -> bool:
     """Save global model configuration to data/cili/setting.json."""
-    try:
-        atomic_write_json(GLOBAL_CONFIG_PATH, config)
-        reset_workspaces_root_cache()
-        return True
-    except OSError as e:
-        logger.warning(f"Failed to save {GLOBAL_CONFIG_PATH}: {e}")
-        return False
+    with _GLOBAL_CONFIG_LOCK:
+        try:
+            atomic_write_json(GLOBAL_CONFIG_PATH, config)
+            reset_workspaces_root_cache()
+            return True
+        except OSError as e:
+            logger.warning(f"Failed to save {GLOBAL_CONFIG_PATH}: {e}")
+            return False
+
+
+def update_global_config(mutator) -> bool:
+    """原子读-改-写 setting.json：mutator 收到最新配置副本，返回是否写成功。
+
+    所有按段保存的调用方都应走这里，避免「读旧快照 → 整份写回」覆盖其它段的更新。
+    """
+    with _GLOBAL_CONFIG_LOCK:
+        raw = migrate_legacy_config(load_global_config())
+        mutator(raw)
+        return save_global_config(raw)
 
 
 def load_config(model_override: str | None = None) -> Config:

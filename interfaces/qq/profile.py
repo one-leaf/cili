@@ -13,6 +13,7 @@
 
 from core.interface_profile import InterfaceProfile, register_profile
 from core.text_chunk import MAX_CHUNK_CHARS
+from interfaces.qq.config import DEFAULT_MAX_OUTBOUND_FILES
 from interfaces.qq.media import _IMAGE_EXTS, HARD_LIMIT_BYTES
 
 PROFILE = InterfaceProfile(
@@ -27,7 +28,7 @@ PROFILE = InterfaceProfile(
     file_delivery="upload",
     file_size_limit_mb=HARD_LIMIT_BYTES // (1024 * 1024),
     # 流式消息占 1 次被动回复，单条用户消息共 4 次 → 出站文件 1+N ≤ 4
-    max_files_per_turn=3,
+    max_files_per_turn=DEFAULT_MAX_OUTBOUND_FILES,
 )
 
 register_profile(PROFILE)

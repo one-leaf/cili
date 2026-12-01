@@ -137,6 +137,11 @@ class TestLimits:
         with pytest.raises(QueueError):
             q.enqueue(KEY, _item("图", image_data="A" * 128))
 
+    def test_image_bytes_uses_decoded_size(self, q, monkeypatch):
+        """base64 字符数按 3/4 折算成原始字节，不能把编码串当字节。"""
+        monkeypatch.setattr(tq_mod, "MAX_IMAGE_BYTES", 100)
+        q.enqueue(KEY, _item("图", image_data="A" * 128))  # 解码后 ≈96 字节
+
 
 class TestDrainBudget:
     def test_takes_oldest_batch_within_budget(self, q):

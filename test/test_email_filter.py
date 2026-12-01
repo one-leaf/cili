@@ -48,6 +48,12 @@ class TestSenderHelpers:
         assert not is_allowed("me@example.com", [])
         assert not is_allowed("", ALLOWED)
 
+    def test_whitelist_supports_wildcards(self):
+        """发件人白名单与收件人白名单同口径：支持 fnmatch 通配。"""
+        assert is_allowed("boss@company.com", ["*@company.com"])
+        assert is_allowed("a@sub.company.com", ["*@*.company.com"])
+        assert not is_allowed("boss@evil.com", ["*@company.com"])
+
 
 class TestGates:
     def test_whitelisted_passes(self):

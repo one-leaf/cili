@@ -28,10 +28,10 @@ import httpx
 
 from core.fs_utils import atomic_write_json, load_json_or_backup
 from core.textbooks.smartedu import (
-    BASE_HEADERS,
     PRIVATE_CDN_HOSTS,
     OfficialBook,
     OfficialCatalog,
+    base_headers,
     build_nd_auth,
     clear_credentials,
     credentials,
@@ -159,7 +159,7 @@ def _cdn_candidates(url: str) -> list[str]:
 
 
 def _signed_headers(url: str) -> dict[str, str]:
-    headers = dict(BASE_HEADERS)
+    headers = base_headers()
     headers["X-ND-AUTH"] = build_nd_auth(url, "GET")
     return headers
 
@@ -468,7 +468,7 @@ class TextbookTaskManager:
                     progress.status = "skipped"
                     size = target.stat().st_size
                     progress.total_size = progress.downloaded_bytes = size
-                    progress.sha256 = _file_sha256(target)
+                    progress.sha256 = await asyncio.to_thread(_file_sha256, target)
                     _record_book(task.workspace_dir, task.source_commit, progress)
                     return
                 raise TextbookDownloadError(f"目标教材已存在且大小不符: {target}")
@@ -503,7 +503,7 @@ class TextbookTaskManager:
             os.replace(part_path, target)
             progress.status = "done"
             progress.total_size = progress.downloaded_bytes = size
-            progress.sha256 = _file_sha256(target)
+            progress.sha256 = await asyncio.to_thread(_file_sha256, target)
             shutil.rmtree(temp_dir, ignore_errors=True)
             _record_book(task.workspace_dir, task.source_commit, progress)
         except asyncio.CancelledError:

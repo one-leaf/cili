@@ -78,7 +78,8 @@ def _image_bytes(user_input: Any) -> int:
     for block in user_input:
         if not isinstance(block, dict) or block.get("type") != "image":
             continue
-        total += len(str((block.get("source") or {}).get("data", "")))
+        # base64 字符数 → 原始字节数（约 3/4），不能把编码后的字符当字节。
+        total += len(str((block.get("source") or {}).get("data", ""))) * 3 // 4
     return total
 
 

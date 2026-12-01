@@ -292,11 +292,13 @@ class BackgroundMixin:
             # 丢帧是安全的，完整输出仍写入 output_file。
             output_queue: queue.Queue[str | None] = queue.Queue(maxsize=1000)
 
-            def _put_line(line: str) -> None:
+            def _put_line(line: str | None) -> None:
                 try:
                     output_queue.put_nowait(line)
                 except queue.Full:
-                    logger.warning("[bg] 输出队列已满，丢弃一帧（文件仍保留完整输出）")
+                    if line is not None:
+                        logger.warning("[bg] 输出队列已满，丢弃一帧（文件仍保留完整输出）")
+                    # EOF 哨兵也允许丢弃：读取侧用 process.poll() 兜底判断结束。
 
             def reader_thread():
                 # 复用单一句柄写输出文件，避免每行 open/close 的高开销（T23）
@@ -330,7 +332,7 @@ class BackgroundMixin:
                             f_out.close()
                         except Exception:
                             pass
-                    output_queue.put(None)  # Sentinel: EOF
+                    _put_line(None)  # Sentinel: EOF（队列满时允许丢弃）
 
             thread = threading.Thread(target=reader_thread, daemon=True)
             thread.start()

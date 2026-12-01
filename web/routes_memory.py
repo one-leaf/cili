@@ -68,7 +68,9 @@ async def list_memory(workspace_uuid: str, memory_type: str = "", status: str = 
                 "entries": [], "pending": 0}
     store = MemoryStore(md)
     try:
-        entries = store.list(type_=memory_type or None, status=status or None)
+        entries = await asyncio.to_thread(
+            store.list, type_=memory_type or None, status=status or None
+        )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     if q:
@@ -81,11 +83,15 @@ async def list_memory(workspace_uuid: str, memory_type: str = "", status: str = 
             or ql in str(e.get("tags", [])).lower()
         ]
     journal = Journal(md)
+    stats, pending = await asyncio.gather(
+        asyncio.to_thread(store.stat),
+        asyncio.to_thread(journal.pending_count),
+    )
     return {
         "enabled": memory_enabled(workspace_uuid),
-        "stats": store.stat(),
+        "stats": stats,
         "entries": entries[:500],
-        "pending": journal.pending_count(),
+        "pending": pending,
     }
 
 

@@ -23,12 +23,39 @@ from core.tools.permission import (
     permission_placeholder_text,
 )
 
-# MCP 工具没有统一的能力声明，按名字识别写/执行类操作，至少让它们过审批门。
-_WRITE_LIKE_MCP = re.compile(
-    r"(write|create|update|delete|remove|send|post|put|patch|exec|run|shell|"
-    r"command|upload|move|rename|insert|drop|set|apply|publish)",
-    re.IGNORECASE,
-)
+# MCP 工具没有统一的能力声明：拆成 token 判断，读类只有在没有破坏性动词时放行。
+_READ_TOKENS = frozenset({
+    "get", "list", "search", "read", "query", "fetch", "find", "describe",
+    "status", "show", "count", "exists", "check", "validate", "preview",
+    "lookup", "view",
+})
+_WRITE_TOKENS = frozenset({
+    "write", "create", "update", "delete", "remove", "send", "post", "put",
+    "patch", "exec", "execute", "run", "shell", "command", "upload", "move",
+    "rename", "insert", "drop", "set", "apply", "publish", "merge", "close",
+    "add", "comment", "approve", "assign", "archive", "enable", "disable",
+    "start", "stop", "restart", "cancel", "invite", "share", "grant", "revoke",
+    "transfer", "submit", "commit", "push", "label", "lock", "unlock", "pin",
+    "mark", "resolve", "reopen",
+})
+# run/set 单独处理：run_query 是只读，get_settings 不应因 set 被误伤。
+_DESTRUCTIVE_TOKENS = _WRITE_TOKENS - {"run", "set"}
+
+
+def _tool_name_tokens(name: str) -> list[str]:
+    """MCP 工具名拆 token：支持 snake_case、kebab-case 与 camelCase。"""
+    spaced = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", name or "")
+    return [t.lower() for t in re.split(r"[^A-Za-z0-9]+", spaced) if t]
+
+
+def _is_write_like(name: str) -> bool:
+    tokens = _tool_name_tokens(name)
+    destructive = any(t in _DESTRUCTIVE_TOKENS for t in tokens)
+    if not destructive and tokens and tokens[0] == "set":
+        destructive = True
+    if not destructive and any(t in _READ_TOKENS for t in tokens):
+        return False
+    return any(t in _WRITE_TOKENS for t in tokens)
 
 if TYPE_CHECKING:
     from core.mcp_client import MCPProvider
@@ -78,19 +105,24 @@ class MCPToolWrapper(Tool):
 
     def _approval_gate(self, kwargs: dict[str, Any]) -> ToolResult | None:
         """写/执行类 MCP 工具必须经过审批；只读工具沿用原有直通路径。"""
-        if not _WRITE_LIKE_MCP.search(self._tool_name):
+        if not _is_write_like(self._tool_name):
             return None
         payload = json.dumps(kwargs, sort_keys=True, ensure_ascii=False, default=str)
         decision_id = permission_decision_id(f"mcp:{self.name}:{payload}")
         store = self.permission_store
         if store is not None and store.is_approved(decision_id):
             return None
+        payload_summary = payload[:300]
         approval = self._pending_permission(
-            f"{self._server_name}.{self._tool_name}", decision_id, [], [],
+            f"{self._server_name}.{self._tool_name} {payload_summary}"[:500],
+            decision_id, [], [],
             kind="mcp",
             reason="MCP 写/执行类工具需要确认",
             mode="ask",
         )
+        approval["summary"] = f"参数：{payload_summary}"
+        # MCP 目前没有可落盘的规则类型：卡片必须如实说「仅本次会话」。
+        approval["dynamic_kind"] = "opaque"
         if not self._permission_has_channel():
             return ToolResult(
                 f"Error: MCP 工具 '{self.name}' 是写/执行类操作，需要审批通道；"
@@ -103,7 +135,19 @@ class MCPToolWrapper(Tool):
             meta={META_KEY: approval},
         )
 
+    def _missing_required(self, kwargs: dict[str, Any]) -> list[str]:
+        params = self.parameters if isinstance(self.parameters, dict) else {}
+        required = params.get("required") if isinstance(params.get("required"), list) else []
+        return [str(k) for k in required if kwargs.get(k) in (None, "")]
+
     def execute(self, **kwargs: Any) -> ToolResult:
+        # 先做 schema required 校验：参数注定不合法的调用不应弹审批卡。
+        missing = self._missing_required(kwargs)
+        if missing:
+            return ToolResult(
+                f"Error: MCP tool '{self.name}' 缺少必填参数：{', '.join(missing)}",
+                error=True,
+            )
         gate = self._approval_gate(kwargs)
         if gate is not None:
             return gate

@@ -195,8 +195,8 @@ class SendUserFileTool(Tool):
         if not result.accepted:
             # 全部已在队列里：不是失败，只是没有新增（同回合重复登记同一产物）
             return ToolResult(
-                f"already queued for delivery (nothing new): "
-                f"{', '.join(_rel(p) for p in result.duplicates)}.{caption}"
+                f"already queued for delivery (nothing new, existing note kept): "
+                f"{', '.join(_rel(p) for p in result.duplicates)}."
             )
 
         rels = [_rel(p) for p in result.accepted]

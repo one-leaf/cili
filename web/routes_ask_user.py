@@ -112,7 +112,8 @@ async def answer_ask_user(workspace_uuid: str, session_id: str, request: AnswerA
         err_event = json.dumps({"type": "error", "session_id": session_id, "content": msg}, ensure_ascii=False)
         event_queue.put(f"data: {err_event}\n\n")
 
-    # 复用 core 的回合执行（resume / aborted 分流 + 异常落盘），按历史行为不跑收尾钩子
+    # 复用 core 的回合执行（resume / aborted 分流 + 异常落盘）；resume 若真正
+    # 完成（没有新的待答卡片）由 execute_turn 负责跑收尾钩子。
     prepared = PreparedTurn(
         runner=runner,
         mode="aborted" if outcome == "aborted" else "resume",
@@ -127,7 +128,7 @@ async def answer_ask_user(workspace_uuid: str, session_id: str, request: AnswerA
             if set_iface is not None:
                 set_iface("web")
             execute_turn(prepared, cb, on_ask_user_answered=_on_ask_user_answered,
-                         on_error=_on_error, after_turn_hooks=False)
+                         on_error=_on_error, after_turn_hooks=True)
         finally:
             if set_iface is not None:
                 set_iface(None)

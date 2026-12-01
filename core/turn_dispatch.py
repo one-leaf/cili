@@ -197,7 +197,12 @@ def execute_turn(
         except Exception:  # noqa: BLE001 —— 记账失败不影响回合本身
             logger.debug("[teen] 回合时长记账失败", exc_info=True)
 
-        if after_turn_hooks:
+        # 审批/ask_user 只是同一回合的暂停，不是回合结束：暂停点不跑收尾钩子，
+        # 等 resume 后真正完成（且当前无待答卡片）时再跑。
+        pending = classify_pending(
+            runner.session, getattr(runner, "permission_store", None)
+        )
+        if after_turn_hooks and pending is None:
             schedule_after_turn_hooks(runner)
     except Exception as e:  # noqa: BLE001 —— 任何异常都要落盘并告知接入端
         logger.error(f"master runner error: {e}")

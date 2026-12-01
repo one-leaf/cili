@@ -23,7 +23,7 @@ from dataclasses import dataclass, field, fields
 
 from core.coerce import INVALID as _INVALID
 from core.coerce import coerce_value as _coerce
-from core.config import load_global_config, save_global_config
+from core.config import load_global_config
 from core.session_modes import normalize_session_mode
 
 logger = logging.getLogger(__name__)
@@ -210,9 +210,13 @@ def load_email_accounts() -> list[EmailConfig]:
 
 def save_email_accounts(accounts: list[EmailConfig]) -> bool:
     """把账号列表写回全局配置（保留其它段不动；只写白名单字段）。"""
-    global_config = load_global_config()
-    global_config[CONFIG_SECTION] = {"accounts": [a.to_dict() for a in accounts]}
-    return save_global_config(global_config)
+    from core.config import update_global_config
+
+    return update_global_config(
+        lambda raw: raw.__setitem__(
+            CONFIG_SECTION, {"accounts": [a.to_dict() for a in accounts]}
+        )
+    )
 
 
 def email_account_by_id(account_id: str) -> EmailConfig | None:

@@ -19,7 +19,7 @@ from collections import OrderedDict
 from contextlib import suppress
 from typing import TYPE_CHECKING, Any
 
-from interfaces.wechat.account import save_account
+from interfaces.wechat.account import save_account_cursor
 from interfaces.wechat.protocol import WechatAuthError, parse_inbound
 from interfaces.wechat.runtime import WechatRuntime
 
@@ -107,7 +107,7 @@ class Poller:
                 logger.warning("[wechat/poller] 跳过无法解析的消息: %s", exc, exc_info=True)
         if new_cursor and new_cursor != rt.account.get_updates_buf:
             rt.account.get_updates_buf = new_cursor
-            save_account(rt.account_id, rt.account)
+            save_account_cursor(rt.account_id, new_cursor)
 
     async def _dispatch(self, msg: dict[str, Any]) -> None:
         inbound = parse_inbound(msg)

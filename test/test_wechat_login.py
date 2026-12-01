@@ -184,14 +184,14 @@ class TestContextTokenStore:
         assert s.needs_refresh("u1", now=150.0) is False
         assert s.needs_refresh("u1", now=160.0) is True
 
-    def test_mark_refreshed_resets_age_not_usage(self):
+    def test_mark_refreshed_resets_ledger_on_new_token(self):
         s = self._store(max_age_seconds=60.0)
         s.update("u1", "t1", now=100.0)
         s.record_send("u1")
         s.mark_refreshed("u1", "t2", now=200.0)
         assert s.needs_refresh("u1", now=210.0) is False
         assert s.token("u1") == "t2"
-        assert s.budget_left("u1") == 7          # 已用计数不重置
+        assert s.budget_left("u1") == 8          # 新 token = 新配额台账
 
     def test_reserve_reduces_budget(self):
         s = self._store(budget=3)

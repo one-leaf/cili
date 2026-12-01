@@ -81,6 +81,7 @@ _TRUNCATE_SNAPSHOT_CHARS = 20000
 _TYPE_DELAY_MS = 20
 # 下载等待超时（ms）
 _DOWNLOAD_TIMEOUT_MS = 60000
+_SCREENSHOT_TIMEOUT_MS = 20000
 # worker 等待时间必须大于操作自身超时，否则外层先抛 TimeoutError、操作仍在跑
 _NAV_WORKER_TIMEOUT = _NAV_TIMEOUT_MS / 1000 + 20
 _DOWNLOAD_WORKER_TIMEOUT = _DOWNLOAD_TIMEOUT_MS / 1000 + 20
@@ -1119,6 +1120,15 @@ class BrowserService:
                 chrome_info = "unknown"
                 if self._chrome_process:
                     chrome_info = f"pid={self._chrome_process.pid}, alive={self._chrome_process.poll() is None}"
+                elif self._browser is not None:
+                    try:
+                        connected = self._browser.is_connected()
+                    except Exception:  # noqa: BLE001
+                        connected = False
+                    chrome_info = (
+                        "external attach (CDP connected, process not owned by cili)"
+                        if connected else "no process"
+                    )
                 else:
                     chrome_info = "no process"
 
@@ -1207,7 +1217,16 @@ class BrowserService:
             if not page:
                 return ToolResult("Browser navigate failed: could not open tab", error=True)
             self._apply_stealth()
-            return _do_navigate(page, actual_tab_index)
+            try:
+                return _do_navigate(page, actual_tab_index)
+            except Exception:
+                # 本次新建的 tab 导航失败时关掉，避免累积 about:blank。
+                if tab_index is None:
+                    try:
+                        page.close()
+                    except Exception:  # noqa: BLE001
+                        pass
+                raise
 
         try:
             return self._run_in_worker(_do_navigate_tab, timeout=_NAV_WORKER_TIMEOUT)
@@ -1237,7 +1256,14 @@ class BrowserService:
                 abs_path = os.path.join(self._project_root, path)
             else:
                 abs_path = path
-            page.screenshot(path=abs_path, full_page=True)
+            try:
+                page.screenshot(
+                    path=abs_path, full_page=True, timeout=_SCREENSHOT_TIMEOUT_MS
+                )
+            except Exception:  # noqa: BLE001 —— 长页/无合成帧时回退可视区域
+                page.screenshot(
+                    path=abs_path, full_page=False, timeout=_SCREENSHOT_TIMEOUT_MS
+                )
             url = image_url or f"/api/files/{os.path.basename(abs_path)}"
             markdown_link = f"![Screenshot]({url})"
             return ToolResult(f"Screenshot saved to {abs_path}\n\n{markdown_link}")
@@ -1651,8 +1677,9 @@ class BrowserService:
             base = self._resolve_frame(page, frame)
             try:
                 rows = base.evaluate(
-                    "(i) => Array.from(document.querySelectorAll('table')[i].rows)"
-                    ".map(r => Array.from(r.cells).map(c => (c.textContent || '').trim()))",
+                    "(i) => { const table = document.querySelectorAll('table')[i];"
+                    " if (!table) return []; return Array.from(table.rows)"
+                    ".map(r => Array.from(r.cells).map(c => (c.textContent || '').trim())); }",
                     index,
                 )
             except Exception as e:
@@ -1692,7 +1719,13 @@ class BrowserService:
             actual_tab = self._find_tab_index(page) or 0
             with page.expect_download(timeout=_DOWNLOAD_TIMEOUT_MS) as dl_info:
                 if url:
-                    page.goto(url, wait_until="load", timeout=_NAV_TIMEOUT_MS)
+                    try:
+                        page.goto(url, wait_until="commit", timeout=_NAV_TIMEOUT_MS)
+                    except Exception as exc:  # noqa: BLE001
+                        # 直接指向下载资源时 goto 会抛 "Download is starting"；
+                        # 下载事件已被 expect_download 接住，不应把它当失败。
+                        if "Download is starting" not in str(exc):
+                            raise
                 elif ref:
                     entry = self._resolve_ref(actual_tab, ref)
                     loc = self._locator_for(page, entry)
@@ -1837,16 +1870,36 @@ class BrowserService:
     def go_back(self, tab_index: int | None = None) -> ToolResult:
         """返回上一页。"""
         def _do_go_back(page):
-            resp = page.go_back(wait_until="load", timeout=_HISTORY_TIMEOUT_MS)
-            return ToolResult(f"Navigated back to {resp.url}" if resp else "No history to go back to")
+            before = page.url
+            try:
+                resp = page.go_back(wait_until="commit", timeout=_HISTORY_TIMEOUT_MS)
+            except Exception as e:  # noqa: BLE001 —— bfcache 回退可能不触发 load
+                if "Timeout" in str(e) and page.url != before:
+                    return ToolResult(f"Navigated back to {page.url}")
+                raise
+            if resp is not None:
+                return ToolResult(f"Navigated back to {resp.url}")
+            if page.url != before:
+                return ToolResult(f"Navigated back to {page.url}")
+            return ToolResult("No history to go back to")
 
         return self._execute_operation("go_back", _do_go_back, tab_index=tab_index)
 
     def go_forward(self, tab_index: int | None = None) -> ToolResult:
         """前进到下一页。"""
         def _do_go_forward(page):
-            resp = page.go_forward(wait_until="load", timeout=_HISTORY_TIMEOUT_MS)
-            return ToolResult(f"Navigated forward to {resp.url}" if resp else "No forward history")
+            before = page.url
+            try:
+                resp = page.go_forward(wait_until="commit", timeout=_HISTORY_TIMEOUT_MS)
+            except Exception as e:  # noqa: BLE001
+                if "Timeout" in str(e) and page.url != before:
+                    return ToolResult(f"Navigated forward to {page.url}")
+                raise
+            if resp is not None:
+                return ToolResult(f"Navigated forward to {resp.url}")
+            if page.url != before:
+                return ToolResult(f"Navigated forward to {page.url}")
+            return ToolResult("No forward history")
 
         return self._execute_operation("go_forward", _do_go_forward, tab_index=tab_index)
 

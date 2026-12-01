@@ -84,7 +84,11 @@ def build_message(
     msg["Subject"] = clean_header_value(subject)
     msg["Message-ID"] = make_msgid(domain=cfg.email_address.split("@")[-1] or None)
     for name, value in (extra_headers or {}).items():
-        msg[name] = value
+        header = clean_header_line(name)
+        # Bcc 会让收件人不可见，属于隐藏抄送，API 层不允许。
+        if header.lower() == "bcc":
+            continue
+        msg[header] = clean_header_line(value)
 
     msg.set_content(body or "（无内容）")
 

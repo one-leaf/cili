@@ -49,6 +49,37 @@ class _FailHost(HostBase):
         pass
 
 
+class _StopWithPollerHost(HostBase):
+    """stop() 主动停止时，轮询任务的 finally 不能再排一次 loop.stop。"""
+
+    def __init__(self, cfg) -> None:
+        super().__init__(cfg)
+        self.task = None
+        self.stopped = False
+
+    async def _async_start(self) -> None:
+        self.ready = True
+        self.task = asyncio.create_task(self._poll())
+
+    async def _poll(self) -> None:
+        try:
+            await asyncio.sleep(10)
+        finally:
+            self.ready = False
+            if not self._stopping:
+                self.request_loop_stop()
+
+    async def _async_stop(self) -> None:
+        if self.task is not None:
+            self.task.cancel()
+            try:
+                await self.task
+            except asyncio.CancelledError:
+                pass
+        await asyncio.sleep(0.05)
+        self.stopped = True
+
+
 class _PollerExitHost(HostBase):
     """启动成功后，轮询任务自行退出（模拟登录失效）。"""
 
@@ -82,6 +113,16 @@ def test_slow_start_times_out_then_stop_is_quiet(monkeypatch, caplog):
         host.stop()
     assert not host._thread.is_alive()
     assert not any("启动失败" in r.message for r in caplog.records)
+
+
+def test_stop_with_running_poller_finishes_async_stop(monkeypatch):
+    """主动 stop 时 _async_stop 必须完整收尾，不能被轮询 finally 的 loop.stop 打断。"""
+    monkeypatch.setattr(host_mod, "_START_TIMEOUT", 2.0)
+    host = _StopWithPollerHost(_Cfg())
+    assert host.start() is True
+    host.stop()
+    assert host.stopped is True
+    assert not host._thread.is_alive()
 
 
 def test_poller_exit_stops_host_loop(monkeypatch):

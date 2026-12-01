@@ -145,11 +145,22 @@ class WechatSink:
         loop = self._rt.loop
         if loop is None or loop.is_closed():
             logger.warning("[wechat/sink] 宿主 loop 不可用，丢弃本次回复")
+            coro.close()  # 未提交的协程必须关闭，否则 "never awaited" 警告
             return
         try:
-            asyncio.run_coroutine_threadsafe(coro, loop)
+            future = asyncio.run_coroutine_threadsafe(coro, loop)
         except RuntimeError as e:  # loop 已关闭等
             logger.warning(f"[wechat/sink] 提交发送任务失败：{e}")
+            coro.close()
+            return
+
+        def _done(fut) -> None:
+            try:
+                fut.result()
+            except Exception as exc:  # noqa: BLE001 —— 后台发送失败只记日志
+                logger.warning(f"[wechat/sink] 发送任务异常：{exc}")
+
+        future.add_done_callback(_done)
 
     async def _send_progress(self, count: int, names: list[str]) -> None:
         """按节拍发一条工具进度（累计 1/2/4/8/16/32/64 次时各一条）。

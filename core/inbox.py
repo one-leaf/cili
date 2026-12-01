@@ -340,7 +340,8 @@ class InboxStore:
                 for index, existing in enumerate(self._items):
                     if existing.dedupe_key != dedupe_key:
                         continue
-                    if not replace_existing:
+                    # 已删除的同键通知允许重新出现（否则删过一次就永久静默）。
+                    if not replace_existing and not existing.deleted_at:
                         return existing
                     updated = replace(
                         existing,
@@ -349,6 +350,7 @@ class InboxStore:
                         body=_truncate(body, max_body_chars),
                         payload=dict(payload or {}),
                         read_at="",
+                        deleted_at="",
                     )
                     items = list(self._items)
                     items[index] = updated

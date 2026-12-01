@@ -15,7 +15,7 @@ from core.config import (
     get_workspace_meta,
 )
 from core.cron import delivery, executor, schedule, store
-from core.cron.model import Job, JobState, RunResult, now_str
+from core.cron.model import CronValidationError, Job, JobState, RunResult, now_str
 from core.inbox import MAX_SYSTEM_BODY_CHARS, get_inbox_store
 from core.node_identity import get_node_identity
 
@@ -203,10 +203,21 @@ class CronEngine:
                 )
             except Exception:  # noqa: BLE001
                 base = None
-            next_dt = schedule.compute_next_run(job, base)
-            state.next_run = next_dt.isoformat()
+            next_dt = self._next_run(job, base, state)
+            state.next_run = next_dt.isoformat() if next_dt is not None else None
             changed = True
         return changed
+
+    def _next_run(self, job: Job, base, state: JobState | None = None):
+        """计算下一次触发；不可达表达式只停该任务，不能让整个调度循环中断。"""
+        try:
+            return schedule.compute_next_run(job, base)
+        except CronValidationError as exc:
+            if state is not None:
+                state.last_error = str(exc)
+            logger.error("[cron] %s/%s 调度不可达，停止后续排期：%s",
+                         job.workspace_uuid, job.id, exc)
+            return None
 
     def _state_next_ts(self, job: Job, state: JobState) -> float | None:
         if not state.next_run:
@@ -290,9 +301,9 @@ class CronEngine:
         if overdue > grace or policy == "skip":
             with self._lock:
                 state.missed_count += 1
-                next_dt = schedule.compute_next_run(job, schedule.ts_to_now_for(job))
-                state.next_run = next_dt.isoformat()
-                loaded.next_ts = next_dt.timestamp()
+                next_dt = self._next_run(job, schedule.ts_to_now_for(job), state)
+                state.next_run = next_dt.isoformat() if next_dt is not None else None
+                loaded.next_ts = next_dt.timestamp() if next_dt is not None else None
                 store.save_state(job.workspace_uuid, job.id, state)
             logger.info(
                 "[cron] %s missed a slot (overdue %.0fs), skipped", job.id, overdue
@@ -312,9 +323,9 @@ class CronEngine:
                     },
                     int(job.execution.get("max_runs_kept", 20)),
                 )
-                next_dt = schedule.compute_next_run(job, schedule.ts_to_now_for(job))
-                state.next_run = next_dt.isoformat()
-                loaded.next_ts = next_dt.timestamp()
+                next_dt = self._next_run(job, schedule.ts_to_now_for(job), state)
+                state.next_run = next_dt.isoformat() if next_dt is not None else None
+                loaded.next_ts = next_dt.timestamp() if next_dt is not None else None
                 store.save_state(job.workspace_uuid, job.id, state)
             return
 
@@ -343,9 +354,9 @@ class CronEngine:
                 state.next_run = None
                 loaded.next_ts = None
             else:
-                next_dt = schedule.compute_next_run(job, scheduled_dt)
-                state.next_run = next_dt.isoformat()
-                loaded.next_ts = next_dt.timestamp()
+                next_dt = self._next_run(job, scheduled_dt, state)
+                state.next_run = next_dt.isoformat() if next_dt is not None else None
+                loaded.next_ts = next_dt.timestamp() if next_dt is not None else None
             store.save_state(job.workspace_uuid, job.id, state)
             return _Dispatch(
                 job=job,

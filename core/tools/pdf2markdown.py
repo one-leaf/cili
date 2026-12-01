@@ -507,7 +507,7 @@ class PDF2MarkdownTool(Tool):
         if source_pages and parsed_pages is not None and parsed_pages < source_pages:
             output += (f"\n\n警告：输入 {source_pages} 页，云端只解析出 {parsed_pages} 页，"
                        f"结果可能缺页；请抽查末页内容。")
-        meta = {"output_path": output_path, "api_mode": api_mode}
+        meta = {"product_path": output_path, "api_mode": api_mode}
         return ToolResult(output, meta=meta)
 
     def _save_markdown(self, content: str, output_path: str) -> None:

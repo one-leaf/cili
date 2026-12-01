@@ -180,7 +180,8 @@ Use this instead of ad-hoc COM scripts.
             f"Cached: {'yes' if cached else 'no'}"
         )
         return ToolResult(output, meta={
-            "output_path": output_path,
+            # 不要用 output_path：框架用它表示外置工具输出文件。
+            "product_path": output_path,
             "cached": cached,
             "engine": engine,
         })

@@ -437,6 +437,8 @@ def _apply_permission_side_effects(
                 summary=permission.get("summary", ""), decision_id=did,
             )
             reason = built.reason
+            if kind == "mcp" and not built.rule:
+                reason = "MCP 操作不支持持久规则，已按会话放行"
             if built.rule:
                 added = rules.add_rule(built.rule, "workspace")
                 if added:

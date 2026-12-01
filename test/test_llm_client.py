@@ -68,7 +68,7 @@ class TestChatStructuredRetry:
 
             def post(self, url, headers, body, timeout=None):
                 calls.append(body)
-                return _resp(arguments_first if len(calls) == 1 else arguments_second)
+                return (*_resp(arguments_first if len(calls) == 1 else arguments_second), b"{}")
 
         return LLMClient(adapter=adapter, transport=FakeTransport(), config=config)
 
@@ -133,7 +133,7 @@ class TestChatStructuredTruncationRepair:
 
             def post(self, url, headers, body, timeout=None):
                 calls.append(body)
-                return _resp()
+                return (*_resp(), b"{}")
 
         return LLMClient(adapter=adapter, transport=FakeTransport(), config=config)
 
@@ -205,7 +205,7 @@ class TestChatStructuredTextFallback:
 
             def post(self, url, headers, body, timeout=None):
                 calls.append(body)
-                return _resp(responses[len(calls) - 1])
+                return (*_resp(responses[len(calls) - 1]), b"{}")
 
         return LLMClient(adapter=adapter, transport=FakeTransport(), config=config)
 

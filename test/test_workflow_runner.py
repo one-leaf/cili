@@ -459,6 +459,8 @@ def test_single_step_rerun_publishes_terminal_state(monkeypatch, tmp_path):
 
     assert state.status == "completed"
     assert state.history[0]["status"] == "completed"
+    saved = store.load_state(WS, workflow.id)
+    assert saved.history[0]["status"] == "completed"  # history 必须已落盘
     summary = (run_dir / "summary.md").read_text(encoding="utf-8")
     assert "状态：completed" in summary
     assert inbox.calls and inbox.calls[-1][2].get("replace_existing") is True

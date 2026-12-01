@@ -953,6 +953,7 @@ class WorkflowRunner:
             self._write_run_json()
             self._write_visible_summary()
             self._push_history()
+            self._save_state()  # history 是后改的；单步重跑没有外层 finally 再存一次
             self._notify_inbox_terminal()
             self._notify_maintenance(self._final_summary_text or self._summary_text())
         except Exception as exc:  # noqa: BLE001 —— 收口失败不影响终态落盘

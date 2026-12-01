@@ -11,6 +11,7 @@ blocks 拼装；注入型 user 层（project_instructions/context）在 ``_get_m
 
 from __future__ import annotations
 
+import copy
 import logging
 import os
 import shutil
@@ -505,11 +506,13 @@ class SessionRunner(BaseSessionRunner):
                 provider = get_provider()
                 provider.ensure_connected(self.workspace_uuid, mcp_servers)
                 wrappers = provider.get_wrappers(self.workspace_uuid)
-                for wrapper in wrappers:
+                # get_wrappers 返回 provider 缓存的共享对象；权限三件套是
+                # per-runner 的，必须浅拷贝后再挂，不能改写共享 wrapper。
+                for wrapper in (copy.copy(w) for w in wrappers):
                     wrapper.permission_store = self.permission_store
                     wrapper.permission_rules = self.permission_rules
                     wrapper.permission_policy = self.permission_policy
-                self.tools.extend(wrappers)
+                    self.tools.append(wrapper)
 
         # DeepSeek 服务端联网工具：注入实时模型（切模型后立即生效）与
         # 能力缺失回调（上游拒绝后重算可见性，后续轮次不再下发）。
@@ -1188,7 +1191,7 @@ class SessionRunner(BaseSessionRunner):
         self.permission_store.set_pending(pending_payload)
         # 审计：卡片询问（asked）——用户决定（decided）在 apply_answer 落
         append_permission_audit(self.session.session_dir, "asked", {
-            "source": "user", "decision_id": permission.get("decision_id", ""),
+            "source": "system", "decision_id": permission.get("decision_id", ""),
             "tool": permission.get("tool", ""), "kind": permission.get("kind", "command"),
             "action": str(permission.get("command", ""))[:300],
             "deadline_ts": pending_payload.get("deadline_ts", 0),

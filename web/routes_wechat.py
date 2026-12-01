@@ -21,7 +21,13 @@ from interfaces.wechat.account import clear_account, load_account
 from interfaces.wechat.config import load_wechat_accounts
 from interfaces.wechat.login import WechatLoginStore
 from interfaces.wechat.protocol import WechatApiError
-from web.deps import interface_restart, interface_running, interface_stop, teen_guard
+from web.deps import (
+    interface_restart,
+    interface_running,
+    interface_stop,
+    teen_guard,
+    validate_account_id,
+)
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -70,6 +76,7 @@ async def _restart_interface(account_id: str) -> None:
              dependencies=[Depends(teen_guard("config_update"))])
 async def wechat_login_start(account_id: str, force: bool = False) -> dict[str, Any]:
     """开始指定账号的扫码登录。``force=true`` 时忽略本地已有凭证，强制重新扫码。"""
+    account_id = validate_account_id(account_id)
     try:
         return await get_login_store().start(account_id, force=force)
     except WechatApiError as e:
@@ -83,6 +90,7 @@ async def wechat_login_status(
     verify_code: str = Query(""),
 ) -> dict[str, Any]:
     """轮询扫码状态（前端每 2s 调一次）。拿到凭证后只重启该账号的轮询。"""
+    account_id = validate_account_id(account_id)
     if not session_id:
         raise HTTPException(status_code=400, detail="缺少 session_id")
     result = await get_login_store().poll(session_id, verify_code=verify_code)
@@ -94,6 +102,7 @@ async def wechat_login_status(
 @router.post("/api/wechat/accounts/{account_id}/login/cancel")
 async def wechat_login_cancel(account_id: str, session_id: str = Query("")) -> dict[str, Any]:
     """取消扫码登录（关掉该会话的 HTTP 客户端）。"""
+    account_id = validate_account_id(account_id)
     if not session_id:
         raise HTTPException(status_code=400, detail="缺少 session_id")
     return await get_login_store().cancel(session_id)
@@ -128,6 +137,7 @@ async def wechat_logout(account_id: str) -> dict[str, Any]:
 
     顺序不能反——轮询还攥着 token 的时候把文件删了，它会一直拿着失效凭证转。
     """
+    account_id = validate_account_id(account_id)
     stopped = await _stop_interface(account_id)
     cleared = clear_account(account_id)
     return {

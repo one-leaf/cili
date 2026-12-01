@@ -101,15 +101,18 @@ class SessionSearchTool(Tool):
                 meta={"num_sessions": 0},
             )
 
+        from core.tools.base import UNTRUSTED_DATA_BEGIN, UNTRUSTED_DATA_END
+
         lines = [f"Found matches for '{query}' in {len(results)} session(s):", ""]
         for r in results:
             lines.append(f"## {r['name']} (id: {r['session_id']}, updated: {r['updated_at']})")
             for m in r["matches"]:
-                lines.append(f"- [{m['role']} #{m['seq']}] {m['text']}")
+                # 命中内容可能是已包裹过的跨会话消息；先剥掉内层标记，外层统一包一次。
+                text = str(m['text']).replace(UNTRUSTED_DATA_BEGIN, "").replace(UNTRUSTED_DATA_END, "")
+                lines.append(f"- [{m['role']} #{m['seq']}] {text}")
             lines.append("")
         lines.append(f"Scanned {scanned} message(s) across {len(sessions)} session(s).")
         # SEC-18：跨会话消息属于外部不可信数据，与 message_bus 保持一致
-        from core.tools.base import UNTRUSTED_DATA_BEGIN, UNTRUSTED_DATA_END
         return ToolResult(
             UNTRUSTED_DATA_BEGIN + "\n".join(lines) + UNTRUSTED_DATA_END,
             meta={"num_sessions": len(results)},

@@ -64,12 +64,13 @@ def test_replace_existing_updates_content_and_unreads(store):
     assert len(store.list()[0]) == 1
 
 
-def test_dedupe_applies_to_deleted(store):
+def test_dedupe_resurrects_deleted(store):
     first = store.add("t", dedupe_key="k")
     store.delete([first.id])
     second = store.add("t2", dedupe_key="k")
     assert second.id == first.id
-    assert store.get(first.id).deleted_at
+    assert not store.get(first.id).deleted_at
+    assert store.get(first.id).title == "t2"
 
 
 def test_read_state_and_counts(store):

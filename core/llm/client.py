@@ -273,13 +273,15 @@ class LLMClient:
 
         def do_request():
             headers = self._request_headers(session_id)
-            status, resp_headers, data = self.transport.post(url, headers, body, timeout=timeout)
+            status, resp_headers, data, raw_body = self.transport.post(
+                url, headers, body, timeout=timeout
+            )
             if status >= 400:
                 # Raise for retry logic。用公开的 content= 构造，不直接写私有
-                # resp._content（依赖 httpx 内部实现，升级即可能失效）
+                # resp._content；错误体保留供应商原文，供错误分类与 Retry-After 解析。
                 resp = httpx.Response(
                     status_code=status,
-                    content=json.dumps(data, ensure_ascii=False).encode("utf-8"),
+                    content=raw_body,
                     request=httpx.Request("POST", url),
                 )
                 resp.headers.update(resp_headers)

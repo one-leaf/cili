@@ -7,6 +7,7 @@ import logging
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from core.coerce import coerce_int
 from core.config import PROJECT_ROOT, Config
 
 logger = logging.getLogger(__name__)
@@ -96,12 +97,23 @@ def load_role(role: str, config: Config | None = None) -> RoleConfig:
         streaming=bool(merged["streaming"]),
         approval=bool(merged["approval"]),
         check_phase=bool(merged["check_phase"]),
-        check_iterations=int(merged["check_iterations"]) if merged["check_iterations"] is not None else None,
+        check_iterations=(
+            coerce_int(merged["check_iterations"], 10, minimum=1)
+            if merged["check_iterations"] is not None else None
+        ),
         budget_notice=bool(merged["budget_notice"]),
-        max_iterations=merged["max_iterations"],
-        max_epochs=int(merged["max_epochs"]),
-        max_consecutive_failures=int(merged["max_consecutive_failures"]),
-        max_tokens=int(merged["max_tokens"]) if merged["max_tokens"] is not None else None,
+        max_iterations=(
+            coerce_int(merged["max_iterations"], 200, minimum=1)
+            if merged["max_iterations"] is not None else None
+        ),
+        max_epochs=coerce_int(merged["max_epochs"], 1, minimum=1),
+        max_consecutive_failures=coerce_int(
+            merged["max_consecutive_failures"], 5, minimum=1
+        ),
+        max_tokens=(
+            coerce_int(merged["max_tokens"], 1, minimum=1)
+            if merged["max_tokens"] is not None else None
+        ),
         system_prompt=merged["system_prompt"] or {},
         user_layers=list(merged["user_layers"]),
         mcp=bool(merged["mcp"]),

@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import threading
 import time
@@ -110,15 +111,21 @@ class SessionRegistry:
                 self._access[key] = time.time()
                 return self._hosted[key].runner
 
-        # 读配置、加载会话、建工具、on_create 都可能做磁盘/网络 IO，必须在锁外。
+        # 读配置、加载会话、建工具、on_create 都可能做磁盘/网络 IO，必须在锁外；
+        # 同时放到线程池，避免阻塞调用方的宿主事件循环（cron/QQ/微信）。
         self.evict_idle()
-        config = load_config()
-        runner = SessionRunner(
-            config, role="master", cwd=workspace_dir, workspace_uuid=workspace_uuid
-        )
-        self._attach_requested_session(runner, session_id)
-        if on_create is not None:
-            on_create(runner)
+
+        def _build_runner() -> SessionRunner:
+            config = load_config()
+            built = SessionRunner(
+                config, role="master", cwd=workspace_dir, workspace_uuid=workspace_uuid
+            )
+            self._attach_requested_session(built, session_id)
+            if on_create is not None:
+                on_create(built)
+            return built
+
+        runner = await asyncio.to_thread(_build_runner)
 
         # 只有登记是临界区；并发双构造时丢弃后到的 runner，避免资源泄漏。
         with self.lock:

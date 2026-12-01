@@ -132,7 +132,10 @@ class QQLoginStore:
     @staticmethod
     def _merge_credentials(account_id: str, app_id: str, secret: str) -> None:
         """凭据合入 setting.json 的 qq.accounts（合并语义见模块 docstring）。"""
+        from core.account_ids import validate_account_id
         from interfaces.qq.config import QQConfig, load_qq_accounts, save_qq_accounts
+
+        account_id = validate_account_id(account_id)
 
         accounts = load_qq_accounts()
         for acc in accounts:

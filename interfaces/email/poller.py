@@ -122,10 +122,12 @@ class Poller:
                 )
             else:
                 await self._handler.handle(item)
-            # 逐封推进：崩溃后不重放已处理的邮件
+            # 逐封推进但跳过 fsync：崩溃/重启后不会重放已处理的邮件，
+            # 同时避免每封一次磁盘同步把宿主 loop 卡住（默认 50 封/轮）。
             cursor.last_uid = max(cursor.last_uid, item.uid)
-            save_cursor(rt.account_id, cursor)
+            save_cursor(rt.account_id, cursor, fsync=False)
 
+        save_cursor(rt.account_id, cursor, fsync=True)
         self._set_ok(cursor)
 
     def _classify(self, msg, size: int) -> str | None:

@@ -119,12 +119,35 @@ class TestMCPApprovalGate:
 
     def test_read_like_passes(self):
         from core.tools.mcp import MCPToolWrapper
+        for name in ("read_file", "get_settings", "list_assets", "run_query",
+                     "postgres_query", "getSettings"):
+            wrapper = MCPToolWrapper(
+                _FakeMCPProvider(), "ws", "srv", name,
+                "", {}, tool_timeout=5,
+            )
+            result = wrapper.execute(path="x")
+            assert not result.error, name
+
+    def test_common_write_verbs_are_gated(self):
+        from core.tools.mcp import MCPToolWrapper
+        for name in ("merge_pull_request", "add_comment", "approve_pr",
+                     "update_status", "set_user_status", "get_or_create_issue",
+                     "list_and_delete", "updateRecord", "executeQuery"):
+            wrapper = MCPToolWrapper(
+                _FakeMCPProvider(), "ws", "srv", name,
+                "", {}, tool_timeout=5,
+            )
+            result = wrapper.execute(path="x")
+            assert result.error and "审批通道" in result.output, name
+
+    def test_missing_required_rejected_before_approval(self):
+        from core.tools.mcp import MCPToolWrapper
         wrapper = MCPToolWrapper(
-            _FakeMCPProvider(), "ws", "srv", "read_file",
-            "", {}, tool_timeout=5,
+            _FakeMCPProvider(), "ws", "srv", "create_issue",
+            "", {"type": "object", "required": ["title"]}, tool_timeout=5,
         )
-        result = wrapper.execute(path="x")
-        assert not result.error
+        result = wrapper.execute(body="x")
+        assert result.error and "缺少必填参数" in result.output
 
     def test_approved_write_like_passes(self):
         from core.tools.mcp import MCPToolWrapper

@@ -31,6 +31,7 @@ from core.textbooks.smartedu_auth import (  # noqa: F401 —— 对外重导出
     BASE_HEADERS,
     SmartEduCredentials,
     anonymous_nd_auth,
+    base_headers,
     build_nd_auth,
     cdn_url,
     clear_credentials,
@@ -403,7 +404,7 @@ def fetch_catalog() -> dict[str, Any]:
     """从平台抓取全量教材目录（同步，可能耗时数秒）。"""
     session = requests.Session()
     session.trust_env = False
-    session.headers.update(BASE_HEADERS)
+    session.headers.update(base_headers())
 
     version = session.get(DATA_VERSION_URL, timeout=REQUEST_TIMEOUT).json()
     urls = version.get("urls") or []
@@ -556,7 +557,7 @@ def fetch_book_source(content_id: str) -> dict[str, Any]:
         raise SmartEduError(f"非法 content_id: {content_id}")
     session = requests.Session()
     session.trust_env = False
-    session.headers.update(BASE_HEADERS)
+    session.headers.update(base_headers())
     response = session.get(DETAIL_URL.format(content_id=content_id),
                            timeout=REQUEST_TIMEOUT)
     response.raise_for_status()

@@ -6,11 +6,11 @@ import logging
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, Body, Depends, HTTPException
+from fastapi import APIRouter, Body, Depends, HTTPException, Request
 
 from core.cron import service
 from core.cron.model import CronValidationError
-from web.deps import require_workspace_data_dir
+from web.deps import require_workspace_data_dir, teen_guard
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -26,14 +26,19 @@ def _handle_error(exc: Exception) -> HTTPException:
     return HTTPException(status_code=500, detail=message)
 
 
-def _teen_guard() -> None:
+def _teen_guard(request: Request) -> None:
+    """复用统一守卫：拒绝时写审计与计数（不要自写一份丢审计的分支）。
+
+    先按 policy.cron 判断是否启用限制，再用统一 action 名 cron_modify 写审计。
+    """
     from core.teen_mode import get_teen_mode
 
     tm = get_teen_mode()
-    if tm.is_enabled() and (tm.policy().get("cron") or "deny") == "deny" and not tm.is_unlocked():
-        raise HTTPException(
-            status_code=403, detail="青少年模式已开启：定时任务的增删改需要家长授权"
-        )
+    if not tm.is_enabled():
+        return
+    if (tm.policy().get("cron") or "deny") != "deny":
+        return
+    teen_guard("cron_modify")(request)
 
 
 @router.get("/api/workspaces/{workspace_uuid}/cron/jobs")
@@ -46,10 +51,11 @@ async def list_cron_jobs(
 @router.post("/api/workspaces/{workspace_uuid}/cron/jobs")
 async def create_cron_job(
     workspace_uuid: str,
+    request: Request,
     payload: dict[str, Any] = Body(...),
     ws_dir: Path = Depends(require_workspace_data_dir),
 ):
-    _teen_guard()
+    _teen_guard(request)
     data = dict(payload)
     data["workspace_uuid"] = workspace_uuid
     try:
@@ -63,10 +69,11 @@ async def create_cron_job(
 async def update_cron_job(
     workspace_uuid: str,
     job_id: str,
+    request: Request,
     payload: dict[str, Any] = Body(...),
     ws_dir: Path = Depends(require_workspace_data_dir),
 ):
-    _teen_guard()
+    _teen_guard(request)
     try:
         job = service.update_job(workspace_uuid, job_id, payload)
     except Exception as exc:  # noqa: BLE001
@@ -76,9 +83,10 @@ async def update_cron_job(
 
 @router.delete("/api/workspaces/{workspace_uuid}/cron/jobs/{job_id}")
 async def delete_cron_job(
-    workspace_uuid: str, job_id: str, ws_dir: Path = Depends(require_workspace_data_dir)
+    workspace_uuid: str, job_id: str, request: Request,
+    ws_dir: Path = Depends(require_workspace_data_dir),
 ):
-    _teen_guard()
+    _teen_guard(request)
     try:
         service.delete_job(workspace_uuid, job_id)
     except Exception as exc:  # noqa: BLE001
@@ -88,9 +96,10 @@ async def delete_cron_job(
 
 @router.post("/api/workspaces/{workspace_uuid}/cron/jobs/{job_id}/run")
 async def run_cron_job(
-    workspace_uuid: str, job_id: str, ws_dir: Path = Depends(require_workspace_data_dir)
+    workspace_uuid: str, job_id: str, request: Request,
+    ws_dir: Path = Depends(require_workspace_data_dir),
 ):
-    _teen_guard()
+    _teen_guard(request)
     try:
         service.run_now(workspace_uuid, job_id)
     except Exception as exc:  # noqa: BLE001
@@ -100,9 +109,10 @@ async def run_cron_job(
 
 @router.post("/api/workspaces/{workspace_uuid}/cron/jobs/{job_id}/enable")
 async def enable_cron_job(
-    workspace_uuid: str, job_id: str, ws_dir: Path = Depends(require_workspace_data_dir)
+    workspace_uuid: str, job_id: str, request: Request,
+    ws_dir: Path = Depends(require_workspace_data_dir),
 ):
-    _teen_guard()
+    _teen_guard(request)
     try:
         service.set_enabled(workspace_uuid, job_id, True)
     except Exception as exc:  # noqa: BLE001
@@ -112,9 +122,10 @@ async def enable_cron_job(
 
 @router.post("/api/workspaces/{workspace_uuid}/cron/jobs/{job_id}/disable")
 async def disable_cron_job(
-    workspace_uuid: str, job_id: str, ws_dir: Path = Depends(require_workspace_data_dir)
+    workspace_uuid: str, job_id: str, request: Request,
+    ws_dir: Path = Depends(require_workspace_data_dir),
 ):
-    _teen_guard()
+    _teen_guard(request)
     try:
         service.set_enabled(workspace_uuid, job_id, False)
     except Exception as exc:  # noqa: BLE001

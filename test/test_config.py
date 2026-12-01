@@ -5,6 +5,27 @@ import json
 import pytest
 
 
+class TestDirtyConfigValues:
+    def test_system_and_image_int_fields_fall_back(self):
+        """脏配置值不能让启动/读图配置崩溃（P3-2）。"""
+        from core.config import ImageConfig, SystemConfig
+
+        system = SystemConfig.from_dict({
+            "max_iterations": "abc",
+            "max_concurrent_agents": "many",
+        })
+        assert system.max_iterations == 200
+        assert system.max_concurrent_agents == 2
+        image = ImageConfig.from_dict({
+            "max_dimension": "huge",
+            "jpeg_quality": "best",
+            "max_images_per_request": None,
+        })
+        assert image.max_dimension == 4096
+        assert image.jpeg_quality == 85
+        assert image.max_images_per_request == 100
+
+
 class TestConfig:
     """Configuration management tests"""
 

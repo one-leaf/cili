@@ -43,8 +43,12 @@ class TextbookReadTool(TextbookToolBase):
             meta = "·".join(x for x in (found.get("stage"), found.get("subject"),
                                         found.get("edition"), found.get("grade"),
                                         found.get("volume")) if x)
+            # 章节标题本身可能已带「第3章」；关键词输入也不应拼成「第勾股定理章」。
+            chapter_text = str(chapter or "").strip()
+            label = f"第{chapter_text}章" if chapter_text.isdigit() else ""
+            prefix = f"{label} · " if label and not title.startswith(label) else ""
             return ToolResult(
-                f"【{found['title']}】({meta}) 第{chapter}章 · {title}\n\n{body}")
+                f"【{found['title']}】({meta}) {prefix}{title}\n\n{body}")
         except pack_store.PackUnavailable as e:
             return ToolResult(str(e), error=True)
         except ValueError as e:

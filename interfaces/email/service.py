@@ -85,7 +85,8 @@ class EmailHost(HostBase):
             logger.exception(f"[email/service] 账号 {self.cfg.id} 轮询异常退出")
         finally:
             self.ready = False
-            self.request_loop_stop()
+            if not self._stopping:
+                self.request_loop_stop()
 
     async def _async_stop(self) -> None:
         if self.poller is not None:

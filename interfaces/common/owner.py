@@ -6,7 +6,8 @@ owner 是「本账号最近一次对话的对方」——恒等于 ``account.cha
 
 - QQ：平台即闸门——未认证机器人只有管理员能用，其他人发不进来
 - 微信：与 bot 私聊的就是绑定微信的主人本人
-- 邮箱：没有平台闸门，由白名单把关（``interfaces.email.filter.check_message``）
+- 邮箱：没有平台闸门，由白名单把关（``interfaces.email.filter.check_headers`` +
+  ``RateLimiter`` + ``SeenIds``）
 
 若将来某个通道对公众开放（机器人公开、好友对话、转发邮箱），需要加白名单。
 

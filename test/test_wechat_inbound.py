@@ -297,6 +297,7 @@ class TestPoller:
         """游标丢了重启会把积压消息重收一遍。"""
         import interfaces.wechat.account as account_mod
         monkeypatch.setattr(account_mod, "DATA_DIR", tmp_path)
+        account_mod.save_account("acc1", account_mod.WechatAccount(bot_token="tok"))
 
         poller, _, _, rt = self._poller([{"get_updates_buf": "c9", "msgs": []}], cursor="c1")
         asyncio.run(poller._poll_once())

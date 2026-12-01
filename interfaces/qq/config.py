@@ -19,7 +19,7 @@ import logging
 import secrets
 from dataclasses import dataclass, fields
 
-from core.config import load_global_config, save_global_config
+from core.config import load_global_config
 from core.session_modes import normalize_session_mode
 from interfaces.common.coerce import INVALID as _INVALID
 from interfaces.common.coerce import coerce_value as _coerce
@@ -140,9 +140,13 @@ def load_qq_accounts() -> list[QQConfig]:
 
 def save_qq_accounts(accounts: list[QQConfig]) -> bool:
     """把账号列表写回全局配置（保留其它段不动；只写白名单字段）。"""
-    global_config = load_global_config()
-    global_config[CONFIG_SECTION] = {"accounts": [a.to_dict() for a in accounts]}
-    return save_global_config(global_config)
+    from core.config import update_global_config
+
+    return update_global_config(
+        lambda raw: raw.__setitem__(
+            CONFIG_SECTION, {"accounts": [a.to_dict() for a in accounts]}
+        )
+    )
 
 
 def load_qq_config() -> QQConfig:

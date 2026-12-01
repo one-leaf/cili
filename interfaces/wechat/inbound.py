@@ -97,17 +97,26 @@ class InboundHandler:
         entry = find_workspace_entry(chat.workspace_uuid) or {}
         ws_dir = Path(entry.get("directory") or ".")
 
-        async def _download(ref):
-            return await media.download_media(
-                ref,
-                cfg=self._rt.cfg,
-                client=self._rt.client,
-                uploads_dir=ws_dir / "uploads",
-                workspace_dir=ws_dir,
-            )
+        from core.media_fetch import (
+            ATTACHMENT_DOWNLOAD_CONCURRENCY,
+            MAX_ATTACHMENTS_PER_MESSAGE,
+        )
 
-        # 与 QQ 接入端一致：同一条消息的多个媒体并发下载
-        results = await asyncio.gather(*(_download(ref) for ref in inbound.media))
+        sem = asyncio.Semaphore(ATTACHMENT_DOWNLOAD_CONCURRENCY)
+
+        async def _download(ref):
+            async with sem:
+                return await media.download_media(
+                    ref,
+                    cfg=self._rt.cfg,
+                    client=self._rt.client,
+                    uploads_dir=ws_dir / "uploads",
+                    workspace_dir=ws_dir,
+                )
+
+        # 同一条消息的多个媒体并发下载，但条数与并发都有上限。
+        refs = list(inbound.media)[:MAX_ATTACHMENTS_PER_MESSAGE]
+        results = await asyncio.gather(*(_download(ref) for ref in refs))
         items = [item for item in results if item is not None]
         return items, len(inbound.media) - len(items)
 

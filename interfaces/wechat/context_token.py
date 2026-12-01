@@ -57,14 +57,17 @@ class ContextTokenStore:
         return (ts - entry.refreshed_at) >= self._max_age
 
     def mark_refreshed(self, user_id: str, token: str, *, now: float | None = None) -> None:
-        """``getconfig`` 拿回新 token 后调用（换 token 不重置已用计数）。"""
+        """``getconfig`` 拿回新 token 后调用；换 token 时配额计数归零（与 update 同口径）。"""
         ts = time.time() if now is None else now
         entry = self._entries.get(user_id)
         if entry is None:
             self._entries[user_id] = _TokenEntry(token=token, received_at=ts, refreshed_at=ts)
             return
         if token and token != entry.token:
-            entry.token = token
+            self._entries[user_id] = _TokenEntry(
+                token=token, received_at=entry.received_at, refreshed_at=ts,
+            )
+            return
         entry.refreshed_at = ts
 
     def budget_left(self, user_id: str, *, reserve: int = 0) -> int:

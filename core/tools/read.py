@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import itertools
 import os
 
 from core.image_read import IMAGE_EXTENSIONS, image_bytes_to_result, read_image_file
@@ -90,30 +89,31 @@ class ReadTool(Tool):
 
         # Handle text files - direct I/O
         try:
-            # First pass: count total lines efficiently
-            total = 0
-            with open(file_path, "r", encoding="utf-8", errors="replace") as f:
-                for _ in f:
-                    total += 1
-
+            # 单次顺序读：只保留目标窗口，同时数完总行数，避免整文件读两遍。
             start = max(0, offset - 1) if offset else 0
+            window = limit or self.MAX_LINES_PER_READ
+            total = 0
+            truncated_lines = 0
+            body: list[str] = []
+            with open(file_path, "r", encoding="utf-8", errors="replace") as f:
+                for i, line in enumerate(f, 1):
+                    total = i
+                    if i <= start or i > start + window:
+                        continue
+                    if len(line) > self.MAX_CHARS_PER_LINE:
+                        line = line[:self.MAX_CHARS_PER_LINE] + "...(truncated)\n"
+                        truncated_lines += 1
+                    body.append(f"{i:>6}\t{line}")
+
             if offset and start >= total:
                 return ToolResult(
                     f"Error: offset {offset} is beyond the end of file "
                     f"({total} lines)",
                     error=True,
                 )
-            end = min(total, start + (limit or self.MAX_LINES_PER_READ))
-
-            # Second pass: read only the requested slice using islice
+            end = min(total, start + window)
             parts = [f"File: {file_path} ({total} lines, showing {start+1}-{end})\n\n"]
-            truncated_lines = 0
-            with open(file_path, "r", encoding="utf-8", errors="replace") as f:
-                for i, line in enumerate(itertools.islice(f, start, end), start=start+1):
-                    if len(line) > self.MAX_CHARS_PER_LINE:
-                        line = line[:self.MAX_CHARS_PER_LINE] + "...(truncated)\n"
-                        truncated_lines += 1
-                    parts.append(f"{i:>6}\t{line}")
+            parts.extend(body)
 
             # 提示有多少行被截断
             if truncated_lines > 0:

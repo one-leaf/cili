@@ -189,9 +189,9 @@ class QQSink:
             return
 
         self._base.on_text(text)
-        clean = strip_scaffolding(text)
-        if not clean and text:
-            # 整段都是 thinking/脚手架 → 不推给 QQ
+        # strip=False 保留 delta 的首尾空格/换行；只丢弃整段都是脚手架的片。
+        clean = strip_scaffolding(text, strip=False)
+        if not clean.strip() and text.strip():
             return
         with self._lock:
             self._last_tool_line = None

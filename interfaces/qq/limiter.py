@@ -81,7 +81,7 @@ class ReplyLimiter:
                 tracked.count += 1
                 return
             if len(self._messages) >= self.max_tracked:
-                # dict 保持插入序 → 弹出最旧的一条（LRU 近似）
+                # dict 保持插入序 → 弹出最早插入的一条（FIFO，不是 LRU）
                 oldest = next(iter(self._messages), None)
                 if oldest is not None:
                     self._messages.pop(oldest, None)

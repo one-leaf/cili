@@ -27,18 +27,18 @@ def approx_token_count(text: str) -> int:
     return (byte_len + BYTES_PER_TOKEN - 1) // BYTES_PER_TOKEN
 
 
-def truncate_middle(text: str, max_tokens: int) -> str:
-    """Token 预算截断：保留开头和结尾，删除中间内容。
+def truncate_middle_with_offset(text: str, max_tokens: int) -> tuple[str, int]:
+    """Token 预算截断，返回 (展示文本, 头部字符数)。
 
-    - 若文本在预算内，直接返回
-    - 否则保留前 40% + 后 40%，中间用标记替代
+    头部字符数就是 ``read_tool_result(offset=...)`` 应该续读的位置；
+    不要用固定的 token/字节数当 offset（CJK 下会静默丢一段）。
     """
     tokens = approx_token_count(text)
     if tokens <= max_tokens:
-        return text
+        return text, 0
 
     if max_tokens <= 0:
-        return f"\n\n…{tokens:,} tokens truncated…\n\n"
+        return f"\n\n…{tokens:,} tokens truncated…\n\n", 0
 
     max_bytes = max_tokens * BYTES_PER_TOKEN
     head_bytes = int(max_bytes * 0.4)
@@ -49,7 +49,12 @@ def truncate_middle(text: str, max_tokens: int) -> str:
 
     removed_tokens = tokens - max_tokens
     marker = f"\n\n…{removed_tokens:,} tokens truncated…\n\n"
-    return head + marker + tail
+    return head + marker + tail, len(head)
+
+
+def truncate_middle(text: str, max_tokens: int) -> str:
+    """Token 预算截断：保留开头和结尾，删除中间内容。"""
+    return truncate_middle_with_offset(text, max_tokens)[0]
 
 
 def truncate_result(text: str, max_chars: int) -> str:

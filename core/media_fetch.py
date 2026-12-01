@@ -45,6 +45,10 @@ _IMAGE_CONTENT_PREFIX = "image/"
 # 每块解密器签名：(数据块, 是否最后一块) -> 明文块
 Transform = Callable[[bytes, bool], bytes]
 
+# 单条入站消息的附件预算：条数与并发都要有上限，避免对端一条消息灌满磁盘/连接池。
+MAX_ATTACHMENTS_PER_MESSAGE = 10
+ATTACHMENT_DOWNLOAD_CONCURRENCY = 3
+
 
 @dataclass
 class InboundMedia:
@@ -209,12 +213,12 @@ async def download_to_uploads(
                     if pending is not None:
                         out = transform(pending, False) if transform else pending
                         if out:
-                            f.write(out)
+                            await asyncio.to_thread(f.write, out)
                     pending = chunk
                 if pending is not None:
                     out = transform(pending, True) if transform else pending
                     if out:
-                        f.write(out)
+                        await asyncio.to_thread(f.write, out)
         os.replace(tmp, target)
         logger.info(f"[{interface}] 已保存附件: {target}")
         return target

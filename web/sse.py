@@ -23,6 +23,14 @@ from core.todo_store import todo_update_event
 logger = logging.getLogger(__name__)
 
 
+def put_event(event_queue: queue.Queue[str | None], frame: str | None) -> None:
+    """向请求级 SSE 队列非阻塞写入；满时丢帧，避免断连后阻塞 runner 线程。"""
+    try:
+        event_queue.put_nowait(frame)
+    except queue.Full:
+        logger.warning("[sse] 请求级队列已满，丢弃一帧（全局流仍保留）")
+
+
 def drain_outbox_events(runner, event_queue: queue.Queue[str | None]) -> None:
     """回合末取走出站文件（``core.outbox``）：推 ``file`` 帧 + 落 ``file_card`` 消息。
 
@@ -47,7 +55,7 @@ def drain_outbox_events(runner, event_queue: queue.Queue[str | None]) -> None:
 
     for f in files:
         _content, event, _meta = build_web_file_card(runner, f)
-        event_queue.put("data: " + json.dumps(event, ensure_ascii=False) + "\n\n")
+        put_event(event_queue, "data: " + json.dumps(event, ensure_ascii=False) + "\n\n")
 
 
 def make_sse_callbacks(event_queue: queue.Queue[str | None], runner) -> OutputSink:
@@ -64,11 +72,7 @@ def make_sse_callbacks(event_queue: queue.Queue[str | None], runner) -> OutputSi
     sid = getattr(runner, "current_session_id", "") or ""
 
     def _put(frame: str) -> None:
-        """请求级队列满时丢帧（全局流仍保留完整输出），避免断连后内存无限增长。"""
-        try:
-            event_queue.put_nowait(frame)
-        except queue.Full:
-            logger.warning("[sse] 请求级队列已满，丢弃一帧（全局流仍保留）")
+        put_event(event_queue, frame)
 
     def on_text(text: str) -> None:
         # Sentinel: 413 retry needs frontend to clear already-streamed text

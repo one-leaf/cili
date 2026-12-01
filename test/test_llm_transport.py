@@ -301,7 +301,7 @@ class TestRetryDefaults:
         client.adapter = MagicMock()
         client.adapter.api_url = "http://example.invalid"
         client.transport = MagicMock()
-        client.transport.post.return_value = (200, {}, {})
+        client.transport.post.return_value = (200, {}, {}, b"{}")
         client.transport.with_retry.return_value = {}
         client.adapter.parse_response.return_value = ([], "end_turn", MagicMock())
 
@@ -495,7 +495,7 @@ class TestChatTimeoutParam:
                 return 200, {}, {
                     "choices": [{"message": {"content": "Hi", "tool_calls": []}, "finish_reason": "stop"}],
                     "usage": {"prompt_tokens": 1, "completion_tokens": 1},
-                }
+                }, b"{}"
 
         client = LLMClient(adapter=adapter, transport=FakeTransport(), config=config)
         resp = client.chat(

@@ -114,8 +114,21 @@ class AgentMailbox:
                 return False
             queue = self._messages[to_session_id]
             queue.append(msg)
-            if len(queue) > self.MAX_MESSAGES_PER_SESSION:
-                del queue[: len(queue) - self.MAX_MESSAGES_PER_SESSION]
+            overflow = len(queue) - self.MAX_MESSAGES_PER_SESSION
+            if overflow > 0:
+                # 先淘汰已读，再淘汰最旧未读；未读被丢时留一条日志。
+                for item in list(queue):
+                    if overflow <= 0:
+                        break
+                    if item.read:
+                        queue.remove(item)
+                        overflow -= 1
+                if overflow > 0:
+                    logger.warning(
+                        "BusMessage overflow: dropping %d unread message(s) for %s",
+                        overflow, to_session_id,
+                    )
+                    del queue[:overflow]
         logger.info(
             f"BusMessage sent: {from_session_id} -> {to_session_id}: "
             f"{content[:self.LOG_CONTENT_TRUNCATE]}"

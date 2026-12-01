@@ -99,7 +99,7 @@ class HttpTransport:
         headers: dict[str, str],
         body: dict[str, Any],
         timeout: httpx.Timeout | None = None,
-    ) -> tuple[int, dict[str, str], dict[str, Any]]:
+    ) -> tuple[int, dict[str, str], dict[str, Any], bytes]:
         """Send a POST request and return response.
 
         Args:
@@ -109,8 +109,9 @@ class HttpTransport:
             timeout: Optional timeout override
 
         Returns:
-            (status_code, response_headers, response_body)。status >= 400 时
-            不抛异常，由调用方（client.do_request）自行构造并抛 HTTPStatusError。
+            (status_code, response_headers, response_body, raw_body)。status >= 400
+            时不抛异常，由调用方（client.do_request）用 raw_body 构造并抛
+            HTTPStatusError（保留供应商原始错误体）。
         """
         resp = self._client.post(
             url,
@@ -119,13 +120,14 @@ class HttpTransport:
             timeout=timeout,
         )
 
-        # Parse response body
+        # Parse response body；同时把原始 bytes 交给 client，错误路径不能再把
+        # 非 JSON 文本重新序列化成 {"_raw": ...}（否则错误分类/Retry-After 失效）。
         try:
             body_data = resp.json()
         except json.JSONDecodeError:
             body_data = {"_raw": resp.text}
 
-        return resp.status_code, dict(resp.headers), body_data
+        return resp.status_code, dict(resp.headers), body_data, resp.content
 
     def stream(
         self,

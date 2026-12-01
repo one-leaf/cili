@@ -936,6 +936,9 @@ def upload_files(
                         file_path = candidate
                         safe_name = candidate.name
                         break
+                else:
+                    errors.append({"name": file.filename, "error": "同名文件过多，未覆盖"})
+                    continue
 
             # 流式写盘：边写边校验大小。此前整文件 read() 入内存（100MB 上限
             # 形同虚设：size 头缺失时先吃满内存才做校验）

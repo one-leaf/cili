@@ -96,7 +96,21 @@ async def process_attachments(
             transcript=transcript,
         )
 
-    results = await asyncio.gather(*(_one(a) for a in attachments), return_exceptions=True)
+    from core.media_fetch import (
+        ATTACHMENT_DOWNLOAD_CONCURRENCY,
+        MAX_ATTACHMENTS_PER_MESSAGE,
+    )
+
+    sem = asyncio.Semaphore(ATTACHMENT_DOWNLOAD_CONCURRENCY)
+
+    async def _bounded(att):
+        async with sem:
+            return await _one(att)
+
+    selected = list(attachments)[:MAX_ATTACHMENTS_PER_MESSAGE]
+    results = await asyncio.gather(
+        *(_bounded(a) for a in selected), return_exceptions=True
+    )
     out: list[InboundMedia] = []
     for r in results:
         if isinstance(r, InboundMedia):

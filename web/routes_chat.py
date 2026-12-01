@@ -62,6 +62,7 @@ from web.deps import (
 from web.sse import (
     drain_outbox_events,
     make_sse_callbacks,
+    put_event,
     sse_run_response,
     sse_stream,
 )
@@ -653,7 +654,7 @@ async def send_message(workspace_uuid: str, session_id: str, request: SendMessag
 
     if delivered is not None:
         # 请求级流即时校正前端乐观气泡；全局流让其他标签页也能看到这条合并消息
-        event_queue.put("data: " + json.dumps(
+        put_event(event_queue, "data: " + json.dumps(
             {"type": "user_message", "session_id": session_id, **delivered},
             ensure_ascii=False,
         ) + "\n\n")
@@ -671,11 +672,11 @@ async def send_message(workspace_uuid: str, session_id: str, request: SendMessag
             "is_error": False,
             "tool_use_id": tool_use_id,
         }, ensure_ascii=False)
-        event_queue.put(f"data: {close_event}\n\n")
+        put_event(event_queue, f"data: {close_event}\n\n")
 
     def _on_error(msg: str) -> None:
         err_event = json.dumps({"type": "error", "session_id": session_id, "content": msg}, ensure_ascii=False)
-        event_queue.put(f"data: {err_event}\n\n")
+        put_event(event_queue, f"data: {err_event}\n\n")
 
     def run_runner():
         # 按回合声明驱动接口：能力档案（Response Surface）与专属工具随它切换。
@@ -696,7 +697,7 @@ async def send_message(workspace_uuid: str, session_id: str, request: SendMessag
                 set_iface(None)
             _release_session_run(key)
             drain_outbox_events(runner, event_queue)
-            event_queue.put(None)  # sentinel: done
+            put_event(event_queue, None)  # sentinel: done（满队列时丢弃，由 task.done 收尾）
             # 本回合结束：仍有排队项（最后一个边界之后才到达的）→ 启动后台泵。
             # 若用户又发起了新的前台回合并抢先认领，泵会自动退出。
             _pump_queue(key)

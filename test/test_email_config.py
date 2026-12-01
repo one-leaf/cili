@@ -58,10 +58,12 @@ class TestIsReady:
 
 class TestLoadSave:
     def test_roundtrip(self, monkeypatch):
-        store = {"system": {"x": 1}}
+        import core.config as config_mod
 
+        store = {"system": {"x": 1}}
         monkeypatch.setattr(accounts_mod, "load_global_config", lambda: dict(store))
-        monkeypatch.setattr(accounts_mod, "save_global_config",
+        monkeypatch.setattr(config_mod, "load_global_config", lambda: dict(store))
+        monkeypatch.setattr(config_mod, "save_global_config",
                             lambda data: store.update(data) or True)
 
         cfg = EmailConfig(
@@ -113,9 +115,12 @@ class TestAllowedRecipients:
         assert not address_allowed("li@example.com", ["zhang*@example.com"])
 
     def test_roundtrip_persists(self, monkeypatch):
+        import core.config as config_mod
+
         store = {}
         monkeypatch.setattr(accounts_mod, "load_global_config", lambda: dict(store))
-        monkeypatch.setattr(accounts_mod, "save_global_config",
+        monkeypatch.setattr(config_mod, "load_global_config", lambda: dict(store))
+        monkeypatch.setattr(config_mod, "save_global_config",
                             lambda data: store.update(data) or True)
 
         assert save_email_accounts([

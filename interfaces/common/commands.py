@@ -49,6 +49,7 @@ class CommandContext:
     chat_id: str = ""
     args: str = ""
     channel: str = ""       # qq / wechat ……（会话归属标记用）
+    display_session_id: str = ""  # latest 模式的展示会话，不写回 chat
 
 
 def _account_id(ctx: CommandContext) -> str:
@@ -130,11 +131,11 @@ def _session_label(workspace_uuid: str, session_id: str) -> str:
     return session_id
 
 
-def _current_label(chat) -> str:
+def _current_label(chat, session_id: str = "") -> str:
     """「工作区 / 会话」的展示串。不显示任何 id。"""
     entry = find_workspace_entry(chat.workspace_uuid) or {}
     ws_name = entry.get("workspace_name") or "(未设置)"
-    return f"{ws_name} / {_session_label(chat.workspace_uuid, chat.session_id)}"
+    return f"{ws_name} / {_session_label(chat.workspace_uuid, session_id or chat.session_id)}"
 
 
 # ─── 各指令 ───────────────────────────────────────────────────────────
@@ -162,7 +163,8 @@ def _cmd_workspace(ctx: CommandContext, save_state) -> str:
                 mark += " 🔒"
             lines.append(f"{i}. **{name}**{mark}")
             lines.append(f"    `{directory}`")
-        lines += ["", f"当前：{_current_label(ctx.chat)}", "用 `/w <序号>` 切换。"]
+        lines += ["", f"当前：{_current_label(ctx.chat, ctx.display_session_id)}",
+                  "用 `/w <序号>` 切换。"]
         return "\n".join(lines)
 
     picked = _pick(items, ctx.args, "uuid")
@@ -290,11 +292,12 @@ def _cmd_status(
 ) -> str:
     from interfaces.common.session_routing import effective_session_mode
 
+    sid = ctx.display_session_id or ctx.chat.session_id
     mode = effective_session_mode(ctx.chat, ctx.runtime.cfg)
     lines = [
         "**当前状态**",
         "",
-        f"- 工作区/会话：{_current_label(ctx.chat)}",
+        f"- 工作区/会话：{_current_label(ctx.chat, ctx.display_session_id)}",
         f"- 会话方式：{_mode_label(mode)}"
         + ("（🔒 已锁定）" if _session_locked(ctx) else ""),
     ]
@@ -307,7 +310,7 @@ def _cmd_status(
     if owner_lines:
         lines.extend(owner_lines(ctx))
 
-    key = session_key(ctx.chat.workspace_uuid, ctx.chat.session_id)
+    key = session_key(ctx.chat.workspace_uuid, sid)
     runner = registry.get(key)
     runner_running = False
     if runner is None:
@@ -324,7 +327,7 @@ def _cmd_status(
             lines.append(f"- 用量统计不可用：{e}")
 
     activity = session_control.snapshot(
-        ctx.chat.workspace_uuid, ctx.chat.session_id, running=runner_running
+        ctx.chat.workspace_uuid, sid, running=runner_running
     )
     bg = activity["background"]
     lines.append(
@@ -337,14 +340,15 @@ def _cmd_status(
 
 
 def _cmd_stop(ctx: CommandContext) -> str:
+    sid = ctx.display_session_id or ctx.chat.session_id
     if ctx.args.strip().lower() in ("bg", "background"):
         stopped = session_control.stop_background(
-            ctx.chat.workspace_uuid, ctx.chat.session_id
+            ctx.chat.workspace_uuid, sid
         )
         if stopped:
             return f"已停止 {stopped} 个后台任务。"
         return "当前没有正在执行的后台任务。"
-    runner = registry.get(session_key(ctx.chat.workspace_uuid, ctx.chat.session_id))
+    runner = registry.get(session_key(ctx.chat.workspace_uuid, sid))
     if runner is None or not runner.is_running():
         return "当前没有正在执行的任务。"
     runner.stop()
@@ -452,11 +456,11 @@ async def dispatch(
         runtime=runtime, state=state, chat=chat, chat_id=chat_id,
         args=args, channel=channel,
     )
-    # 展示口径与真实解析一致（latest 模式下当前会话可能不是 state 里的旧值）
+    # 展示口径与真实解析一致（latest 模式下当前会话可能不是 state 里的旧值）。
+    # 只写 ctx.display_session_id，不能改 chat.session_id——那会在下次落盘时
+    # 变成一次用户没选择的隐式会话切换。
     if chat.workspace_uuid:
-        target = _peek(ctx)
-        if target:
-            chat.session_id = target
+        ctx.display_session_id = _peek(ctx) or chat.session_id
     result: Any = cmd.handler(ctx)
     if hasattr(result, "__await__"):
         result = await result

@@ -9,6 +9,20 @@ from __future__ import annotations
 INVALID = object()   # 类型不合法的哨兵
 
 
+def coerce_int(value, default: int, *, minimum: int | None = None,
+               maximum: int | None = None) -> int:
+    """宽松 int：非法值回落 default，再按上下界收敛（配置脏值不应让启动崩溃）。"""
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        number = int(default)
+    if minimum is not None:
+        number = max(minimum, number)
+    if maximum is not None:
+        number = min(maximum, number)
+    return number
+
+
 def coerce_value(type_name, value):
     """按字段声明的类型做宽松转换；无法转换返回 ``INVALID``。
 

@@ -121,6 +121,22 @@ def _replace_with_retry(tmp_path: Path, path: Path) -> None:
             delay = min(delay * 2, _REPLACE_MAX_DELAY)
 
 
+def _fsync_parent_dir(path: Path) -> None:
+    """POSIX 下 fsync 父目录，保证 rename 的目录项落盘；Windows 无此原语。"""
+    if os.name == "nt":
+        return
+    try:
+        fd = os.open(str(path.parent), os.O_RDONLY)
+    except OSError:
+        return
+    try:
+        os.fsync(fd)
+    except OSError:
+        pass
+    finally:
+        os.close(fd)
+
+
 def atomic_write_text(path: Path | str, content: str, newline: str = "",
                       encoding: str = "utf-8") -> None:
     """原子写入任意文本文件：唯一临时文件 + fsync + os.replace。
@@ -137,17 +153,22 @@ def atomic_write_text(path: Path | str, content: str, newline: str = "",
             f.flush()
             os.fsync(f.fileno())
         _replace_with_retry(tmp_path, path)
+        _fsync_parent_dir(path)
     except BaseException:
         # 失败时清理临时文件，避免残留（.tmp 后缀文件会一直留在目录里）
         tmp_path.unlink(missing_ok=True)
         raise
 
 
-def atomic_write_json(path: Path | str, data: Any, indent: int = 2) -> None:
+def atomic_write_json(path: Path | str, data: Any, indent: int = 2, *,
+                      fsync: bool = True) -> None:
     """原子写入 JSON 文件：写唯一临时文件 + fsync + os.replace。
 
     临时文件名带随机后缀，避免固定 `.tmp` 名在多线程/多实例并发写同一
     目标时互踩（SEC-23）；写入用 newline="" 统一 LF。
+
+    ``fsync=False`` 用于高频、可重放的游标类写入：仍原子替换，但省掉
+    每封邮件的磁盘同步开销。
     """
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -156,8 +177,11 @@ def atomic_write_json(path: Path | str, data: Any, indent: int = 2) -> None:
         with open(tmp_path, "w", encoding="utf-8", newline="") as f:
             json.dump(data, f, ensure_ascii=False, indent=indent)
             f.flush()
-            os.fsync(f.fileno())
+            if fsync:
+                os.fsync(f.fileno())
         _replace_with_retry(tmp_path, path)
+        if fsync:
+            _fsync_parent_dir(path)
     except BaseException:
         # 失败时清理临时文件（序列化失败会留下带随机后缀的 .tmp）
         tmp_path.unlink(missing_ok=True)

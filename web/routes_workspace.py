@@ -1111,8 +1111,9 @@ async def get_instructions(workspace_uuid: str, ws_dir: Path = Depends(require_w
         filepath = os.path.join(workspace_dir, filename)
         if os.path.isfile(filepath):
             try:
-                with open(filepath, "r", encoding="utf-8") as f:
-                    content = f.read()
+                content = await asyncio.to_thread(
+                    Path(filepath).read_text, encoding="utf-8"
+                )
                 return {"filename": filename, "content": content, "found": True}
             except Exception as e:
                 logger.warning(f"Failed to read {filepath}: {e}")
@@ -1155,8 +1156,9 @@ async def save_instructions(workspace_uuid: str, request: SaveInstructionsReques
     if not Path(filepath).resolve().is_relative_to(Path(workspace_dir).resolve()):
         raise HTTPException(status_code=400, detail=f"Invalid filename: {filename}")
     try:
-        with open(filepath, "w", encoding="utf-8") as f:
-            f.write(request.content)
+        await asyncio.to_thread(
+            Path(filepath).write_text, request.content, encoding="utf-8"
+        )
         return {"success": True, "filename": filename}
     except Exception as e:
         logger.error(f"Failed to save instructions: {e}")
@@ -1206,7 +1208,8 @@ async def list_instruction_templates(workspace_uuid: str, ws_dir: Path = Depends
     """
     templates = []
     if _TEMPLATES_DIR.exists():
-        for f in sorted(_TEMPLATES_DIR.iterdir()):
+        files = await asyncio.to_thread(lambda: sorted(_TEMPLATES_DIR.iterdir()))
+        for f in files:
             if f.is_file() and f.suffix == ".md":
                 templates.append({
                     "name": f.stem,
@@ -1228,8 +1231,7 @@ async def load_instruction_template(workspace_uuid: str, template_name: str, ws_
         raise HTTPException(status_code=404, detail="Template not found")
 
     try:
-        with open(template_file, "r", encoding="utf-8") as f:
-            content = f.read()
+        content = await asyncio.to_thread(template_file.read_text, encoding="utf-8")
         return {"name": template_name, "content": content}
     except Exception as e:
         logger.error(f"Failed to read template: {e}")

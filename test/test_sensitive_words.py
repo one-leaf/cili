@@ -207,7 +207,7 @@ class _RecordingAdapter:
 
 class _StubTransport:
     def post(self, url, headers, body, timeout=None):
-        return 200, {}, {"model": "stub"}
+        return 200, {}, {"model": "stub"}, b"{}"
 
     def with_retry(self, fn, total_timeout=None):
         return fn()

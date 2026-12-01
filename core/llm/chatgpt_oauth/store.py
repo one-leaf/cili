@@ -183,54 +183,48 @@ def upsert_oauth_provider(
     前端把当前卡片配置随登录请求带上；provider 尚未保存时也能一次落盘，
     避免“登录成功后卡片消失、还要再点一次保存”。
     """
-    from core.config import load_global_config
-    from core.config_migrations import migrate_legacy_config
+    from core.config import update_global_config
 
-    raw = migrate_legacy_config(load_global_config())
-    providers = raw.get("providers")
-    if not isinstance(providers, dict):
-        providers = {}
-        raw["providers"] = providers
+    def _apply(raw: dict) -> None:
+        providers = raw.get("providers")
+        if not isinstance(providers, dict):
+            providers = {}
+            raw["providers"] = providers
 
-    entry = providers.get(provider_key)
-    if not isinstance(entry, dict):
-        entry = {}
-        providers[provider_key] = entry
+        entry = providers.get(provider_key)
+        if not isinstance(entry, dict):
+            entry = {}
+            providers[provider_key] = entry
 
-    if isinstance(provider_config, dict):
-        backend = provider_config.get("backend")
-        if isinstance(backend, str) and backend:
-            entry["backend"] = backend
-        headers = provider_config.get("headers")
-        if isinstance(headers, dict):
-            entry["headers"] = {str(k): str(v) for k, v in headers.items()}
-        models = provider_config.get("models")
-        if isinstance(models, dict) and models:
-            entry["models"] = models
-    if not entry.get("models"):
-        entry["models"] = {"default": {}}
+        if isinstance(provider_config, dict):
+            backend = provider_config.get("backend")
+            if isinstance(backend, str) and backend:
+                entry["backend"] = backend
+            headers = provider_config.get("headers")
+            if isinstance(headers, dict):
+                entry["headers"] = {str(k): str(v) for k, v in headers.items()}
+            models = provider_config.get("models")
+            if isinstance(models, dict) and models:
+                entry["models"] = models
+        if not entry.get("models"):
+            entry["models"] = {"default": {}}
 
-    entry["auth_type"] = "oauth"
-    entry["protocol"] = "openai-responses"
-    entry["base_url"] = "https://api.openai.com/v1"
-    entry["api_path"] = ""
-    entry["credential"] = credential
-    entry.pop("api_key", None)
+        entry["auth_type"] = "oauth"
+        entry["protocol"] = "openai-responses"
+        entry["base_url"] = "https://api.openai.com/v1"
+        entry["api_path"] = ""
+        entry["credential"] = credential
+        entry.pop("api_key", None)
 
-    from core.config import save_global_config
-
-    return "written" if save_global_config(raw) else "failed"
+    return "written" if update_global_config(_apply) else "failed"
 
 
 def clear_provider_credential(provider_key: str) -> None:
-    from core.config import load_global_config
-    from core.config_migrations import migrate_legacy_config
+    from core.config import update_global_config
 
-    raw = migrate_legacy_config(load_global_config())
-    entry = (raw.get("providers") or {}).get(provider_key)
-    if not isinstance(entry, dict):
-        return
-    from core.config import save_global_config
+    def _apply(raw: dict) -> None:
+        entry = (raw.get("providers") or {}).get(provider_key)
+        if isinstance(entry, dict):
+            entry["credential"] = ""
 
-    entry["credential"] = ""
-    save_global_config(raw)
+    update_global_config(_apply)

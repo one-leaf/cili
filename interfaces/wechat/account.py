@@ -24,6 +24,7 @@ Web 配置接口天然不泄露凭证（它只读写 setting.json）。
 from __future__ import annotations
 
 import logging
+import threading
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
@@ -45,7 +46,9 @@ def legacy_account_path() -> Path:
 
 def account_path(account_id: str) -> Path:
     """某账号的凭证文件路径。"""
-    return accounts_dir() / f"{account_id}.json"
+    from core.account_ids import validate_account_id
+
+    return accounts_dir() / f"{validate_account_id(account_id)}.json"
 
 
 def legacy_account_id() -> str:
@@ -102,16 +105,30 @@ def load_account(account_id: str) -> WechatAccount:
     return WechatAccount.from_dict(load_json_or_backup(legacy_account_path(), {}))
 
 
+_SAVE_LOCK = threading.RLock()
+
+
 def save_account(account_id: str, account: WechatAccount) -> bool:
     """原子写入某账号的凭证。"""
     try:
-        path = account_path(account_id)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        atomic_write_json(path, account.to_dict())
+        with _SAVE_LOCK:
+            path = account_path(account_id)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            atomic_write_json(path, account.to_dict())
         return True
     except OSError as e:
         logger.warning(f"[wechat] 保存账号失败: {e}")
         return False
+
+
+def save_account_cursor(account_id: str, cursor: str) -> bool:
+    """只更新轮询游标：读-合并-写，避免用旧内存账号覆盖扫码拿到的新 token。"""
+    with _SAVE_LOCK:
+        account = load_account(account_id)
+        if not account.has_token():
+            return False
+        account.get_updates_buf = cursor
+        return save_account(account_id, account)
 
 
 def clear_account(account_id: str) -> bool:

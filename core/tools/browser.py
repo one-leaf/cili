@@ -92,7 +92,7 @@ Use web_search for simple lookups; use browser when results are insufficient or 
             },
             "selector": {
                 "type": "string",
-                "description": "CSS selector to wait for (used with 'wait_for' action).",
+                "description": "CSS selector (required for 'wait_for' and 'extract' actions).",
             },
             "timeout": {
                 "type": "integer",

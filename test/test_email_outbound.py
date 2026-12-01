@@ -6,6 +6,7 @@ import email.policy
 import pytest
 
 from interfaces.email.config import EmailConfig
+from core.mail.outbound import build_message
 from interfaces.email.outbound import ReplyContext, build_reply
 
 
@@ -88,6 +89,14 @@ class TestAttachments:
         paths = [self._file(tmp_path, f"f{i}.txt", 1) for i in range(3)]
         with pytest.raises(ValueError):
             build_reply(_cfg(), _ctx(), "见附件", paths)
+
+    def test_extra_headers_cannot_inject_bcc(self):
+        msg = build_message(
+            _cfg(), "me@example.com", "s", "b",
+            extra_headers={"Bcc": "evil@example.com", "X-Test": "a\nb"},
+        )
+        assert "Bcc" not in msg
+        assert msg["X-Test"] == "a b"
 
     def test_total_size_rejected(self, tmp_path):
         path = self._file(tmp_path, "big.bin", 2048)   # 上限 1024

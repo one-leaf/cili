@@ -108,7 +108,10 @@ class WechatHost(HostBase):
             self.ready = False
             # 轮询协程退出后宿主 loop 仍在 run_forever；不主动 stop 会泄漏
             # 线程 + loop + httpx 连接池，下一次 start_accounts 还会再起一个。
-            self.request_loop_stop()
+            # stop() 主动停止时 _async_stop 正在收尾，不能再排一次 loop.stop，
+            # 否则 run_until_complete(_async_stop) 会被提前打断。
+            if not self._stopping:
+                self.request_loop_stop()
 
     async def _async_stop(self) -> None:
         if self.poller is not None:

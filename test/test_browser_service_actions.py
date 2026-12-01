@@ -270,6 +270,17 @@ class TestEnhancedActions:
         page.goto.assert_called_once()
         assert str(tmp_path / "dl") in result.output
 
+    def test_download_by_url_ignores_download_starting(self, tmp_path):
+        """直接指向下载资源时 goto 抛 Download is starting，下载事件仍应成功。"""
+        service = self._service(tmp_path)
+        page = MagicMock()
+        cm, dl = self._download_cm("x.zip")
+        page.expect_download.return_value = cm
+        page.goto.side_effect = Exception("Page.goto: Download is starting")
+        result = self._run(service, "download", page, url="https://x/y.zip", save_path="dl")
+        assert not result.error
+        dl.save_as.assert_called_once()
+
     def test_download_default_path_uses_suggested(self, tmp_path):
         service = self._service(tmp_path)
         page = MagicMock()

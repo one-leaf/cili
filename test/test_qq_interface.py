@@ -389,6 +389,37 @@ class TestPrepareTurn:
         turn_dispatch.execute_turn(prepared, sink=None)
         assert called == [True]
 
+    def test_execute_turn_skips_hooks_while_pending_card(self, runner, monkeypatch):
+        """审批/ask_user 暂停不是回合结束：仍有待答卡片时不跑收尾钩子。"""
+        from core import turn_dispatch
+        from core.approval_cards import find_pending_ask_user
+        from core.turn_dispatch import PreparedTurn
+
+        called = []
+        monkeypatch.setattr(turn_dispatch, "schedule_after_turn_hooks",
+                            lambda r: called.append(True))
+        monkeypatch.setattr(SessionRunner, "resume_after_ask_user",
+                            lambda self, sink=None: None)
+        ask_id = "tu_pending"
+        runner.session.add_message(
+            "assistant",
+            [{"type": "tool_use", "id": ask_id, "name": "ask_user",
+              "input": {"questions": [{"question": "选哪个?", "header": "选择",
+                                       "options": [{"label": "A", "description": "a"}]}]}}],
+        )
+        runner.session.add_message(
+            "user",
+            [{"type": "tool_result", "tool_use_id": ask_id,
+              "content": "Waiting for user input...",
+              "_meta": {"completed": False, "tool_name": "ask_user"}}],
+        )
+        assert find_pending_ask_user(runner.session) == ask_id
+
+        prepared = PreparedTurn(runner=runner, mode="resume",
+                                pending_ask_user_id=ask_id, answer="a")
+        turn_dispatch.execute_turn(prepared, sink=None)
+        assert called == []
+
 
 # ─── Attachment ──────────────────────────────────────────────────────
 

@@ -17,6 +17,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import logging
@@ -206,11 +207,16 @@ async def upload_media(
 ) -> dict:
     """上传本地文件到微信 CDN，返回可直接放进 ``item_list`` 的媒体项。"""
     raw_size = path.stat().st_size
-    md5 = hashlib.md5()
-    with path.open("rb") as f:
-        for chunk in iter(lambda: f.read(1 << 20), b""):
-            md5.update(chunk)
-    raw_md5 = md5.hexdigest()
+
+    def _md5() -> str:
+        digest = hashlib.md5()
+        with path.open("rb") as f:
+            for chunk in iter(lambda: f.read(1 << 20), b""):
+                digest.update(chunk)
+        return digest.hexdigest()
+
+    # 大文件 MD5 同步读会阻塞宿主 loop，进而停掉长轮询/typing。
+    raw_md5 = await asyncio.to_thread(_md5)
     upload_type, item_type, item_key = infer_upload_type(path)
 
     aes_key_raw = os.urandom(16)
