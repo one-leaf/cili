@@ -130,6 +130,24 @@ class TestFetchFailed:
         assert cursor.uidvalidity == 7
         assert runtime.status["last_error"] == "邮件下载失败"
 
+    def test_fetch_failed_skips_after_retry_limit(self, tmp_path, monkeypatch):
+        """连续失败达到上限后跳过毒消息，后面的邮件仍能处理。"""
+        items = [
+            MailItem(uid=11, sender="me@example.com", reason="fetch_failed"),
+            MailItem(uid=12, sender="me@example.com", message_id="<m@x>", reason=None),
+        ]
+        client = FakeClient(PollResult(uidvalidity=7, last_uid=12, items=items))
+        runtime = _runtime(tmp_path, monkeypatch, client)
+        handler = FakeHandler()
+        save_cursor(ACCOUNT, CursorData(uidvalidity=7, last_uid=10))
+        for _ in range(3):
+            _run(Poller(runtime, handler))
+
+        assert [item.uid for item in handler.items] == [12]
+        cursor = load_cursor(ACCOUNT)
+        assert cursor.last_uid == 12
+        assert cursor.fetch_failures == {}
+
 
 class TestDecide:
     def _msg(self, sender="me@example.com", message_id="<abc@x>"):

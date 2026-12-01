@@ -380,6 +380,7 @@ class PDF2MarkdownTool(Tool):
         # 不做免费 Agent 兜底；未配置 key 时只能走免费 Agent API
         source_pages = _pdf_page_count(abs_path) if file_ext == ".pdf" else 0
         parsed_pages_out: list[int | None] = []
+        self._client.last_assets = {}
         try:
             markdown = self.convert_file(
                 abs_path, model_version=model_version, timeout=timeout,
@@ -433,9 +434,10 @@ class PDF2MarkdownTool(Tool):
                 error=True,
             )
         self._save_markdown(markdown, output_path)
+        assets = self._save_assets(output_path, self._client.last_assets)
         return self._build_result(markdown, output_path, api_mode=api_mode,
                                   source_pages=source_pages,
-                                  parsed_pages=parsed_pages)
+                                  parsed_pages=parsed_pages, assets=assets)
 
     def convert_file(self, file_path: str, *, model_version: str = "",
                      timeout: int = _DEFAULT_TIMEOUT_S,
@@ -486,9 +488,31 @@ class PDF2MarkdownTool(Tool):
             pages_out=pages_out,
         )
 
+    def _save_assets(self, output_path: str, assets: dict[str, bytes]) -> int:
+        """把 MinerU ZIP 里的图片写到 markdown 同目录，保持相对路径。"""
+        if not assets:
+            return 0
+        base = Path(output_path).resolve().parent
+        saved = 0
+        for name, data in assets.items():
+            rel = Path(name)
+            if rel.is_absolute() or ".." in rel.parts:
+                continue
+            dest = (base / rel).resolve()
+            if dest != base and base not in dest.parents:
+                continue
+            try:
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_bytes(data)
+                saved += 1
+            except OSError:
+                continue
+        return saved
+
     def _build_result(self, markdown: str, output_path: str, api_mode: str, *,
                       source_pages: int = 0,
-                      parsed_pages: int | None = None) -> ToolResult:
+                      parsed_pages: int | None = None,
+                      assets: int = 0) -> ToolResult:
         """Build successful result with metadata."""
         char_count = len(markdown)
         line_count = markdown.count('\n') + 1
@@ -507,6 +531,8 @@ class PDF2MarkdownTool(Tool):
         if source_pages and parsed_pages is not None and parsed_pages < source_pages:
             output += (f"\n\n警告：输入 {source_pages} 页，云端只解析出 {parsed_pages} 页，"
                        f"结果可能缺页；请抽查末页内容。")
+        if assets:
+            output += f"\n\n已写出 {assets} 个图片/附件到 markdown 同目录。"
         meta = {"product_path": output_path, "api_mode": api_mode}
         return ToolResult(output, meta=meta)
 

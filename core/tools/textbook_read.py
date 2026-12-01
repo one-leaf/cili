@@ -1,4 +1,4 @@
-"""TextbookReadTool — 读取教材某一章的提炼全文。"""
+"""TextbookReadTool — 读取教材某一章的正文。"""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ class TextbookReadTool(TextbookToolBase):
     name = "textbook_read"
     concurrency_safe = True
     description = (
-        "Read one chapter's full refined text from a textbook. Locate the chapter "
+        "Read one chapter's full text from a textbook. Locate the chapter "
         "by its number (from textbook_outline) or by a keyword in its title. "
         "Content is returned verbatim; very long chapters are truncated with a "
         "note (raise max_chars to read more)."

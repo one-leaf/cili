@@ -63,6 +63,34 @@ class TestMemoryToolStore:
         assert result.error
         assert "type is required" in result.output
 
+    def test_store_existing_without_type_infers_type(self, tools, test_workspace):
+        t = _memory_tool(tools)
+        t.execute(action="store", memory_type="fact", name="same", title="V1", content="v1")
+        result = t.execute(action="store", name="same", description="only description")
+        assert not result.error
+        assert "Updated fact 'same'" in result.output
+
+    def test_find_archived_entry_gives_restore_hint(self, tools, test_workspace):
+        t = _memory_tool(tools)
+        t.execute(action="store", memory_type="fact", name="archived-probe",
+                  title="Archive probe", content="body")
+        t.execute(action="archive", name="archived-probe")
+        result = t.execute(action="find", query="archived-probe")
+        assert not result.error
+        assert "archived entry" in result.output
+        assert "restore" in result.output
+
+    def test_restore_preserves_stale_status(self, tools, test_workspace):
+        t = _memory_tool(tools)
+        t.execute(action="store", memory_type="fact", name="stale-probe",
+                  title="Stale probe", content="body")
+        t.execute(action="update", name="stale-probe", status="stale")
+        t.execute(action="archive", name="stale-probe")
+        t.execute(action="restore", name="stale-probe")
+        result = t.execute(action="read", name="stale-probe")
+        assert not result.error
+        assert 'status: "stale"' in result.output
+
     def test_store_invalid_type(self, tools, test_workspace):
         result = _memory_tool(tools).execute(action="store", memory_type="bogus", title="X", content="Y")
         assert result.error

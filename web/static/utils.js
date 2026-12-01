@@ -278,12 +278,20 @@ patchFetchWithToken();
 
 // 全局 fetch 超时兜底：没有显式 signal 时默认 5 分钟，避免长时间挂起。
 // 长流式请求如果自带 signal 则完全尊重调用方。
+function _isStreamingRequest(input) {
+    const url = typeof input === 'string' ? input : (input && input.url) || '';
+    // 回合流与事件流本来就可能持续很久；不能用普通请求的 5 分钟兜底。
+    return /\/messages(\?|$)/.test(url) || /\/events(\?|$)/.test(url);
+}
+
 function patchFetchWithTimeout(timeoutMs = 300000) {
     const originalFetch = window.fetch;
     if (originalFetch.__ciliTimeout) return;
     window.fetch = function (input, init) {
         init = init || {};
-        if (init.signal) return originalFetch.call(this, input, init);
+        if (init.signal || _isStreamingRequest(input)) {
+            return originalFetch.call(this, input, init);
+        }
         const controller = new AbortController();
         const timer = setTimeout(() => controller.abort(), timeoutMs);
         return originalFetch.call(this, input, { ...init, signal: controller.signal })

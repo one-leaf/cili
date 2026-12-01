@@ -16,7 +16,7 @@ import json
 import logging
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from core.config import DATA_DIR
@@ -34,20 +34,32 @@ class CursorData:
 
     uidvalidity: int = 0
     last_uid: int = 0
+    # UID -> 连续下载失败次数；达到上限后跳过该毒消息，避免永久卡住整个账号。
+    fetch_failures: dict[str, int] = field(default_factory=dict)
 
     @classmethod
     def from_dict(cls, data: dict | None) -> "CursorData":
         if not isinstance(data, dict):
             return cls()
+        raw_failures = data.get("fetch_failures")
+        failures: dict[str, int] = {}
+        if isinstance(raw_failures, dict):
+            for uid, count in raw_failures.items():
+                try:
+                    failures[str(uid)] = int(count)
+                except (TypeError, ValueError):
+                    continue
         return cls(
             uidvalidity=int(data.get("uidvalidity") or 0),
             last_uid=int(data.get("last_uid") or 0),
+            fetch_failures=failures,
         )
 
     def to_dict(self) -> dict:
         return {
             "uidvalidity": self.uidvalidity,
             "last_uid": self.last_uid,
+            "fetch_failures": dict(self.fetch_failures),
         }
 
 

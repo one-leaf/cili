@@ -36,7 +36,6 @@ core/tools/
 `message_bus` `cron` `clock` `read_tool_result` `session_search` `temp`
 `pdf2markdown` `office2pdf` `skill` `agent` `ask_user` `workflow` `tool_search`
 `send_user_file` `textbook_find` `textbook_outline` `textbook_read` `textbook_search`
-`textbook_original`
 
 ## 三、Tool 基类契约
 

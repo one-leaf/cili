@@ -39,7 +39,6 @@ from core.tools.session_search import SessionSearchTool
 from core.tools.skill import SkillTool
 from core.tools.temp import TempTool
 from core.tools.textbook_find import TextbookFindTool
-from core.tools.textbook_original import TextbookOriginalTool
 from core.tools.textbook_outline import TextbookOutlineTool
 from core.tools.textbook_read import TextbookReadTool
 from core.tools.textbook_search import TextbookSearchTool
@@ -98,7 +97,7 @@ TOOL_CLASSES: tuple[type[Tool], ...] = (
     PDF2MarkdownTool, PwshTool, PythonTool, ReadTool,
     ReadToolResultTool, SendNotificationTool, SendUserFileTool, SessionSearchTool,
     SkillTool, TempTool,
-    TextbookFindTool, TextbookOriginalTool, TextbookOutlineTool, TextbookReadTool,
+    TextbookFindTool, TextbookOutlineTool, TextbookReadTool,
     TextbookSearchTool, TodoWriteTool, ToolSearchTool, WebSearchTool, WorkflowTool,
     WriteTool,
 )
@@ -147,7 +146,6 @@ TOOL_REGISTRY: dict[str, Factory] = {
     "textbook_outline": _factory(TextbookOutlineTool),
     "textbook_read": _factory(TextbookReadTool),
     "textbook_search": _factory(TextbookSearchTool),
-    "textbook_original": _factory(TextbookOriginalTool),
     # 接口专属（按回合门控，仅声明它的接入端回合可见）：把工作区内文件发给用户
     "send_user_file": _factory(SendUserFileTool),
     # 全局收件箱通知（master / worker / workflow 可用）

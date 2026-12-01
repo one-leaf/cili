@@ -100,12 +100,14 @@ class TestWebSearchRetry:
             self.reload_error = reload_error
             self.waits = 0
             self.reloads = 0
+            self.nav_kwargs = {}
 
         def is_running(self) -> bool:
             return True
 
-        def navigate(self, url):
+        def navigate(self, url, **kwargs):
             from core.tools.result import ToolResult
+            self.nav_kwargs = kwargs
             return ToolResult("ok", meta={"tab_index": 1})
 
         def wait_for(self, selector, timeout=0, tab_index=None):
@@ -147,6 +149,7 @@ class TestWebSearchRetry:
         assert not result.error
         assert service.waits == 1
         assert service.reloads == 0
+        assert service.nav_kwargs["wait_until"] == "domcontentloaded"
 
     def test_retries_once_after_timeout(self, monkeypatch):
         service = self._FakeService([True, False])

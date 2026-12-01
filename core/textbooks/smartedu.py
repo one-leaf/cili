@@ -100,6 +100,21 @@ def grade_covers(book_grade: str, selected: str) -> bool:
     return book_grade in ("", "高中年级") and selected in ("高一", "高二", "高三")
 
 
+def edition_covers(book_edition: str, selected: str) -> bool:
+    """教材版本标签是否匹配用户选择（支持“人教版”↔“人教A版/人教版（B版）”）。"""
+    if not selected:
+        return True
+    book = (book_edition or "").strip()
+    query = (selected or "").strip()
+    if not book:
+        return False
+    if query == book or query in book or book in query:
+        return True
+    qbase = query[:-1] if query.endswith("版") else query
+    bbase = book[:-1] if book.endswith("版") else book
+    return bool(qbase and bbase) and (bbase.startswith(qbase) or qbase.startswith(bbase))
+
+
 # 学科模板文件名使用的别名（官方学科名 → 模板命名）
 SUBJECT_ALIASES = {
     "生物学": "生物",
@@ -334,7 +349,7 @@ class OfficialCatalog:
                     continue
                 if subject and book.subject != subject:
                     continue
-                if edition and edition not in (book.edition,):
+                if edition and not edition_covers(book.edition, edition):
                     continue
                 if grade and not self.grade_covers(book.grade, grade):
                     continue

@@ -88,6 +88,8 @@ class MinerUClient:
         self._progress = progress
         # 最近一次 Precision 解析实际产出的页数（结果 ZIP 无 content_list.json 时为 None，0 表示一页都没解析出）
         self.last_page_count: int | None = None
+        # 结果 ZIP 里的图片等附件：相对路径 -> bytes，由调用方写给 markdown 旁边
+        self.last_assets: dict[str, bytes] = {}
 
     def _upload_file(self, url: str, file_path: str, *, max_retries: int = 3) -> None:
         """上传文件（连接类错误最多重试 3 次）。"""
@@ -445,6 +447,14 @@ class MinerUClient:
             # Look for full.md in the archive
             md_files = [n for n in zf.namelist() if n.endswith(".md")]
             full_md = next((n for n in md_files if "full.md" in n), None)
+
+            # full.md 里的图片引用是相对路径（images/xxx.jpg）；ZIP 里同时带了这些图片。
+            # 只返回 markdown 会让引用全部悬空，因此把图片一并留存给调用方落盘。
+            for name in zf.namelist():
+                if name.endswith("/"):
+                    continue
+                if name.lower().endswith((".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".svg")):
+                    self.last_assets[name] = zf.read(name)
 
             if full_md:
                 return zf.read(full_md).decode("utf-8")

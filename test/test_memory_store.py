@@ -309,6 +309,16 @@ class TestMutation:
             fm["last_used"] = used.strftime("%Y-%m-%d %H:%M:%S")
         store._save_file(path, fm, body)
 
+    def test_archive_stale_restore_preserves_stale(self, store):
+        """自动归档也要记住 previous_status；restore 不能一律置 active。"""
+        store.store(type_="fact", name="old-stale", title="Old", content="x")
+        store.update("old-stale", status="stale")
+        self._age_entry(store, "old-stale", last_used_days=None)
+        assert "old-stale" in store.archive_stale()
+        store.restore("old-stale")
+        fm, _ = store.peek("old-stale")
+        assert fm["status"] == "stale"
+
     def test_archive_stale_used_long_ago(self, store):
         """读过但最近一次使用也超过 90 天 → 仍可归档。"""
         store.store(type_="fact", name="old-used", title="Old", content="x")

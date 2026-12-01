@@ -5,15 +5,14 @@
 
 ## 一、两类数据
 
-1. **精炼章节包**（模型阅读用）：来自独立数据仓库 `one-leaf/cili-data`，运行时分发到
+1. **章节数据包**（模型阅读用）：由 `one-leaf/cili-data` 发布最终产物，运行时分发到
    `data/cili/textbooks/`：
 
    ```
-   chapters.zip      # <cid>/index.md、<cid>/chapters/NNN.md
+   chapters.zip      # <cid>/index.md、<cid>/chapters/NNN.md（最终章节与正文）
    catalog.json      # 书目索引：学段/学科/版本/年级/册次/章数/字数
    catalog.db        # SQLite FTS 检索库（books + chapters + trigram）
    pack_meta.json    # 数据集版本与各包 SHA256
-   originals.zip     # 可选：清洗版原文（仅本地，分发包不含）
    ```
 
    内置兜底：`core/templates/textbooks/dataset_index.json` 随 cili 发布，
@@ -40,7 +39,6 @@
 - `read_chapter(cid, chapter, max_chars)`：序号或标题关键词；正文去 frontmatter，
   超长截断并提示全章字数；
 - `chapter_headings(cid, chapter, compact)`：章内小节标题（过滤“思考/练习”等活动标题）；
-- `original(cid, offset, limit)`：读取 `originals.zip` 的清洗原文，按页偏移；
 - `search(query, stage/subject/grade/edition/volume)`：优先 `catalog.db` FTS trigram
   （≥3 字），2 字查询回退 LIKE；返回书名、章节、命中片段。
 
@@ -50,9 +48,8 @@
 |---|---|
 | `textbook_find` | 按学段/学科/年级/版本/册次或标题关键词找书，返回 8 位 id 与章数/字数；无参返回语料概览 |
 | `textbook_outline` | 目录与每章字数；`chapter=N/关键词` 返回小节；`chapter="all"` 一次返回全部小节 |
-| `textbook_read` | 读单章精炼正文，长章截断（可调 `max_chars`，上限 60000） |
+| `textbook_read` | 读单章正文，长章截断（可调 `max_chars`，上限 60000） |
 | `textbook_search` | 全文检索（约 8800 章），支持元数据过滤，返回定位参数 |
-| `textbook_original` | 读清洗原文（需本地 `originals.zip`）；无原文时明确降级提示 |
 
 工具共用 `TextbookToolBase`（store 实例、书名解析、候选提示）。
 
@@ -86,7 +83,6 @@
 
 ## 八、已知边界
 
-- `originals.zip` 不在分发包内，`textbook_original` 在多数安装上只能降级提示；
 - 数据包同步依赖外网（GitHub Release/镜像），失败时使用旧包或内置索引兜底；
 - 首次构建 FTS 库约 85 秒，期间搜索可能不可用；
 - 官方下载依赖 SmartEdu 接口与私有 CDN，接口变更需要更新 `smartedu.py`。

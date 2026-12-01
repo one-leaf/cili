@@ -589,6 +589,56 @@ class TestEngine:
         assert any(item.get("extra") for item in state.history)
         engine.stop()
 
+    def test_finish_without_loaded_entry_clears_running(self, cron_env):
+        """手动执行非本节点托管任务时，结果仍要落 state，不能永远 running。"""
+        ws = cron_env["workspace_uuid"]
+        job = service.create_job({
+            "name": "ad-hoc", "workspace_uuid": ws,
+            "schedule": {"type": "interval", "minutes": 60},
+            "content": {"task": "x"},
+        })
+        state = store.load_state(ws, job.id)
+        state.running = {"slot": "ad-hoc@manual", "started_at": "2026-12-01 13:00:00"}
+        store.save_state(ws, job.id, state)
+        engine = engine_mod.CronEngine()
+        dispatch = engine_mod._Dispatch(
+            job=job, state=state, slot="ad-hoc@manual", extra=True
+        )
+        result = RunResult(job_id=job.id, slot="ad-hoc@manual", status="ok", final_text="done")
+        engine._finish(dispatch, result)
+        saved = store.load_state(ws, job.id)
+        assert saved.running is None
+        assert saved.last_status == "ok"
+        assert saved.history and saved.history[0]["extra"] is True
+
+    def test_manual_run_keeps_one_time_job_and_history(self, cron_env, monkeypatch):
+        """手动 run 一次性任务不应把任务和历史一起删掉。"""
+        ws = cron_env["workspace_uuid"]
+        at_time = (datetime.now() + timedelta(hours=1)).isoformat()
+        job = service.create_job({
+            "name": "once-manual", "workspace_uuid": ws,
+            "schedule": {"type": "at", "time": at_time},
+            "content": {"task": "x"},
+        })
+        assert job.one_time is True
+        monkeypatch.setattr(
+            engine_mod.executor,
+            "execute",
+            lambda job, state, slot, iso, *, timeout_seconds: RunResult(
+                job_id=job.id, slot=slot, status="ok", final_text="manual"
+            ),
+        )
+        engine = engine_mod.CronEngine()
+        engine._load_all()
+        assert engine.run_now(ws, job.id)
+        deadline = time.time() + 5
+        while engine._queue_depth.get(ws, 0) and time.time() < deadline:
+            time.sleep(0.02)
+        assert store.load_job(ws, job.id) is not None
+        state = store.load_state(ws, job.id)
+        assert any(item.get("extra") for item in state.history)
+        engine.stop()
+
 
 
 # ─── tool guards ────────────────────────────────────────────────

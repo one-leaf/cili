@@ -10,7 +10,7 @@ from core.tools.textbook_base import TextbookToolBase
 class TextbookSearchTool(TextbookToolBase):
     name = "textbook_search"
     description = (
-        "Full-text search across all refined textbook chapters (about 8,800 "
+        "Full-text search across all textbook chapters (about 8,800 "
         "chapters), for knowledge-point lookup across books and editions, e.g. "
         "'which textbooks explain 勾股定理'. Supports metadata filters to narrow "
         "the scope. Returns ranked hits with book metadata, chapter number/title "

@@ -30,6 +30,9 @@ from interfaces.email.runtime import EmailRuntime
 
 logger = logging.getLogger(__name__)
 
+# 同一 UID 连续下载失败达到此上限后跳过（毒消息不能永久堵住整个账号）
+_FETCH_FAILURE_LIMIT = 3
+
 
 class Poller:
     """一个账号的 INBOX 轮询循环（跑在宿主 loop 上，IMAP 走 executor）。"""
@@ -107,13 +110,27 @@ class Poller:
             if item.reason == "fetch_failed":
                 # 瞬时下载失败不能当「已处理」推进游标：保留该 UID 及之后的消息，
                 # 下一轮从 last_uid 重新拉取；否则这封信永久消失。
-                save_cursor(rt.account_id, cursor)
-                self._set_error("邮件下载失败")
-                logger.warning(
-                    f"[email/poller] 账号 {rt.account_id} 下载失败，"
-                    f"保留 UID {item.uid} 等待下一轮重试"
+                uid_key = str(item.uid)
+                attempts = int(cursor.fetch_failures.get(uid_key, 0)) + 1
+                if attempts < _FETCH_FAILURE_LIMIT:
+                    cursor.fetch_failures[uid_key] = attempts
+                    save_cursor(rt.account_id, cursor)
+                    self._set_error("邮件下载失败")
+                    logger.warning(
+                        f"[email/poller] 账号 {rt.account_id} 下载失败，"
+                        f"保留 UID {item.uid} 等待下一轮重试（{attempts}/{_FETCH_FAILURE_LIMIT}）"
+                    )
+                    return
+                # 连续失败达到上限：判定为毒消息，记拦截并跳过，避免永久卡住。
+                cursor.fetch_failures.pop(uid_key, None)
+                cursor.last_uid = max(cursor.last_uid, item.uid)
+                record_ignored(rt.account_id, "fetch_failed", item.sender)
+                logger.error(
+                    f"[email/poller] 账号 {rt.account_id} UID {item.uid} 连续 "
+                    f"{attempts} 次下载失败，已跳过"
                 )
-                return
+                save_cursor(rt.account_id, cursor, fsync=False)
+                continue
             if item.reason:
                 record_ignored(rt.account_id, item.reason, item.sender)
                 logger.info(
@@ -125,6 +142,8 @@ class Poller:
             # 逐封推进但跳过 fsync：崩溃/重启后不会重放已处理的邮件，
             # 同时避免每封一次磁盘同步把宿主 loop 卡住（默认 50 封/轮）。
             cursor.last_uid = max(cursor.last_uid, item.uid)
+            for old_uid in [u for u in cursor.fetch_failures if int(u) <= cursor.last_uid]:
+                cursor.fetch_failures.pop(old_uid, None)
             save_cursor(rt.account_id, cursor, fsync=False)
 
         save_cursor(rt.account_id, cursor, fsync=True)

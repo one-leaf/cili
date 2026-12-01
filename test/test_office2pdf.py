@@ -181,6 +181,17 @@ class TestOffice2PDFConversion:
         assert result3.meta["cached"] is False
         assert len(fake_worker) == 2
 
+    def test_default_output_next_to_source(self, tmp_path, cache_dir, fake_worker):
+        src_dir = tmp_path / "documents"
+        src_dir.mkdir()
+        src = src_dir / "a.docx"
+        src.write_bytes(b"fake docx")
+        tool = Office2PDFTool(cwd=str(tmp_path))
+        result = tool.execute(file_path="documents/a.docx")
+        assert not result.is_error
+        assert (src_dir / "a.pdf").exists()
+        assert not (tmp_path / "a.pdf").exists()
+
     def test_custom_output_path(self, tmp_path, cache_dir, fake_worker):
         (tmp_path / "a.xlsx").write_bytes(b"fake xlsx")
         tool = Office2PDFTool(cwd=str(tmp_path))

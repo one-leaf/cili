@@ -168,9 +168,6 @@
         textbook_outline(i = {}) {
             return { icon: '▤', label: '教材目录', detail: join(text(i.book), text(i.chapter)) };
         },
-        textbook_original(i = {}) {
-            return { icon: '▤', label: '教材原文', detail: text(i.book) };
-        },
     };
 
     // 未知工具的参数预览：只取原始类型字段，避免把大对象塞进标题。

@@ -380,11 +380,17 @@ class CronTool(Tool):
                 next_label = state.get('next_run') or '-'
             else:
                 next_label = '- (disabled, 不会触发)'
+            manual_count = sum(
+                1 for h in (state.get("history") or [])
+                if isinstance(h, dict) and h.get("extra")
+            )
+            manual_suffix = f" (manual×{manual_count})" if manual_count else ""
             lines.append(
                 f"  Next: {next_label} | "
                 f"Last: {state.get('last_status') or '-'} "
                 f"({state.get('last_run') or '-'}) | "
-                f"runs={state.get('run_count', 0)} remaining={state.get('remaining')}"
+                f"runs={state.get('run_count', 0)}{manual_suffix} "
+                f"remaining={state.get('remaining')}"
             )
             delivery_mode = (item.get("delivery") or {}).get("mode", "none")
             lines.append(f"  Delivery: {delivery_mode}")

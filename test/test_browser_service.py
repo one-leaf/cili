@@ -695,3 +695,26 @@ class TestKillChromeSafety:
         assert "/T" in argv
         assert argv[-1] == "777"
         assert service._chrome_process is None
+
+
+class TestIdleCloseAndExternalAttach:
+    def test_disconnect_does_not_close_external_browser(self):
+        from core.browser_service import BrowserService
+        service = BrowserService()
+        browser = MagicMock()
+        service._browser = browser
+        service._external_cdp = True
+        service._disconnect_internal()
+        browser.close.assert_not_called()
+        assert service._browser is None
+        assert service._external_cdp is False
+
+    def test_close_idle_browser_kills_chrome(self):
+        from core.browser_service import BrowserService
+        service = BrowserService()
+        service._browser = MagicMock()
+        service._chrome_process = MagicMock()
+        with patch.object(service, "_kill_chrome_internal") as kill:
+            service._close_idle_browser()
+        kill.assert_called_once()
+        assert service._browser is None

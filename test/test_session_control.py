@@ -184,6 +184,21 @@ def test_background_status_is_not_placeholder():
     assert result.meta["background_running"] is True
 
 
+def test_kill_completed_runner_says_already_completed():
+    """status 刚报告 completed 后，stop 不能再报 not found。"""
+    task = _task("agent-1", kind="agent", runner=MagicMock(),
+                 result={"status": "completed", "summary": "done"})
+
+    result = AgentBackgroundMixin._kill_background_runner(
+        SimpleNamespace(_publish=None), "agent-1"
+    )
+
+    assert not result.error
+    assert "already completed" in result.output
+    assert result.meta["status"] == "completed"
+    assert BackgroundTaskManager.get("agent-1") is None
+
+
 def test_kill_runner_is_not_placeholder():
     runner = MagicMock()
     task = _task("agent-1", kind="agent", runner=runner)
@@ -240,6 +255,7 @@ def test_common_stop_bg(monkeypatch):
     )
     ctx = SimpleNamespace(
         chat=SimpleNamespace(workspace_uuid="ws-1", session_id="sess-1"),
+        display_session_id="",
         args="bg",
     )
     assert "已停止 2 个后台任务" in commands._cmd_stop(ctx)

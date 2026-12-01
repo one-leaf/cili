@@ -662,3 +662,30 @@ class TestPageCompleteness:
         assert result.error
         assert "解析结果为空" in result.output
         assert not (tmp_path / "doc.md").exists()
+
+
+class TestMinerUAssets:
+    def test_extract_zip_keeps_images(self, tmp_path, monkeypatch):
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr("full.md", "![](images/a.jpg)")
+            zf.writestr("images/a.jpg", b"jpg-data")
+        resp = Mock(content=buf.getvalue())
+        resp.raise_for_status = Mock()
+        client = MinerUClient(lambda _s: None)
+        monkeypatch.setattr(
+            client, "_get_with_proxy_fallback", lambda url, timeout: resp
+        )
+        md = client._extract_markdown_from_zip("https://example.com/result.zip")
+        assert "images/a.jpg" in md
+        assert client.last_assets["images/a.jpg"] == b"jpg-data"
+
+    def test_save_assets_rejects_path_traversal(self, tmp_path):
+        tool = PDF2MarkdownTool(cwd=str(tmp_path))
+        n = tool._save_assets(
+            str(tmp_path / "out.md"),
+            {"images/a.jpg": b"ok", "../evil.jpg": b"bad"},
+        )
+        assert n == 1
+        assert (tmp_path / "images" / "a.jpg").read_bytes() == b"ok"
+        assert not (tmp_path.parent / "evil.jpg").exists()

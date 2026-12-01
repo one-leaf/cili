@@ -50,7 +50,8 @@ INDEX_MAX_BYTES = 32 * 1024
 _EPOCH = datetime(1970, 1, 1, 0, 0, 0)
 
 _FM_ORDER = ("type", "name", "title", "description", "tags", "source", "refs",
-             "created", "updated", "usage_count", "last_used", "status")
+             "created", "updated", "usage_count", "last_used", "status",
+             "previous_status")
 
 # 跨线程文件锁：多 agent 并发写同一 memory 目录时串行化（设计 §14.2 风险 6 兜底）
 _STORE_LOCKS: dict[str, threading.Lock] = {}
@@ -390,7 +391,9 @@ class MemoryStore:
             current = current.parent
 
     def _public(self, fm: dict) -> dict:
-        return {k: v for k, v in fm.items() if not k.startswith("_")}
+        # previous_status 是 archive/restore 的内部字段，不对外暴露。
+        return {k: v for k, v in fm.items()
+                if not k.startswith("_") and k != "previous_status"}
 
     # ── store ──
 
@@ -634,6 +637,7 @@ class MemoryStore:
             dest = self._archive_entry_path(fm.get("type") or "fact", name)
             dest.parent.mkdir(parents=True, exist_ok=True)
             os.replace(path, dest)
+            fm["previous_status"] = fm.get("status") or STATUS_ACTIVE
             fm["status"] = STATUS_ARCHIVED
             fm["updated"] = now_str()
             fm.pop("_body", None)
@@ -658,7 +662,8 @@ class MemoryStore:
             dest.parent.mkdir(parents=True, exist_ok=True)
             os.replace(path, dest)
             fm["type"] = fm_type
-            fm["status"] = STATUS_ACTIVE
+            previous = str(fm.pop("previous_status", "") or "")
+            fm["status"] = previous if previous in (STATUS_ACTIVE, STATUS_STALE) else STATUS_ACTIVE
             fm["updated"] = now_str()
             fm.pop("_body", None)
             self._save_file(dest, fm, body)
@@ -747,6 +752,7 @@ class MemoryStore:
                     dest = self._archive_entry_path(fm.get("type") or "fact", fm["name"])
                     dest.parent.mkdir(parents=True, exist_ok=True)
                     os.replace(path, dest)
+                    fm["previous_status"] = fm.get("status") or STATUS_ACTIVE
                     fm["status"] = STATUS_ARCHIVED
                     fm["updated"] = now_str()
                     fm.pop("_body", None)

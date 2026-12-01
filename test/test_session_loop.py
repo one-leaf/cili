@@ -5,10 +5,60 @@
 PhaseMachine 检查开关/检查轮次上限/额度兜底跳过检查。
 """
 
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 from core.session_runner import SessionRunner
-from core.session_runner_runtime.loop import PhaseMachine
+from core.session_runner_runtime.loop import Loop, PhaseMachine
+
+
+class TestLoopRepetitionExempt:
+    def _loop(self, messages):
+        runner = SimpleNamespace(
+            role="master",
+            add_message=lambda role, text, meta=None: messages.append(text),
+        )
+        return Loop(runner, None)
+
+    def test_clock_sleep_is_not_treated_as_loop(self):
+        messages = []
+        loop = self._loop(messages)
+        sig = (("clock", '{"action": "sleep", "seconds": 1}'),)
+        state = {"loop_history": [("", sig)] * 3}
+        loop._check_loop_repetition(state)
+        assert messages == []
+
+    def test_repeated_bash_still_warns(self):
+        messages = []
+        loop = self._loop(messages)
+        sig = (("bash", '{"command": "ls"}'),)
+        state = {"loop_history": [("", sig)] * 3}
+        loop._check_loop_repetition(state)
+        assert messages and "操作重复警告" in messages[0]
+
+    def test_clock_now_still_warns(self):
+        messages = []
+        loop = self._loop(messages)
+        sig = (("clock", '{"action": "now"}'),)
+        loop._check_loop_repetition({"loop_history": [("", sig)] * 3})
+        assert messages
+
+    def test_wait_actions_are_exempt(self):
+        cases = (
+            ("agent", '{"action": "status", "agent_id": "agent-1"}'),
+            ("message_bus", '{"action": "check"}'),
+            ("workflow", '{"action": "status"}'),
+            ("cron", '{"action": "history", "job_id": "j"}'),
+            ("browser", '{"action": "wait_for", "selector": "#x"}'),
+            ("bash", '{"command": "sleep 5"}'),
+        )
+        for name, args in cases:
+            messages = []
+            loop = self._loop(messages)
+            sig = ((name, args),)
+            loop._check_loop_repetition({"loop_history": [("", sig)] * 3})
+            assert messages == [], f"{name} should be exempt"
+
 
 # ─── 通用 mock 构造（与 test_worker_agent 一致）────────────────────────
 

@@ -2,11 +2,10 @@
 
 数据布局（``data/cili/textbooks/``，由 cili-data 同步线程写入）::
 
-    chapters.zip     精炼章节（<cid>/index.md、<cid>/chapters/NNN.md）
+    chapters.zip     章节正文（<cid>/index.md、<cid>/chapters/NNN.md）
     catalog.json     书目索引（学段/学科/版本/年级/册次/章数/字数）
     catalog.db       SQLite 检索库（books + chapters + FTS trigram）
     pack_meta.json   数据集版本与各包 SHA256
-    originals.zip    可选：清洗版原文（仅本地，分发包不含）
 
 内置索引兜底：``core/templates/textbooks/dataset_index.json`` 随 cili 发布，
 首次启动、尚未同步 cili-data 时仍可提供书目与分类（下载不受影响）。
@@ -26,6 +25,7 @@ from core.config import PROJECT_ROOT
 from core.textbooks.smartedu import (
     DETAIL_PAGE,
     OfficialCatalog,
+    edition_covers,
     grade_covers,
 )
 
@@ -36,6 +36,7 @@ BUNDLED_INDEX = PROJECT_ROOT / "core" / "templates" / "textbooks" / "dataset_ind
 
 FRONTMATTER_RE = re.compile(r"^---\r?\n.*?\r?\n---\r?\n", re.S)
 INDEX_LINE_RE = re.compile(r"^- \[chapters/(\d+)\.md\]\(.*?\) (.*)（(\d+) 字）")
+CHAPTER_HEADING_RE = re.compile(r"^第\s*\d+\s*章")
 
 _index_cache: dict[str, Any] | None = None
 _index_key: tuple[str, float] = ("", 0.0)
@@ -109,7 +110,7 @@ def find_index_books(stage: str = "", subject: str = "", grade: str = "",
             continue
         if grade and not grade_covers(b.get("grade", ""), grade):
             continue
-        if edition and b.get("edition") != edition:
+        if edition and not edition_covers(b.get("edition", ""), edition):
             continue
         if volume and b.get("volume") != volume:
             continue
@@ -186,8 +187,7 @@ class PackStore:
         if status in ("checking", "downloading", "installing", "building"):
             return (f"教材数据正在后台同步（{state.get('message') or status}），"
                     f"完成后可重试。")
-        return ("教材数据尚未就绪。请检查网络后重启 cili 触发后台同步，"
-                "或手动运行 cili-data 仓库的 build_textbook_pack.py --install。")
+        return ("教材数据尚未就绪。请检查网络后重启 cili 触发后台同步。")
 
     def resolve_book(self, book_ref: str) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
         """按 cid（全量或前缀）或书名关键词定位；多义时返回候选。"""
@@ -270,6 +270,7 @@ class PackStore:
         """
         title, body = self.read_chapter(cid, chapter, max_chars=0)
         headings: list[str] = []
+        seen_chapter_heading = False
         for line in body.splitlines():
             stripped = line.strip()
             if not stripped.startswith("#"):
@@ -277,28 +278,18 @@ class PackStore:
             text = stripped.lstrip("#").strip()
             if not text:
                 continue
+            # 章文件可能带下一章开头；遇到下一个「第N章」一级标题即截断，
+            # 避免 chapter="all" 把后续章节的小节重复列进当前章。
+            if CHAPTER_HEADING_RE.match(text):
+                if not seen_chapter_heading:
+                    seen_chapter_heading = True
+                    if text == title or title.startswith(text) or text.startswith(title):
+                        continue
+                break
             if compact and _is_noise_heading(text):
                 continue
             headings.append(text)
         return title, headings
-
-    def original(self, cid: str, offset: int = 0, limit: int = 8000) -> str:
-        """读取清洗版原文（仅本地安装的 originals.zip 提供）。"""
-        path = self.pack_dir / "originals.zip"
-        if not path.is_file():
-            raise PackUnavailable(
-                "本地无原文数据（分发包只含提炼章节）。"
-                "如需原文，请在 cili-data 工作区运行 "
-                "build_textbook_pack.py --with-originals --install。")
-        with zipfile.ZipFile(path) as z:
-            try:
-                text = z.read(f"{cid}.md").decode("utf-8")
-            except KeyError as e:
-                raise PackUnavailable(f"原文包中找不到: {cid}") from e
-        offset = max(0, int(offset))
-        limit = max(1, min(int(limit), 50000))
-        seg = text[offset:offset + limit]
-        return f"[原文 {offset}-{offset + len(seg)} / 共 {len(text)} 字]\n\n{seg}"
 
     def _connect(self) -> sqlite3.Connection:
         db = self.pack_dir / "catalog.db"

@@ -80,7 +80,10 @@ _TRUNCATE_SNAPSHOT_CHARS = 20000
 # 顺序输入按键间隔（ms）
 _TYPE_DELAY_MS = 20
 # 下载等待超时（ms）
-_DOWNLOAD_TIMEOUT_MS = 60000
+_DOWNLOAD_TIMEOUT_MS = 15000
+# 浏览器空闲关闭：30 分钟没有工具调用就释放 Chrome（下次调用自动重启）
+IDLE_CLOSE_SECONDS = 30 * 60
+_IDLE_CHECK_INTERVAL_S = 60
 _SCREENSHOT_TIMEOUT_MS = 20000
 # worker 等待时间必须大于操作自身超时，否则外层先抛 TimeoutError、操作仍在跑
 _NAV_WORKER_TIMEOUT = _NAV_TIMEOUT_MS / 1000 + 20
@@ -151,6 +154,8 @@ class BrowserService:
 
         # CDP 调试端口（默认 9222；被外部进程/非本项目 Chrome 占用时切换到随机端口）
         self._cdp_port: int = DEFAULT_CDP_PORT
+        # 当前连接是否接到用户自己的 CDP 浏览器（外部附着）：reset 时不能 close 掉它
+        self._external_cdp: bool = False
 
         # 线程安全
         self._lock = threading.Lock()
@@ -192,6 +197,14 @@ class BrowserService:
         self._recovering = False
         self._last_recovery_ts = 0.0
         self._stopping = False
+
+        # 空闲关闭：记录最近一次浏览器操作与在途操作数，避免 30 分钟无调用后
+        # 把 Chrome 长期挂在后台。
+        self._last_activity_ts = time.monotonic()
+        self._active_ops = 0
+        self._ops_lock = threading.Lock()
+        self._idle_stop = threading.Event()
+        self._idle_thread: threading.Thread | None = None
 
     # 标签页池状态（测试与工具只读/整体替换）
     @property
@@ -252,7 +265,15 @@ class BrowserService:
 
     def _run_in_worker(self, func, *args, timeout: float | None = None, **kwargs):
         """在专用工作线程中执行函数（实现见 ``WorkerExecutor.submit``）。"""
-        return self._worker.submit(func, *args, timeout=timeout, **kwargs)
+        self._last_activity_ts = time.monotonic()
+        with self._ops_lock:
+            self._active_ops += 1
+        try:
+            return self._worker.submit(func, *args, timeout=timeout, **kwargs)
+        finally:
+            with self._ops_lock:
+                self._active_ops -= 1
+            self._last_activity_ts = time.monotonic()
 
     # ─── 超时自愈（原生弹窗/渲染器阻塞导致工作线程卡死）────────────────
 
@@ -322,6 +343,7 @@ class BrowserService:
             self._playwright = None
             self._browser = None
             self._context = None
+            self._external_cdp = False
             self._tabs.clear()
             self._listener_pages.clear()
             self._snapshot_refs.clear()
@@ -380,16 +402,67 @@ class BrowserService:
             logger.error(f"[BrowserService] Failed to start Playwright: {e}")
             return False
 
+    def _ensure_idle_monitor(self) -> None:
+        """启动空闲检查线程（幂等）。"""
+        if self._idle_thread is not None and self._idle_thread.is_alive():
+            return
+        self._idle_stop.clear()
+
+        def _monitor():
+            while not self._idle_stop.wait(_IDLE_CHECK_INTERVAL_S):
+                if self._stopping:
+                    return
+                with self._ops_lock:
+                    busy = self._active_ops > 0
+                if busy or self._recovering:
+                    continue
+                if time.monotonic() - self._last_activity_ts < IDLE_CLOSE_SECONDS:
+                    continue
+                if not (self._browser or self._playwright or self._chrome_process):
+                    continue
+                self._close_idle_browser()
+
+        self._idle_thread = threading.Thread(
+            target=_monitor, name="BrowserService-Idle", daemon=True
+        )
+        self._idle_thread.start()
+
+    def _close_idle_browser(self) -> None:
+        """30 分钟无调用后释放浏览器；不误伤外部附着的用户浏览器。"""
+        with self._recovery_lock:
+            if self._recovering or self._stopping:
+                return
+            self._recovering = True
+        try:
+            logger.info(
+                f"[BrowserService] 超过 {IDLE_CLOSE_SECONDS // 60} 分钟无调用，关闭浏览器"
+            )
+            self._kill_chrome_internal()
+            if self._worker_thread is not None:
+                try:
+                    self._run_in_worker(self._reset_state_in_worker, timeout=5)
+                except Exception as e:  # noqa: BLE001
+                    logger.warning(f"[BrowserService] 空闲关闭复位失败，换代重建 worker: {e}")
+                    self._restart_worker()
+            else:
+                self._browser = None
+                self._context = None
+        finally:
+            with self._recovery_lock:
+                self._recovering = False
+
     def start(self) -> None:
         """启动 Playwright 服务（兼容旧调用）。
 
         注意：此方法现在只是设置标志位，Playwright 会在首次操作时延迟启动。
         """
         self._running = True
+        self._ensure_idle_monitor()
 
     def stop(self) -> None:
         """完整清理：断连接 -> 停 Playwright -> 杀 Chrome。"""
         self._stopping = True
+        self._idle_stop.set()
         with self._lock:
             def _cleanup():
                 self._disconnect_internal()
@@ -426,6 +499,7 @@ class BrowserService:
             self._playwright = None
             self._browser = None
             self._context = None
+            self._external_cdp = False
             self._tabs.clear()
             self._listener_pages.clear()
             self._running = False
@@ -451,7 +525,8 @@ class BrowserService:
         self._tabs.clear(reset_indices=True)
 
         try:
-            if self._browser:
+            # 外部附着的 CDP 浏览器属于用户：只断开引用，不 close 它的页面/进程。
+            if self._browser and not self._external_cdp:
                 self._browser.close()
         except Exception:
             pass
@@ -459,6 +534,7 @@ class BrowserService:
         # 重置所有连接相关引用
         self._context = None
         self._browser = None
+        self._external_cdp = False
 
     def _find_browser(self) -> str | None:
         """获取配置的浏览器可执行文件路径。"""
@@ -581,6 +657,7 @@ class BrowserService:
             logger.debug(f"[BrowserService] Profile: {user_data_dir}, Port: {port}")
             logger.debug(f"[BrowserService] Command: {' '.join(cmd)}")
 
+            self._external_cdp = False
             self._chrome_process = spawn_chrome(cmd, self._env)
 
             logger.debug(f"[BrowserService] Chrome started, PID: {self._chrome_process.pid}")
@@ -684,10 +761,17 @@ class BrowserService:
         """删除 Chrome 的 singleton 锁定文件，防止 profile 被锁定。"""
         remove_chrome_locks(profile_dir)
 
+    def _port_owner_is_foreign(self, port: int) -> bool:
+        """端口上的浏览器是否不是本项目 profile（用户自己的浏览器）。"""
+        pid = self._find_pid_by_port(port)
+        return pid is not None and not self._pid_uses_our_profile(pid)
+
     def _connect_browser(self) -> bool:
         """尝试通过 CDP 连接到 Chrome。返回 True 表示成功。"""
         if self._playwright is None:
             return False
+
+        external = self._port_owner_is_foreign(self._cdp_port)
 
         def _do_connect():
             # 先关闭旧的 browser 对象（如果存在）
@@ -707,7 +791,10 @@ class BrowserService:
             return True
 
         try:
-            return self._run_in_worker(_do_connect)
+            ok = self._run_in_worker(_do_connect)
+            if ok:
+                self._external_cdp = external
+            return ok
         except Exception as e:
             logger.debug(f"[BrowserService] CDP connect failed: {e}")
             self._browser = None
@@ -742,6 +829,14 @@ class BrowserService:
 
         try:
             is_valid = self._run_in_worker(_check_connection)
+            if is_valid and self._external_cdp:
+                logger.warning(
+                    "[BrowserService] Existing CDP connection is external; "
+                    "disconnecting and switching to a dedicated Chrome"
+                )
+                self._run_in_worker(_invalidate_connection)
+                self._external_cdp = False
+                is_valid = False
             if is_valid:
                 logger.debug("[BrowserService] Existing browser connection is valid")
                 return None  # 已有有效连接
@@ -757,6 +852,14 @@ class BrowserService:
                 logger.debug(f"[BrowserService] 清理连接状态失败: {inner}")
                 self._context = None
                 self._browser = None
+
+        # 默认端口若被用户自己的浏览器占用，先切到随机端口，绝不复用其登录态。
+        if self._is_port_listening(self._cdp_port) and self._port_owner_is_foreign(self._cdp_port):
+            logger.warning(
+                f"[BrowserService] Port {self._cdp_port} is owned by a foreign browser; "
+                f"switching to a dedicated port"
+            )
+            self._cdp_port = self._pick_free_port()
 
         # 尝试连接到现有的 Chrome
         if self._connect_browser():
@@ -1162,7 +1265,9 @@ class BrowserService:
             return ToolResult(f"Browser {operation_name} failed with worker error: {e}", error=True)
 
     def navigate(self, url: str, tab_index: int | None = None,
-                 approved_non_public: bool = False) -> ToolResult:
+                 approved_non_public: bool = False,
+                 wait_until: str = "load",
+                 timeout_ms: int = _NAV_TIMEOUT_MS) -> ToolResult:
         """导航到 URL 并返回页面文本内容。
 
         Args:
@@ -1170,6 +1275,8 @@ class BrowserService:
             tab_index: 指定 tab 编号，None 表示创建新 tab
             approved_non_public: 用户已批准该非公网导航（由浏览器工具在批准后传入）。
                 只跳过私网/环回判定；scheme 白名单与云元数据端点仍硬拒绝。
+            wait_until: Playwright 的等待条件；搜索等重子资源页面可用 domcontentloaded。
+            timeout_ms: 导航超时。
 
         Returns:
             ToolResult，data 包含 tab_index 字段
@@ -1181,7 +1288,7 @@ class BrowserService:
                 f"Error: 导航被拒绝 — {block_reason}", error=True
             )
         def _do_navigate(page, current_tab_index):
-            page.goto(url, wait_until="load", timeout=_NAV_TIMEOUT_MS)
+            page.goto(url, wait_until=wait_until, timeout=timeout_ms)
             # 等待 JavaScript 渲染和重定向
             time.sleep(1)
             title = page.title()
@@ -1391,7 +1498,8 @@ class BrowserService:
                 f"Accessibility snapshot (tab {actual_tab}{fdesc}, {len(ref_map)} refs):\n"
                 f"---\n{body}\n---\n"
                 f"Use ref to interact: click(ref=\"r1\"), fill(ref=\"r2\", text=\"...\"), "
-                f"type(ref=\"r2\", text=\"...\"), press(ref=\"r3\", key=\"Enter\")",
+                f"type(ref=\"r2\", text=\"...\"), press(ref=\"r3\", key=\"Enter\"). "
+                "Refs are regenerated for this snapshot; refs from earlier snapshots may be invalid.",
                 meta={"refs": ref_map},
             )
 
@@ -1439,7 +1547,8 @@ class BrowserService:
                     marker = ">" if j == idx else " "
                     out_lines.append(f"{marker} {lines[j][1]}")
             return ToolResult(
-                f"Found {len(matches)} element(s) matching '{pattern}' (tab {actual_tab}):\n"
+                f"Found {len(matches)} element(s) matching '{pattern}' (tab {actual_tab}; "
+                "refs regenerated, earlier refs may be invalid):\n"
                 + "\n".join(out_lines),
                 meta={"refs": ref_map},
             )
@@ -1593,6 +1702,17 @@ class BrowserService:
             src_loc = self._locator_for(base, src)
             dst_loc = self._locator_for(base, dst)
             src_loc.drag_to(dst_loc, timeout=_ACTION_TIMEOUT_MS)
+            try:
+                draggable = src_loc.get_attribute("draggable")
+            except Exception:
+                draggable = None
+            if draggable not in (True, "true", "True"):
+                return ToolResult(
+                    f"Dragged [{ref}] ({src['role']} \"{src['name']}\") onto "
+                    f"[{target_ref}], but the source has no draggable=true attribute; "
+                    "the drag may not have changed the page.",
+                    meta={"tab_index": actual_tab},
+                )
             return ToolResult(
                 f"Dragged [{ref}] ({src['role']} \"{src['name']}\") onto [{target_ref}]",
                 meta={"tab_index": actual_tab},
@@ -1615,6 +1735,29 @@ class BrowserService:
             )
 
         return self._execute_operation("upload", _do_upload, tab_index=tab_index)
+
+    def select_option(self, ref: str, value: str | list[str] | None = None,
+                      label: str | None = None, frame: int | None = None,
+                      tab_index: int | None = None) -> ToolResult:
+        """选择原生 <select> 的选项（按 value 或可见 label）。"""
+        def _do_select(page):
+            actual_tab = self._find_tab_index(page) or 0
+            entry = self._resolve_ref(actual_tab, ref, frame)
+            base = self._resolve_frame(page, frame)
+            loc = self._locator_for(base, entry)
+            kwargs = {"timeout": _ACTION_TIMEOUT_MS}
+            if label is not None:
+                kwargs["label"] = label
+            else:
+                kwargs["value"] = value
+            loc.select_option(**kwargs)
+            target = f"label={label!r}" if label is not None else f"value={value!r}"
+            return ToolResult(
+                f"Selected [{ref}] ({entry['role']} \"{entry['name']}\") {target}",
+                meta={"tab_index": actual_tab},
+            )
+
+        return self._execute_operation("select_option", _do_select, tab_index=tab_index)
 
     def fill_form(self, fields: list[dict], frame: int | None = None,
                   tab_index: int | None = None) -> ToolResult:
@@ -1717,21 +1860,42 @@ class BrowserService:
         """
         def _do_download(page):
             actual_tab = self._find_tab_index(page) or 0
-            with page.expect_download(timeout=_DOWNLOAD_TIMEOUT_MS) as dl_info:
-                if url:
+            if not url and not ref:
+                return ToolResult("Error: download requires 'ref' (trigger) or 'url'", error=True)
+            before_url = page.url
+            try:
+                with page.expect_download(timeout=_DOWNLOAD_TIMEOUT_MS) as dl_info:
+                    if url:
+                        try:
+                            page.goto(url, wait_until="commit", timeout=_NAV_TIMEOUT_MS)
+                        except Exception as exc:  # noqa: BLE001
+                            # 直接指向下载资源时 goto 会抛 "Download is starting"；
+                            # 下载事件已被 expect_download 接住，不应把它当失败。
+                            if "Download is starting" not in str(exc):
+                                raise
+                    else:
+                        entry = self._resolve_ref(actual_tab, ref)
+                        loc = self._locator_for(page, entry)
+                        loc.click(timeout=_ACTION_TIMEOUT_MS)
+            except Exception as exc:  # noqa: BLE001
+                # 只有 URL 路径的「等待下载事件超时」才归因于非附件链接；
+                # ref 失效/点击失败等要保持原始错误，避免误导模型。
+                if not url or "timeout" not in str(exc).lower():
+                    return ToolResult(f"Browser download failed: {exc}", error=True)
+                # URL 不是 Content-Disposition: attachment 时不会触发 download 事件，
+                # goto 已经把页面导航走；恢复原页面并给出可读提示。
+                if page.url != before_url:
                     try:
-                        page.goto(url, wait_until="commit", timeout=_NAV_TIMEOUT_MS)
-                    except Exception as exc:  # noqa: BLE001
-                        # 直接指向下载资源时 goto 会抛 "Download is starting"；
-                        # 下载事件已被 expect_download 接住，不应把它当失败。
-                        if "Download is starting" not in str(exc):
-                            raise
-                elif ref:
-                    entry = self._resolve_ref(actual_tab, ref)
-                    loc = self._locator_for(page, entry)
-                    loc.click(timeout=_ACTION_TIMEOUT_MS)
-                else:
-                    return ToolResult("Error: download requires 'ref' (trigger) or 'url'", error=True)
+                        page.goto(before_url, wait_until="commit", timeout=5000)
+                    except Exception:
+                        pass
+                return ToolResult(
+                    "Browser download failed: 该 URL 没有触发下载事件（通常不是 "
+                    "Content-Disposition: attachment 链接）。请用 navigate 查看，"
+                    "或用 bash/curl 下载；当前标签页已恢复到调用前的 URL。"
+                    f" 原始错误: {exc}",
+                    error=True,
+                )
             download = dl_info.value
             # 下载 URL 可能由 ref 点击后重定向得到，落盘前再校验一次。
             download_url = getattr(download, "url", "")
@@ -1880,6 +2044,12 @@ class BrowserService:
             if resp is not None:
                 return ToolResult(f"Navigated back to {resp.url}")
             if page.url != before:
+                if page.url == "about:blank":
+                    return ToolResult(
+                        f"Went back to about:blank; the previous page ({before}) "
+                        "is no longer open.",
+                        meta={"url": page.url, "previous_url": before},
+                    )
                 return ToolResult(f"Navigated back to {page.url}")
             return ToolResult("No history to go back to")
 
@@ -1913,8 +2083,13 @@ class BrowserService:
 
     # ==================== 诊断（console/requests） ====================
 
-    def console(self, clear: bool = False, tab_index: int | None = None) -> ToolResult:
-        """返回该 tab 捕获的浏览器 console 消息（自挂载以来累积）。"""
+    def console(self, clear: bool = False, tab_index: int | None = None,
+                limit: int = 20, console_type: str = "") -> ToolResult:
+        """返回该 tab 捕获的浏览器 console 消息（自挂载以来累积）。
+
+        limit 默认 20，避免广告/统计警告把上下文塞满；console_type 可按
+        error/warning/info/log/debug 过滤。
+        """
         def _do_console(page):
             actual_tab = self._find_tab_index(page) or 0
             buf = self._console_buffers.get(actual_tab)
@@ -1923,17 +2098,24 @@ class BrowserService:
             msgs = list(buf)
             if clear:
                 buf.clear()
+            if console_type:
+                msgs = [(t, m) for t, m in msgs if t == console_type]
             if not msgs:
                 return ToolResult("No console messages captured.")
+            limit_n = max(1, min(int(limit or 20), 200))
+            total = len(msgs)
+            msgs = msgs[-limit_n:]
             lines = [f"[{t}] {m}" for t, m in msgs]
+            more = "" if total <= len(lines) else f" (showing last {len(lines)} of {total})"
             return ToolResult(
-                f"Console messages (tab {actual_tab}, {len(lines)}):\n" + "\n".join(lines)
+                f"Console messages (tab {actual_tab}, {len(lines)}{more}):\n"
+                + "\n".join(lines)
             )
 
         return self._execute_operation("console", _do_console, tab_index=tab_index)
 
     def requests(self, clear: bool = False, details: bool = False, body: bool = False,
-                 tab_index: int | None = None) -> ToolResult:
+                 tab_index: int | None = None, include_extensions: bool = False) -> ToolResult:
         """返回该 tab 捕获的网络请求。
 
         Args:
@@ -1950,6 +2132,15 @@ class BrowserService:
             reqs = list(buf)
             if clear:
                 buf.clear()
+            hidden_ext = 0
+            if not include_extensions:
+                kept = []
+                for r in reqs:
+                    if str(r.get("url", "")).startswith("chrome-extension://"):
+                        hidden_ext += 1
+                    else:
+                        kept.append(r)
+                reqs = kept
             if not reqs:
                 return ToolResult("No network requests captured.")
             if details:
@@ -1965,8 +2156,10 @@ class BrowserService:
                     lines.append(head)
             else:
                 lines = [f"{r['method']} {r['url']} {r['status']}" for r in reqs]
+            suffix = f" ({hidden_ext} extension request(s) hidden)" if hidden_ext else ""
             return ToolResult(
-                f"Network requests (tab {actual_tab}, {len(lines)}):\n" + "\n".join(lines)
+                f"Network requests (tab {actual_tab}, {len(lines)}){suffix}:\n"
+                + "\n".join(lines)
             )
 
         return self._execute_operation("requests", _do_requests, tab_index=tab_index)

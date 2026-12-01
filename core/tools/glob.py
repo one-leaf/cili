@@ -46,7 +46,7 @@ class GlobTool(Tool):
             },
             "file_type": {
                 "type": "string",
-                "description": "File type shortcut: 'py', 'js', 'ts', 'md', 'json', 'yaml', 'html', 'css', 'go', 'rust', 'java', 'kotlin', 'scala', 'sh', 'txt', 'xml', 'svg', 'sql', 'c', 'cpp'. Overrides pattern.",
+                "description": "File type shortcut: 'py', 'js', 'ts', 'md', 'json', 'yaml', 'html', 'css', 'go', 'rust', 'java', 'kotlin', 'scala', 'sh', 'txt', 'xml', 'svg', 'sql', 'c', 'cpp'. When combined with pattern, both filters apply (intersection).",
             },
             "head_limit": {
                 "type": "integer",
@@ -88,6 +88,7 @@ class GlobTool(Tool):
             return gate
 
         # Build glob patterns
+        required_exts: set[str] | None = None
         if file_type:
             exts = TYPE_EXTENSIONS.get(file_type.lower())
             if not exts:
@@ -95,7 +96,12 @@ class GlobTool(Tool):
                     f"Error: unknown file_type '{file_type}'. Available: {', '.join(sorted(TYPE_EXTENSIONS))}",
                     error=True,
                 )
-            glob_patterns = exts
+            if pattern:
+                # pattern 与 file_type 同时给出时取交集；不再让 file_type 静默覆盖 pattern。
+                glob_patterns = [pattern]
+                required_exts = {e.lstrip("*").lower() for e in exts}
+            else:
+                glob_patterns = exts
         else:
             glob_patterns = [pattern]
 
@@ -105,8 +111,8 @@ class GlobTool(Tool):
         search_root = search_dir.resolve()
 
         # 显式写进 pattern 的目录（如 .cili/tmp/*.txt）不受默认忽略列表限制
-        explicit_dirs = pattern_dirs(pattern) if pattern and not file_type else set()
-        explicit_prefix = literal_dir_prefix(pattern) if pattern and not file_type else None
+        explicit_dirs = pattern_dirs(pattern) if pattern else set()
+        explicit_prefix = literal_dir_prefix(pattern) if pattern else None
 
         # git 工作区：按 .gitignore 过滤；用户显式点名的忽略目录仍保留
         git_visible = git_visible_paths(str(search_dir))
@@ -117,6 +123,8 @@ class GlobTool(Tool):
             try:
                 for p in search_dir.rglob(gp):
                     if not p.is_file():
+                        continue
+                    if required_exts is not None and p.suffix.lower() not in required_exts:
                         continue
                     resolved_path = p.resolve()
                     # 符号链接可能把搜索引出 workspace：解析后必须仍在根目录内

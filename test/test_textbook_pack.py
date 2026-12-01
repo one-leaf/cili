@@ -58,6 +58,21 @@ def test_resolve_book(mini_pack):
     assert book is None and len(candidates) == 2
 
 
+def test_chapter_headings_stops_at_next_chapter(mini_pack):
+    store = pack_store.PackStore()
+    title, headings = store.chapter_headings("aaaa1111-0000-0000", "1", compact=False)
+    assert title == "有理数"
+    assert "2.1 整式的加减" not in headings
+
+
+def test_edition_alias_matches(mini_pack):
+    from core.textbooks.smartedu import edition_covers as covers
+    assert covers("人教A版", "人教版")
+    assert covers("人教版（B版）", "人教版")
+    assert covers("人教版", "人教A版")
+    assert not covers("北师大版", "人教版")
+
+
 def test_outline_and_read(mini_pack):
     store = pack_store.PackStore()
     outline = store.outline("aaaa1111-0000-0000")
@@ -85,12 +100,6 @@ def test_search_special_chars_do_not_raise(mini_pack):
     store = pack_store.PackStore()
     for query in ("-勾股", "勾股 OR", '"勾股"', "勾股*", "勾股:定理"):
         store.search(query)   # 不抛 sqlite3.OperationalError
-
-
-def test_original_missing(mini_pack):
-    store = pack_store.PackStore()
-    with pytest.raises(pack_store.PackUnavailable):
-        store.original("aaaa1111-0000-0000")
 
 
 def test_unavailable_message(tmp_path, monkeypatch):

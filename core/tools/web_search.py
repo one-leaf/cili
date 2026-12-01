@@ -133,8 +133,12 @@ class WebSearchTool(Tool):
                 elif engine == "google":
                     search_url += f"&tbs={time_filter}"
 
-        # 导航到搜索结果页面（每次搜索开新 tab）
-        nav_result = service.navigate(search_url)
+        # 导航到搜索结果页面（每次搜索开新 tab）。
+        # 搜索页的广告/统计子资源经常永远不结束，等 load 会白烧 60s；
+        # 用 domcontentloaded + 20s，随后仍由 wait_for(.b_algo/#rso) 判定结果页。
+        nav_result = service.navigate(
+            search_url, wait_until="domcontentloaded", timeout_ms=20000
+        )
 
         if nav_result.error:
             return ToolResult(f"Error: failed to access {error_domain}: {nav_result.output}", error=True)

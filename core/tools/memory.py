@@ -174,6 +174,13 @@ class MemoryTool(Tool):
 
     def _store(self, kwargs: dict) -> ToolResult:
         type_ = kwargs.get("memory_type")
+        # 覆盖已有条目时类型可从现有条目推断；只有新建条目才必须显式给类型。
+        if not type_ and kwargs.get("name"):
+            try:
+                existing, _ = self.store.peek(str(kwargs["name"]))
+                type_ = existing.get("type")
+            except ValueError:
+                pass
         if not type_:
             return ToolResult(
                 "Error: memory_type is required for store (fact | preference | skill | reference)",
@@ -243,6 +250,17 @@ class MemoryTool(Tool):
                     f"No memory matches for '{query}' at offset {offset}; "
                     "offset may be beyond the result set."
                 )
+            if kwargs.get("status") is None:
+                archived = self.store.find(
+                    query=query, type_=kwargs.get("memory_type"),
+                    status="archived", limit=1, offset=0,
+                )
+                if archived:
+                    return ToolResult(
+                        f"No active memory matches for '{query}', but an archived entry "
+                        f"'{archived[0]['name']}' exists. Use memory(action=\"restore\", "
+                        f"name=\"{archived[0]['name']}\") to bring it back."
+                    )
             return ToolResult(
                 f"No memory matches for '{query}'. "
                 "Use the 'store' action to create it if worth keeping."

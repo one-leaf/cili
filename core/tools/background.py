@@ -49,6 +49,8 @@ class BackgroundTask:
     command: str = ""  # For shell tasks
     process: subprocess.Popen | None = None  # For shell tasks
     output_queue: queue.Queue[str | None] = field(default_factory=queue.Queue)
+    # 已读输出留存：完成后再 read 仍能拿到全量，而不是只剩最后一次增量。
+    output_log: list[str] = field(default_factory=list)
     status: str = "running"  # running, stopping, completed, killed, stopped, error
     exit_code: int | None = None
     created_at: float = field(default_factory=time.time)
@@ -409,10 +411,10 @@ class BackgroundMixin:
             except queue.Empty:
                 pass
 
-            # Clean up completed task
-            BackgroundTaskManager.remove(task_id)
-
-            output = "".join(output_parts).strip()
+            # 保留完成态任务（由 BackgroundTaskManager 的完成态上限淘汰），
+            # 这样第二次 read 仍能拿到完整输出。
+            task.output_log.extend(output_parts)
+            output = "".join(task.output_log).strip()
             if output:
                 return ToolResult(
                     f"[Task {task_id} completed with exit code {task.exit_code}]\n{output}"
@@ -423,6 +425,7 @@ class BackgroundMixin:
                 )
 
         # Still running
+        task.output_log.extend(output_parts)
         output = "".join(output_parts).strip()
         if output:
             return ToolResult(f"[Task {task_id} still running]\n{output}")

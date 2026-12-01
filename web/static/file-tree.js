@@ -730,11 +730,10 @@ const FileTree = (() => {
         }
     }
 
-    function copyPath(path) {
-        const text = normalizePath(path);
+    function copyText(text, okMessage = '已复制路径') {
         if (navigator.clipboard && navigator.clipboard.writeText) {
             navigator.clipboard.writeText(text).then(
-                () => toast('已复制路径'),
+                () => toast(okMessage),
                 () => toast('复制失败')
             );
             return;
@@ -745,11 +744,28 @@ const FileTree = (() => {
         area.select();
         try {
             document.execCommand('copy');
-            toast('已复制路径');
+            toast(okMessage);
         } catch (e) {
             toast('复制失败');
         }
         area.remove();
+    }
+
+    function copyPath(path) {
+        copyText(normalizePath(path));
+    }
+
+    function localPath(path) {
+        const clean = normalizePath(path);
+        const root = String(state.ws?.directory || '').replace(/[\\/]+$/, '');
+        if (!root) return clean;
+        const sep = root.includes('\\') ? '\\' : '/';
+        return root + sep + clean.split('/').join(sep);
+    }
+
+    function copyPreviewLocalPath() {
+        if (!state.preview.path) return;
+        copyText(localPath(state.preview.path), '已复制本地路径');
     }
 
     async function openInExplorer(path) {
@@ -1111,6 +1127,9 @@ const FileTree = (() => {
         el.previewPath.textContent = meta.join(' · ');
         el.downloadBtn.href = fileUrl(state.preview.path);
         el.downloadBtn.download = name;
+        if (el.copyPathBtn) {
+            el.copyPathBtn.title = `复制本地路径：${localPath(state.preview.path)}`;
+        }
 
         const cat = categoryOf(state.preview.path);
         el.wrapBtn.hidden = !(cat === 'text' || cat === 'probe');
@@ -2178,6 +2197,7 @@ const FileTree = (() => {
             wrapBtn: document.getElementById('preview-wrap-btn'),
             maximizeBtn: document.getElementById('preview-maximize-btn'),
             reloadBtn: document.getElementById('preview-reload-btn'),
+            copyPathBtn: document.getElementById('preview-copy-path-btn'),
             downloadBtn: document.getElementById('preview-download-btn'),
             closeBtn: document.getElementById('preview-close-btn'),
         };
@@ -2213,6 +2233,7 @@ const FileTree = (() => {
         el.cancelBtn.addEventListener('click', cancelEditing);
         el.closeBtn.addEventListener('click', closePreview);
         el.reloadBtn.addEventListener('click', () => reloadPreview({ preserveScroll: true }));
+        if (el.copyPathBtn) el.copyPathBtn.addEventListener('click', copyPreviewLocalPath);
         el.wrapBtn.addEventListener('click', toggleWrap);
         el.maximizeBtn.addEventListener('click', () => setMaximized(!isMaximized()));
         el.pane.addEventListener('keydown', (event) => {

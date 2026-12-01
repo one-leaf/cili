@@ -296,6 +296,114 @@ class TestEnhancedActions:
         result = self._run(service, "download", page)
         assert result.error
 
+    def test_download_timeout_restores_original_url(self, tmp_path):
+        service = self._service(tmp_path)
+        page = MagicMock()
+        page.url = "https://original.example/"
+        cm, dl = self._download_cm()
+        page.expect_download.return_value = cm
+        cm.__exit__.side_effect = TimeoutError("Timeout 15000ms exceeded")
+
+        def _goto(url, *args, **kwargs):
+            page.url = url
+
+        page.goto.side_effect = _goto
+        result = self._run(service, "download", page,
+                           url="https://target.example/file.txt", save_path="dl")
+        assert result.error
+        assert "没有触发下载事件" in result.output
+        # 第一次去目标 URL，失败后回到原 URL
+        assert [c.args[0] for c in page.goto.call_args_list] == [
+            "https://target.example/file.txt", "https://original.example/",
+        ]
+
+    def test_download_stale_ref_keeps_original_error(self):
+        service = self._service()
+        page = MagicMock()
+        service._snapshot_refs[(0, 0)] = {}
+        result = self._run(service, "download", page, ref="r99", save_path="dl")
+        assert result.error
+        assert "Unknown ref" in result.output
+        assert "没有触发下载事件" not in result.output
+
+    # ─── select_option ───────────────────────────────────────────
+
+    def test_select_option_by_value(self):
+        service = self._service()
+        page = MagicMock()
+        service._snapshot_refs[(0, 0)] = {"r1": self._ref(role="combobox", name="Pick")}
+        result = self._run(service, "select_option", page, ref="r1", value="Two")
+        assert not result.error
+        page.get_by_role.return_value.nth.return_value.select_option.assert_called_once_with(
+            value="Two", timeout=10000
+        )
+
+    def test_select_option_by_label(self):
+        service = self._service()
+        page = MagicMock()
+        service._snapshot_refs[(0, 0)] = {"r1": self._ref(role="combobox", name="Pick")}
+        result = self._run(service, "select_option", page, ref="r1", label="Two")
+        assert not result.error
+        page.get_by_role.return_value.nth.return_value.select_option.assert_called_once_with(
+            label="Two", timeout=10000
+        )
+
+    # ─── drag / history ──────────────────────────────────────────
+
+    def test_drag_warns_when_source_not_draggable(self):
+        service = self._service()
+        page = MagicMock()
+        service._snapshot_refs[(0, 0)] = {
+            "r1": self._ref(role="heading", name="Title"),
+            "r2": self._ref(role="button", name="Target"),
+        }
+        page.get_by_role.return_value.nth.return_value.get_attribute.return_value = None
+        result = self._run(service, "drag", page, ref="r1", target_ref="r2")
+        assert not result.error
+        assert "no draggable=true" in result.output
+
+    def test_go_back_new_tab_about_blank_is_explicit(self):
+        service = self._service()
+        page = MagicMock()
+        page.url = "https://example.com/"
+
+        def _back(*args, **kwargs):
+            page.url = "about:blank"
+            return None
+
+        page.go_back.side_effect = _back
+        result = self._run(service, "go_back", page)
+        assert "Went back to about:blank" in result.output
+        assert result.meta["url"] == "about:blank"
+
+    # ─── console / requests filters ──────────────────────────────
+
+    def test_console_limit_and_type_filter(self):
+        from collections import deque
+        service = self._service()
+        page = MagicMock()
+        service._console_buffers[0] = deque([
+            ("warning", "ads-1"), ("error", "real-error"), ("warning", "ads-2"),
+        ])
+        result = self._run(service, "console", page, limit=2)
+        assert "real-error" in result.output
+        assert "ads-1" not in result.output
+        result = self._run(service, "console", page, console_type="warning")
+        assert "ads-1" in result.output and "real-error" not in result.output
+
+    def test_requests_hides_extension_traffic(self):
+        from collections import deque
+        service = self._service()
+        page = MagicMock()
+        service._request_buffers[0] = deque([
+            {"method": "GET", "url": "https://example.com/a", "status": 200},
+            {"method": "GET", "url": "chrome-extension://abc/b.js", "status": 200},
+        ])
+        result = self._run(service, "requests", page)
+        assert "https://example.com/a" in result.output
+        assert "chrome-extension://" not in result.output
+        assert "extension request(s) hidden" in result.output
+
     # ─── frames / cookies ─────────────────────────────────────────
 
     def test_get_frames(self):

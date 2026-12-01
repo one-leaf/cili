@@ -30,8 +30,17 @@ def test_mermaid_error_branch_escapes_source():
     assert "escapeHtml(el.textContent)" in session
 
 
+def test_preview_has_copy_local_path_action():
+    index = _read("web/static/index.html")
+    file_tree = _read("web/static/file-tree.js")
+    assert 'id="preview-copy-path-btn"' in index
+    assert "copyPreviewLocalPath" in file_tree
+    assert "localPath" in file_tree
+
+
 def test_fetch_has_timeout_fallback():
     utils = _read("web/static/utils.js")
     assert "function patchFetchWithTimeout" in utils
     assert "patchFetchWithTimeout();" in utils
     assert "AbortController" in utils
+    assert "_isStreamingRequest" in utils

@@ -420,7 +420,30 @@ class CronEngine:
         with self._lock:
             loaded = self._jobs.get(key)
             if loaded is None:
-                logger.info("[cron] %s removed during run, dropping result", job.id)
+                # run_now() 可以手动执行本节点未托管（owner 在别的节点）的任务：
+                # 这类任务不在 _jobs 里，但结果仍必须落 state，否则 running 永远清不掉。
+                if store.load_job(workspace_uuid, job.id) is None:
+                    logger.info("[cron] %s removed during run, dropping result", job.id)
+                    return
+                state = store.load_state(workspace_uuid, job.id)
+                state.running = None
+                state.last_run = now_str()
+                state.last_status = result.status
+                state.last_error = result.error
+                state.last_duration_ms = result.duration_ms
+                state.push_history(
+                    {
+                        "slot": dispatch.slot,
+                        "started_at": (dispatch.state.running or {}).get("started_at"),
+                        "duration_ms": result.duration_ms,
+                        "status": result.status,
+                        "error": result.error,
+                        "extra": dispatch.extra,
+                    },
+                    int(job.execution.get("max_runs_kept", 20)),
+                )
+                store.save_state(workspace_uuid, job.id, state)
+                logger.info("[cron] %s finished without loaded scheduler entry; state saved", job.id)
                 return
             state = store.load_state(workspace_uuid, job.id)
             state.running = None
@@ -461,7 +484,9 @@ class CronEngine:
             loaded.state = state
             loaded.next_ts = self._state_next_ts(job, state)
 
-            if job.one_time and result.status != "skipped":
+            # 手动触发（extra）不消耗一次性任务：执行痕迹与 history 保留，
+            # 否则用户看到「triggered」后任务连同记录一起消失。
+            if job.one_time and result.status != "skipped" and not dispatch.extra:
                 store.delete_job(workspace_uuid, job.id)
                 self._jobs.pop(key, None)
                 logger.info("[cron] one-time task %s deleted after run", job.id)

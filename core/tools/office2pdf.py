@@ -49,7 +49,7 @@ class Office2PDFTool(Tool):
 
 Supported: .doc/.docx/.docm/.rtf, .xls/.xlsx/.xlsm/.xlsb, .ppt/.pptx/.pptm/.ppsx/.ppsm/.potx.
 The source opens read-only (macros and external links disabled); conversion runs in an isolated worker with a timeout. Results are cached by path + mtime + size.
-Default output is <filename>.pdf in the current directory; use output_path/overwrite to change that.
+Default output is <filename>.pdf next to the source file; use output_path/overwrite to change that.
 
 action="sync" batch-syncs workspace documents into {workspace}/.cili/cache/pdf/ and removes stale cached PDFs (used by the office-pdf-sync cron; never touches user files).
 action="diagnose" reports registered Office/WPS COM ProgIDs; use it for "invalid class string" / "class not registered" failures.
@@ -81,7 +81,7 @@ Use this instead of ad-hoc COM scripts.
             },
             "output_path": {
                 "type": "string",
-                "description": "Optional output PDF path. Defaults to <filename>.pdf in the current directory.",
+                "description": "Optional output PDF path. Defaults to <filename>.pdf next to the source file.",
             },
             "overwrite": {
                 "type": "boolean",
@@ -139,7 +139,8 @@ Use this instead of ad-hoc COM scripts.
                 return escape
             output_path = self._resolve_path(output_arg)
         else:
-            output_path = os.path.join(self.cwd, f"{Path(abs_path).stem}.pdf")
+            # 默认与源文件同目录，避免批量转换把同名 PDF 堆到工作区根。
+            output_path = os.path.join(os.path.dirname(abs_path), f"{Path(abs_path).stem}.pdf")
 
         gate = self._path_gate([PathTarget(OP_WRITE, output_path, "output", resolved=output_path)])
         if gate:

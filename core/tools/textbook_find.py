@@ -10,7 +10,7 @@ from core.tools.textbook_base import TextbookToolBase
 class TextbookFindTool(TextbookToolBase):
     name = "textbook_find"
     description = (
-        "Search the built-in Chinese K-12 textbook dataset (refined chapter texts). "
+        "Search the built-in Chinese K-12 textbook dataset (chapter texts). "
         "Filter by stage/subject/grade/edition/volume or match keywords in the book "
         "title. Returns a compact list of books with an 8-char id, metadata, chapter "
         "count and character count. Use this first to locate a book, then call "

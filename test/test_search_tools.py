@@ -63,6 +63,22 @@ class TestSearchTools:
         assert "file1.txt" in result.output
         assert "file2.txt" in result.output
 
+    def test_glob_pattern_and_file_type_intersect(self, tools, test_workspace):
+        """pattern + file_type 同时给出时必须取交集，不能忽略 pattern。"""
+        from core.tools import get_tool_by_name
+
+        write_tool = get_tool_by_name(tools, "write")
+        write_tool.execute(file_path="sub/a.md", content="a")
+        write_tool.execute(file_path="sub/a.txt", content="a")
+        write_tool.execute(file_path="other.md", content="b")
+
+        glob_tool = get_tool_by_name(tools, "glob")
+        result = glob_tool.execute(pattern="sub/*.md", file_type="md")
+        assert not result.error
+        assert "sub/a.md" in result.output
+        assert "sub/a.txt" not in result.output
+        assert "other.md" not in result.output
+
     def test_glob_explicit_dot_dir(self, tools, test_workspace):
         """显式写进 pattern 的点目录（.cili/tmp）不再被默认忽略。"""
         from core.tools import get_tool_by_name

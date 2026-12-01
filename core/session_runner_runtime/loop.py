@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from datetime import datetime
 from typing import Any
 
@@ -85,6 +86,38 @@ CHECK_PROMPT = (
 )
 
 # 循环重复警告（检测到连续相同操作时注入）
+# 等待/轮询类调用重复是合理的，不计入「相同操作」死循环。
+# 按 action 收窄：clock 只有 sleep 合理，clock now 连续重复仍应警告。
+LOOP_REPEAT_EXEMPT_ACTIONS: dict[str, frozenset[str]] = {
+    "clock": frozenset({"sleep"}),
+    "agent": frozenset({"status", "list"}),
+    "message_bus": frozenset({"check", "receive"}),
+    "workflow": frozenset({"status", "runs", "get_run"}),
+    "cron": frozenset({"history"}),
+    "browser": frozenset({"wait_for"}),
+}
+_BASH_SLEEP_RE = re.compile(r"^\s*sleep\s+\d+(?:\.\d+)?\s*$")
+
+
+def _is_wait_call(name: str, args_json: str) -> bool:
+    """单个工具调用是否是合理等待/轮询。"""
+    try:
+        args = json.loads(args_json) if args_json else {}
+    except (json.JSONDecodeError, TypeError):
+        args = {}
+    if not isinstance(args, dict):
+        args = {}
+    if name == "bash":
+        return bool(_BASH_SLEEP_RE.match(str(args.get("command") or "")))
+    exempt = LOOP_REPEAT_EXEMPT_ACTIONS.get(name)
+    if not exempt:
+        return False
+    return str(args.get("action") or "") in exempt
+
+
+def _is_wait_signature(tool_sig: tuple) -> bool:
+    return bool(tool_sig) and all(_is_wait_call(name, args) for name, args in tool_sig)
+
 LOOP_REPEAT_WARNING = (
     "## ⚠️ 操作重复警告\n\n"
     "检测到你在最近 **{count} 次**连续迭代中重复执行了以下操作，但未能取得实质进展：\n\n"
@@ -841,6 +874,8 @@ class Loop:
         if len(history) < 3:
             return
         last = history[-1]
+        if _is_wait_signature(last[1]):
+            return  # clock sleep / agent status / message_bus check 等合理等待
         # 末尾「连续」相同签名的次数：中途夹了其他操作即中断计数
         # （此前统计的是历史中等于 last 的全部出现次数，会误报死循环）
         count = 0

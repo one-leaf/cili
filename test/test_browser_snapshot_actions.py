@@ -153,9 +153,14 @@ class TestBrowserToolDispatch:
     def test_console_requests(self):
         svc = self._service()
         self._execute(svc, action="console", clear=True)
-        svc.console.assert_called_once_with(clear=True, tab_index=None)
+        svc.console.assert_called_once_with(
+            clear=True, limit=20, console_type="", tab_index=None
+        )
         self._execute(svc, action="requests")
-        svc.requests.assert_called_once_with(clear=False, details=False, body=False, tab_index=None)
+        svc.requests.assert_called_once_with(
+            clear=False, details=False, body=False,
+            include_extensions=False, tab_index=None,
+        )
 
     def test_missing_required_args(self):
         svc = self._service()

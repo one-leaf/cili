@@ -308,9 +308,8 @@ class AgentBackgroundMixin:
             stats = result.get("stats") if isinstance(result.get("stats"), dict) else {}
             iterations = int(stats.get("iterations", 0))
 
-            # Clean up completed task
-            BackgroundTaskManager.remove(task_id)
-
+            # 保留任务直到显式 stop 或进程退出：否则 status 刚读完，
+            # 紧接着 stop 会误报 not found，和 status 的 completed 自相矛盾。
             meta = {"exec_id": task.exec_id, "completed": True, "stats": stats, "background": True}
             if summary:
                 return ToolResult(
@@ -346,6 +345,16 @@ class AgentBackgroundMixin:
 
         if task.kind != "agent":
             return ToolResult(f"Error: task '{task_id}' is not a Runner", error=True)
+
+        if task.result:
+            status = (task.result or {}).get("status", "completed")
+            # 已完成任务没有可停止的线程；从列表移除，避免 agent list 只增不减。
+            BackgroundTaskManager.remove(task_id)
+            return ToolResult(
+                f"Runner {task_id} already completed (status={status}); removed from list.",
+                meta={"exec_id": task.exec_id, "completed": True,
+                      "background": True, "status": status},
+            )
 
         runner = task.runner
         if not runner:

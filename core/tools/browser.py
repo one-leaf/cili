@@ -34,7 +34,7 @@ class BrowserTool(Tool):
     description = """Connect to a real Chrome browser for sites that block bots or need JS rendering.
 
 Actions:
-- navigate (new tab, returns tab_index; localhost/private IP needs approval), snapshot/find (accessibility tree + refs), click/fill/type/press/hover/drag/upload/fill_form/scroll/extract/extract_table, download, dialogs, get_frames, cookies (get/clear/set), go_back/go_forward/reload, console/requests, screenshot, save_pdf, execute JS, get_text/get_links, wait_for, switch_tab/list_tabs/close_tab, reset.
+- navigate (new tab, returns tab_index; localhost/private IP needs approval), snapshot/find (accessibility tree + refs), click/fill/type/press/hover/drag/upload/fill_form/select_option/scroll/extract/extract_table, download, dialogs, get_frames, cookies (get/clear/set), go_back/go_forward/reload, console/requests, screenshot, save_pdf, execute JS, get_text/get_links, wait_for, switch_tab/list_tabs/close_tab, reset.
 - click supports button='right'/'middle'; fill_form takes fields=[{ref, value}]; requests supports details/body; reset kills Chrome and restarts on the next action.
 - execute takes an expression; wrap statements containing a top-level `return` in an IIFE: `(() => { ... })()`.
 - get_cookies defaults to the current site, masks sensitive values, and refuses cross-site URLs.
@@ -52,7 +52,7 @@ Use web_search for simple lookups; use browser when results are insufficient or 
                          "go_back", "go_forward", "reload", "console", "requests",
                          "screenshot", "save_pdf", "execute", "get_text",
                          "get_links", "wait_for", "switch_tab", "list_tabs", "close_tab",
-                         "scroll", "download", "fill_form", "extract", "extract_table",
+                         "scroll", "download", "fill_form", "select_option", "extract", "extract_table",
                          "dialogs", "upload", "hover", "drag", "get_frames",
                          "get_cookies", "clear_cookies", "set_cookie", "reset"],
                 "description": "Action to perform on the browser.",
@@ -65,7 +65,8 @@ Use web_search for simple lookups; use browser when results are insufficient or 
             "ref": {
                 "type": "string",
                 "description": "Element ref (like 'r3') from the 'snapshot' action. Used by "
-                               "click/fill/type/press to target a specific element.",
+                               "click/fill/type/press/hover/drag/upload/select_option to target "
+                               "a specific element.",
             },
             "text": {
                 "type": "string",
@@ -115,7 +116,7 @@ Use web_search for simple lookups; use browser when results are insufficient or 
                 "type": "integer",
                 "description": "Frame index to operate in (see 'get_frames'). 0 or omitted = main frame. "
                                "Used by snapshot/find/click/fill/type/press/hover/drag/upload/"
-                               "fill_form/extract/extract_table/scroll.",
+                               "fill_form/select_option/extract/extract_table/scroll.",
             },
             "button": {
                 "type": "string",
@@ -167,6 +168,14 @@ Use web_search for simple lookups; use browser when results are insufficient or 
                 "type": "boolean",
                 "description": "Include captured response bodies for 'requests' action (with details).",
             },
+            "include_extensions": {
+                "type": "boolean",
+                "description": "Include chrome-extension:// requests for 'requests' action (default false: hidden and counted).",
+            },
+            "console_type": {
+                "type": "string",
+                "description": "Filter console messages by type for 'console' action, e.g. error/warning/info/log/debug.",
+            },
             "save_path": {
                 "type": "string",
                 "description": "File path to save the download to (default: suggested filename under workspace downloads/). "
@@ -180,6 +189,20 @@ Use web_search for simple lookups; use browser when results are insufficient or 
             "target_ref": {
                 "type": "string",
                 "description": "Target element ref for 'drag' action (drop target).",
+            },
+            "value": {
+                "type": "string",
+                "description": "Option value for 'select_option' action. For multiple selects, "
+                               "pass values as a JSON array via 'values'.",
+            },
+            "values": {
+                "type": "array",
+                "items": {"type": "string"},
+                "description": "Option values for a multiple-select ('select_option').",
+            },
+            "label": {
+                "type": "string",
+                "description": "Visible option label for 'select_option' (alternative to value).",
             },
         },
         "required": ["action"],
@@ -299,13 +322,19 @@ Use web_search for simple lookups; use browser when results are insufficient or 
             return service.reload(tab_index=tab_index)
 
         elif action == "console":
-            return service.console(clear=bool(kwargs.get("clear")), tab_index=tab_index)
+            return service.console(
+                clear=bool(kwargs.get("clear")),
+                limit=int(kwargs.get("limit") or 20),
+                console_type=str(kwargs.get("console_type") or ""),
+                tab_index=tab_index,
+            )
 
         elif action == "requests":
             return service.requests(
                 clear=bool(kwargs.get("clear")),
                 details=bool(kwargs.get("details")),
                 body=bool(kwargs.get("body")),
+                include_extensions=bool(kwargs.get("include_extensions")),
                 tab_index=tab_index,
             )
 
@@ -332,6 +361,19 @@ Use web_search for simple lookups; use browser when results are insufficient or 
             if not ref or not target_ref:
                 return ToolResult("Error: drag requires 'ref' and 'target_ref'", error=True)
             return service.drag(ref, target_ref, frame=frame, tab_index=tab_index)
+
+        elif action == "select_option":
+            ref = kwargs.get("ref")
+            if not ref:
+                return ToolResult("Error: 'ref' is required for select_option action", error=True)
+            value = kwargs.get("values") if kwargs.get("values") is not None else kwargs.get("value")
+            label = kwargs.get("label")
+            if value is None and label is None:
+                return ToolResult(
+                    "Error: select_option requires 'value' (or 'values'/'label')", error=True
+                )
+            return service.select_option(ref, value=value, label=label,
+                                         frame=frame, tab_index=tab_index)
 
         elif action == "upload":
             ref = kwargs.get("ref")
