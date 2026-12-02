@@ -1,12 +1,14 @@
 ---
 name: TikZ
-description: 用 TikZ/PGFplots 生成出版级科学图表：数据可视化、神经网络图、立体几何图、论文配图，输出矢量 PDF/LaTeX。Use when 用户说"TikZ / LaTeX 图 / PGFplots / 科学绘图 / 出版级图表 / 论文配图 / 矢量图 / 立体几何图 / 神经网络图"。通用流程或架构图用 Mermaid。
+description: 用 TikZ/PGFplots 生成出版级科学图表：数据可视化、神经网络图、立体几何图、论文配图，输出矢量 PDF/LaTeX。Use when 用户说"TikZ / LaTeX 图 / PGFplots / 科学绘图 / 出版级图表 / 论文配图 / 矢量图 / 立体几何图 / 神经网络图"。快速结构草图用 Mermaid。需要成品图、编辑级排版、品牌风格或业务/数据图表（非 LaTeX）时用 diagram-design。
 roles: [master, worker, lite]
 ---
 
 # TikZ Scientific Diagrams
 
 Generate publication-quality scientific diagrams in LaTeX using TikZ. Output is compilable `.tex` code that produces vector PDF graphics.
+
+**Routing.** Use TikZ when the figure ships inside LaTeX or needs PGFplots/math precision. For quick structural sketches use `mermaid`; for editorial/branded presentation or data charts outside LaTeX use `diagram-design`.
 
 ## Core Principle: Layout by Construction, Not by Coordinate
 

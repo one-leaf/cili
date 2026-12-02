@@ -1,6 +1,6 @@
 ---
 name: Mermaid
-description: 生成 Mermaid 图表并直接渲染成 SVG：流程图、架构图、时序图、状态图、ER 图、脑图、用户旅程、时间线。Use when 用户说"画个流程图 / 架构图 / 时序图 / ER 图 / mermaid / 路线图 / 用户旅程"。出版级或科学绘图用 TikZ。
+description: 生成 Mermaid 图表并直接渲染成 SVG：流程图、架构草图、时序图、状态图、ER 图、脑图、用户旅程、时间线。Use when 用户说"画个流程图 / 架构草图 / 时序图 / ER 图 / mermaid / 路线图 / 用户旅程"。出版级或科学绘图用 TikZ。需要成品级视觉、展示/汇报用图、品牌风格或数据图表（柱状、折线、散点、热力、甘特、桑基等）时优先用 diagram-design。
 roles: [master, worker, lite]
 ---
 
@@ -9,6 +9,8 @@ roles: [master, worker, lite]
 Generate valid Mermaid diagram code from text descriptions. Output is wrapped in ` ```mermaid ` code blocks.
 
 Rendering depends on the current interface: the Web UI renders mermaid blocks as diagrams natively; chat-only interfaces (QQ, WeChat) show the raw code as plain text. When replying through a chat interface and the user needs an actual image, save the diagram source to the workspace (e.g. `diagram.mmd`) and deliver it with `send_user_file` (render it to `.svg`/`.png` first if a renderer is available), and do not rely on the code block being displayed graphically.
+
+**Routing.** Use Mermaid for quick structural sketches that render inline: flowchart, sequence, state, ER, mindmap, timeline, journey. When the diagram is a finished deliverable — presentation, brand style, editorial layout, or data charts (bar, line, scatter, heatmap, Gantt, Sankey, waterfall) — use the `diagram-design` skill; for LaTeX/publication figures use `tikz`.
 
 ## Diagram Type Selection
 

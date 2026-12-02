@@ -305,18 +305,20 @@ class TestSkillTool:
         assert not offenders, f"技能文件名必须是小写 skill.md：{offenders}"
 
     def test_diagram_skills_have_disjoint_triggers(self):
-        """两个画图技能的触发词必须互斥。
+        """三个画图技能的触发词要按路由分层。
 
-        技能改为搜索发现后，模型用任务关键词检索；两个技能若都声称
-        「流程图/架构图」，检索会返回较重的那个（TikZ 要 LaTeX 工具链、
-        输出 PDF），而 Mermaid 更轻、且前端直接渲染成 SVG。
+        技能改为搜索发现后，模型用任务关键词检索：
+        - mermaid = 快速流程图/架构草图（前端直接渲染成 SVG）
+        - diagram-design = 成品架构图/数据图表（手排 HTML + SVG）
+        - tikz = 出版级/科学绘图（LaTeX 工具链）
 
-        分工：mermaid = 通用流程图/架构图（默认路径）；tikz = 出版级/科学绘图。
+        三者若都声称同一批触发词，检索会返回较重的那个；因此快速草图
+        与成品图分开，TikZ 只保留自己的领域。
         """
         from core.skills_catalog import list_skills
 
         skills = {s["id"]: s["description"] for s in list_skills("master")}
-        assert "mermaid" in skills and "tikz" in skills
+        assert "mermaid" in skills and "tikz" in skills and "diagram-design" in skills
 
         def triggers(desc: str) -> set[str]:
             m = re.search(r'Use when 用户说"([^"]+)"', desc)
@@ -326,9 +328,13 @@ class TestSkillTool:
         tikz = triggers(skills["tikz"])
 
         assert not (mermaid & tikz), f"触发词重叠: {sorted(mermaid & tikz)}"
-        # 通用流程图/架构图归 mermaid（唯一命中 → 必然出 SVG）
+        # 快速草图归 mermaid（唯一命中 → 必然出 SVG）
         assert "画个流程图" in mermaid and "画个流程图" not in tikz
-        assert "架构图" in mermaid and "架构图" not in tikz
+        assert "架构草图" in mermaid and "架构草图" not in tikz
+        # 成品架构图/数据图表归 diagram-design
+        assert "架构图" not in mermaid
+        assert "架构图" in skills["diagram-design"]
+        assert "柱状图" in skills["diagram-design"]
         # tikz 仍要能被它自己的领域发现
         assert "TikZ" in tikz and "PGFplots" in tikz
 
