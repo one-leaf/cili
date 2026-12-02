@@ -29,7 +29,7 @@ Fixed values (do not write them): audience = trainees; language = Chinese; templ
 ```json
 {
   "id": "contract",
-  "name": "合同初始化",
+  "name": "合同管理",
   "sub": "手工录入",
   "icon": "📋",
   "detail": {},
@@ -53,7 +53,7 @@ Leaves use the same shape as branches (no `leaves` field).
 | Field | Required | Notes |
 |---|---|---|
 | `scenario` | yes | what this is and when it applies (1–2 sentences) |
-| `category` | no | badge text, e.g. `库存初始化 · 单据 2/5`, ≤18 chars; auto-generated when omitted |
+| `category` | no | badge text, e.g. `模块概览 · 单据 2/5`, ≤18 chars; auto-generated when omitted |
 | `fields` | no | array of field-name strings, rendered as chips |
 | `field_highlight` | no | array of field indexes to highlight, e.g. `[5]` |
 | `rule` | no | coding/numbering rule object: `{label, formula, examples[]}` |
