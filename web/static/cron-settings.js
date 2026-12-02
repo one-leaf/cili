@@ -249,10 +249,13 @@
     if (paneDesc) paneDesc.style.display = 'none';
     byId('cron-form').style.display = 'block';
     byId('cron-form').scrollTop = 0;
+    // 表单模式按内容收缩，避免固定高度下方留大片空白
+    byId('cron-modal').classList.add('is-editing');
   }
 
   function closeForm() {
     state.editingKey = '';
+    byId('cron-modal').classList.remove('is-editing');
     byId('cron-form').style.display = 'none';
     const listCard = byId('cron-list-card');
     if (listCard) listCard.style.display = '';
@@ -398,6 +401,7 @@
   window.CronSettings = {
     init: function (workspaceUuid) {
       bind();
+      byId('cron-modal').classList.remove('is-editing');
       byId('cron-form').style.display = 'none';
       byId('cron-task-list').style.display = '';
       const listCard = byId('cron-list-card');

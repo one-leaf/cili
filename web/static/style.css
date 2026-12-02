@@ -3269,12 +3269,12 @@ html:not([data-theme="dark"]) .message.thinking {
     height: 85vh;
 }
 
-/* 工作区菜单直开的独立面板：技能 / 定时任务 */
+/* 工作区菜单直开的独立面板：技能 / 定时任务（与记忆管理同尺寸） */
 #skills-modal .modal-content,
 #cron-modal .modal-content {
-    width: min(1080px, 94vw);
+    width: min(1360px, 94vw);
     max-width: 94vw;
-    height: min(84vh, 900px);
+    height: 84vh;
 }
 
 .memory-toolbar {
@@ -5926,9 +5926,9 @@ details.p-headers-panel .p-headers {
 #cron-modal #cron-status { margin-bottom: 4px; }
 
 /* 新建 / 编辑表单：分节 + 两列布局 */
-#cron-modal .modal-content {
-    height: min(88vh, 940px);
-    max-height: min(88vh, 940px);
+#cron-modal.is-editing .modal-content {
+    height: auto;
+    max-height: 84vh;
 }
 #cron-modal .cron-section { margin-top: 10px; }
 #cron-modal .cron-section-title {
