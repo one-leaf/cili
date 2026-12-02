@@ -1,7 +1,6 @@
 ---
 name: 代码审查
-description: 审查 git 变更，按正确性、安全、架构、性能、并发、错误处理、测试覆盖与可维护性分级，输出 P0–P3 发现和可执行修改建议；覆盖 Python、TypeScript/JavaScript、React、Vue、Angular、Go、Rust、Java、C/C++、C#、PHP、Ruby、Kotlin、Swift、SQL、Shell 等 20+ 语言/框架，以及架构、性能、安全、SQL 注入、XSS、N+1、错误处理、异步并发等横切主题。Use when 用户说"审查代码 / 代码评审 / 审 PR / 帮我看下这次改动 / code review"，或要求 review 某次 diff、某个分支的改动。不用于安全渗透测试。
-when_to_use: 审查 git 变更、审 PR、某次 diff 或分支改动；建立代码评审规范或检查清单；做架构、性能、安全、SQL 注入、XSS、N+1 等专项评审时使用。不用于安全渗透测试。
+description: 审查 git 变更，按正确性、安全、架构、性能、并发、错误处理、测试覆盖与可维护性分级，输出 P0–P3 发现和可执行修改建议；覆盖 Python、TypeScript/JavaScript、React、Vue、Angular、Go、Rust、Java、C/C++、C#、PHP、Ruby、Kotlin、Swift、SQL、Shell 等 20+ 语言/框架，以及架构、性能、安全、SQL 注入、XSS、N+1、错误处理、异步并发等横切主题。Use when 用户说"审查代码 / 代码评审 / 审 PR / 帮我看下这次改动 / code review"，或要求 review 某次 diff、某个分支的改动，或建立代码评审规范/检查清单。不用于安全渗透测试。
 roles: [master]
 license: MIT
 ---

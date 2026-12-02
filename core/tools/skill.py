@@ -102,8 +102,6 @@ class SkillTool(Tool):
             lines.append(f"  [{s['id']}] {s['name']} ({s.get('source', 'builtin')})")
             if s.get("description"):
                 lines.append(f"    {s['description']}")
-            if s.get("when_to_use"):
-                lines.append(f"    Use when: {s['when_to_use']}")
             lines.append("")
         lines.append("Use skill(action='read', skill_id='...') to load one.")
         return ToolResult("\n".join(lines))
@@ -119,8 +117,6 @@ class SkillTool(Tool):
             lines.append(f"  [{s['id']}] {s['name']} ({source})")
             if s["description"]:
                 lines.append(f"    {s['description']}")
-            if s.get("when_to_use"):
-                lines.append(f"    Use when: {s['when_to_use']}")
             lines.append("")
         lines.append("Use skill(action='read', skill_id='...') to read full content.")
         return ToolResult("\n".join(lines))

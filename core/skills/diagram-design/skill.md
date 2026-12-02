@@ -1,8 +1,7 @@
 ---
 name: diagram-design
-description: 生成成品级视觉的自包含 HTML + SVG 图表（editorial diagram design）：架构图、架构变更、流程图、时序图、状态机、ER/数据模型、泳道、象限、雷达、树图、组织架构、分层栈、拆解轴测图、Venn、金字塔/漏斗、柱状图、折线图、散点图、热力图、甘特图、桑基图、瀑布图、矩形树图、鱼骨图、Wardley 地图、看板、用户旅程、服务蓝图、部署图、依赖图、UML 类图、故事地图、数据库 Schema、需求追溯、事件建模、网络计划、报文结构等 54 类；支持 draw.io / Mermaid / Excalidraw / PlantUML 导入重绘，可导出 PNG/SVG/PDF。architecture, flowchart, data chart, diagram design.
+description: 生成成品级视觉的自包含 HTML + SVG 图表（editorial diagram design）：架构图、架构变更、流程图、时序图、状态机、ER/数据模型、泳道、象限、雷达、树图、组织架构、分层栈、拆解轴测图、Venn、金字塔/漏斗、柱状图、折线图、散点图、热力图、甘特图、桑基图、瀑布图、矩形树图、鱼骨图、Wardley 地图、看板、用户旅程、服务蓝图、部署图、依赖图、UML 类图、故事地图、数据库 Schema、需求追溯、事件建模、网络计划、报文结构等 54 类；支持 draw.io / Mermaid / Excalidraw / PlantUML 导入重绘，可导出 PNG/SVG/PDF；适合画图、展示/汇报用图、数据可视化、品牌配色；简单草图用 Mermaid，论文/LaTeX 配图用 TikZ。architecture, flowchart, data chart, diagram design.
 roles: [master, worker]
-when_to_use: 需要成品级视觉、展示/汇报用图、编辑级排版的架构图、流程图、时序图、状态图、ER 图、组织架构图、树图、象限图、雷达图、柱状图、折线图、散点图、热力图、甘特图、桑基图、瀑布图、用户旅程、服务蓝图、数据可视化、品牌配色，或从 draw.io / Mermaid / Excalidraw / PlantUML 重绘时优先使用本技能；简单结构草图用 Mermaid，论文/LaTeX 配图用 TikZ。
 license: MIT
 metadata:
   version: "2.6"

@@ -410,8 +410,8 @@ class TestSkillTool:
         r = tool_lite.execute(action="read", skill_id="windows-health", file="references/repair.md")
         assert r.error
 
-    def test_skill_base_dir_and_when_to_use(self, monkeypatch, tmp_path):
-        """read 前置 base directory、替换 $SKILL_DIR；when_to_use 并入清单；超预算降级。"""
+    def test_skill_base_dir_and_skill_dir_expansion(self, monkeypatch, tmp_path):
+        """read 前置 base directory、替换 $SKILL_DIR；系统提示只给搜索指引。"""
         from core.tools.skill import SkillTool
 
         d = tmp_path / "demo"
@@ -419,7 +419,7 @@ class TestSkillTool:
         (d / "skill.md").write_text(
             "---\nname: Demo\n"
             f"description: {'x' * 2000}\n"
-            "when_to_use: 触发条件Y\n---\n# body $SKILL_DIR\n",
+            "---\n# body $SKILL_DIR\n",
             encoding="utf-8",
         )
         (d / "references" / "sub.md").write_text("sub-content", encoding="utf-8")
@@ -442,10 +442,6 @@ class TestSkillTool:
         # 脚本类文件同样可读
         r = tool.execute(action="read", skill_id="demo", file="scripts/run.py")
         assert not r.error and "script-content" in r.output
-        # list 输出含 when_to_use
-        r = tool.execute(action="list")
-        assert "Use when: 触发条件Y" in r.output
-
         # 系统提示只给数量与搜索指引，不列技能清单
         from core.prompt_sections import _build_skills_section
 
@@ -453,7 +449,6 @@ class TestSkillTool:
         assert "1 skills are installed" in section
         assert "skill(action='search'" in section
         assert "(`demo`)" in section
-        assert "触发条件Y" not in section
 
     def test_read_skill_master_skill(self):
         """read_skill(role, id) 返回 skill.md 全文。"""

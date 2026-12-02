@@ -28,6 +28,7 @@ description 不是产品介绍，是给模型看的路由表：技能不常驻�
 硬规则：
 
 - 标准硬限制：`description` 必填，1–1024 字符（Agent Skill 规范）；安装技能时会校验，超限或为空都会被拒绝。
+- 支持的 frontmatter 字段只有 `name`、`description`、`roles`、`interfaces`；适用与排除边界一律写进 `description`。
 - `Use when` 是触发可靠性最高的锚点，不要省略；触发词用引号包住、斜杠分隔。
 - 用具体动词和名词（提取、合并、拆页、按错题做课件），不要形容词通胀（综合、各种、强大、现代）。
 - 通常 150–300 字够用：完整 description 在搜索命中时才返回（一次可能 5 条），不要为凑长度堆无关内容；核心触发词放前面，边界排除放最后。
@@ -59,8 +60,9 @@ description 不是产品介绍，是给模型看的路由表：技能不常驻�
 1. **确认契约**：触发场景、输入、步骤、完成标准、是否需要脚本/参考文件。信息不足先问用户，不要猜。
 2. **选 id 和显示名**：id 用英文 slug；`name` 取最核心的名词（2–6 字）。
 3. **写 `skill.md`**：
-   - frontmatter 必填 `name`、`description`。
+   - frontmatter 只写 `name`、`description`、`roles`、`interfaces`；必填 `name`、`description`。
    - 建议显式写 `roles: [master, worker]`，只给真正需要的角色；缺省 = 全部角色可见。
+   - 触发词和边界都写进 `description`。
    - `description` 按上面的「description 设计」写，一行写完；需要多行时用 `>` 折行。
    - 正文直接给可执行步骤，每步带完成标准；不要写背景介绍。
 4. **按需拆分资源**（目录规范）：

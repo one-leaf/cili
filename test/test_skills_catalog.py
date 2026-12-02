@@ -105,7 +105,6 @@ class TestBuiltinMetadata:
             assert description.strip(), f"{skill['id']} 的 description 为空"
             assert len(description) <= 1024, f"{skill['id']} 的 description 超过 1024 字符"
 
-
 class TestManagementApi:
     def test_list_all_skills_ignores_role_filter(self, roots):
         builtin, workspace = roots

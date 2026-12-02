@@ -3,6 +3,9 @@
 技能根按优先级排列：工作区 ``{workspace}/.cili/skills/{id}/skill.md`` 在前，
 内置 ``core/skills/{id}/skill.md`` 在后；同 id 时工作区覆盖内置。工作区技能
 随工作区存放，安装即生效、删除即移除，不需要任何索引文件。
+
+frontmatter 只消费 ``name`` / ``description`` / ``roles`` / ``interfaces``；
+触发词、适用与排除边界一律写进 ``description``。
 """
 
 from __future__ import annotations
@@ -248,14 +251,13 @@ def list_skills(role: str, interface: str | None = None,
     内置技能（覆盖关系与可见性无关）。
 
     Returns:
-        list of dicts with: id, name, description, when_to_use, source。
+        list of dicts with: id, name, description, source。
     """
     return [
         {
             "id": entry,
             "name": meta.get("name", entry),
             "description": meta.get("description", ""),
-            "when_to_use": meta.get("when_to_use", ""),
             "source": source,
         }
         for entry, _dir, _file, source, meta in _iter_skill_entries(workspace_uuid)
@@ -297,7 +299,7 @@ def _contains(haystack: str, token: str) -> bool:
 
 def search_skills(role: str, query: str, interface: str | None = None,
                   workspace_uuid: str = "", limit: int = 5) -> list[dict]:
-    """按关键词检索角色可见技能（name / id / description / when_to_use）。
+    """按关键词检索角色可见技能（name / id / description）。
 
     技能清单不常驻系统提示，模型用这个接口发现技能。任一切词命中即可，
     命中字段越核心、出现次数越多得分越高；返回得分最高的 ``limit`` 个。
@@ -314,7 +316,6 @@ def search_skills(role: str, query: str, interface: str | None = None,
         name = str(skill.get("name") or "").lower()
         skill_id = str(skill.get("id") or "").lower()
         description = str(skill.get("description") or "").lower()
-        when_to_use = str(skill.get("when_to_use") or "").lower()
 
         score = 0
         for token, is_chunk in tokens:
@@ -329,8 +330,6 @@ def search_skills(role: str, query: str, interface: str | None = None,
                 count = description.count(token)
                 bonus = min(count - 1, 3) * (2 if is_chunk else 3)
                 score += base + bonus
-            elif _contains(when_to_use, token):
-                score += 6 if is_chunk else 10
         if score >= min_score:
             scored.append((score, skill))
 
@@ -345,7 +344,6 @@ def list_all_skills(workspace_uuid: str = "") -> list[dict]:
             "id": entry,
             "name": meta.get("name", entry),
             "description": meta.get("description", ""),
-            "when_to_use": meta.get("when_to_use", ""),
             "roles": _as_frontmatter_list(meta.get("roles")) if meta.get("roles") else [],
             "interfaces": (
                 _as_frontmatter_list(meta.get("interfaces"))
