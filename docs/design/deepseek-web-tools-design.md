@@ -16,9 +16,11 @@ DeepSeek 侧执行，结果以 `server_tool_use` / `*_tool_result` 内容块随�
 
 - 只声明一个服务端工具（`{"type": server_type, "name": server_type}`），不声明任何客户端工具；
 - 固定 `reasoning="off"`：只消费摘要文本，不触发深度搜索；
-- `max_tokens=1024`；系统提示要求“必须使用该工具，再简要总结”；
+- `max_tokens=2048`；系统提示要求“必须使用该工具，再简要总结”；
+- 摘要被输出上限截断时（`stop_reason=max_tokens`）追加截断标记，避免误读为完整内容；
 - 解析响应：`web_search_tool_result`（结果数组或错误对象）、`web_fetch_tool_result`
   （页面内容/错误码）、`TextBlock` 摘要；
+- 摘要标注为服务端摘要（可能引用未列出的页面）；零命中时标注为「模型回答，无检索结果」；
 - 返回给主模型的是普通 `tool_result`，内容按外部不可信数据包装；主历史里不出现服务端块。
 
 代价：每次工具调用多一次模型往返（与浏览器搜索类工具相比，省去本地渲染/抓取）。
@@ -28,7 +30,7 @@ DeepSeek 侧执行，结果以 `server_tool_use` / `*_tool_result` 内容块随�
 | 工具 | 参数 | 返回 |
 |---|---|---|
 | `deepseek_web_search` | `query` | 结果标题/URL/摘要（最多 30 条、摘要 ≤500 字）+ 服务端总结 |
-| `deepseek_read_url` | `url`（必须是绝对 http(s) URL） | 页面 URL、标题 + 服务端摘要 |
+| `deepseek_read_url` | `url`（必须是绝对 http(s) URL；拒绝 `user:pass@` 与内网/环回地址） | 页面 URL、标题 + 服务端摘要 |
 
 结果在返回前按不可信数据标记包装；搜不到/读不到时返回错误结果，不虚构内容。
 
@@ -59,7 +61,8 @@ runner 在 `_eligible_tools` 里按当前模型过滤；模型切换时重建工
 | 无可用模型 | 错误结果 “no model is available” |
 | 当前模型不可见 | 错误结果，提示切换模型或改用 web_search/browser |
 | 能力缺失标记命中 | 记入禁用集合 + 刷新可见性 + 明确错误 |
-| 上游未返回结构化结果 | 模型自述「没有该工具/读不到」不算成功：返回错误结果，提示改用 web_search/browser |
+| 上游未返回结构化结果 | 区分「模型未调用」与「调用后无结果」；返回错误结果，列出可能原因（页面被拦、JS 渲染、抓取器网络不可达），提示重试或改用 web_search/browser |
+| 摘要被输出上限截断 | 依据 `stop_reason=max_tokens` 追加截断标记 |
 | 其他请求失败 | 错误结果，附最多 800 字异常/响应体，不打断回合 |
 
 ## 七、测试

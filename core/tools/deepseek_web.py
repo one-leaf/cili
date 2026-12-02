@@ -15,6 +15,7 @@ Messages 请求（只声明服务端工具，不声明任何客户端工具）�
 
 from __future__ import annotations
 
+import ipaddress
 import logging
 from dataclasses import replace
 from typing import Any, Callable
@@ -47,13 +48,29 @@ def _wrap_untrusted(text: str) -> str:
     return f"{UNTRUSTED_DATA_BEGIN}\n{text}\n{UNTRUSTED_DATA_END}"
 
 
+def _is_local_host(host: str) -> bool:
+    """本地/内网主机字面量（localhost、环回/私有/链路本地 IP）。"""
+    if not host:
+        return True
+    if host == "localhost" or host.endswith(".localhost"):
+        return True
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return (
+        ip.is_private or ip.is_loopback or ip.is_link_local
+        or ip.is_reserved or ip.is_unspecified
+    )
+
+
 class _ServerToolBase(Tool):
     """服务端工具包装基类：辅助请求 + 结果解析。"""
 
     is_deepseek_server_tool = True
     server_type = ""
     system_prompt = ""
-    max_output_tokens = 1024
+    max_output_tokens = 2048
     max_results = 30
     max_snippet_chars = 500
 
@@ -144,17 +161,20 @@ class _ServerToolBase(Tool):
         return ToolResult(f"Error: DeepSeek web request failed: {text[:800]}", error=True)
 
     @staticmethod
-    def _collect(response) -> tuple[list[dict], list[dict], list[str], str, set[str]]:
-        """从辅助响应中提取搜索结果、抓取结果、文本摘要、错误码与出现过的结果块类型。
+    def _collect(
+        response,
+    ) -> tuple[list[dict], list[dict], list[str], str, set[str], set[str]]:
+        """从辅助响应中提取搜索结果、抓取结果、文本摘要、错误码、结果块类型与调用过的工具名。
 
-        结果块类型是判断「上游到底有没有执行服务端工具」的唯一可靠信号：模型
-        自述「我没有这个工具」时不会出现任何结构化结果块。
+        结构化结果块是判断「上游到底有没有执行服务端工具」的唯一可靠信号；
+        ``server_tool_use`` 则用于区分「模型没调工具」与「调了但没拿到结果」。
         """
         hits: list[dict] = []
         fetched: list[dict] = []
         texts: list[str] = []
         error = ""
-        seen: set[str] = set()
+        seen_blocks: set[str] = set()
+        invoked_tools: set[str] = set()
 
         for block in response.content:
             if isinstance(block, TextBlock):
@@ -166,22 +186,26 @@ class _ServerToolBase(Tool):
             raw = block.raw if isinstance(block.raw, dict) else {}
             block_type = raw.get("type")
             content = raw.get("content")
-            if block_type == "web_search_tool_result":
-                seen.add(block_type)
+            if block_type == "server_tool_use":
+                name = str(raw.get("name") or "")
+                if name:
+                    invoked_tools.add(name)
+            elif block_type == "web_search_tool_result":
+                seen_blocks.add(block_type)
                 # 成功时 content 是数组；失败时是错误对象（HTTP 仍 200）
                 if isinstance(content, list):
                     hits.extend(item for item in content if isinstance(item, dict))
                 elif isinstance(content, dict):
                     error = error or str(content.get("error_code") or "")
             elif block_type == "web_fetch_tool_result":
-                seen.add(block_type)
+                seen_blocks.add(block_type)
                 if isinstance(content, dict):
                     if content.get("type") == "web_fetch_result":
                         fetched.append(content)
                     elif content.get("error_code"):
                         error = error or str(content["error_code"])
 
-        return hits, fetched, texts, error, seen
+        return hits, fetched, texts, error, seen_blocks, invoked_tools
 
     @staticmethod
     def _summary(texts: list[str]) -> str:
@@ -228,14 +252,20 @@ class DeepSeekWebSearchTool(_ServerToolBase):
         return self._run(f"Perform a web search for the query: {query}", query=query)
 
     def _format_response(self, response, query: str = "", **kwargs) -> ToolResult:
-        hits, _, texts, error, seen_blocks = self._collect(response)
+        hits, _, texts, error, seen_blocks, invoked = self._collect(response)
         if error:
             return ToolResult(f"Error: DeepSeek web search failed: {error}", error=True)
         if "web_search_tool_result" not in seen_blocks:
-            # 模型没调用服务端工具、只回了一段自述（例如“我没有搜索工具”），不能当成功
+            # 只有文本、没有结构化结果：不能当成功。区分「没调工具」与「调了没结果」。
+            reason = (
+                "the assistant started the search but no structured result came back"
+                if "deepseek_web_search" in invoked
+                else "the assistant did not invoke the server-side search"
+            )
             return ToolResult(
-                "Error: DeepSeek did not run the web search (no structured result returned). "
-                "The endpoint/model may not support this server tool; use web_search/browser instead.",
+                f"Error: DeepSeek web search returned no structured result ({reason}). "
+                "The endpoint may be unreachable or temporarily failing; "
+                "retry or use web_search/browser instead.",
                 error=True,
             )
 
@@ -257,6 +287,8 @@ class DeepSeekWebSearchTool(_ServerToolBase):
                 break
 
         summary = self._summary(texts)
+        if getattr(response, "stop_reason", "") == "max_tokens" and summary:
+            summary += "\n\n[summary truncated by server-side output limit]"
         if not lines and not summary:
             return ToolResult("Error: DeepSeek web search returned no content", error=True)
 
@@ -266,7 +298,13 @@ class DeepSeekWebSearchTool(_ServerToolBase):
             else "No search result links were returned by DeepSeek."
         ]
         if summary:
-            parts.append("Summary:\n" + summary)
+            # 摘要由服务端模型生成，可能引用未列出的页面；零命中时它就是模型的直接回答
+            if lines:
+                parts.append(
+                    "Summary (server-side; may cite pages not listed above):\n" + summary
+                )
+            else:
+                parts.append("Assistant answer without search results:\n" + summary)
         return ToolResult(
             _wrap_untrusted("\n\n".join(parts)),
             meta={"num_results": len(seen)},
@@ -288,7 +326,9 @@ class DeepSeekReadUrlTool(_ServerToolBase):
     )
     description = (
         "Read a specific URL with DeepSeek's server-side fetcher and return its "
-        "title plus a short summary of the page content."
+        "title plus a short summary of the page content. The fetcher runs in "
+        "China: some pages (anti-bot, JS-rendered, or unreachable from its "
+        "network) may fail; fall back to browser."
     )
     parameters = {
         "type": "object",
@@ -307,20 +347,45 @@ class DeepSeekReadUrlTool(_ServerToolBase):
         parsed = urlparse(url)
         if parsed.scheme not in ("http", "https") or not parsed.netloc:
             return ToolResult("Error: url must be an absolute http(s) URL", error=True)
+        # 抓取在第三方服务端进行：凭证会外发，内网地址对方也到不了
+        if parsed.username or parsed.password:
+            return ToolResult("Error: url must not contain credentials (user:pass@)", error=True)
+        if _is_local_host((parsed.hostname or "").strip("[]").lower()):
+            return ToolResult(
+                "Error: url points to a local/private address; use browser instead",
+                error=True,
+            )
         return self._run(
             f"Use the deepseek_read_url tool to read this URL and summarize the page: {url}",
             url=url,
         )
 
+    # 上游错误码 → 可能原因（同一码背后有多种现实，只做提示不做断言）
+    _ERROR_HINTS = {
+        "url_not_allowed": "blocked by the server-side fetcher's policy",
+        "url_not_accessible": (
+            "not accessible from the fetcher: 404, anti-bot, binary, too large, "
+            "or unreachable from its network"
+        ),
+    }
+
     def _format_response(self, response, url: str = "", **kwargs) -> ToolResult:
-        _, fetched, texts, error, seen = self._collect(response)
+        _, fetched, texts, error, seen_blocks, invoked = self._collect(response)
         if error:
-            return ToolResult(f"Error: DeepSeek read URL failed: {error}", error=True)
-        if "web_fetch_tool_result" not in seen:
-            # 模型自述“工具不可用/我读不到”不是抓取结果，不能包装成成功回执
+            hint = self._ERROR_HINTS.get(error.lower(), "")
+            suffix = f" ({hint})" if hint else ""
+            return ToolResult(f"Error: DeepSeek read URL failed: {error}{suffix}", error=True)
+        if "web_fetch_tool_result" not in seen_blocks:
+            # 自述“工具不可用/我读不到”不是抓取结果；区分没调用与调用后无结果
+            reason = (
+                "the assistant started the fetch but no structured result came back"
+                if "deepseek_read_url" in invoked
+                else "the assistant did not invoke the server-side fetcher"
+            )
             return ToolResult(
-                "Error: DeepSeek did not fetch the URL (no structured result returned). "
-                "The endpoint/model may not support this server tool; use browser instead.",
+                f"Error: DeepSeek could not read the URL ({reason}). "
+                "The page may be blocked, JS-rendered, or unreachable from the "
+                "fetcher's network; retry or use browser.",
                 error=True,
             )
 
@@ -332,6 +397,8 @@ class DeepSeekReadUrlTool(_ServerToolBase):
             title = str(content.get("title") or "").strip()
 
         summary = self._summary(texts)
+        if getattr(response, "stop_reason", "") == "max_tokens" and summary:
+            summary += "\n\n[summary truncated by server-side output limit]"
         if not summary and not fetched:
             return ToolResult("Error: DeepSeek could not read the URL", error=True)
 

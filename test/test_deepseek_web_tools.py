@@ -161,7 +161,7 @@ class TestWebSearchTool:
         assert "Search results for: hello" in result.output
         assert "https://a.example" in result.output
         assert "sb" in result.output
-        assert "Summary:\nsummary" in result.output
+        assert "Summary (server-side; may cite pages not listed above):\nsummary" in result.output
         assert dw.UNTRUSTED_DATA_BEGIN in result.output and dw.UNTRUSTED_DATA_END in result.output
 
         call = client.calls[0]
@@ -192,7 +192,50 @@ class TestWebSearchTool:
         result = tool.execute(query="q")
 
         assert result.error
-        assert "did not run the web search" in result.output
+        assert "did not invoke the server-side search" in result.output
+
+    def test_invoked_without_result_is_error(self, install_client):
+        # 调了工具但没拿到结构化结果（截断/上游失败），与「没调用」区分文案
+        install_client(LLMResponse(content=[
+            ServerBlock(raw={"type": "server_tool_use", "id": "s1", "name": "deepseek_web_search"}),
+            TextBlock(text="searching..."),
+        ]))
+        tool = DeepSeekWebSearchTool(model_provider=lambda: _model())
+
+        result = tool.execute(query="q")
+
+        assert result.error
+        assert "started the search but no structured result" in result.output
+
+    def test_zero_hits_summary_labeled_as_answer(self, install_client):
+        install_client(LLMResponse(content=[
+            ServerBlock(raw={"type": "web_search_tool_result", "tool_use_id": "s1", "content": []}),
+            TextBlock(text="no results found"),
+        ]))
+        tool = DeepSeekWebSearchTool(model_provider=lambda: _model())
+
+        result = tool.execute(query="q")
+
+        assert not result.error
+        assert "Assistant answer without search results:\nno results found" in result.output
+
+    def test_truncated_summary_is_marked(self, install_client):
+        install_client(LLMResponse(
+            content=[
+                ServerBlock(raw={
+                    "type": "web_search_tool_result",
+                    "tool_use_id": "s1",
+                    "content": [{"type": "web_search_result", "title": "A", "url": "https://a.example"}],
+                }),
+                TextBlock(text="cut in the middle of a sente"),
+            ],
+            stop_reason="max_tokens",
+        ))
+        tool = DeepSeekWebSearchTool(model_provider=lambda: _model())
+
+        result = tool.execute(query="q")
+
+        assert "[summary truncated by server-side output limit]" in result.output
 
     def test_empty_response_is_error(self, install_client):
         install_client(LLMResponse(content=[]))
@@ -320,7 +363,70 @@ class TestReadUrlTool:
         result = tool.execute(url="https://example.com")
 
         assert result.error
-        assert "did not fetch the URL" in result.output
+        assert "did not invoke the server-side fetcher" in result.output
+
+    def test_invoked_without_fetch_result_is_error(self, install_client):
+        install_client(LLMResponse(content=[
+            ServerBlock(raw={"type": "server_tool_use", "id": "s1", "name": "deepseek_read_url"}),
+            TextBlock(text="reading..."),
+        ]))
+        tool = DeepSeekReadUrlTool(model_provider=lambda: _model())
+
+        result = tool.execute(url="https://example.com")
+
+        assert result.error
+        assert "started the fetch but no structured result" in result.output
+
+    def test_error_code_gets_hint(self, install_client):
+        install_client(LLMResponse(content=[
+            ServerBlock(raw={
+                "type": "web_fetch_tool_result",
+                "tool_use_id": "s1",
+                "content": {"type": "web_fetch_tool_result_error", "error_code": "url_not_accessible"},
+            }),
+        ]))
+        tool = DeepSeekReadUrlTool(model_provider=lambda: _model())
+
+        result = tool.execute(url="https://example.com")
+
+        assert result.error
+        assert "url_not_accessible" in result.output
+        assert "unreachable from its network" in result.output
+
+    def test_truncated_summary_is_marked(self, install_client):
+        install_client(LLMResponse(
+            content=[
+                ServerBlock(raw={
+                    "type": "web_fetch_tool_result",
+                    "tool_use_id": "s1",
+                    "content": {
+                        "type": "web_fetch_result",
+                        "url": "https://example.com",
+                        "content": {"type": "document", "title": "Example", "source": {"data": ""}},
+                    },
+                }),
+                TextBlock(text="cut in the middle of a sente"),
+            ],
+            stop_reason="max_tokens",
+        ))
+        tool = DeepSeekReadUrlTool(model_provider=lambda: _model())
+
+        result = tool.execute(url="https://example.com")
+
+        assert "[summary truncated by server-side output limit]" in result.output
+
+    def test_local_or_credential_url_rejected(self):
+        tool = DeepSeekReadUrlTool(model_provider=lambda: _model())
+        for url in (
+            "https://user:pass@example.com/",
+            "http://127.0.0.1:8080/",
+            "http://localhost/",
+            "http://[::1]/",
+            "http://169.254.169.254/latest/meta-data/",
+            "http://192.168.1.1/",
+        ):
+            result = tool.execute(url=url)
+            assert result.error, url
 
 
 # ========== Adapter 解析 ==========
