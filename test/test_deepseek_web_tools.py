@@ -184,16 +184,15 @@ class TestWebSearchTool:
         assert "x" * 600 not in result.output
         assert "..." in result.output
 
-    def test_text_only_response_is_returned(self, install_client):
-        # 模型判断无需搜索：没有结果块，但仍有文本
-        install_client(LLMResponse(content=[TextBlock(text="no search needed")]))
+    def test_text_only_response_is_error(self, install_client):
+        # 没有结构化结果块 = 上游没执行服务端工具，模型自述不能算成功
+        install_client(LLMResponse(content=[TextBlock(text="I have no search tool here")]))
         tool = DeepSeekWebSearchTool(model_provider=lambda: _model())
 
         result = tool.execute(query="q")
 
-        assert not result.error
-        assert "No search result links were returned" in result.output
-        assert "no search needed" in result.output
+        assert result.error
+        assert "did not run the web search" in result.output
 
     def test_empty_response_is_error(self, install_client):
         install_client(LLMResponse(content=[]))
@@ -310,6 +309,18 @@ class TestReadUrlTool:
         result = tool.execute(url="https://example.com")
 
         assert result.error
+
+    def test_text_only_response_is_error(self, install_client):
+        # 模型自述“工具不可用、我读不到”但没有 web_fetch_tool_result，不能当成功
+        install_client(LLMResponse(content=[
+            TextBlock(text="I can't read that page for you here."),
+        ]))
+        tool = DeepSeekReadUrlTool(model_provider=lambda: _model())
+
+        result = tool.execute(url="https://example.com")
+
+        assert result.error
+        assert "did not fetch the URL" in result.output
 
 
 # ========== Adapter 解析 ==========
