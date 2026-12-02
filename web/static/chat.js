@@ -524,7 +524,8 @@ function renderMessages(messages) {
         }
 
         blocks.forEach(block => {
-            if (block.kind === 'text' && block.text) {
+            // 纯空白文本块（部分 provider 在工具调用前发一个 "\n"）不渲染空气泡
+            if (block.kind === 'text' && block.text && block.text.trim()) {
                 addMessage(role, block.text, msgId, msg._meta?.created_at);
             } else if (block.kind === 'image') {
                 // Image blocks in non-user messages (shouldn't normally happen)
@@ -794,7 +795,8 @@ function prependMessages(messages) {
         }
 
         blocks.forEach(block => {
-            if (block.kind === 'text' && block.text) {
+            // 纯空白文本块（部分 provider 在工具调用前发一个 "\n"）不渲染空气泡
+            if (block.kind === 'text' && block.text && block.text.trim()) {
                 const div = addMessage(role, block.text, msgId, msg._meta?.created_at, null);
                 fragment.appendChild(div);
             } else if (block.kind === 'thinking' && block.text) {
@@ -989,8 +991,11 @@ function createTurnStreamRenderer({ sessionId, turnContainer, addTurnMessage, sc
         } else if (event.type === 'text') {
             finalizeThinkBlock();
             assistantContent += event.content;
+            // 纯空白增量（provider 常在工具调用前发一个 "\n"）先累积，不建空气泡
             if (!assistantDiv) {
-                assistantDiv = addTurnMessage('assistant', assistantContent);
+                if (assistantContent.trim()) {
+                    assistantDiv = addTurnMessage('assistant', assistantContent);
+                }
             } else {
                 scheduleAssistantRender();
             }

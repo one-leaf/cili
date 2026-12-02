@@ -311,11 +311,16 @@ function _handleMasterResumeText(content) {
         if (_masterResumeOpenBlock.el) {
             const contentEl = _masterResumeOpenBlock.el.querySelector('.message-content');
             if (contentEl) contentEl.innerHTML = renderMarkdownWithLinks(_masterResumeOpenBlock.text);
+        } else if (_masterResumeOpenBlock.text.trim()) {
+            // 纯空白增量先累积，出现正文再建气泡
+            _masterResumeOpenBlock.el = addMessage('assistant', _masterResumeOpenBlock.text);
         }
     } else {
         _finalizeMasterResumeBlock();
         _masterResumeOpenBlock = { kind: 'text', text: content, el: null };
-        _masterResumeOpenBlock.el = addMessage('assistant', content);
+        if (content.trim()) {
+            _masterResumeOpenBlock.el = addMessage('assistant', content);
+        }
     }
     scrollChatIfNearBottom();
 }
