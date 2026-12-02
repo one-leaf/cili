@@ -66,7 +66,6 @@ ul, ol {
     --accent-warn: #bfa273;
     --accent-ink: #4f657c;
     --accent-reply: #4f8a7a;  /* LLM 正式回复的左侧状态条（青绿，区别于工具调用） */
-    --accent-think: color-mix(in srgb, var(--accent-reply) 40%, var(--surface-card-quiet));  /* 思考过程：与卡片底色混合，明显更淡 */
     --accent-tint: #edeff2;
     /* 激活项文字色（会话/工作区）：对齐编辑器激活标签页标题色 */
     --tab-active-fg: #3b3b3b;
@@ -141,7 +140,6 @@ ul, ol {
     --accent-warn: #b59a6b;
     --accent-ink: #b9c9da;
     --accent-reply: #8fc4b4;  /* LLM 正式回复的左侧状态条（青绿，区别于工具调用） */
-    --accent-think: color-mix(in srgb, var(--accent-reply) 40%, var(--surface-card-quiet));  /* 思考过程：与卡片底色混合，明显更淡 */
     --accent-tint: #32363d;
     /* 激活项文字色（会话/工作区）：对齐编辑器激活标签页标题色 */
     --tab-active-fg: #ffffff;
@@ -1475,11 +1473,60 @@ body {
     overflow-y: auto;
 }
 
-/* 思考气泡与工具气泡同宽（固定 80%）；无操作条，不预留 28px 底部空间 */
+/* 思考气泡与工具气泡同宽（固定 80%）、同样限制高度；
+   标题固定，正文在卡内滚动；无操作条，不预留 28px 底部空间 */
 .message.thinking {
     width: 80% !important;
     max-width: 80% !important;
+    max-height: 20em;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
     padding-bottom: 15px;
+}
+
+.message.thinking .message-content {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow: hidden;
+}
+
+/* 工具卡（调用/结果）同款：标题固定，正文在卡内滚动；询问卡不参与限高 */
+.message.tool:not(:has(.ask-user-card)) {
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+}
+
+.message.tool:not(:has(.ask-user-card)) .message-content {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow: hidden;
+}
+
+.message.tool:not(:has(.ask-user-card)) .tool-title {
+    flex: none;
+}
+
+/* 可滚动的正文：结果卡 pre / 任务清单卡 / 调用卡参数区的 pre */
+.message.tool:not(:has(.ask-user-card)) .tool-args {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow: hidden;
+}
+
+.message.tool:not(:has(.ask-user-card)) .message-content > pre,
+.message.tool:not(:has(.ask-user-card)) .todo-result-card,
+.message.tool:not(:has(.ask-user-card)) .tool-args > pre {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow: auto;
 }
 
 .message.tool:has(.ask-user-card) {
@@ -1743,22 +1790,40 @@ mjx-container {
 }
 
 .tool-title {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
     font-size: 12px;
     color: var(--text-light);
     margin-bottom: 8px;
     font-weight: 600;
 }
 
-/* 工具标题：图标 + 动作 + 对象摘要 */
+/* 调用卡标题即折叠开关（summary）：收起时只剩这一行，不留底部间距 */
+summary.tool-title {
+    margin-bottom: 0;
+    cursor: pointer;
+    user-select: none;
+}
+
+/* 工具标题：图标 + 动作 + 对象摘要；动作词不参与收缩，摘要过长走省略号 */
+.tool-icon,
+.tool-label {
+    flex: none;
+    white-space: nowrap;
+}
+
 .tool-icon {
-    margin-right: 4px;
     opacity: 0.85;
 }
 
 .tool-detail {
-    margin-left: 6px;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
     font-weight: 400;
-    word-break: break-all;
 }
 
 .tool-detail::before {
@@ -1774,11 +1839,30 @@ mjx-container {
     color: var(--text-light);
 }
 
-.tool-args summary {
+/* 标题即 summary：隐藏原生三角标，改用行首的折叠箭头 */
+.tool-args > summary {
+    list-style: none;
     cursor: pointer;
     user-select: none;
-    opacity: 0.75;
 }
+
+.tool-args > summary::-webkit-details-marker { display: none; }
+
+/* 折叠箭头：与会话分区标题的 chevron 同款（14px 描边 SVG），
+   收起时指向右，展开时指向下 */
+.tool-args > summary::before {
+    content: '';
+    flex: none;
+    width: 14px;
+    height: 14px;
+    background-color: currentColor;
+    -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2'%3E%3Cpolyline points='6 9 12 15 18 9'/%3E%3C/svg%3E") center / contain no-repeat;
+    mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2'%3E%3Cpolyline points='6 9 12 15 18 9'/%3E%3C/svg%3E") center / contain no-repeat;
+    transform: rotate(-90deg);
+    transition: transform 0.15s ease;
+}
+
+.tool-args[open] > summary::before { transform: rotate(0deg); }
 
 .tool-args pre {
     margin: 6px 0 0;
@@ -1894,30 +1978,25 @@ html:not([data-theme="dark"]) .message.thinking {
 }
 
 .think-title {
+    flex: none;
     font-size: 12px;
     color: #6b7280;
     margin-bottom: 8px;
     font-weight: 600;
-    font-style: italic;
     display: flex;
     align-items: center;
     gap: 6px;
-    cursor: pointer;
-    user-select: none;
 }
 
-:root .think-title:hover { color: var(--text-color); }
-
-/* 耗时与工具结果同款：非斜体、常规字重 */
+/* 耗时与工具结果同款：常规字重 */
 .think-duration {
-    font-style: normal;
     font-weight: 400;
 }
 
-/* 思考详情复用 .tool-args 的原生 details 三角标与 summary 样式 */
-.think-details[open] .think-content { margin-top: 6px; }
-
 .think-content {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow: auto;
     font-size: 13px;
     color: #5a6268;
     line-height: 1.5;
@@ -6134,16 +6213,10 @@ details.p-headers-panel .p-headers {
     background: transparent;
 }
 
-/* ---- 思考卡：安静表面 + 虚线边 ---- */
+/* ---- 思考卡：安静表面 + 虚线边（无左侧加强条，边框四边一致） ---- */
 :root .message.thinking {
     background-color: var(--surface-card-quiet);
     border: 1px dashed var(--border-card-dashed);
-}
-/* 左侧状态条：带上 html 选择器压过上方浅色主题的 border-color 硬编码 */
-:root .message.thinking,
-html:not([data-theme="dark"]) .message.thinking {
-    border-left: 2px solid var(--accent-think);
-    padding-left: 14px;
 }
 :root .think-title { color: var(--text-meta); }
 :root .think-content { color: #4f5560; }

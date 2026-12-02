@@ -5,7 +5,7 @@ function _isPendingPlaceholder(meta) {
     return meta.completed === false;
 }
 
-// ── 思考卡：流式期间展开，收尾后自动折叠；点标题切换 ──
+// ── 思考卡：与工具结果卡一致，标题 + 正文常显（高度由 CSS 限制、内部滚动） ──
 function thinkDurationText(ms) {
     return (window.ToolDisplay && typeof ToolDisplay.fmtDuration === 'function')
         ? ToolDisplay.fmtDuration(ms)
@@ -28,11 +28,9 @@ function applyThinkDuration(title, durationMs) {
     durationEl.textContent = ` · ${text}`;
 }
 
-function mountThinkingBlock(contentDiv, { label, html = '', expanded = false, durationMs = null }) {
-    const messageDiv = contentDiv.closest('.message') || contentDiv.parentElement;
+function mountThinkingBlock(contentDiv, { label, html = '', durationMs = null }) {
     const title = document.createElement('div');
     title.className = 'think-title';
-    title.title = '点击展开/收起';
     const labelEl = document.createElement('span');
     labelEl.className = 'think-label';
     labelEl.textContent = label;
@@ -40,38 +38,11 @@ function mountThinkingBlock(contentDiv, { label, html = '', expanded = false, du
     applyThinkDuration(title, durationMs);
     contentDiv.appendChild(title);
 
-    // 复用工具参数的同款 details/summary：原生三角标与间距一致
-    const details = document.createElement('details');
-    details.className = 'tool-args think-details';
-    const summary = document.createElement('summary');
-    summary.textContent = expanded ? '收起' : '展开';
-    details.appendChild(summary);
-
     const thinkContent = document.createElement('div');
     thinkContent.className = 'think-content';
     thinkContent.innerHTML = html;
-    details.appendChild(thinkContent);
-    contentDiv.appendChild(details);
-
-    details.open = !!expanded;
-    details.addEventListener('toggle', () => {
-        summary.textContent = details.open ? '收起' : '展开';
-        messageDiv.classList.toggle('expanded', details.open);
-    });
-    title.addEventListener('click', () => { details.open = !details.open; });
-    messageDiv.classList.toggle('expanded', !!expanded);
+    contentDiv.appendChild(thinkContent);
     return thinkContent;
-}
-
-function setThinkingExpanded(messageDiv, expanded) {
-    if (!messageDiv) return;
-    const details = messageDiv.querySelector('.think-details');
-    if (details) {
-        details.open = !!expanded;
-        const summary = details.querySelector('summary');
-        if (summary) summary.textContent = expanded ? '收起' : '展开';
-    }
-    messageDiv.classList.toggle('expanded', !!expanded);
 }
 
 function setThinkingLabel(messageDiv, label, durationMs = null) {
@@ -565,14 +536,14 @@ function renderMessages(messages) {
                 imgEl.alt = '图片';
                 contentDiv.appendChild(imgEl);
             } else if (block.kind === 'thinking' && block.text) {
-                // 思考块：历史上默认收起，点标题展开
+                // 思考块：与工具结果卡一致，标题 + 正文常显
                 const div = addMessage('assistant', '', msgId, msg._meta?.created_at);
                 div.classList.add('thinking');
                 const contentDiv = div.querySelector('.message-content');
                 const thinkMs = msg._meta ? msg._meta.thinking_duration_ms : null;
                 const hasThinkMs = typeof thinkMs === 'number' && isFinite(thinkMs);
                 mountThinkingBlock(contentDiv, {
-                    label: hasThinkMs ? '💭 思考完成' : '💭 思考过程',
+                    label: hasThinkMs ? '思考完成' : '思考过程',
                     durationMs: hasThinkMs ? thinkMs : null,
                     html: renderMarkdownWithLinks(block.text),
                 });
@@ -833,7 +804,7 @@ function prependMessages(messages) {
                 const thinkMs = msg._meta ? msg._meta.thinking_duration_ms : null;
                 const hasThinkMs = typeof thinkMs === 'number' && isFinite(thinkMs);
                 mountThinkingBlock(contentDiv, {
-                    label: hasThinkMs ? '💭 思考完成' : '💭 思考过程',
+                    label: hasThinkMs ? '思考完成' : '思考过程',
                     durationMs: hasThinkMs ? thinkMs : null,
                     html: renderMarkdownWithLinks(block.text),
                 });
@@ -964,7 +935,10 @@ function createTurnStreamRenderer({ sessionId, turnContainer, addTurnMessage, sc
         requestAnimationFrame(() => {
             thinkRenderQueued = false;
             if (!thinkDiv) return;
+            // 正文超出高度上限后卡内滚动：原本贴底则继续跟随最新内容
+            const followBottom = thinkDiv.scrollHeight - thinkDiv.scrollTop - thinkDiv.clientHeight < 24;
             thinkDiv.innerHTML = renderMarkdownWithLinks(thinkContent);
+            if (followBottom) thinkDiv.scrollTop = thinkDiv.scrollHeight;
             scrollIfViewing();
         });
     }
@@ -975,9 +949,8 @@ function createTurnStreamRenderer({ sessionId, turnContainer, addTurnMessage, sc
             // 最后一批思考增量常在同一次 SSE 读取里到达，直接清空会丢掉这截尾巴。
             thinkDiv.innerHTML = renderMarkdownWithLinks(thinkContent);
             const endedAt = thinkLastDeltaAt || Date.now();
-            setThinkingLabel(thinkCardDiv, '💭 思考完成',
+            setThinkingLabel(thinkCardDiv, '思考完成',
                 thinkStartedAt ? endedAt - thinkStartedAt : null);
-            setThinkingExpanded(thinkCardDiv, false);
             thinkDiv = null;
             thinkCardDiv = null;
             thinkStartedAt = null;
@@ -1004,8 +977,7 @@ function createTurnStreamRenderer({ sessionId, turnContainer, addTurnMessage, sc
                 div.classList.add('thinking');
                 const contentDiv = div.querySelector('.message-content');
                 thinkDiv = mountThinkingBlock(contentDiv, {
-                    label: '💭 思考中...',
-                    expanded: true,
+                    label: '思考中...',
                 });
                 thinkCardDiv = div;
                 thinkStartedAt = Date.now();
@@ -1147,9 +1119,8 @@ function createTurnStreamRenderer({ sessionId, turnContainer, addTurnMessage, sc
             thinkDiv.innerHTML = renderMarkdownWithLinks(thinkContent);
             if (thinkStartedAt !== null) {
                 const endedAt = thinkLastDeltaAt || Date.now();
-                setThinkingLabel(thinkCardDiv, '💭 思考完成',
+                setThinkingLabel(thinkCardDiv, '思考完成',
                     endedAt - thinkStartedAt);
-                setThinkingExpanded(thinkCardDiv, false);
                 thinkStartedAt = null;
                 thinkLastDeltaAt = null;
             }

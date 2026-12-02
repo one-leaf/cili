@@ -338,9 +338,8 @@ function _handleMasterResumeThinking(content) {
         div.classList.add('thinking');
         const contentDiv = div.querySelector('.message-content');
         mountThinkingBlock(contentDiv, {
-            label: '💭 思考中...',
+            label: '思考中...',
             html: renderMarkdownWithLinks(content),
-            expanded: true,
         });
         _masterResumeOpenBlock.el = div;
     }
@@ -389,8 +388,7 @@ function _finalizeMasterResumeBlock() {
     if (block && block.kind === 'thinking' && block.el) {
         const endedAt = block.lastAt || Date.now();
         const elapsed = block.startedAt ? endedAt - block.startedAt : null;
-        setThinkingLabel(block.el, '💭 思考完成', elapsed);
-        setThinkingExpanded(block.el, false);
+        setThinkingLabel(block.el, '思考完成', elapsed);
     }
     _masterResumeOpenBlock = null;
 }

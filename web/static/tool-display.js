@@ -82,10 +82,62 @@
             return { icon: '◎', label: '读取网页', detail: clip(text(i.url)) };
         },
         browser(i = {}) {
-            return { icon: '◫', label: '浏览器', detail: join(text(i.action), clip(text(i.url))) };
+            const action = text(i.action);
+            const ref = text(i.ref);
+            let target = '';
+            // 每个动作展示最有辨识度的目标：URL / 元素 ref / 选择器 / 输入内容等
+            switch (action) {
+                case 'navigate': target = clip(text(i.url)); break;
+                case 'find': target = clip(text(i.pattern)); break;
+                case 'click': target = join(ref || text(i.selector), i.button === 'right' ? '右键' : ''); break;
+                case 'fill':
+                case 'type': target = join(ref, clip(text(i.text))); break;
+                case 'press': target = join(ref, text(i.key)); break;
+                case 'hover': target = ref; break;
+                case 'drag': target = join(ref, text(i.target_ref)); break;
+                case 'upload': target = join(ref, clip(text(i.path))); break;
+                case 'select_option':
+                    target = join(
+                        ref,
+                        text(i.value) || text(i.label),
+                        Array.isArray(i.values) ? `${i.values.length} 项` : '',
+                    );
+                    break;
+                case 'fill_form': target = Array.isArray(i.fields) ? `${i.fields.length} 项` : ''; break;
+                case 'scroll':
+                    target = join(
+                        text(i.direction),
+                        isNum(i.amount) ? `${i.amount}px` : '',
+                        ref,
+                    );
+                    break;
+                case 'wait_for':
+                case 'get_text':
+                case 'extract': target = text(i.selector); break;
+                case 'extract_table': target = isNum(i.index) ? `表格 #${i.index}` : ''; break;
+                case 'execute': target = clip(text(i.script)); break;
+                case 'screenshot': target = text(i.screenshot_path); break;
+                case 'save_pdf': target = text(i.pdf_path); break;
+                case 'switch_tab':
+                case 'close_tab': target = isNum(i.tab_index) ? `标签 #${i.tab_index}` : ''; break;
+                case 'download': target = join(clip(text(i.url)), ref, text(i.save_path)); break;
+                case 'console': target = text(i.console_type); break;
+                case 'requests': target = i.body ? '含响应体' : (i.details ? '含详情' : ''); break;
+                case 'set_cookie':
+                    target = i.cookie && typeof i.cookie === 'object' ? text(i.cookie.name) : '';
+                    break;
+                case 'get_cookies': target = clip(text(i.url)); break;
+                default: target = clip(text(i.url));
+            }
+            return { icon: '◫', label: '浏览器', detail: join(action, target) };
         },
         skill(i = {}) {
-            return { icon: '✦', label: '技能', detail: join(text(i.skill_id), text(i.query)) };
+            const action = text(i.action);
+            // search 定位到 query，read 定位到 skill_id（含可选子文件）；list 只显示动作
+            const target = action === 'search'
+                ? text(i.query)
+                : join(text(i.skill_id), text(i.file));
+            return { icon: '✦', label: '技能', detail: join(action, target) };
         },
         agent(i = {}) {
             const action = text(i.action) || 'spawn';
@@ -107,7 +159,10 @@
             return { icon: '?', label: '询问用户', detail: n ? `${n} 个问题` : '' };
         },
         memory(i = {}) {
-            return { icon: '✦', label: '记忆', detail: join(text(i.action), text(i.name)) };
+            const action = text(i.action);
+            // find 的定位参数是 query，其余动作是 name；标题格式与 read 一致
+            const target = action === 'find' ? text(i.query) : text(i.name);
+            return { icon: '✦', label: '记忆', detail: join(action, target) };
         },
         mail(i = {}) {
             return { icon: '✉', label: '邮件', detail: join(text(i.action), text(i.to), text(i.uid)) };
@@ -119,7 +174,12 @@
             return { icon: '⇄', label: '会话消息', detail: join(text(i.action), text(i.to_session) || text(i.to_agent)) };
         },
         clock(i = {}) {
-            return { icon: '◷', label: '等待', detail: i.seconds ? `${i.seconds} 秒` : text(i.action) };
+            // clock 有 now（读时间）和 sleep（等待）两种动作，标签不能写成「等待」
+            const action = text(i.action) || 'now';
+            const target = action === 'sleep'
+                ? `${isNum(i.seconds) ? i.seconds : 1} 秒`
+                : text(i.timezone);
+            return { icon: '◷', label: '时间', detail: join(action, target) };
         },
         latex(i = {}) {
             return { icon: '⌗', label: 'LaTeX', detail: join(text(i.action), text(i.tex_file)) };
@@ -335,16 +395,17 @@
             .join(' ');
     }
 
-    function titleEl(display) {
-        const el = document.createElement('div');
-        el.className = 'tool-title';
-        const icon = document.createElement('span');
-        icon.className = 'tool-icon';
-        icon.textContent = display.icon || '';
+    // 标题内容：图标 + 动作 + 对象摘要（结果卡标题与调用卡 summary 共用）
+    function fillTitle(el, display, withIcon) {
+        if (withIcon) {
+            const icon = document.createElement('span');
+            icon.className = 'tool-icon';
+            icon.textContent = display.icon || '';
+            el.appendChild(icon);
+        }
         const label = document.createElement('span');
         label.className = 'tool-label';
         label.textContent = display.label || '';
-        el.appendChild(icon);
         el.appendChild(label);
         if (display.detail) {
             const detail = document.createElement('span');
@@ -356,15 +417,26 @@
         return el;
     }
 
-    // 调用卡：标题行 + 可折叠的原始参数（默认收起）
+    function titleEl(display) {
+        const el = document.createElement('div');
+        el.className = 'tool-title';
+        return fillTitle(el, display, true);
+    }
+
+    // 调用卡：标题即 details 的 summary（行首箭头折叠），收起时只有标题一行
     function renderCall(contentDiv, name, input) {
-        contentDiv.appendChild(titleEl(call(name, input)));
-        if (!input) return;
-        if (typeof input === 'object' && Object.keys(input).length === 0) return;
+        const display = call(name, input);
+        const hasArgs = !!input
+            && !(typeof input === 'object' && Object.keys(input).length === 0);
+        if (!hasArgs) {
+            contentDiv.appendChild(titleEl(display));
+            return;
+        }
         const details = document.createElement('details');
         details.className = 'tool-args';
         const summary = document.createElement('summary');
-        summary.textContent = '参数';
+        summary.className = 'tool-title';
+        fillTitle(summary, display, false);
         const pre = document.createElement('pre');
         let raw = typeof input === 'string' ? input : JSON.stringify(input, null, 2);
         if (raw.length > MAX_ARGS_CHARS) {
