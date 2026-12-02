@@ -131,6 +131,19 @@ class TestCapabilities:
         # 其他模型不受影响
         assert tools_visible(_model(name="va/deepseek-v4.1-flash-2"))
 
+    def test_unsupported_cache_expires(self, monkeypatch):
+        """禁用带 TTL：到期后重新可见（上游可能随时段/网关切换恢复）。"""
+        import core.llm.deepseek_capabilities as dc
+
+        clock = [1000.0]
+        monkeypatch.setattr(dc, "time", types.SimpleNamespace(monotonic=lambda: clock[0]))
+        model = _model()
+        mark_unsupported(model.name)
+        assert not tools_visible(model)
+        clock[0] += dc._DISABLED_TTL_SECONDS + 1
+        assert tools_visible(model)
+        assert not is_unsupported(model.name)
+
 
 # ========== 搜索工具 ==========
 

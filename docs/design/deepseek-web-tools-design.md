@@ -41,7 +41,7 @@ DeepSeek 侧执行，结果以 `server_tool_use` / `*_tool_result` 内容块随�
 - `tools_visible(model)`：必须是 DeepSeek 模型且协议为 `anthropic`；
 - 上游没有能力查询接口，只能“先试后禁”：工具收到
   `unsupported server tool` / `Access denied for web search` 时 `mark_unsupported(model_name)`，
-  记入**进程级**禁用集合（重启后重新探测）；随后回调 runner 重算工具可见性，后续轮次不再下发。
+  记入**进程级**禁用集合（带 30 分钟 TTL，到期自动重新探测，仍失败则再次禁用）；随后回调 runner 重算工具可见性，后续轮次不再下发。
 
 runner 在 `_eligible_tools` 里按当前模型过滤；模型切换时重建工具并重新接线
 `model_provider` 与 `capability_missing_handler`。
