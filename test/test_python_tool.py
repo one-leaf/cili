@@ -171,6 +171,60 @@ class TestPythonDeny:
         """from importlib import import_module 后调用被拦截。"""
         assert self._check("from importlib import import_module; import_module('os')")
 
+    def test_importlib_literal_module_passes(self):
+        """字面量导入普通模块等价于静态 import，放行（依赖探测场景）。"""
+        assert not self._check("import importlib; importlib.import_module('docx')")
+
+    def test_importlib_literal_alias_passes(self):
+        """importlib 别名 + 字面量普通模块放行。"""
+        assert not self._check("import importlib as il; il.import_module('markdown')")
+
+    def test_from_importlib_literal_passes(self):
+        """from importlib import import_module + 字面量普通模块放行。"""
+        assert not self._check("from importlib import import_module; import_module('pypandoc')")
+
+    def test_importlib_computed_name_blocked(self):
+        """模块名由变量拼出，无法静态审计，仍拦截。"""
+        assert self._check("import importlib; name = 'os'; importlib.import_module(name)")
+
+    def test_importlib_dangerous_literal_blocked(self):
+        """字面量但根模块为危险模块时仍拦截。"""
+        assert self._check("import importlib; importlib.import_module('subprocess')")
+
+    def test_importlib_rebound_import_blocked(self):
+        """同名 from-import 被改绑为危险函数后不再放行。"""
+        assert self._check(
+            "from importlib import import_module as r\n"
+            "from os import system as r\n"
+            "r('calc')"
+        )
+
+    def test_importlib_star_then_rebind_blocked(self):
+        """星号导入 importlib 后同名再绑定为危险函数，不再放行。"""
+        assert self._check(
+            "from importlib import *\n"
+            "from os import system as import_module\n"
+            "import_module('calc')"
+        )
+
+    def test_importlib_reassigned_blocked(self):
+        """import_module 被赋值改写后不再放行。"""
+        assert self._check(
+            "from importlib import import_module\n"
+            "import os\n"
+            "import_module = os.system\n"
+            "import_module('calc')"
+        )
+
+    def test_importlib_attribute_reassigned_blocked(self):
+        """importlib 别名的 import_module 属性被改写后不再放行。"""
+        assert self._check(
+            "import importlib as il\n"
+            "import os\n"
+            "il.import_module = os.system\n"
+            "il.import_module('calc')"
+        )
+
     def test_builtins_direct_blocked(self):
         """无需 import 的 __builtins__ 全局访问动态执行被拦截。"""
         assert self._check("__builtins__.eval('1+1')")
@@ -184,8 +238,12 @@ class TestPythonDeny:
         assert self._check("globals()['eval']('1+1')")
 
     def test_star_import_blocked(self):
-        """from os import * 无法静态审计，被拦截。"""
+        """from os import * 本身不拒绝，但导出的危险名调用仍被拦截。"""
         assert self._check("from os import *; system('ls')")
+
+    def test_star_import_alone_passes(self):
+        """星号导入本身只是命名空间问题，不再作为动态执行证据。"""
+        assert not self._check("from os import *; print('x')")
 
     def test_builtins_open_allowed(self):
         """builtins.open 是正常文件操作，不应被拦截。"""

@@ -167,6 +167,25 @@ class TestReadonlyWhitelist:
         assert policy.command_verdict("bash", "rm -rf /").action == "deny"
         assert policy.command_verdict("bash", "ls -la").action == "allow"
 
+    def test_approvable_destructive_not_hard_denied(self, tmp_path):
+        """关机/重启与 rm -rf * 交给 system-destructive 证据 + 判定器。"""
+        from core.tools.bash import BashTool
+        policy = _policy(tmp_path)
+        for cmd in ("rm -rf *", "shutdown -h now", "reboot"):
+            findings = BashTool.collect_command_findings(cmd)
+            assert "system-destructive" in {f["id"] for f in findings}, cmd
+            assert policy.command_verdict(
+                "bash", cmd, findings=findings
+            ).action in ("ai", "ask"), cmd
+
+    def test_routing_and_string_exec_constraints_are_warn(self, tmp_path):
+        """路由/字符串执行约束降为 warn（用户可批准），SSRF 仍为 deny。"""
+        rules = _rules(tmp_path, [])
+        by_id = {c["id"]: c for c in rules.constraints()}
+        assert by_id["cross-tool-isolation"]["severity"] == "warn"
+        assert by_id["code-from-string"]["severity"] == "warn"
+        assert by_id["ssrf-navigation"]["severity"] == "deny"
+
     def test_newline_does_not_hide_commands(self):
         assert not is_readonly_command("bash", "cat a.txt\nrm -rf build")
         assert is_readonly_command("bash", "cat a.txt\nls")

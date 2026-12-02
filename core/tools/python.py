@@ -483,6 +483,8 @@ class PythonTool(Tool):
         #   from builtins import eval → dangerous_locals = {"eval"}
         aliases: dict[str, set[str]] = {mod: set() for mod in _DANGEROUS_MODULES}
         dangerous_locals: set[str] = set()
+        import_module_locals: set[str] = set()
+        local_sources: dict[str, str] = {}
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
                 for alias in node.names:
@@ -493,10 +495,39 @@ class PythonTool(Tool):
             elif isinstance(node, ast.ImportFrom):
                 if node.module in _DANGEROUS_MODULES:
                     for alias in node.names:
+                        # 星号导入本身只是命名空间问题，不单独拒绝；
+                        # 但需把危险名一并登记，后续调用照常拦截。
                         if alias.name == "*":
-                            return f"from {node.module} import * 被禁止（无法静态审计具体名称）"
+                            dangerous_locals.update(_DANGEROUS_MODULES[node.module])
+                            if node.module == "importlib":
+                                import_module_locals.add("import_module")
+                                local_sources["import_module"] = "importlib"
+                            continue
                         if alias.name in _DANGEROUS_MODULES[node.module]:
-                            dangerous_locals.add(alias.asname or alias.name)
+                            name = alias.asname or alias.name
+                            # 同名来自不同模块时绑定不确定，撤销 import_module 放行
+                            if name in local_sources and local_sources[name] != node.module:
+                                import_module_locals.discard(name)
+                            local_sources[name] = node.module
+                            dangerous_locals.add(name)
+                            if node.module == "importlib" and alias.name == "import_module":
+                                import_module_locals.add(name)
+
+        # Pass 1.5: 记录同名重新绑定（赋值/定义/循环/参数等）。
+        # 名字一旦被重新绑定，就不再信任“它一定来自 importlib”。
+        rebound: set[str] = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
+                rebound.add(node.id)
+            elif isinstance(node, ast.Attribute) and isinstance(node.ctx, (ast.Store, ast.Del)):
+                if isinstance(node.value, ast.Name):
+                    rebound.add(node.value.id)
+            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                rebound.add(node.name)
+            elif isinstance(node, ast.ExceptHandler) and node.name:
+                rebound.add(node.name)
+            elif isinstance(node, ast.arg):
+                rebound.add(node.arg)
 
         def _string_literals(node: ast.AST) -> list[str]:
             """收集表达式树内所有常量字符串（含 f-string 的常量片段）。"""
@@ -504,6 +535,18 @@ class PythonTool(Tool):
                 sub.value for sub in ast.walk(node)
                 if isinstance(sub, ast.Constant) and isinstance(sub.value, str)
             ]
+
+        def _static_import_module(call: ast.Call) -> bool:
+            """import_module('<字面量>') 且根模块非危险 → 等价于静态 import，放行。
+
+            模块名由变量/表达式拼出时无法静态审计，仍按动态执行处理。
+            """
+            if not call.args:
+                return False
+            arg = call.args[0]
+            if not (isinstance(arg, ast.Constant) and isinstance(arg.value, str)):
+                return False
+            return arg.value.split(".", 1)[0] not in _DANGEROUS_MODULES
 
         def _deny_msg(mod: str, attr: str) -> str:
             if mod == "builtins":
@@ -520,6 +563,12 @@ class PythonTool(Tool):
                 if func.id in _DENY_DIRECT_CALLS:
                     return f"{func.id}() 动态代码执行被禁止"
                 if func.id in dangerous_locals:
+                    if (
+                        func.id in import_module_locals
+                        and func.id not in rebound
+                        and _static_import_module(node)
+                    ):
+                        continue
                     return f"{func.id}()（shell/子进程/动态执行入口）被禁止，请改用 bash/pwsh 工具"
                 # getattr(os, "system") / getattr(builtins, "eval") 动态取模块方法
                 if func.id == "getattr" and node.args:
@@ -553,6 +602,12 @@ class PythonTool(Tool):
                             if any(tok in s.lower() for s in strings for tok in _SHELL_TOKENS):
                                 return f"subprocess 调用 {attr}() 指向 bash/pwsh 被禁止，请改用 bash/pwsh 工具"
                             break  # subprocess 非 shell 调用放行
+                        if (
+                            mod == "importlib"
+                            and obj_id not in rebound
+                            and _static_import_module(node)
+                        ):
+                            continue  # 字面量导入普通模块，等价于静态 import
                         return _deny_msg(mod, attr)
 
             # globals()['eval'](...) / vars()['system'](...) / __builtins__['eval'](...)

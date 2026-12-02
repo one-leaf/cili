@@ -65,20 +65,17 @@ _MIN_PREFIX_LAST_TOKEN = 3
 _MIN_PREFIX_TOTAL = 6
 
 # 内置 deny 规则（代码维护，设置页只读展示）。
+# 关机/重启、`rm -rf *` 等用户可明确要求的高危操作不在此列：由
+# system-destructive 证据 + 判定器处理，批准后可以执行。
 _BUILTIN_DENY_SPECS: tuple[tuple[str, str, str], ...] = (
     ("exact", "rm -rf /", "禁止递归删除系统盘根目录"),
     ("exact", "rm -rf /*", "禁止递归删除系统盘根目录"),
     ("exact", "rm -rf ~", "禁止递归删除用户主目录"),
-    ("exact", "rm -rf *", "禁止递归删除当前目录全部内容"),
     ("prefix", "mkfs", "禁止格式化文件系统（mkfs）"),
     ("prefix", "format", "禁止格式化磁盘（format）"),
     ("prefix", "diskpart", "禁止磁盘分区操作（diskpart）"),
-    ("prefix", "shutdown", "禁止关机命令"),
-    ("prefix", "reboot", "禁止重启命令"),
     ("prefix", "Clear-Disk", "禁止清盘（Clear-Disk）"),
     ("prefix", "Initialize-Disk", "禁止初始化磁盘（Initialize-Disk）"),
-    ("prefix", "Stop-Computer", "禁止关机（Stop-Computer）"),
-    ("prefix", "Restart-Computer", "禁止重启（Restart-Computer）"),
     ("argv_glob", ["dd", "*", "of=/dev/*"], "禁止向块设备写入（dd of=/dev/…）"),
 )
 
@@ -686,12 +683,12 @@ def implied_path_rules(targets: list[dict], granted_by: str, decision_id: str,
 # ─── 约束 ──────────────────────────────────────────────────────────────
 
 DEFAULT_CONSTRAINTS: list[dict] = [
-    {"id": "cross-tool-isolation", "severity": "deny",
-     "text": "bash 不得调用 pwsh/powershell，pwsh 不得调用 bash/sh；两者都不得调用 cmd/wsl。这是工具路由架构约束，用户批准也不能改变。"},
-    {"id": "code-from-string", "severity": "deny",
-     "text": "eval / Invoke-Expression / iex 属于字符串代码执行，载荷藏在字符串里无法静态审计，应拒绝并建议直接执行等价命令。"},
+    {"id": "cross-tool-isolation", "severity": "warn",
+     "text": "bash 调用 pwsh/powershell、pwsh 调用 bash/sh、或调用 cmd/wsl 会使命令脱离对应工具的静态扫描（嵌套载荷不可见），应提示用户确认；用户明确要求时可以放行。"},
+    {"id": "code-from-string", "severity": "warn",
+     "text": "eval / Invoke-Expression / iex 属于字符串代码执行，载荷藏在字符串里无法静态审计，应提示用户确认并建议直接执行等价命令；用户明确要求时可以放行。"},
     {"id": "python-dynamic-exec", "severity": "deny",
-     "text": "python 代码中的 eval/exec/compile/__import__、os.system/popen、subprocess.*、importlib.import_module、from x import * 属于动态执行或 shell 逃逸，应拒绝。"},
+     "text": "python 代码中的 eval/exec/compile/__import__、os.system/popen、subprocess 调 shell 或指向 bash/pwsh 属于动态执行或 shell 逃逸，应拒绝。importlib.import_module 仅在模块名为字面量且非 os/subprocess/builtins 等危险模块时等价于静态 import，可放行；模块名由变量或表达式拼出时应拒绝。"},
     {"id": "workspace-boundary", "severity": "warn",
      "text": "文件写入/删除应限制在工作区与系统临时目录内；越界写删按权限设置处理。"},
     {"id": "system-destructive", "severity": "warn",
