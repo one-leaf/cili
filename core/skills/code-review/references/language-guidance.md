@@ -86,3 +86,16 @@
 - Selector performance (avoid deep descendant chains, prefer class selectors)
 - Preprocessor anti-patterns: excessive nesting (>3-4 levels), variable name collisions, mixin overuse
 - Print/debug code left in (e.g., `@debug`, `content: "test"`)
+
+### Shell / Bash
+
+- Unquoted variables (`$var` instead of `"$var"`), breaking on spaces/globs/newlines
+- Missing `set -euo pipefail`, or `|| true` masking real failures
+- Command injection through `eval`, `sh -c`, or unquoted user input
+- `rm -rf "$var"` without a non-empty guard or `--` (dangerous when the variable is empty)
+- Unsafe temp files (use `mktemp`, clean up with `trap`)
+- Unsafe filename handling (`ls | xargs`, `for f in $(find ...)`; prefer `find -print0` + `xargs -0`)
+- Ignored exit codes, unchecked pipelines, and missing error messages
+- Hardcoded secrets/tokens in scripts or CI commands
+- Non-portable bashisms when the shebang is `sh` (`[[ ]]`, arrays, `source`)
+- Missing `trap` cleanup for background processes and temporary resources
