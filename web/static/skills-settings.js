@@ -6,6 +6,13 @@
     let candidates = [];
     let busy = false;
     let bound = false;
+    const detailCache = new Map();   // `${workspace}|${id}` -> 技能详情
+    let cacheGen = 0;                // 缓存代次：清空后，旧请求的结果不再写回
+
+    function invalidateDetails() {
+        cacheGen += 1;
+        detailCache.clear();
+    }
 
     function el(id) {
         return document.getElementById(id);
@@ -50,9 +57,14 @@
         return (roles && roles.length) ? roles.join(' / ') : '全部角色';
     }
 
+    const CHEVRON_SVG = '<svg class="skill-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polyline points="9 18 15 12 9 6"/></svg>';
+
     // ── 列表 ─────────────────────────────────────────────────────
 
     async function load(uuid) {
+        if ((uuid || '') !== loadedUuid) {
+            invalidateDetails();
+        }
         loadedUuid = uuid || '';
         const workspaceList = el('skill-workspace-list');
         const builtinList = el('skill-builtin-list');
@@ -103,47 +115,88 @@
         const name = escapeHtml(skill.name || skill.id);
         const desc = escapeHtml(skill.description || '');
         const sourceLabel = deletable ? '工作区' : '内置';
-        return `<div class="settings-card skill-card">
-            <div class="settings-card-head">
-                <span class="title">${name}</span>
-                <span class="sub"><code>${id}</code></span>
-                <span class="spacer"></span>
+        return `<div class="settings-card skill-card${deletable ? ' can-delete' : ''}" data-id="${id}">
+            <div class="skill-row-head" role="button" tabindex="0" aria-expanded="false" aria-controls="skill-body-${id}">
+                ${CHEVRON_SVG}
+                <span class="skill-row-text">
+                    <span class="skill-row-line">
+                        <span class="skill-row-name">${name}</span>
+                        <code class="skill-row-id">${id}</code>
+                    </span>
+                    <span class="skill-row-desc">${desc}</span>
+                </span>
+                <span class="skill-row-spacer"></span>
                 <span class="chip ${deletable ? 'chip-ask' : ''}">${sourceLabel}</span>
             </div>
-            <div class="skill-desc">${desc}</div>
-            <div class="hint" style="margin-top: 6px;">角色：${escapeHtml(rolesText(skill.roles))}</div>
-            <div class="settings-actions">
-                <button class="btn-secondary skill-view-btn" data-id="${id}" type="button">查看</button>
-                ${deletable ? `<button class="btn-secondary skill-delete-btn" data-id="${id}" type="button">删除</button>` : ''}
-            </div>
+            <div class="skill-row-body" id="skill-body-${id}" hidden></div>
         </div>`;
     }
 
-    async function showDetail(skillId) {
-        const detail = el('skill-detail');
-        try {
-            const data = await api(
-                `/api/skills/${encodeURIComponent(skillId)}?workspace=${encodeURIComponent(loadedUuid)}`
-            );
-            const files = (data.files || []).map(f => escapeHtml(f)).join('、') || '（无子文件）';
-            detail.innerHTML = `<div class="settings-card">
-                <div class="settings-card-head">
-                    <span class="title">${escapeHtml(data.name || data.id)}</span>
-                    <span class="sub"><code>${escapeHtml(data.id)}</code> · ${escapeHtml(data.source)}</span>
-                    <span class="spacer"></span>
-                    <button class="btn-secondary" id="skill-detail-close" type="button">关闭</button>
-                </div>
-                <div class="skill-desc">${escapeHtml(data.description || '')}</div>
-                <div class="hint" style="margin: 6px 0;">角色：${escapeHtml(rolesText(data.roles))} · 文件：${files}</div>
-                <pre style="white-space: pre-wrap; max-height: 420px; overflow: auto; padding: 12px; border-radius: 8px; background: var(--ms-inset-bg); font-size: 12px; line-height: 1.55;">${escapeHtml(data.content)}</pre>
-            </div>`;
-            el('skill-detail-close')?.addEventListener('click', () => {
-                detail.innerHTML = '';
-            });
-            detail.scrollIntoView({ block: 'nearest' });
-        } catch (e) {
-            setStatus('skill-status', '✗ 读取技能失败: ' + e.message, true);
+    function detailHtml(data, deletable) {
+        const files = data.files || [];
+        const fileChips = files.slice(0, 8)
+            .map(f => `<span class="skill-file">${escapeHtml(f)}</span>`)
+            .join('')
+            + (files.length > 8 ? `<span class="skill-file">+${files.length - 8} 个文件</span>` : '');
+        const meta = [`<span>角色：<code>${escapeHtml(rolesText(data.roles))}</code></span>`];
+        if (data.interfaces && data.interfaces.length) {
+            meta.push(`<span>接口：<code>${escapeHtml(data.interfaces.join(' / '))}</code></span>`);
         }
+        meta.push(`<span>文件：${files.length} 个</span>`);
+        return `<div class="skill-desc">${escapeHtml(data.description || '')}</div>
+            <div class="skill-meta">${meta.join('')}</div>
+            <div class="skill-files">${fileChips || '<span class="skill-file">skill.md</span>'}</div>
+            <pre class="skill-content">${escapeHtml(data.content || '')}</pre>
+            <div class="skill-footer">
+                ${deletable
+                    ? '<button class="skill-delete-btn" type="button">删除技能</button>'
+                    : '<span class="skill-builtin-note">内置技能随应用分发，不可删除</span>'}
+                <span class="spacer"></span>
+                <button class="btn-secondary skill-collapse-btn" type="button">收起</button>
+            </div>`;
+    }
+
+    function collapseCard(cardEl) {
+        cardEl.classList.remove('is-open');
+        cardEl.querySelector('.skill-row-head')?.setAttribute('aria-expanded', 'false');
+        const body = cardEl.querySelector('.skill-row-body');
+        if (body) body.hidden = true;
+    }
+
+    async function expandCard(cardEl) {
+        const skillId = cardEl.dataset.id;
+        cardEl.classList.add('is-open');
+        cardEl.querySelector('.skill-row-head')?.setAttribute('aria-expanded', 'true');
+        const body = cardEl.querySelector('.skill-row-body');
+        if (!body) return;
+        body.hidden = false;
+        if (body.dataset.loaded === '1' || body.dataset.loading === '1') return;
+        body.dataset.loading = '1';
+        body.innerHTML = '<div class="hint" style="padding: 8px 0;">加载中…</div>';
+        const key = loadedUuid + '|' + skillId;
+        const gen = cacheGen;
+        try {
+            let data = detailCache.get(key);
+            if (!data) {
+                data = await api(
+                    `/api/skills/${encodeURIComponent(skillId)}?workspace=${encodeURIComponent(loadedUuid)}`
+                );
+                if (gen === cacheGen) detailCache.set(key, data);
+            }
+            body.innerHTML = detailHtml(data, cardEl.classList.contains('can-delete'));
+            body.dataset.loaded = '1';
+        } catch (e) {
+            body.innerHTML = `<div class="hint" style="padding: 8px 0; color: var(--ms-danger);">✗ 读取技能失败: ${escapeHtml(e.message)}</div>`;
+        } finally {
+            delete body.dataset.loading;
+        }
+    }
+
+    function toggleCard(cardEl) {
+        const wasOpen = cardEl.classList.contains('is-open');
+        document.querySelectorAll('#skill-workspace-list .skill-card, #skill-builtin-list .skill-card')
+            .forEach(collapseCard);
+        if (!wasOpen) expandCard(cardEl);
     }
 
     async function deleteSkill(skillId) {
@@ -155,8 +208,8 @@
                 `/api/skills/${encodeURIComponent(skillId)}?workspace=${encodeURIComponent(loadedUuid)}`,
                 { method: 'DELETE' }
             );
+            detailCache.delete(loadedUuid + '|' + skillId);
             showToast('技能已删除：' + skillId);
-            el('skill-detail').innerHTML = '';
             await load(loadedUuid);
         } catch (e) {
             setStatus('skill-status', '✗ 删除失败: ' + e.message, true);
@@ -320,6 +373,7 @@
                 }
             }
             showToast('技能已安装：' + result.id);
+            invalidateDetails();
             closeInstall();
             await load(loadedUuid);
         } catch (e) {
@@ -332,8 +386,10 @@
     // ── AI 创建 ──────────────────────────────────────────────────
 
     function aiCreate() {
-        const modal = el('workspace-settings-modal');
-        if (modal) modal.style.display = 'none';
+        const settingsModal = el('workspace-settings-modal');
+        if (settingsModal) settingsModal.style.display = 'none';
+        const skillsModal = el('skills-modal');
+        if (skillsModal) skillsModal.style.display = 'none';
         el('new-session-btn')?.click();
         setTimeout(() => {
             const input = el('chat-input');
@@ -359,21 +415,37 @@
     }
 
     function onListClick(event) {
-        const viewBtn = event.target.closest('.skill-view-btn');
-        if (viewBtn) {
-            showDetail(viewBtn.dataset.id);
+        const cardEl = event.target.closest('.skill-card');
+        if (!cardEl) return;
+        if (event.target.closest('.skill-delete-btn')) {
+            deleteSkill(cardEl.dataset.id);
             return;
         }
-        const deleteBtn = event.target.closest('.skill-delete-btn');
-        if (deleteBtn) {
-            deleteSkill(deleteBtn.dataset.id);
+        if (event.target.closest('.skill-collapse-btn')) {
+            collapseCard(cardEl);
+            cardEl.querySelector('.skill-row-head')?.focus();
+            return;
         }
+        if (event.target.closest('.skill-row-head')) {
+            toggleCard(cardEl);
+        }
+    }
+
+    function onListKeydown(event) {
+        if (event.key !== 'Enter' && event.key !== ' ') return;
+        const head = event.target.closest('.skill-row-head');
+        if (!head) return;
+        event.preventDefault();
+        toggleCard(head.closest('.skill-card'));
     }
 
     function bindEvents() {
         if (bound) return;
         bound = true;
-        el('skill-refresh-btn')?.addEventListener('click', () => load(loadedUuid));
+        el('skill-refresh-btn')?.addEventListener('click', () => {
+            invalidateDetails();
+            load(loadedUuid);
+        });
         el('skill-install-btn')?.addEventListener('click', openInstall);
         el('skill-cancel-btn')?.addEventListener('click', closeInstall);
         el('skill-preview-btn')?.addEventListener('click', doPreview);
@@ -386,6 +458,8 @@
         el('skill-ai-create-btn')?.addEventListener('click', aiCreate);
         el('skill-workspace-list')?.addEventListener('click', onListClick);
         el('skill-builtin-list')?.addEventListener('click', onListClick);
+        el('skill-workspace-list')?.addEventListener('keydown', onListKeydown);
+        el('skill-builtin-list')?.addEventListener('keydown', onListKeydown);
     }
 
     function openSkillsModal() {
@@ -404,8 +478,8 @@
     window.SkillSettings = {
         init(uuid) {
             bindEvents();
+            invalidateDetails();
             closeInstall();
-            el('skill-detail').innerHTML = '';
             load(uuid);
         },
     };

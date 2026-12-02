@@ -4984,6 +4984,118 @@ details.p-headers-panel .p-headers {
     margin-top: 2px;
 }
 
+/* ── 技能条目：行头可展开，详情在条目内展开 ── */
+.ms-scope .skill-card { padding: 0; margin-bottom: 10px; }
+.ms-scope .skill-row-head {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 11px 14px 11px 12px;
+    border-radius: 12px;
+    cursor: pointer;
+    user-select: none;
+}
+.ms-scope .skill-row-head:hover { background: var(--ms-hover); }
+.ms-scope .skill-row-head:focus-visible { outline: 2px solid var(--accent-call); outline-offset: -2px; }
+.ms-scope .skill-card.is-open .skill-row-head { border-radius: 12px 12px 0 0; }
+.ms-scope .skill-chevron {
+    flex-shrink: 0;
+    color: var(--ms-muted);
+    transition: transform .15s ease;
+}
+.ms-scope .skill-card.is-open .skill-chevron { transform: rotate(90deg); }
+.ms-scope .skill-row-text {
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+.ms-scope .skill-row-line { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+.ms-scope .skill-row-name {
+    font-size: var(--ms-fs-mid);
+    font-weight: 600;
+    color: var(--text-color);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+.ms-scope .skill-row-id { font-size: 11px; color: var(--ms-muted); flex-shrink: 0; user-select: text; }
+.ms-scope .skill-row-desc {
+    font-size: var(--ms-fs-label);
+    line-height: 1.45;
+    color: var(--ms-muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+.ms-scope .skill-row-spacer { flex: 1; }
+
+.ms-scope .skill-row-body {
+    padding: 2px 16px 13px 38px;
+    border-top: 1px solid var(--ms-border);
+}
+.ms-scope .skill-row-body[hidden] { display: none; }
+.ms-scope .skill-row-body .skill-desc { margin: 10px 0 0; }
+.ms-scope .skill-meta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 14px;
+    margin-top: 8px;
+    font-size: var(--ms-fs-label);
+    color: var(--ms-muted);
+}
+.ms-scope .skill-meta code { font-size: 11px; }
+.ms-scope .skill-files {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    max-height: 64px;
+    overflow: auto;
+    margin-top: 10px;
+}
+.ms-scope .skill-file {
+    padding: 1px 7px;
+    border-radius: 5px;
+    background: var(--ms-inset-bg);
+    border: 1px solid var(--ms-border);
+    font-size: 11px;
+    color: var(--ms-muted);
+}
+.ms-scope .skill-content {
+    margin: 10px 0 0;
+    padding: 12px 14px;
+    max-height: 300px;
+    overflow: auto;
+    border-radius: 8px;
+    background: var(--ms-inset-bg);
+    font-size: 12px;
+    line-height: 1.6;
+    color: var(--text-color);
+    white-space: pre-wrap;
+    word-break: break-word;
+}
+.ms-scope .skill-footer {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-top: 12px;
+    padding-top: 12px;
+    border-top: 1px solid var(--ms-border);
+}
+.ms-scope .skill-footer .spacer { flex: 1; }
+.ms-scope .skill-builtin-note { font-size: var(--ms-fs-label); color: var(--ms-muted); }
+.ms-scope .skill-delete-btn {
+    border: 1px solid transparent;
+    background: transparent;
+    cursor: pointer;
+    padding: 5px 10px;
+    border-radius: 6px;
+    color: var(--ms-danger);
+    font-size: 13px;
+}
+.ms-scope .skill-delete-btn:hover { background: rgba(169, 79, 72, .08); }
+.ms-scope .skill-delete-btn:disabled { opacity: .5; cursor: default; }
+
 .ms-scope .setting-row { display: flex; align-items: flex-start; gap: 14px; padding: 6px 0; }
 .ms-scope .setting-row > label {
     width: 120px;
