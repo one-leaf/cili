@@ -50,10 +50,14 @@ ul, ol {
     --surface-card-quiet: #f6f6f8;
     --surface-ask: #ffffff;
     --surface-option: #f7f8f9;
-    --surface-user: #e8e9ec;
+    --surface-user: #86efac;
     --surface-error: #fbf2f1;
     --border-card: #e5e6e9;
-    --border-user: #dfe0e5;
+    --border-user: #4ade80;
+    --text-user: #0b3d1d;
+    /* 沿用旧用户气泡灰的组件（会话「新建」按钮等） */
+    --surface-tab: #e8e9ec;
+    --border-tab: #dfe0e5;
     --border-card-dashed: #dcdee3;
     --border-error: #eedcda;
     --text-strong: #33373f;
@@ -124,10 +128,14 @@ ul, ol {
     --surface-card-quiet: #1b1b1f;
     --surface-ask: #222226;
     --surface-option: #27272c;
-    --surface-user: #33343a;
+    --surface-user: #14532d;
     --surface-error: #261c1d;
     --border-card: #2e2e34;
-    --border-user: #3c3d44;
+    --border-user: #22c55e;
+    --text-user: #d9fbe4;
+    /* 沿用旧用户气泡灰的组件（会话「新建」按钮等） */
+    --surface-tab: #33343a;
+    --border-tab: #3c3d44;
     --border-card-dashed: #33333a;
     --border-error: #3d2a2c;
     --text-strong: #e6e7ea;
@@ -201,8 +209,8 @@ ul, ol {
 }
 
 /* 消息气泡 */
-[data-theme="dark"] .message.user { background-color: #3f3f46; }
-[data-theme="dark"] .message.user .message-content { color: #f4f4f5; }
+[data-theme="dark"] .message.user { background-color: var(--surface-user); }
+[data-theme="dark"] .message.user .message-content { color: var(--text-user); }
 [data-theme="dark"] .message.assistant .message-content { background: var(--assistant-message-bg); }
 [data-theme="dark"] .message.tool { background-color: #292524; border-color: #3f3f46; }
 [data-theme="dark"] .message.tool.tool-result { background-color: #1c1917; border-color: #3f3f46; }
@@ -6300,11 +6308,11 @@ details.p-headers-panel .p-headers {
 }
 :root .message-time { color: var(--text-meta); }
 
-/* ---- 用户气泡：中性冷灰，发丝边 ---- */
+/* ---- 用户气泡：亮草绿，发丝边 ---- */
 :root .message.user {
     background-color: var(--surface-user);
     border: 1px solid var(--border-user);
-    color: var(--text-strong);
+    color: var(--text-user);
 }
 [data-theme="dark"] .message.user {
     background-color: var(--surface-user);
@@ -7191,19 +7199,19 @@ details.p-headers-panel .p-headers {
     background: var(--surface-card);
     color: var(--text-strong);
 }
-/* 会话「新建」：对齐 Edge 未激活 tab 的中性灰（--surface-user），扁平、有轮廓 */
+/* 会话「新建」：对齐 Edge 未激活 tab 的中性灰（--surface-tab），扁平、有轮廓 */
 #new-session-btn {
-    background: var(--surface-user);
+    background: var(--surface-tab);
     color: var(--text-strong);
-    border: 1px solid var(--border-user);
+    border: 1px solid var(--border-tab);
     border-radius: 5px;
     font-weight: 600;
     padding: 4px 10px;
 }
 #new-session-btn:hover {
-    background: var(--border-user);
+    background: var(--border-tab);
     color: var(--text-strong);
-    border-color: color-mix(in srgb, var(--border-user) 70%, var(--text-meta));
+    border-color: color-mix(in srgb, var(--border-tab) 70%, var(--text-meta));
 }
 
 /* 次要状态文字与进度条 */
