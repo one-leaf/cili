@@ -205,8 +205,9 @@ class SessionRunner(BaseSessionRunner):
         # 无专属 sink 的后台/自动恢复回合，出站文件由 default_sink 兜底交付。
         self._turn_has_custom_sink = False
         self._turn_iterations = 0  # 单个用户轮次内的累计迭代（跨 ask_user/session resume 不重置）
-        # 上下文 100% 收尾提示是否已在当前回合注入（低于阈值时由压力检查重置）
-        self._context_warning_issued = False
+        # 当前回合是否已提示待压缩 / 100% 强制压缩是否已失败（每回合重置）
+        self._pending_compact_notified = False
+        self._force_compact_failed = False
         # 恢复循环互斥：后台完成回调可能来自多个线程，防止同一 runner 双循环
         self._resume_lock = threading.Lock()
         # 工具调用累计计数（每批工具调用数累加）
@@ -701,7 +702,10 @@ class SessionRunner(BaseSessionRunner):
         合并后连续 user 消息自动合成一条，保证角色交替（OpenAI/Bedrock 约束）。
         """
         messages = self.context.get_messages_with_header()
+        return assemble_context(messages, self._build_user_layers())
 
+    def _build_user_layers(self) -> list[dict]:
+        """生成注入型 user 层（project_instructions 等）；摘要快照复用同一份。"""
         inject: list[dict] = []
         for layer in self.role_cfg.user_layers:
             if not layer.get("enabled", True):
@@ -712,8 +716,7 @@ class SessionRunner(BaseSessionRunner):
             msg = gen(self)
             if msg:
                 inject.append(msg)
-
-        return assemble_context(messages, inject)
+        return inject
 
     # ─── interactive（master）：会话管理 ────────────────────────────
 
@@ -805,7 +808,9 @@ class SessionRunner(BaseSessionRunner):
         if self._mode == "interactive":
             return self._run_interactive(*args, **kwargs)
         self.current_turn_id = generate_short_id()
-        self._context_warning_issued = False
+        self._reset_usage_anchor()
+        self._pending_compact_notified = False
+        self._force_compact_failed = False
         self._demoted_image_paths.clear()
         self._retired_image_carriers.clear()
         self._turn_image_index.clear()
@@ -834,9 +839,11 @@ class SessionRunner(BaseSessionRunner):
         self._stopped = False
         self._running = True
         self._turn_iterations = 0  # 新用户轮次清零，resume 路径保留累计
-        self._context_warning_issued = False
+        self._pending_compact_notified = False
+        self._force_compact_failed = False
         # 新用户回合：上一回合图片转引用，当前回合图片重新嵌入。
         self.current_turn_id = generate_short_id()
+        self._reset_usage_anchor()
         self._demoted_image_paths.clear()
         self._retired_image_carriers.clear()
         self._turn_image_index.clear()
@@ -1402,6 +1409,8 @@ class SessionRunner(BaseSessionRunner):
         self._usage = session_store.get_usage()
         session_store.image_history_mode = self._image_history_mode()
         self.current_turn_id = ""
+        self._reset_usage_anchor()
+        self._last_request_prefix = None
         self._demoted_image_paths.clear()
         self._retired_image_carriers.clear()
         self._turn_image_index.clear()

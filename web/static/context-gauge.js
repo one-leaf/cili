@@ -178,7 +178,7 @@ function _renderPopover(data) {
         ? `<div class="ctx-model">等 ${buckets.length} 个模型</div>` : '';
 
     const warning = overThreshold
-        ? `<div class="ctx-warning">已达自动压缩阈值（${thresholdPct}%）：下一次模型调用会压缩早期历史</div>`
+        ? `<div class="ctx-warning">已达 80% 软线（${thresholdPct}%）：先降级图片，下一轮用户输入前压缩早期历史</div>`
         : '';
 
     _ctxPopover.innerHTML = `

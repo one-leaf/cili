@@ -148,6 +148,8 @@ class TestFallbackPath:
         assert data["model"]["protocol"] == "anthropic"
         assert data["max_context_tokens"] == 10000
         assert data["compact_threshold_tokens"] == 8000
+        assert data["soft_context_tokens"] == 8000
+        assert data["hard_context_tokens"] == 10000
         assert data["context_tokens"] > 0
         assert data["ratio"] == round(data["context_tokens"] / 10000, 4)
         assert data["remaining_tokens"] == max(0, 10000 - data["context_tokens"])

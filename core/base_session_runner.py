@@ -102,6 +102,11 @@ class BaseSessionRunner:
         # 上一次主请求的 system/tools 配置与缓存统计（建议生成原样复用，见 suggest_service）
         self._last_request_prefix: dict | None = None
 
+        # usage 锚点：上一次主请求的完整 prompt token + assistant 写入后的消息数。
+        # _pending 由 _capture_request_prefix 写入，assistant 消息落盘后转成 _last。
+        self._last_usage_anchor: dict | None = None
+        self._pending_usage_anchor: dict | None = None
+
         # Tools
         self.tools: list[Tool] = []
         self.tool_schemas: list[dict] = []
@@ -175,6 +180,27 @@ class BaseSessionRunner:
                 elif block.get("type") == "tool_result":
                     block.setdefault("_meta", {}).setdefault("turn_id", self.current_turn_id)
         self.context.add_message(role, content, meta)
+        if role == "assistant":
+            self._finalize_usage_anchor()
+
+    def _finalize_usage_anchor(self) -> None:
+        """assistant 消息写入后落定 usage 锚点（含 output，避免下一轮双计）。"""
+        anchor = self._pending_usage_anchor
+        if not anchor:
+            return
+        self._pending_usage_anchor = None
+        try:
+            # 只数消息条数：不要 build_projected_messages()，否则每轮都会重读
+            # 外置工具结果并重建图片预算，长会话热点变慢。
+            anchor["message_count"] = len(self._get_messages_with_header())
+        except Exception:  # noqa: BLE001 —— 锚点失败不影响主流程
+            return
+        self._last_usage_anchor = anchor
+
+    def _reset_usage_anchor(self) -> None:
+        """新回合/切会话/图片投影变化后清空锚点，下一次退回全量估算。"""
+        self._last_usage_anchor = None
+        self._pending_usage_anchor = None
 
     def insert_message(self, index: int, role: str, content: Any,
                        meta: dict | None = None) -> None:
@@ -221,7 +247,9 @@ class BaseSessionRunner:
         user_input, meta = merge_queued_turns(items)
         # 排队批次是新的用户输入：开启新回合，旧回合图片转引用。
         self.current_turn_id = generate_short_id()
-        self._context_warning_issued = False
+        self._reset_usage_anchor()
+        self._pending_compact_notified = False
+        self._force_compact_failed = False
         self._demoted_image_paths.clear()
         self._retired_image_carriers.clear()
         self._turn_image_index.clear()
@@ -301,13 +329,17 @@ class BaseSessionRunner:
     def _summarize_messages(self, split_idx: int = 0, *,
                             instruction: str | None = None,
                             pending_tool_use_id: str = "",
-                            system_prompt: str | list[str] | None = None) -> str:
+                            system_prompt: str | list[str] | None = None,
+                            messages_snapshot: list[dict] | None = None,
+                            image_state: dict | None = None) -> str:
         """Use LLM to summarize messages with cache-aware prefix sharing (delegated to TurnExecutor)."""
         return self.runner._summarize_messages(
             split_idx=split_idx,
             instruction=instruction,
             pending_tool_use_id=pending_tool_use_id,
             system_prompt=system_prompt,
+            messages_snapshot=messages_snapshot,
+            image_state=image_state,
         )
 
     def summarize_for_handoff(self, next_steps: str, reason: str = "",

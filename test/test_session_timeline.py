@@ -171,7 +171,7 @@ def test_compact_inserts_summary_before_kept_messages(tmp_path):
         {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "x", "content": "ok"}],
          "_meta": {}},
     ]
-    with patch.object(runner.runner, "_summarize_messages", return_value="摘要内容") as mock:
+    with patch.object(runner.runner, "_summarize_messages", return_value="摘") as mock:
         runner._perform_full_compact(
             keep_user_messages=1,
             next_steps="当前任务",

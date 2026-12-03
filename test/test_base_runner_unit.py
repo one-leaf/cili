@@ -245,6 +245,28 @@ class TestBaseSessionRunnerUnitTests:
         assert any("摘要" in (m.get("content", "") if isinstance(m.get("content"), str) else "")
                    for m in runner.messages)
 
+    def test_full_compact_summarizes_first_user_and_sends_old_region_only(self, tmp_path):
+        """首条 user 不单独保留；摘要只接收旧区间快照，不发送 tail。"""
+        from core.base_session_runner import BaseSessionRunner
+
+        config = make_dgx_config("anthropic")
+        runner = BaseSessionRunner(config=config, session_dir=tmp_path)
+        runner.messages = [
+            {"role": "user", "content": "最初的请求"},
+            {"role": "assistant", "content": "旧答案"},
+            {"role": "user", "content": "最近的请求"},
+        ]
+
+        with patch.object(
+            runner.runner, "_summarize_messages", return_value="摘"
+        ) as mock:
+            runner._perform_full_compact(keep_user_messages=1, keep_tokens=0)
+
+        snapshot = mock.call_args.kwargs["messages_snapshot"]
+        assert [m["content"] for m in snapshot] == ["最初的请求", "旧答案"]
+        assert runner.messages[0]["_meta"]["valid"] is False
+        assert runner.messages[2].get("_meta", {}).get("valid") is not False
+
     def test_full_compact_preserves_pinned_messages(self, tmp_path):
         """full compact 不标记 pinned 消息失效，也不影响其后续消息的对齐。"""
         from core.base_session_runner import BaseSessionRunner

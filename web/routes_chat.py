@@ -1052,6 +1052,8 @@ async def get_session_context(
         "overhead_estimated": prompt_overhead is not None,
         "compact_threshold_tokens": int(max_tokens * FULL_COMPACT_TOKEN_RATIO),
         "compact_threshold_ratio": FULL_COMPACT_TOKEN_RATIO,
+        "soft_context_tokens": int(max_tokens * FULL_COMPACT_TOKEN_RATIO),
+        "hard_context_tokens": max_tokens,
         "remaining_tokens": max(0, max_tokens - effective_tokens),
         "body_size": estimate_request_body_size(messages),
         "estimated": estimated,

@@ -109,16 +109,14 @@ def _text_ref_block(block: dict[str, Any], parent_meta: dict[str, Any] | None = 
     return {"type": "text", "id": block.get("id", ""), "text": ref}
 
 
-def collect_current_turn_image_keys(
-    messages: list[dict[str, Any]], current_turn_id: str
+def collect_image_keys(
+    messages: list[dict[str, Any]], *, turn_id: str | None = None
 ) -> list[str]:
-    """按出现顺序收集当前回合仍内联的图片稳定 key（path 优先，其次 block id）。
+    """按出现顺序收集仍内联的图片稳定 key（path 优先，其次 block id）。
 
-    顶层 image 块与 tool_result 内嵌图片统一计入；返回值用于数量预算与
-    「最旧优先」降级（与请求投影同一口径）。
+    ``turn_id`` 非空时只收该回合；``None`` 时收全部（80% 图片降级用）。
+    顶层 image 块与 tool_result 内嵌图片统一计入；空 key 跳过。
     """
-    if not current_turn_id:
-        return []
     keys: list[str] = []
     for msg in messages:
         content = msg.get("content")
@@ -129,7 +127,7 @@ def collect_current_turn_image_keys(
                 continue
             if block.get("type") == "image":
                 meta = _block_meta(block)
-                if str(meta.get("turn_id") or "") == current_turn_id:
+                if turn_id is None or str(meta.get("turn_id") or "") == turn_id:
                     key = image_key(block)
                     if key:
                         keys.append(key)
@@ -137,7 +135,7 @@ def collect_current_turn_image_keys(
             if block.get("type") != "tool_result":
                 continue
             parent_meta = _block_meta(block)
-            if str(parent_meta.get("turn_id") or "") != current_turn_id:
+            if turn_id is not None and str(parent_meta.get("turn_id") or "") != turn_id:
                 continue
             nested = block.get("content")
             if not isinstance(nested, list):
@@ -151,6 +149,15 @@ def collect_current_turn_image_keys(
                     keys.append(key)
                 image_index += 1
     return keys
+
+
+def collect_current_turn_image_keys(
+    messages: list[dict[str, Any]], current_turn_id: str
+) -> list[str]:
+    """兼容旧名：只收集当前回合仍内联的图片 key。"""
+    if not current_turn_id:
+        return []
+    return collect_image_keys(messages, turn_id=current_turn_id)
 
 
 def _base64_len(block: dict[str, Any]) -> int:

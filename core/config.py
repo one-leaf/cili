@@ -435,6 +435,20 @@ class WorkspacesConfig:
 
 
 @dataclass
+class ContextConfig:
+    """上下文压缩配置（setting.json -> context）。"""
+    keep_tokens: int = 20000  # 压缩后保留的原文上限，固定值，不随模型窗口放大
+
+    @classmethod
+    def from_dict(cls, data: dict) -> "ContextConfig":
+        data = data if isinstance(data, dict) else {}
+        return cls(keep_tokens=coerce_int(data.get("keep_tokens"), 20000, minimum=1000))
+
+    def to_dict(self) -> dict:
+        return {"keep_tokens": self.keep_tokens}
+
+
+@dataclass
 class Config:
     """Global configuration.
 
@@ -446,6 +460,7 @@ class Config:
     system: SystemConfig = field(default_factory=SystemConfig)
     permissions: PermissionConfig = field(default_factory=PermissionConfig)
     images: ImageConfig = field(default_factory=ImageConfig)
+    context: ContextConfig = field(default_factory=ContextConfig)
     workspaces: WorkspacesConfig = field(default_factory=WorkspacesConfig)
 
     # ── 引用解析 ──
@@ -591,6 +606,9 @@ class Config:
         # ── Images（顶层 images 字段） ──
         config.images = ImageConfig.from_dict(global_config.get("images") or {})
 
+        # ── Context（顶层 context 字段） ──
+        config.context = ContextConfig.from_dict(global_config.get("context") or {})
+
         # ── Workspaces（顶层 workspaces 字段） ──
         config.workspaces = WorkspacesConfig.from_dict(global_config.get("workspaces") or {})
 
@@ -640,6 +658,7 @@ class Config:
             "system": self.system.to_dict(),
             "permissions": self.permissions.to_dict(),
             "images": self.images.to_dict(),
+            "context": self.context.to_dict(),
             "workspaces": self.workspaces.to_dict(),
         }
         return result

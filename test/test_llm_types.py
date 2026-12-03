@@ -44,6 +44,27 @@ class TestLLMResponse:
         assert tool_calls[0].name == "read"
 
 
+class TestPromptTokensTotal:
+    def test_anthropic_adds_cache_tokens(self):
+        usage = UsageData(
+            input_tokens=100,
+            output_tokens=20,
+            cache_read_tokens=1000,
+            cache_write_tokens=200,
+        )
+        assert usage.prompt_tokens_total("anthropic") == 1300
+
+    def test_openai_input_already_includes_cache(self):
+        usage = UsageData(
+            input_tokens=1300,
+            output_tokens=20,
+            cache_read_tokens=1000,
+            cache_write_tokens=0,
+        )
+        assert usage.prompt_tokens_total("openai") == 1300
+        assert usage.prompt_tokens_total("openai-responses") == 1300
+
+
 def test_response_message_meta_carries_thinking_duration():
     """思考耗时挂在消息级 _meta，随消息落盘供前端标题展示。"""
     resp = LLMResponse(content=[], model="test-model", thinking_duration_ms=1234)

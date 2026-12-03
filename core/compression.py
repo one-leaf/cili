@@ -8,10 +8,11 @@ from __future__ import annotations
 import json
 import logging
 
+from core.tool_limits import TOOL_RESULT_MAX_CHARS
+
 logger = logging.getLogger(__name__)
 
 # ─── 压缩阈值与 token 估算常量 ────────────────────────────────────────
-_ERROR_RESULT_KEEP_RECENT = 10  # 错误结果对保留最近 10 条
 _IMAGE_BASE_TOKENS = 750  # 单张图片的基准 token 估算
 _IMAGE_DATA_BYTES_PER_TOKEN = 100  # 图片 base64 数据每 100 字节折合 1 token
 _CHINESE_CHARS_PER_TOKEN = 2.5  # 中文约 2.5 字符/token
@@ -93,22 +94,15 @@ def _image_block_tokens(block: dict) -> int:
     return max(_IMAGE_BASE_TOKENS, len(data) // _IMAGE_DATA_BYTES_PER_TOKEN)
 
 
-def microcompact_mark_orphans_and_errors(
-    messages: list[dict],
-) -> int:
-    """标记孤立 tool_result 和旧错误结果对为无效。
+def microcompact_mark_orphans(messages: list[dict]) -> int:
+    """标记孤立 tool_result 为无效（轻量压缩，不调用 LLM）。
 
-    轻量压缩，不调用 LLM。
-
-    任务 1 - 孤立 tool_result 标记：
     扫描所有 role=user 消息中的 tool_result 块，若其 tool_use_id 在有效消息中
     找不到对应的 tool_use，则将该 user 消息标记为 _meta.valid=False。
     孤立检测依赖前序 Layer 2/3 已标记的消息（跨轮生效）。
 
-    任务 2 - 错误结果对标记：
-    统计所有含 is_error=True 的 tool_result，保留最近 ERROR_RESULT_KEEP_RECENT 条，
-    更早的错误结果对（包含 tool_use 的 assistant 消息 + 包含 tool_result 的 user 消息）
-    整对标记为 _meta.valid=False。
+    旧错误结果对不再例行清理：错误文本本身只有几百 token，清理会改写旧消息、
+    打断 prompt cache，收益远小于缓存损失。
 
     Args:
         messages: 消息列表（会被原地修改）
@@ -161,67 +155,13 @@ def microcompact_mark_orphans_and_errors(
             msg["_meta"]["valid"] = False
             invalidated_count += 1
 
-    # ─── 任务 2：错误结果对标记 ─────────────────────────────────────────
-    # 收集所有错误 tool_result 及其对应的 tool_use 消息索引
-    error_pairs: list[tuple[int, int]] = []  # (tool_use_msg_idx, tool_result_msg_idx)
-
-    # 先建立 tool_use_id → msg_idx 的映射（只遍历有效 assistant 消息）
-    tool_use_id_to_msg_idx: dict[str, int] = {}
-    for i, msg in enumerate(messages):
-        if msg.get("_meta", {}).get("valid") is False:
-            continue
-        if msg.get("role") != "assistant":
-            continue
-        content = msg.get("content", "")
-        if not isinstance(content, list):
-            continue
-        for block in content:
-            if block.get("type") == "tool_use":
-                tool_id = block.get("id", "")
-                if tool_id:
-                    tool_use_id_to_msg_idx[tool_id] = i
-
-    # 再遍历 user 消息找错误结果
-    for i, msg in enumerate(messages):
-        if msg.get("_meta", {}).get("valid") is False:
-            continue
-        if msg.get("role") != "user":
-            continue
-        content = msg.get("content", "")
-        if not isinstance(content, list):
-            continue
-        for block in content:
-            if block.get("type") != "tool_result":
-                continue
-            if not block.get("is_error"):
-                continue
-            tool_use_id = block.get("tool_use_id", "")
-            if tool_use_id in tool_use_id_to_msg_idx:
-                tool_use_idx = tool_use_id_to_msg_idx[tool_use_id]
-                error_pairs.append((tool_use_idx, i))
-
-    # 保留最近 ERROR_RESULT_KEEP_RECENT 条，标记更早的
-    if len(error_pairs) > _ERROR_RESULT_KEEP_RECENT:
-        pairs_to_invalidate = error_pairs[:-_ERROR_RESULT_KEEP_RECENT]
-        for tool_use_idx, tool_result_idx in pairs_to_invalidate:
-            # 标记 assistant 消息（tool_use）
-            msg_use = messages[tool_use_idx]
-            if msg_use.get("_meta", {}).get("valid") is not False:
-                if "_meta" not in msg_use:
-                    msg_use["_meta"] = {}
-                msg_use["_meta"]["valid"] = False
-                invalidated_count += 1
-
-            # 标记 user 消息（tool_result）
-            msg_result = messages[tool_result_idx]
-            if msg_result.get("_meta", {}).get("valid") is not False:
-                if "_meta" not in msg_result:
-                    msg_result["_meta"] = {}
-                msg_result["_meta"]["valid"] = False
-                invalidated_count += 1
-
     invalidated_count += _enforce_tool_pairing(messages)
     return invalidated_count
+
+
+def microcompact_mark_orphans_and_errors(messages: list[dict]) -> int:
+    """兼容旧名：错误对清理已删除，只保留孤立 tool_result 清理。"""
+    return microcompact_mark_orphans(messages)
 
 
 def _invalidate(msg: dict) -> bool:
@@ -349,6 +289,29 @@ def count_prompt_overhead(system_prompt: str, tool_schemas: list[dict] | None) -
     }
 
 
+def _external_tool_result_tokens(block: dict) -> int:
+    """估算外置 tool_result 实际发送内容的 token 数。
+
+    ``content=None`` 时消息里只有 ``_meta``；不能按 ``str(None)`` 或原始
+    ``file_size`` 计：
+
+    - ``truncated``：发送的是 ``truncate_middle_with_offset(text, 8000)``；
+    - 多模态：发送的是图片块（按张数估算）+ 少量文本提示；
+    - 纯文本：最多 ``TOOL_RESULT_MAX_CHARS`` 个字符，按 UTF-8 上界 4 字节/字符。
+    """
+    meta = block.get("_meta") or {}
+    if not meta:
+        # 没有 _meta 的旧数据：保持原口径（str(None) ≈ 1 token）
+        return count_tokens_approx(str(None))
+    if meta.get("truncated"):
+        return 8000 + 200
+    refs = meta.get("image_refs") or []
+    if refs:
+        return len(refs) * _IMAGE_BASE_TOKENS + 1024
+    file_size = int(meta.get("file_size") or 0)
+    return min(file_size, TOOL_RESULT_MAX_CHARS * 4) // 4
+
+
 def count_messages_tokens(messages: list[dict]) -> int:
     """估算消息列表的总 token 数量。"""
     total = 0
@@ -362,7 +325,9 @@ def count_messages_tokens(messages: list[dict]) -> int:
                     total += count_tokens_approx(block.get("text", ""))
                 elif block.get("type") == "tool_result":
                     rc = block.get("content", "")
-                    if isinstance(rc, list):
+                    if rc is None:
+                        total += _external_tool_result_tokens(block)
+                    elif isinstance(rc, list):
                         for sub in rc:
                             if sub.get("type") == "text":
                                 total += count_tokens_approx(sub.get("text", ""))

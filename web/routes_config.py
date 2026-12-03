@@ -68,6 +68,7 @@ class UpdateConfigRequest(BaseModel):
     providers: dict[str, ProviderRequest] | None = None  # 接入层 + 模型表（前端发全量）
     agents: dict[str, dict] | None = None                # 角色引用 {role: {model: "provider/模型键"}}
     system: dict | None = None                           # System parameters (pip_mirror, etc.)
+    context: dict | None = None                          # 上下文压缩参数（keep_tokens）
     qq: dict | None = None                               # QQ 接入端配置
     wechat: dict | None = None                           # 微信接入端配置（凭证走扫码，不在这里）
     email: dict | None = None                            # 邮件接入端配置（含 password，掩码回传保留）
@@ -424,6 +425,12 @@ async def update_config(request: UpdateConfigRequest):
         existing_system = config.get("system", {})
         existing_system.update(request.system)
         config["system"] = existing_system
+
+    # Update context config（局部更新，未传字段保持原值）
+    if request.context is not None:
+        existing_context = config.get("context", {})
+        existing_context.update(request.context)
+        config["context"] = existing_context
 
     # Update QQ 接入端配置（账号列表，全量替换；secret 留空/掩码 = 保留原值）
     qq_enable_before: dict[str, bool] = {}

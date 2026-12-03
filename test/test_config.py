@@ -26,6 +26,26 @@ class TestDirtyConfigValues:
         assert image.max_images_per_request == 100
 
 
+class TestContextConfig:
+    def test_default_keep_tokens(self):
+        from core.config import ContextConfig
+
+        assert ContextConfig.from_dict({}).keep_tokens == 20000
+        assert ContextConfig.from_dict({"keep_tokens": 32000}).keep_tokens == 32000
+
+    def test_dirty_keep_tokens_falls_back(self):
+        from core.config import ContextConfig
+
+        assert ContextConfig.from_dict({"keep_tokens": "abc"}).keep_tokens == 20000
+
+    def test_config_round_trip(self):
+        from core.config import Config
+
+        config = Config.from_dict({"context": {"keep_tokens": 15000}})
+        assert config.context.keep_tokens == 15000
+        assert config.to_dict()["context"] == {"keep_tokens": 15000}
+
+
 class TestConfig:
     """Configuration management tests"""
 

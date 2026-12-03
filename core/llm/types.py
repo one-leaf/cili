@@ -336,6 +336,20 @@ class UsageData:
             "cache_write_tokens": self.cache_write_tokens,
         }
 
+    def prompt_tokens_total(self, protocol: str) -> int:
+        """本次请求的完整 prompt token 数（协议感知，缓存不重复计）。
+
+        Anthropic 的 ``input_tokens`` 不含 cache_read/cache_write，需要三者相加；
+        OpenAI Chat Completions / Responses 的 input 已包含缓存命中部分，直接返回。
+        """
+        if (protocol or "").lower() == "anthropic":
+            return (
+                int(self.input_tokens or 0)
+                + int(self.cache_read_tokens or 0)
+                + int(self.cache_write_tokens or 0)
+            )
+        return int(self.input_tokens or 0)
+
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> UsageData:
         """Create from dict.

@@ -5,7 +5,7 @@
 from core.compression import (
     count_messages_tokens,
     count_tokens_approx,
-    microcompact_mark_orphans_and_errors,
+    microcompact_mark_orphans,
     truncate_middle_with_offset,
 )
 
@@ -95,6 +95,35 @@ class TestCountMessagesTokens:
         tokens = count_messages_tokens(messages)
         assert tokens > 0
 
+    def test_external_truncated_result_uses_sent_size(self):
+        """外置且 truncated 的结果按实际发送的 8000 token 估算。"""
+        messages = [{"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": "x", "content": None,
+             "_meta": {"truncated": True, "file_size": 1_000_000}},
+        ]}]
+        assert count_messages_tokens(messages) == 8200
+
+    def test_external_text_result_bounded_by_sent_chars(self):
+        """未截断外置文本按 50k 字符上界估算，不按原始 file_size/4。"""
+        messages = [{"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": "x", "content": None,
+             "_meta": {"truncated": False, "file_size": 8000}},
+        ]}]
+        assert count_messages_tokens(messages) == 2000
+
+    def test_external_multimodal_result_uses_image_count(self):
+        """多模态外置结果按图片张数估算，不能按含 base64 的 file_size 计。"""
+        messages = [{"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": "x", "content": None,
+             "_meta": {
+                 "truncated": False,
+                 "file_size": 4_000_000,
+                 "image_refs": [{"index": 0}, {"index": 1}],
+             }},
+        ]}]
+        tokens = count_messages_tokens(messages)
+        assert tokens == 2 * 750 + 1024
+
     def test_top_level_image(self):
         """顶层 image 块（用户上传的多模态消息）必须计入 token。
 
@@ -119,7 +148,7 @@ class TestCountMessagesTokens:
 
 
 class TestMicrocompactOrphans:
-    """microcompact_mark_orphans_and_errors() 任务1：标记孤立 tool_result。"""
+    """microcompact_mark_orphans() 任务1：标记孤立 tool_result。"""
 
     def _make_tool_use_msg(self, tool_use_id: str) -> dict:
         return {
@@ -138,7 +167,7 @@ class TestMicrocompactOrphans:
         messages = [
             self._make_tool_result_msg("orphan_1"),  # 无对应 tool_use
         ]
-        count = microcompact_mark_orphans_and_errors(messages)
+        count = microcompact_mark_orphans(messages)
         assert count == 1
         assert messages[0]["_meta"]["valid"] is False
 
@@ -148,7 +177,7 @@ class TestMicrocompactOrphans:
             self._make_tool_use_msg("call_1"),
             self._make_tool_result_msg("call_1"),
         ]
-        count = microcompact_mark_orphans_and_errors(messages)
+        count = microcompact_mark_orphans(messages)
         assert count == 0
         assert not messages[1].get("_meta", {}).get("valid")
 
@@ -159,7 +188,7 @@ class TestMicrocompactOrphans:
              "_meta": {"valid": False}},
             self._make_tool_result_msg("call_1"),  # 对应 tool_use 已失效 → 孤立
         ]
-        count = microcompact_mark_orphans_and_errors(messages)
+        count = microcompact_mark_orphans(messages)
         assert count == 1
         assert messages[1]["_meta"]["valid"] is False
 
@@ -169,12 +198,12 @@ class TestMicrocompactOrphans:
             {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "x", "content": ""}],
              "_meta": {"valid": False}},
         ]
-        count = microcompact_mark_orphans_and_errors(messages)
+        count = microcompact_mark_orphans(messages)
         assert count == 0
 
 
 class TestMicrocompactErrors:
-    """microcompact_mark_orphans_and_errors() 任务2：标记旧错误结果对。"""
+    """旧错误结果对不再例行清理：避免改写历史、打断 prompt cache。"""
 
     def _make_pair(self, tool_use_id: str, is_error: bool = False) -> tuple[dict, dict]:
         use_msg = {
@@ -187,44 +216,25 @@ class TestMicrocompactErrors:
         }
         return use_msg, result_msg
 
-    def test_error_pairs_within_limit_not_invalidated(self):
-        """错误结果对数量 <= 10 时不标记。"""
-        messages = []
-        for i in range(5):
-            use, result = self._make_pair(f"call_{i}", is_error=True)
-            messages.extend([use, result])
-        count = microcompact_mark_orphans_and_errors(messages)
-        # 这5对错误结果都在保留范围内，不标记（但注意：它们都有对应的有效 tool_use，不会成为孤立）
-        assert count == 0
-
-    def test_error_pairs_over_limit_invalidated(self):
-        """超过10对的错误结果对，最早的被整对标记失效。"""
+    def test_old_error_pairs_are_kept(self):
+        """错误结果对即使超过历史阈值也保留（只清孤立 tool_result）。"""
         messages = []
         for i in range(12):
             use, result = self._make_pair(f"call_{i}", is_error=True)
             messages.extend([use, result])
-        count = microcompact_mark_orphans_and_errors(messages)
-        # 12对 > 10，最早的2对被标记（每对2条消息 = 4条）
-        assert count == 4
-        assert messages[0]["_meta"]["valid"] is False   # call_0 tool_use
-        assert messages[1]["_meta"]["valid"] is False   # call_0 tool_result
-        assert messages[2]["_meta"]["valid"] is False   # call_1 tool_use
-        assert messages[3]["_meta"]["valid"] is False   # call_1 tool_result
-        # 第3对及之后保留
-        assert not messages[4].get("_meta", {}).get("valid")
+        assert microcompact_mark_orphans(messages) == 0
+        assert all(not m.get("_meta", {}).get("valid") for m in messages)
 
     def test_non_error_results_not_affected(self):
-        """非错误结果不参与错误对标记。"""
+        """非错误结果不受影响。"""
         messages = []
         for i in range(12):
             use, result = self._make_pair(f"call_{i}", is_error=False)
             messages.extend([use, result])
-        count = microcompact_mark_orphans_and_errors(messages)
-        # 无错误结果，不标记（也无孤立）
-        assert count == 0
+        assert microcompact_mark_orphans(messages) == 0
 
     def test_empty_messages(self):
-        assert microcompact_mark_orphans_and_errors([]) == 0
+        assert microcompact_mark_orphans([]) == 0
 
 class TestToolPairingConsistency:
     """多工具批量调用的成对性：不能留下孤立 tool_result / 悬空 tool_use。"""
@@ -250,21 +260,17 @@ class TestToolPairingConsistency:
         }
 
     def test_partial_multi_tool_batch_invalidated_together(self):
-        # 第一对是双工具批量：只有 t0a 是错误结果；再加 10 对单工具错误，
-        # 总错误对 11 > 10，触发最早的一对失效。
+        # 双工具批量里一条 result 已失效：配对校验必须整批失效，
+        # 不能留下孤立 tool_result / 悬空 tool_use。
         messages = [
             self._use(["t0a", "t0b"]),
-            self._result("t0a", is_error=True),
+            {**self._result("t0a"), "_meta": {"valid": False}},
             self._result("t0b"),
         ]
-        for i in range(10):
-            messages.append(self._use([f"call_{i}"]))
-            messages.append(self._result(f"call_{i}", is_error=True))
 
-        count = microcompact_mark_orphans_and_errors(messages)
-        assert count == 3
+        count = microcompact_mark_orphans(messages)
+        assert count == 2
         assert messages[0]["_meta"]["valid"] is False   # 整条 assistant 失效
-        assert messages[1]["_meta"]["valid"] is False   # 错误结果
         assert messages[2]["_meta"]["valid"] is False   # 同批兄弟结果也必须失效
 
     def test_dangling_tool_use_invalidated(self):
@@ -272,7 +278,7 @@ class TestToolPairingConsistency:
             self._use(["t1"]),
             {**self._result("t1"), "_meta": {"valid": False}},
         ]
-        count = microcompact_mark_orphans_and_errors(messages)
+        count = microcompact_mark_orphans(messages)
         assert count == 1
         assert messages[0]["_meta"]["valid"] is False
 
@@ -282,6 +288,6 @@ class TestToolPairingConsistency:
             self._result("a"),
             self._result("b"),
         ]
-        assert microcompact_mark_orphans_and_errors(messages) == 0
+        assert microcompact_mark_orphans(messages) == 0
         assert all(not m.get("_meta", {}).get("valid") for m in messages)
 

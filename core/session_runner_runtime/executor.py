@@ -11,6 +11,7 @@ tools/回调），不自己持有会话状态 —— 会话状态归 Conversatio
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import logging
@@ -33,6 +34,7 @@ from core.image_pipeline import (
     DEFAULT_MAX_BYTES,
     apply_image_budget,
     collect_current_turn_image_keys,
+    collect_image_keys,
     image_ref_text,
     normalize_image_block,
     project_images_for_request,
@@ -61,13 +63,10 @@ _FALLBACK_EXEC_LOCK = threading.Lock()
 # 压缩常量
 KEEP_USER_MESSAGES = 3
 FULL_COMPACT_TOKEN_RATIO = 0.80
-# 回合中途的上下文压力（相对 max_context_tokens 工作预算）：
-# ≥100% 注入收尾提示，≥150% 强制全压缩
-CONTEXT_WARN_RATIO = 1.00
-CONTEXT_FORCE_COMPACT_RATIO = 1.50
-# 完整压缩后保留最近约 25% 上下文的原始消息，其余摘要化
-COMPACT_KEEP_TOKEN_RATIO = 0.25
-COMPACT_KEEP_MIN_TOKENS = 4000
+# 80% 软线：图片降级 + 用户发言压缩；100% 硬线：强制全压缩
+IMAGE_DEMOTE_RATIO = 0.80
+CONTEXT_FORCE_COMPACT_RATIO = 1.00
+# 完整压缩后保留的原文上限（默认读 context.keep_tokens）
 COMPACT_KEEP_MAX_TOKENS = 32000
 _LARGE_OUTPUT_THRESHOLD = LARGE_OUTPUT_EXTERNALIZE_BYTES
 
@@ -144,6 +143,31 @@ class TurnExecutor:
                 return str(meta["turn_id"])
         return ""
 
+    def _current_last_prefix(self) -> dict:
+        """返回仍与当前客户端匹配的 _last_request_prefix；换模型/端点后返回空。"""
+        prefix = getattr(self.runner, "_last_request_prefix", None)
+        if not isinstance(prefix, dict):
+            return {}
+        client = self.runner.client
+        if prefix.get("model") != getattr(client, "model_name", ""):
+            return {}
+        if (prefix.get("base_url") or "") != (getattr(client, "base_url", "") or ""):
+            return {}
+        return prefix
+
+    def _summary_image_state(self) -> dict:
+        """摘要 fork 用的图片状态：同回合用实时状态，跨回合用上一请求快照。"""
+        last_prefix = self._current_last_prefix()
+        state = last_prefix.get("image_state")
+        live_turn = self._effective_turn_id()
+        if isinstance(state, dict) and state.get("turn_id") not in (None, "", live_turn):
+            return state
+        return {
+            "turn_id": live_turn,
+            "demoted_paths": set(getattr(self.runner, "_demoted_image_paths", set())),
+            "retired_ids": set(getattr(self.runner, "_retired_image_carriers", set())),
+        }
+
     def _resolved_messages(self) -> list[dict]:
         """有效消息 + 外部工具结果解析；保留 _meta，供投影/降级使用。"""
         messages = self.runner._get_messages_with_header()
@@ -198,14 +222,20 @@ class TurnExecutor:
         }
 
     def _apply_image_budget(
-        self, messages: list[dict], *, latch: bool
+        self,
+        messages: list[dict],
+        *,
+        latch: bool,
+        retired_ids: set[str] | None = None,
     ) -> list[dict]:
         """请求级图片预算：退役最旧的含图 tool_result（用户上传图保留）。"""
         limits = self._image_budget_limits()
-        retired = getattr(self.runner, "_retired_image_carriers", None)
-        if not isinstance(retired, set):
-            retired = set()
-            setattr(self.runner, "_retired_image_carriers", retired)
+        retired = retired_ids
+        if retired is None:
+            retired = getattr(self.runner, "_retired_image_carriers", None)
+            if not isinstance(retired, set):
+                retired = set()
+                setattr(self.runner, "_retired_image_carriers", retired)
         result = apply_image_budget(
             messages,
             max_images=limits["max_images"],
@@ -269,6 +299,8 @@ class TurnExecutor:
             if key not in demoted:
                 demoted.add(key)
                 added += 1
+        if added:
+            self.runner._reset_usage_anchor()
         return added
 
     def _demote_all_current_turn_images(self) -> int:
@@ -276,6 +308,48 @@ class TurnExecutor:
         if self._image_mode() != "current_turn":
             return 0
         return self._demote_current_turn_images(max_body_size=0)
+
+    def _collect_inline_image_keys(self) -> list[str]:
+        """收集请求投影后仍内联的图片 key（80% 降级用）。"""
+        resolved = copy.deepcopy(self._resolved_messages())
+        if self._image_mode() == "current_turn":
+            resolved = project_images_for_request(
+                resolved,
+                self._effective_turn_id(),
+                force_reference=False,
+                demoted_paths=getattr(self.runner, "_demoted_image_paths", set()),
+            )
+        resolved = self._apply_image_budget(resolved, latch=False)
+        return collect_image_keys(resolved, turn_id=None)
+
+    def _demote_oldest_images(
+        self, batch: int = 8, soft_limit: int | None = None
+    ) -> int:
+        """按最早顺序把图片转引用，每批 ``batch`` 张，直到低于软线或没有图片。"""
+        max_tokens = int(getattr(self.runner.model, "max_context_tokens", 0) or 0)
+        if soft_limit is None:
+            soft_limit = int(max_tokens * IMAGE_DEMOTE_RATIO)
+        demoted = getattr(self.runner, "_demoted_image_paths", None)
+        if not isinstance(demoted, set):
+            demoted = set()
+            self.runner._demoted_image_paths = demoted
+
+        # 只解析/深拷贝一次；后续批次只是往 demoted 集合里加 key。
+        keys = [
+            key for key in self._collect_inline_image_keys()
+            if key and key not in demoted
+        ]
+        added = 0
+        while keys:
+            for key in keys[:batch]:
+                demoted.add(key)
+                added += 1
+            del keys[:batch]
+            self.runner._reset_usage_anchor()
+            messages = self.build_projected_messages()
+            if self._measure_context(messages) < soft_limit:
+                break
+        return added
 
     # ========== 工具执行 ==========
 
@@ -839,11 +913,14 @@ class TurnExecutor:
         return len(self.runner.messages)
 
     def _compact_keep_tokens(self) -> int:
+        cfg = getattr(getattr(self.runner, "config", None), "context", None)
+        keep = int(getattr(cfg, "keep_tokens", 20000) or 20000)
         max_tokens = int(getattr(self.runner.model, "max_context_tokens", 0) or 0)
-        if max_tokens <= 0:
-            return 0
-        budget = int(max_tokens * COMPACT_KEEP_TOKEN_RATIO)
-        return max(COMPACT_KEEP_MIN_TOKENS, min(budget, COMPACT_KEEP_MAX_TOKENS))
+        if max_tokens > 0:
+            # 小窗口模型（8k/16k）上固定 20k 尾巴会导致 split=0、永远压不动；
+            # 尾巴最多占窗口的 25%，下限降到 1k。
+            keep = min(keep, max(1000, int(max_tokens * 0.25)))
+        return max(1000, min(keep, COMPACT_KEEP_MAX_TOKENS))
 
     def _prompt_overhead_tokens(self) -> int:
         """系统提示词 + 工具定义的估算 token；缺构建能力时返回 0。"""
@@ -860,15 +937,36 @@ class TurnExecutor:
         except Exception:
             return 0
 
+    def _measure_context(self, messages: list[dict]) -> int:
+        """完整请求 token 估算：usage 锚点 + 新增消息；不满足条件时全量估算。"""
+        overhead = self._prompt_overhead_tokens()
+        anchor = getattr(self.runner, "_last_usage_anchor", None)
+        client = self.runner.client
+        if anchor and len(messages) >= int(anchor.get("message_count") or 0):
+            try:
+                current_system = self.runner._build_system_prompt()
+                same_prefix = (
+                    anchor.get("fingerprint") == self._prefix_fingerprint(current_system)
+                    and anchor.get("model") == getattr(client, "model_name", "")
+                    and anchor.get("base_url") == (getattr(client, "base_url", "") or "")
+                )
+            except Exception:  # noqa: BLE001 —— 指纹失败退回全量
+                same_prefix = False
+            if same_prefix:
+                delta = self.runner._count_messages_tokens(
+                    messages[int(anchor["message_count"]):]
+                )
+                # anchor.total 是 provider 的完整 prompt（已含 system/tools），
+                # 这里不能再加 overhead，否则阈值会提前触发。
+                return int(anchor.get("total") or 0) + delta
+        return self.runner._count_messages_tokens(messages) + overhead
+
     def _context_ratio(self, messages: list[dict]) -> tuple[int, int, float]:
         """完整请求估算 token / 模型工作预算，返回 (tokens, max_tokens, ratio)。"""
         max_tokens = int(getattr(self.runner.model, "max_context_tokens", 0) or 0)
         if max_tokens <= 0:
             return 0, 0, 0.0
-        tokens = (
-            self.runner._count_messages_tokens(messages)
-            + self._prompt_overhead_tokens()
-        )
+        tokens = self._measure_context(messages)
         return tokens, max_tokens, tokens / max_tokens
 
     def _last_user_input_message(self) -> tuple[int, str]:
@@ -908,88 +1006,71 @@ class TurnExecutor:
     def _enforce_context_pressure(self, messages: list[dict]) -> bool:
         """回合中途的上下文压力处理；返回消息是否被修改（需要重新投影）。
 
-        - ≥100%：注入一条 user 收尾提示（每回合一次），让模型尽快结束；
-        - ≥150%：只压缩当前轮之前的上下文（以当前轮初始用户输入为切分点），
-          当前轮中途消息全部保留，压缩后继续执行，不重跑。
+        - 80%–100%：只记录「待用户发言压缩」（每回合一次），不在回合中压缩，
+          也不注入任何模型可见消息；
+        - ≥100%：立即强制 full compact，使用标准 20k 尾巴切分，允许压缩当前回合
+          的早期消息；失败只记录日志，不注入收尾提示。
 
         常规 80% 压缩仍由 maybe_full_compact_for_user_input 在用户新输入前执行。
         """
         tokens, max_tokens, ratio = self._context_ratio(messages)
-        if max_tokens <= 0 or ratio < CONTEXT_WARN_RATIO:
-            self.runner._context_warning_issued = False
+        if max_tokens <= 0:
+            return False
+
+        if ratio < IMAGE_DEMOTE_RATIO:
+            self.runner._pending_compact_notified = False
             return False
 
         logger.info(f"[上下文] 压力检查: {tokens:,} / {max_tokens:,} ({ratio:.0%})")
 
-        if ratio >= CONTEXT_FORCE_COMPACT_RATIO:
-            turn_idx, user_text = self._last_user_input_message()
-            turn_valid_idx = (
-                sum(
-                    1 for msg in self.runner.messages[:turn_idx]
-                    if self.runner.context.is_message_in_context(msg)
+        if ratio < CONTEXT_FORCE_COMPACT_RATIO:
+            if not getattr(self.runner, "_pending_compact_notified", False):
+                self.runner._pending_compact_notified = True
+                self._record_compaction_event(
+                    f"[上下文] 已达 80% 软线（{tokens:,} / {max_tokens:,}），"
+                    "下一轮用户输入前压缩",
+                    {"layer": "pending", "ratio": round(ratio, 4)},
                 )
-                if turn_idx >= 0 else 0
-            )
-            if turn_valid_idx <= 0:
-                logger.warning("[上下文] 当前轮之前没有可压缩消息，跳过强制压缩")
-            else:
-                logger.warning(
-                    f"[上下文] 超过强制压缩阈值 ({ratio:.0%} ≥ "
-                    f"{CONTEXT_FORCE_COMPACT_RATIO:.0%})，压缩当前轮之前的上下文"
-                )
-                # 只总结当前轮之前的 {turn_valid_idx} 条消息；本轮初始输入及其后的
-                # 中途消息全部保留，压缩后继续执行，不重跑。
-                instruction = self._SUMMARY_INSTRUCTION_TEMPLATE.format(
-                    split_idx=turn_valid_idx
-                )
-                if user_text:
-                    instruction += (
-                        "\n\n## 当前任务（保留，不要总结）\n"
-                        f"{user_text}\n"
-                    )
-                try:
-                    before, after = self._perform_full_compact(
-                        KEEP_USER_MESSAGES,
-                        reason=f"上下文超过 {int(CONTEXT_FORCE_COMPACT_RATIO * 100)}% 强制压缩",
-                        split_idx=turn_valid_idx,
-                        insert_before=turn_idx,
-                        instruction=instruction,
-                    )
-                except Exception as e:  # noqa: BLE001 —— 压缩失败不阻断本轮
-                    logger.warning(f"[上下文] 强制压缩失败: {e}")
-                else:
-                    if after < before:
-                        self.runner.cache_state.reset_after_compact()
-                        self.runner.cache_state.on_compression(2)
-                        return True
-                    logger.warning("[上下文] 强制压缩未生效（消息不足或摘要失败）")
-            # 压缩未生效 → 至少注入收尾提示
-
-        if getattr(self.runner, "_context_warning_issued", False):
             return False
-        self.runner._context_warning_issued = True
-        self.runner.add_message(
-            "user",
-            f"当前上下文已超过模型工作预算（{ratio:.0%}，{tokens:,} / "
-            f"{max_tokens:,} tokens）。请尽快收尾：完成当前操作，"
-            "不要再开启新任务，尽快给出最终答复。",
-            meta={"context_warning": True},
-        )
-        logger.warning(
-            f"[上下文] 注入收尾提示 ({ratio:.0%} ≥ {CONTEXT_WARN_RATIO:.0%})"
-        )
-        return True
+
+        if getattr(self.runner, "_force_compact_failed", False):
+            return False
+
+        _, user_text = self._last_user_input_message()
+        instruction = self._SUMMARY_INSTRUCTION_TEMPLATE.format(split_idx=0)
+        if user_text:
+            instruction += (
+                "\n\n## 当前任务（保留，不要总结）\n"
+                f"{user_text}\n"
+            )
+        try:
+            before, after = self._perform_full_compact(
+                KEEP_USER_MESSAGES,
+                reason="上下文达到 100% 强制压缩",
+                instruction=instruction,
+            )
+        except Exception as e:  # noqa: BLE001 —— 压缩失败不阻断本轮
+            self.runner._force_compact_failed = True
+            logger.warning(f"[上下文] 强制压缩失败: {e}")
+            return False
+        if after < before:
+            self.runner._force_compact_failed = False
+            self.runner.cache_state.reset_after_compact()
+            self.runner.cache_state.on_compression(2)
+            return True
+        self.runner._force_compact_failed = True
+        logger.warning("[上下文] 强制压缩未生效（消息不足或摘要失败）")
+        return False
 
     def _check_and_compress(self) -> None:
         """3-layer compression before LLM call.
 
-        Layer 1: Microcompact (mark orphan tool_results and old error pairs)
-        Layer 2: 常规压缩推迟到下一轮用户输入前（maybe_full_compact_for_user_input）；
-                 回合中途只做压力保护（100% 收尾提示 / 150% 压缩当前轮之前的上下文）
+        Layer 1: Microcompact（只标记孤立 tool_result）
+        Layer 2: 80% 图片降级；80–100% 只记待压缩；≥100% 强制全压缩
         Layer 3: Emergency body size (replace old images with placeholders)
         """
         from core.compression import (
-            microcompact_mark_orphans_and_errors,
+            microcompact_mark_orphans,
         )
 
         # 10MB：仅用于 full 模式的应急降级。current_turn 模式的图片由请求级
@@ -998,19 +1079,28 @@ class TurnExecutor:
         MAX_BODY_SIZE = 10_000_000
 
         # Layer 1: Microcompact
-        invalidated = microcompact_mark_orphans_and_errors(self.runner.messages)
+        invalidated = microcompact_mark_orphans(self.runner.messages)
         if invalidated > 0:
             logger.debug(f"[Microcompact] 标记 {invalidated} 条消息为无效")
             self.runner._invalidate_message_cache()
+            self.runner._reset_usage_anchor()
             self.runner.cache_state.on_compression(1)
             self._record_compaction_event(
                 f"[上下文压缩] L1 轻量压缩：标记 {invalidated} 条消息无效",
                 {"layer": 1, "invalidated": invalidated},
             )
 
-        # Layer 2 常规压缩推迟到下一轮用户输入前（maybe_full_compact_for_user_input）；
-        # 回合中途只做压力保护：≥100% 收尾提示，≥150% 强制全压缩。
+        # Layer 2：80% 先降图片；80–100% 只记待压缩；≥100% 强制全压缩。
         messages = self.build_projected_messages()
+        measured = self._measure_context(messages)
+        max_tokens = int(getattr(self.runner.model, "max_context_tokens", 0) or 0)
+        if max_tokens > 0 and measured >= int(max_tokens * IMAGE_DEMOTE_RATIO):
+            added = self._demote_oldest_images()
+            if added:
+                logger.info(
+                    f"[上下文] 80% 软线图片降级: {added} 张（{measured:,} / {max_tokens:,}）"
+                )
+                messages = self.build_projected_messages()
         if self._enforce_context_pressure(messages):
             messages = self.build_projected_messages()
 
@@ -1040,6 +1130,7 @@ class TurnExecutor:
                 saved = self._mark_old_images_invalid(max_body_size=MAX_BODY_SIZE)
                 if saved > 0:
                     logger.info(f"[上下文] 图片替换完成，节省 {saved} 字节")
+                    self.runner._last_usage_anchor = None
                     self.runner.cache_state.on_compression(3)
                     self._record_compaction_event(
                         f"[上下文压缩] L3 紧急压缩：替换旧图片，节省 {saved} 字节",
@@ -1070,21 +1161,38 @@ class TurnExecutor:
         """
 
         all_messages = self.runner.messages
-        total_tokens = self.runner._count_messages_tokens(self.build_projected_messages(force_reference=True))
+        total_tokens = (
+            self.runner._count_messages_tokens(self.build_projected_messages())
+            + self._prompt_overhead_tokens()
+        )
 
-        # Find split point
-        valid_messages = self.runner.get_valid_messages()
+        # Find split point（保留 _meta：外置结果/_图片 key 的 token 估算需要）
+        valid_messages = self.runner.get_valid_messages(strip_meta=False)
         if split_idx is None:
             # 显式 keep_tokens=0 表示「不按 token 预算」，退回 keep_user_messages 切分；
             # 只有未传（None）时才用模型上下文比例推导预算。
             budget = self._compact_keep_tokens() if keep_tokens is None else keep_tokens
             if budget > 0:
                 split_idx = self.runner._find_split_by_token_budget(valid_messages, budget)
+                if split_idx <= 0:
+                    # 尾巴预算覆盖了全部消息（小窗口/短会话）：退回用户消息切分，
+                    # 至少把更早的轮次摘掉，避免永远抛 "Not enough messages"。
+                    split_idx = self.runner._find_split_by_user_messages(
+                        valid_messages, keep_user_messages
+                    )
             else:
                 split_idx = self.runner._find_split_by_user_messages(
                     valid_messages, keep_user_messages
                 )
         split_idx = max(0, min(int(split_idx), len(valid_messages)))
+        # 连续 user 消息会被 assemble_context 合并；切在合并边界前会让摘要前缀
+        # 与主请求不一致，因此把 split 推到合并后的整条末尾。
+        while (
+            0 < split_idx < len(valid_messages)
+            and valid_messages[split_idx - 1].get("role") == "user"
+            and valid_messages[split_idx].get("role") == "user"
+        ):
+            split_idx += 1
         if split_idx <= 0:
             raise ValueError("Not enough messages to compress")
 
@@ -1096,7 +1204,7 @@ class TurnExecutor:
         # Summarize old messages FIRST — only invalidate them after the summary
         # succeeds. Invalidating before summarizing would permanently hide the
         # old history if the summary LLM call fails.
-        old_messages = valid_messages[:split_idx]
+        old_messages = copy.deepcopy(valid_messages[:split_idx])
         if not old_messages:
             # Nothing to summarize
             return total_tokens, total_tokens
@@ -1109,10 +1217,21 @@ class TurnExecutor:
                 else None
             )
         summary = self.runner._summarize_messages(
-            split_idx=split_idx, instruction=instruction
+            split_idx=split_idx,
+            instruction=instruction,
+            messages_snapshot=old_messages,
+            image_state=self._summary_image_state(),
         )
         if summary.startswith("(摘要生成失败") or summary.startswith("（摘要生成失败"):
-            logger.error("摘要生成失败，跳过压缩")
+            logger.error("摘要生成失败，跳过压缩: %s", getattr(self, "_last_summary_error", ""))
+            return total_tokens, total_tokens
+
+        old_tokens = self.runner._count_messages_tokens(old_messages)
+        if approx_token_count(summary) >= old_tokens:
+            logger.warning(
+                "[上下文] 摘要未缩小旧区间（%s >= %s），跳过压缩",
+                approx_token_count(summary), old_tokens,
+            )
             return total_tokens, total_tokens
 
         # Mark messages before split as invalid (using _meta.valid).
@@ -1149,8 +1268,13 @@ class TurnExecutor:
         summary_msg = self.runner.messages[insert_at]
 
         self.runner._invalidate_message_cache()
+        self.runner._last_usage_anchor = None
+        self.runner._pending_usage_anchor = None
 
-        new_tokens = self.runner._count_messages_tokens(self.runner.get_valid_messages())
+        new_tokens = (
+            self.runner._count_messages_tokens(self.build_projected_messages())
+            + self._prompt_overhead_tokens()
+        )
         compaction_meta = {
             "layer": 2,
             "before_tokens": total_tokens,
@@ -1170,8 +1294,11 @@ class TurnExecutor:
 
     # 结构化压缩模板：从对话中提取关键字段，防止压缩后丢失失败路径/验证状态/用户约束
     # 摘要指令模板：不含对话文本（模型通过 cache prefix 已看到完整对话）
-    _SUMMARY_INSTRUCTION_TEMPLATE = """请总结我们对话的前 {split_idx} 条消息的内容。
+    _SUMMARY_INSTRUCTION_TEMPLATE = """请总结以上旧区间的内容（摘要只覆盖这段旧区间，更新的消息会在摘要之后出现）。
 按以下结构用中文总结，每节用简短条目（无内容写"无"）。不要调用任何工具，只输出总结文本。
+
+## 用户原始请求（按时间顺序，尽量保留原话）
+（用户最初和后续提出的请求；首条用户请求也在旧区间内，必须保留原话，不要只写概括）
 
 ## 当前目标
 （用户的主要需求和期望结果）
@@ -1214,13 +1341,39 @@ class TurnExecutor:
         instruction: str | None = None,
         pending_tool_use_id: str = "",
         system_prompt: str | list[str] | None = None,
+        messages_snapshot: list[dict] | None = None,
+        image_state: dict | None = None,
     ) -> str:
         """Cache-aware 摘要：复用主对话的 system+tools+messages prefix 共享缓存。
 
         ``instruction`` 为空时用压缩模板；handoff 传入已填充的指令（不再次 format）。
         ``pending_tool_use_id`` 非空时闭合快照里的当前 tool_use，不污染原消息。
+        ``messages_snapshot`` 非空时只序列化该区间（全压缩 fork 旧区间用），
+        ``image_state`` 复用上一请求的 (turn_id, demoted_paths, retired_ids) 快照。
         """
-        if pending_tool_use_id:
+        self._last_summary_error = ""
+        if messages_snapshot is not None:
+            snapshot = copy.deepcopy(messages_snapshot)
+            build_layers = getattr(self.runner, "_build_user_layers", None)
+            inject = build_layers() if callable(build_layers) else []
+            from core.prompt_builder import assemble_context
+
+            snapshot = assemble_context(snapshot, inject)
+            state = image_state or {}
+            api_messages = self._messages_to_api(
+                snapshot,
+                resolve_results=True,
+                force_reference=False,
+                image_turn_id=state.get("turn_id"),
+                demoted_paths=state.get("demoted_paths"),
+                retired_ids=state.get("retired_ids"),
+                latch_budget=False,
+            )
+            text = instruction or self._SUMMARY_INSTRUCTION_TEMPLATE.format(
+                split_idx=split_idx
+            )
+            api_messages.append(Message(role="user", content=text))
+        elif pending_tool_use_id:
             api_messages = self._prepare_messages_for_llm(
                 pad_dangling=False, force_reference=True
             )
@@ -1247,15 +1400,17 @@ class TurnExecutor:
             )
             api_messages.append(Message(role="user", content=text))
 
+        last_prefix = self._current_last_prefix()
         if system_prompt is None:
-            system_prompt = self.runner._build_system_prompt()
+            system_prompt = last_prefix.get("system") or self.runner._build_system_prompt()
+        tools = last_prefix.get("tools") or self.runner.tool_schemas
 
         try:
             call_start = time.monotonic()
             response = self.runner.client.chat(
                 messages=api_messages,
                 system=system_prompt,
-                tools=self.runner.tool_schemas,
+                tools=tools,
                 session_id=self.runner.master_session_id,
             )
 
@@ -1279,8 +1434,19 @@ class TurnExecutor:
                         f"total_input={total_input:,} ({cache_read/total_input:.0%} 命中)"
                     )
 
-            return response.get_text() or "（摘要生成失败）"
+            text = response.get_text() or ""
+            stop_reason = str(getattr(response, "stop_reason", "") or "")
+            if stop_reason in ("length", "max_tokens"):
+                self._last_summary_error = f"stop_reason={stop_reason}"
+                logger.error("[上下文] 摘要被截断: %s", stop_reason)
+                return "（摘要生成失败，请查看完整历史）"
+            if not text.strip():
+                self._last_summary_error = "empty_summary"
+                logger.error("[上下文] 摘要为空（可能只有 tool_use）")
+                return "（摘要生成失败，请查看完整历史）"
+            return text
         except Exception:
+            self._last_summary_error = "exception"
             logger.error("[上下文] 摘要生成失败")
             return "（摘要生成失败，请查看完整历史）"
 
@@ -1348,11 +1514,12 @@ class TurnExecutor:
         if not self.runner.get_valid_messages():
             return
 
-        from core.compression import microcompact_mark_orphans_and_errors
+        from core.compression import microcompact_mark_orphans
 
-        invalidated = microcompact_mark_orphans_and_errors(self.runner.messages)
+        invalidated = microcompact_mark_orphans(self.runner.messages)
         if invalidated:
             self.runner._invalidate_message_cache()
+            self.runner._reset_usage_anchor()
             self._record_compaction_event(
                 f"[上下文压缩] L1 轻量压缩：标记 {invalidated} 条消息无效",
                 {"layer": 1, "invalidated": invalidated},
@@ -1579,18 +1746,47 @@ class TurnExecutor:
         if pad_dangling:
             self.runner._pad_dangling_tool_results()
         messages = self.runner._get_messages_with_header()
+        return self._messages_to_api(
+            messages,
+            resolve_results=resolve_results,
+            force_reference=force_reference,
+        )
+
+    def _messages_to_api(
+        self,
+        messages: list[dict],
+        *,
+        resolve_results: bool = True,
+        force_reference: bool = False,
+        image_turn_id: str | None = None,
+        demoted_paths: set[str] | None = None,
+        retired_ids: set[str] | None = None,
+        latch_budget: bool = True,
+    ) -> list[Message]:
+        """消息列表 → API Message 对象；主请求与摘要快照共用同一条管道。"""
         if resolve_results:
             messages = self._resolve_tool_results(messages)
         # 图片投影/预算依赖 _meta（turn_id/path），必须在剥离内部元数据之前执行
-        if self._image_mode() == "current_turn" or force_reference:
+        demoted = (
+            demoted_paths if demoted_paths is not None
+            else getattr(self.runner, "_demoted_image_paths", set())
+        )
+        if self._image_mode() == "current_turn" or force_reference or demoted:
+            # full 模式不按 turn 投影，只应用 demoted/超大图；current_turn 才按回合
+            turn_id = (
+                image_turn_id if image_turn_id is not None
+                else self._effective_turn_id()
+            ) if self._image_mode() == "current_turn" else ""
             messages = project_images_for_request(
                 messages,
-                self._effective_turn_id(),
+                turn_id,
                 force_reference=force_reference,
-                demoted_paths=getattr(self.runner, "_demoted_image_paths", set()),
+                demoted_paths=demoted,
             )
         if not force_reference:
-            messages = self._apply_image_budget(messages, latch=True)
+            messages = self._apply_image_budget(
+                messages, latch=latch_budget, retired_ids=retired_ids,
+            )
         if "image" not in (self.runner.model.input or []):
             # 先降级再剥 meta：降级文本要读 _meta.path
             messages = self._strip_images_from_messages(messages)
@@ -1626,6 +1822,32 @@ class TurnExecutor:
         else:
             self.runner.save_messages()
 
+    @staticmethod
+    def _stable_system_parts(system_prompt) -> list[str]:
+        """取 system 的稳定前缀（动态边界之前）；str 视为整体稳定。"""
+        if isinstance(system_prompt, str):
+            return [system_prompt]
+        if not isinstance(system_prompt, list):
+            return []
+        from core.prompt_builder import DYNAMIC_BOUNDARY
+
+        parts: list[str] = []
+        for part in system_prompt:
+            if part == DYNAMIC_BOUNDARY:
+                break
+            if isinstance(part, str) and part:
+                parts.append(part)
+        return parts
+
+    def _prefix_fingerprint(self, system_prompt) -> str:
+        """稳定前缀指纹：system 静态段 + tools；不包含日期/todo/记忆等动态段。"""
+        payload = {
+            "system": self._stable_system_parts(system_prompt),
+            "tools": self.runner.tool_schemas or [],
+        }
+        raw = json.dumps(payload, ensure_ascii=False, sort_keys=True)
+        return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
     def _capture_request_prefix(self, system_prompt, response) -> None:
         """记录本次请求的 system/tools 配置与缓存统计，供建议生成原样复用（§3.2）。
 
@@ -1643,7 +1865,27 @@ class TurnExecutor:
                 "session_id": self.runner.master_session_id,
                 "cache_read": int(getattr(usage, "cache_read_tokens", 0) or 0) if usage else 0,
                 "cache_write": int(getattr(usage, "cache_write_tokens", 0) or 0) if usage else 0,
+                "image_state": {
+                    "turn_id": self._effective_turn_id(),
+                    "demoted_paths": set(
+                        getattr(self.runner, "_demoted_image_paths", set())
+                    ),
+                    "retired_ids": set(
+                        getattr(self.runner, "_retired_image_carriers", set())
+                    ),
+                },
             }
+            if usage:
+                # assistant 消息稍后由 loop 写入；先挂 pending，add_message 落定锚点。
+                self.runner._pending_usage_anchor = {
+                    "total": usage.prompt_tokens_total(
+                        getattr(self.runner.model, "protocol", "")
+                    ) + int(usage.output_tokens or 0),
+                    "fingerprint": self._prefix_fingerprint(system_prompt),
+                    "model": getattr(client, "model_name", ""),
+                    "base_url": getattr(client, "base_url", "") or "",
+                    "output_tokens": int(usage.output_tokens or 0),
+                }
         except Exception:  # noqa: BLE001 —— 捕获失败不影响主流程
             logger.debug("[suggest] 捕获请求前缀失败", exc_info=True)
 

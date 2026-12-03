@@ -10,6 +10,7 @@ from unittest.mock import patch
 import pytest
 
 from core.base_session_runner import BaseSessionRunner
+from core.compression import count_messages_tokens
 from core.session_runner_runtime.executor import TurnExecutor
 from core.tools.base import ToolResult
 
@@ -132,6 +133,88 @@ class TestForwardsPassthrough:
         assert m1[0]["content"][0]["content"] == "data"
 
 
+class TestImageDemotion:
+    def test_demote_all_images_in_batches_without_touching_messages(self, runner):
+        images = []
+        for i in range(10):
+            images.append({
+                "role": "user",
+                "content": [{
+                    "type": "image",
+                    "id": f"img{i}",
+                    "source": {"data": "base64data"},
+                    "_meta": {"path": f"img{i}.png"},
+                }],
+                "_meta": {},
+            })
+        runner.messages = images
+
+        with patch.object(runner.runner, "_image_mode", return_value="full"), \
+             patch.object(runner.runner, "_measure_context", return_value=999999):
+            added = runner.runner._demote_oldest_images(batch=8, soft_limit=0)
+
+        assert added == 10
+        assert runner._demoted_image_paths == {f"img{i}.png" for i in range(10)}
+        # 降级只改请求投影，不改原消息
+        assert all(m["content"][0]["type"] == "image" for m in images)
+
+
+class TestSummaryValidation:
+    def test_truncated_summary_is_rejected(self, runner):
+        from core.llm import LLMResponse, TextBlock
+
+        class _Client:
+            model_name = "fake"
+            base_url = "https://example.invalid"
+
+            def chat(self, **kwargs):
+                return LLMResponse(
+                    content=[TextBlock(text="被截断的摘要")],
+                    stop_reason="length",
+                )
+
+        runner.client = _Client()
+        runner.runner._last_request_prefix = None
+        result = runner.runner._summarize_messages(
+            messages_snapshot=[{"role": "user", "content": "旧消息"}],
+        )
+        assert "摘要生成失败" in result
+        assert runner.runner._last_summary_error == "stop_reason=length"
+
+
+class TestUsageAnchor:
+    def test_anchor_uses_provider_usage_plus_delta(self, runner):
+        runner.add_message("user", "旧消息")
+        messages = runner.build_projected_messages()
+        fingerprint = runner.runner._prefix_fingerprint(runner._build_system_prompt())
+        runner._last_usage_anchor = {
+            "total": 1000,
+            "message_count": len(messages),
+            "fingerprint": fingerprint,
+            "model": getattr(runner.client, "model_name", ""),
+            "base_url": getattr(runner.client, "base_url", "") or "",
+        }
+        runner.add_message("user", "新增消息")
+        messages = runner.build_projected_messages()
+        delta = count_messages_tokens(messages[len(messages) - 1:])
+        # anchor.total 已含 system/tools，不再加 overhead
+        assert runner.runner._measure_context(messages) == 1000 + delta
+
+    def test_anchor_invalidated_on_model_switch(self, runner):
+        runner.add_message("user", "旧消息")
+        messages = runner.build_projected_messages()
+        runner._last_usage_anchor = {
+            "total": 1000,
+            "message_count": len(messages),
+            "fingerprint": runner.runner._prefix_fingerprint(runner._build_system_prompt()),
+            "model": "another-model",
+            "base_url": "https://example.invalid",
+        }
+        assert runner.runner._measure_context(messages) == (
+            count_messages_tokens(messages) + runner.runner._prompt_overhead_tokens()
+        )
+
+
 class TestContextPressure:
     """回合中途压力：100% 收尾提示 / 150% 强制全压缩。"""
 
@@ -155,56 +238,54 @@ class TestContextPressure:
         assert tokens >= 1000
         assert ratio >= 1.0
 
-    def test_warn_at_100_percent_once(self, runner, monkeypatch):
+    def test_no_mid_turn_compact_between_80_and_100(self, runner, monkeypatch):
+        """80%–100% 只记待压缩，不注入模型可见收尾提示。"""
         monkeypatch.setattr(runner.model, "max_context_tokens", 1000)
-        # 英文约 4 字符/token → 4800 字符 ≈ 1200 tokens（120%）
         runner.add_message("user", "x" * 4800)
 
-        with patch.object(runner.runner, "_perform_full_compact") as compact:
+        with patch.object(runner.runner, "_measure_context", return_value=900), \
+             patch.object(runner.runner, "_perform_full_compact") as compact:
             runner._check_and_compress()
             runner._check_and_compress()
 
         compact.assert_not_called()
-        warnings = [
-            m for m in runner.messages
-            if (m.get("_meta") or {}).get("context_warning")
-        ]
-        assert len(warnings) == 1
-        assert "尽快收尾" in warnings[0]["content"]
-        assert "120%" in warnings[0]["content"]
+        assert not any(
+            (m.get("_meta") or {}).get("context_warning")
+            for m in runner.messages
+        )
+        assert runner._pending_compact_notified is True
 
-    def test_force_compact_at_150_percent(self, runner, monkeypatch):
+    def test_force_compact_at_100_percent(self, runner, monkeypatch):
         monkeypatch.setattr(runner.model, "max_context_tokens", 1000)
         runner.add_message("user", "旧任务")
         runner.add_message("assistant", "旧答复")
-        last_input = "x" * 7000  # ≈ 1750 tokens（175%）
+        last_input = "x" * 7000
         runner.add_message("user", last_input)
 
-        with patch.object(
-            runner.runner, "_perform_full_compact", return_value=(100, 50)
-        ) as compact:
+        with patch.object(runner.runner, "_measure_context", return_value=1100), \
+             patch.object(
+                 runner.runner, "_perform_full_compact", return_value=(100, 50)
+             ) as compact:
             runner._check_and_compress()
 
         compact.assert_called_once()
         kwargs = compact.call_args.kwargs
-        # 以当前轮初始输入为切分点：只压缩它之前的 2 条消息
-        assert kwargs["split_idx"] == 2
-        assert kwargs["insert_before"] == 2
-        assert "前 2 条消息" in kwargs["instruction"]
+        # 100% 使用标准切分（不再指定「只压当前轮之前」）
+        assert "split_idx" not in kwargs
+        assert "insert_before" not in kwargs
         assert last_input in kwargs["instruction"]
-        assert "150%" in kwargs["reason"]
-        # 150% 分支直接压缩，不再追加 100% 收尾提示
+        assert "100%" in kwargs["reason"]
         assert not any(
             (m.get("_meta") or {}).get("context_warning")
             for m in runner.messages
         )
 
-    def test_force_compact_keeps_current_round(self, runner, monkeypatch):
-        """150% 只压缩当前轮之前；本轮初始输入与中途工具结果保留，不重跑。"""
+    def test_force_compact_uses_standard_split(self, runner, monkeypatch):
+        """100% 强制压缩包含当前回合，使用标准 20k 尾巴切分。"""
         monkeypatch.setattr(runner.model, "max_context_tokens", 1000)
         runner.add_message("user", "旧任务")
         runner.add_message("assistant", "旧答复")
-        current = "x" * 4000  # 本轮初始用户输入
+        current = "x" * 4000
         runner.add_message("user", current)
         runner.add_message("assistant", [{
             "type": "tool_use", "id": "t1", "name": "bash", "input": {},
@@ -213,21 +294,16 @@ class TestContextPressure:
             "type": "tool_result", "tool_use_id": "t1", "content": "y" * 4000,
         }])
 
-        with patch.object(
-            runner.runner, "_perform_full_compact", return_value=(100, 50)
-        ) as compact:
+        with patch.object(runner.runner, "_measure_context", return_value=1100), \
+             patch.object(
+                 runner.runner, "_perform_full_compact", return_value=(100, 50)
+             ) as compact:
             runner._check_and_compress()
 
         kwargs = compact.call_args.kwargs
-        assert kwargs["split_idx"] == 2
-        assert kwargs["insert_before"] == 2
+        assert "split_idx" not in kwargs
+        assert "insert_before" not in kwargs
         assert current in kwargs["instruction"]
-        # 当前轮中途工具结果仍在有效上下文里，没有被压力处理剔除
-        assert any(
-            isinstance(m.get("content"), list)
-            and any(b.get("type") == "tool_result" for b in m["content"])
-            for m in runner.get_valid_messages()
-        )
 
     def test_last_user_input_skips_tool_results_and_synthetic(self, runner):
         runner.add_message("user", "真实输入")
@@ -237,21 +313,21 @@ class TestContextPressure:
         runner.add_message("user", "循环警告", meta={"loop_warning": True})
         assert runner.runner._last_user_input_text() == "真实输入"
 
-    def test_force_compact_failure_falls_back_to_warning(self, runner, monkeypatch):
-        """150% 压缩未生效（消息不足/摘要失败）时，至少注入 100% 收尾提示。"""
+    def test_force_compact_failure_does_not_inject_warning(self, runner, monkeypatch):
+        """100% 压缩未生效（消息不足/摘要失败）时只记录，不注入收尾提示。"""
         monkeypatch.setattr(runner.model, "max_context_tokens", 1000)
         runner.add_message("user", "旧任务")
         runner.add_message("assistant", "旧答复")
         runner.add_message("user", "x" * 7000)
 
-        with patch.object(
-            runner.runner, "_perform_full_compact", return_value=(100, 100)
-        ) as compact:
+        with patch.object(runner.runner, "_measure_context", return_value=1100), \
+             patch.object(
+                 runner.runner, "_perform_full_compact", return_value=(100, 100)
+             ) as compact:
             runner._check_and_compress()
 
         compact.assert_called_once()
-        warnings = [
-            m for m in runner.messages
-            if (m.get("_meta") or {}).get("context_warning")
-        ]
-        assert len(warnings) == 1
+        assert not any(
+            (m.get("_meta") or {}).get("context_warning")
+            for m in runner.messages
+        )
