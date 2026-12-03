@@ -309,6 +309,48 @@ class TestConsolidation:
         assert _write_summary(str(memory), summary, by_type=by_type) is False
         assert old.read_text(encoding="utf-8") == "## Project State\nold"
 
+    def test_catalog_lines_orders_newest_first(self, tmp_path):
+        """摘要输入目录按 updated 倒序，最新条目排在最前。"""
+        from core.memory_pipeline import _catalog_lines
+
+        store = MemoryStore(str(tmp_path / "memory"))
+        for name, updated in (
+            ("old", "2020-01-01 00:00:00"),
+            ("new", "2026-12-03 00:00:00"),
+            ("mid", "2024-06-01 00:00:00"),
+        ):
+            store.store(type_="fact", name=name, title=name, content="x")
+            path = store._entry_path("fact", name)
+            fm, body = store._load_file(path)
+            fm["updated"] = updated
+            store._save_file(path, fm, body)
+
+        lines = _catalog_lines(store).splitlines()
+        order = [line.split(" | ")[0].removeprefix("- ") for line in lines if line.startswith("- ")]
+        assert order == ["new", "mid", "old"]
+
+    def test_catalog_lines_dual_channel_keeps_used_and_recent(self, tmp_path):
+        """最近通道保新条目，使用通道按 last_used 保留仍在用的旧条目。"""
+        from core.memory_pipeline import _catalog_lines
+
+        store = MemoryStore(str(tmp_path / "memory"))
+        for name, updated, last_used, uses in (
+            ("new", "2026-12-03 00:00:00", "", 0),
+            ("old-hot", "2020-01-01 00:00:00", "2026-12-02 00:00:00", 40),
+            ("old-cold", "2019-01-01 00:00:00", "2019-01-01 00:00:00", 1),
+        ):
+            store.store(type_="fact", name=name, title=name, content="x")
+            path = store._entry_path("fact", name)
+            fm, body = store._load_file(path)
+            fm["updated"] = updated
+            fm["last_used"] = last_used
+            fm["usage_count"] = uses
+            store._save_file(path, fm, body)
+
+        lines = _catalog_lines(store, per_type=2).splitlines()
+        order = [line.split(" | ")[0].removeprefix("- ") for line in lines if line.startswith("- ")]
+        assert order == ["new", "old-hot"]
+
     def test_validate_summary_type_coverage(self):
         from core.memory_pipeline import validate_summary
 

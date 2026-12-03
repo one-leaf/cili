@@ -800,6 +800,7 @@ class MemoryStore:
                 "title": str(fm.get("title", "")),
                 "tags": [str(t) for t in (fm.get("tags") or [])],
                 "updated": str(fm.get("updated", "")),
+                "last_used": str(fm.get("last_used", "")),
                 "usage_count": int(fm.get("usage_count", 0) or 0),
             }
             for fm in entries

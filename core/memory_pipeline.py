@@ -139,6 +139,8 @@ CONSOLIDATION_SYSTEM_PROMPT = (
     "existing entry under a different type, update that entry and correct its type instead of adding a duplicate.\n"
     f"{_WHAT_NOT_TO_SAVE}\n"
     "- summary: a refreshed global summary of the workspace memory, <= 1500 tokens, written in the language of the memory content.\n"
+    "- Order items within each section by recency, newest first (use the entries' updated dates); "
+    "put current state and recent decisions ahead of older history.\n"
     "- The summary MUST contain these exact headings in order: `## User Profile` (optional), "
     "`## User Preferences`, `## Project State`, `## Reusable Techniques`, `## References`. "
     "If a type has no entries, write `none` under its heading. Do not add other headings."
@@ -730,6 +732,8 @@ SUMMARY_SYSTEM_PROMPT = (
     "The summary MUST contain these exact headings in order: `## User Profile` (optional), "
     "`## User Preferences`, `## Project State`, `## Reusable Techniques`, `## References`. "
     "If a type has no entries, write `none` under its heading. Do not add other headings.\n"
+    "Order items within each section by recency, newest first (use the catalog's updated dates); "
+    "put current state and recent decisions ahead of older history.\n"
     "Keep the whole summary <= 1500 tokens. Write in the language of the memory content. "
     "Summarize themes and current conclusions; do not copy entry bodies. "
     "Prefer preserving still-valid facts from the previous summary; update or remove ones "
@@ -742,18 +746,40 @@ _SUMMARY_CATALOG_MAX_CHARS = 24 * 1024
 
 def _catalog_lines(store: MemoryStore, per_type: int = _SUMMARY_CATALOG_PER_TYPE,
                    max_chars: int = _SUMMARY_CATALOG_MAX_CHARS) -> str:
-    """按类型抽样目录：每类按 usage/updated 取前 N，控制摘要输入预算。"""
+    """按类型双通道抽样，控制摘要输入预算。
+
+    最近通道（updated 倒序）保证刚写入、还没被读过的条目进摘要；使用通道
+    （last_used 倒序，usage_count 兜底）保证仍在反复使用的稳定知识不被新条目
+    挤掉。合并去重后仍按 updated 倒序输出，最新在前。
+    """
+    limit = max(0, per_type)
+    recent_n = min(limit, max(1, limit * 3 // 4)) if limit else 0
+    used_n = limit - recent_n
     grouped: dict[str, list[dict]] = {t: [] for t in MEMORY_TYPES}
     for item in store.catalog():
         t = item.get("type") if item.get("type") in MEMORY_TYPES else "fact"
         grouped[t].append(item)
     lines: list[str] = []
     for t in MEMORY_TYPES:
-        items = sorted(
-            grouped[t],
-            key=lambda i: (i.get("usage_count", 0), str(i.get("updated", ""))),
+        pool = grouped[t]
+        recent = sorted(
+            pool,
+            key=lambda i: (str(i.get("updated", "")), i.get("usage_count", 0)),
             reverse=True,
-        )[:max(0, per_type)]
+        )[:recent_n]
+        used = sorted(
+            pool,
+            key=lambda i: (str(i.get("last_used", "")), i.get("usage_count", 0)),
+            reverse=True,
+        )[:used_n]
+        picked: dict[str, dict] = {}
+        for item in recent + used:
+            picked.setdefault(str(item.get("name", "")), item)
+        items = sorted(
+            picked.values(),
+            key=lambda i: (str(i.get("updated", "")), i.get("usage_count", 0)),
+            reverse=True,
+        )[:limit]
         if not items:
             continue
         lines.append(f"### {t}")
