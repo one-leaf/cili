@@ -283,6 +283,31 @@ class TestFindRead:
 
         assert store.read("daily")[0]["usage_count"] == 2
 
+    def test_find_status_stale_includes_age_and_manual(self, store):
+        """status=stale 既包含超 30 天的条目，也包含手动标记 stale 的条目。"""
+        store.store(type_="fact", name="old", title="Old", content="common body")
+        store.store(type_="fact", name="fresh", title="Fresh", content="common body")
+        store.store(type_="fact", name="manual", title="Manual", content="common body")
+        store.update("manual", status="stale")
+
+        path = store._entry_path("fact", "old")
+        fm, body = store._load_file(path)
+        fm["updated"] = "2020-01-01 00:00:00"
+        store._save_file(path, fm, body)
+
+        names = {e["name"] for e in store.find("common", status="stale")}
+        assert {"old", "manual"} <= names
+        assert "fresh" not in names
+
+    def test_find_explained_reports_partial_match(self, store):
+        """部分匹配兜底必须显式标记，避免把 2/3 词命中当成完整命中。"""
+        store.store(type_="fact", name="ab", title="alpha beta", content="body")
+
+        page, total, partial = store.find_explained("alpha beta nosuchterm")
+        assert page and page[0]["name"] == "ab"
+        assert total == 1
+        assert partial is True
+
     def test_find_excludes_archived(self, store):
         store.store(type_="fact", name="gone", title="Gone Entry", content="x")
         store.archive("gone")
@@ -329,6 +354,13 @@ class TestMutation:
         assert fm["type"] == "skill"
         assert not (tmp_path / "memory" / "entries" / "fact" / "up.md").exists()
 
+    def test_update_refs_append_and_clear(self, store):
+        store.store(type_="fact", name="up", title="Old", content="v1", refs=["a"])
+        store.update("up", refs=["b"])
+        assert store.peek("up")[0]["refs"] == ["a", "b"]
+        store.update("up", refs=[])
+        assert (store.peek("up")[0].get("refs") or []) == []
+
     def test_update_description_too_long(self, store):
         store.store(type_="fact", name="up", title="Old", content="v1")
         with pytest.raises(ValueError):
@@ -344,6 +376,22 @@ class TestMutation:
         assert path.is_file()
         store.delete("del")
         assert not path.exists()
+
+    def test_store_unarchives_and_cleans_empty_dir(self, store, tmp_path):
+        store.store(type_="fact", name="back", title="Back", content="v1")
+        store.archive("back")
+        assert (tmp_path / "memory" / "archive" / "fact" / "back.md").is_file()
+
+        result = store.store(type_="fact", name="back", title="Back", content="v2")
+
+        assert result["unarchived"] is True
+        assert not (tmp_path / "memory" / "archive" / "fact").exists()
+        assert store.peek("back")[0]["status"] == "active"
+
+    def test_restore_active_gives_clear_error(self, store):
+        store.store(type_="fact", name="alive", title="Alive", content="x")
+        with pytest.raises(ValueError, match="already active"):
+            store.restore("alive")
 
     def test_archive_restore_roundtrip(self, store, tmp_path):
         store.store(type_="fact", name="arch", title="A", content="body")

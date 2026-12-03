@@ -477,9 +477,15 @@ class MemoryStore:
             usage_count = int(existing[1].get("usage_count", 0)) if existing else 0
             last_used = existing[1].get("last_used") if existing else ""
             path = self._entry_path(type_, name)
+            unarchived = False
             if existing and existing[0] != path:
                 # 存在于 archive 且同类型 → 移回 entries（自动解除归档）
-                os.replace(existing[0], path)
+                old_path = existing[0]
+                unarchived = self.archive_dir in old_path.parents
+                path.parent.mkdir(parents=True, exist_ok=True)
+                os.replace(old_path, path)
+                if unarchived:
+                    self._cleanup_empty_dirs(old_path, self.archive_dir)
             fm = {
                 "type": type_,
                 "name": name,
@@ -497,7 +503,7 @@ class MemoryStore:
             self._save_file(path, fm, content or "")
         return {"name": name, "type": type_, "path": str(path),
                 "created": created, "updated": now, "replaced": existing is not None,
-                "preserved": preserved}
+                "unarchived": unarchived, "preserved": preserved}
 
     def _find_by_title(self, type_: str, title: str) -> tuple[Path, dict, str] | None:
         """同类型下按标题（去空白、忽略大小写）查找已有条目。"""
@@ -544,15 +550,17 @@ class MemoryStore:
 
     def find(self, query: str, type_: str | None = None, status: str | None = None,
              limit: int | None = 20, offset: int = 0) -> list[dict]:
-        """描述/正文召回：frontmatter 与正文都匹配；status=archived 时检索归档。
+        """描述/正文召回；见 find_explained。"""
+        page, _total, _partial = self.find_explained(
+            query, type_=type_, status=status, limit=limit, offset=offset)
+        return page
 
-        查询按空白/标点切词：
-        - 单词查询保持整串子串匹配（兼容旧行为）；
-        - 多词查询优先要求全部词命中（AND）；全部命中为空时退化为"至少命中
-          约 60% 的词"，按命中词数排序；
-        - 排序键：(命中词数, usage_count, updated)。
+    def find_explained(self, query: str, type_: str | None = None, status: str | None = None,
+                       limit: int | None = 20, offset: int = 0) -> tuple[list[dict], int, bool]:
+        """召回并返回 (当前页, 总命中数, 是否降级为部分匹配)。
 
-        未指定 status 时不含 archived。不递增 usage。
+        status=stale 按年龄动态判断（与 stat 的“older than 30d”一致），
+        不是 frontmatter 字面值。
         """
         query = (query or "").strip().lower()
         if not query:
@@ -569,13 +577,18 @@ class MemoryStore:
         min_full = len(terms)
         min_partial = max(1, (len(terms) * 3 + 4) // 5)
 
+        def status_match(fm: dict) -> bool:
+            s = fm.get("status", STATUS_ACTIVE)
+            if status is None:
+                return s != STATUS_ARCHIVED
+            if status == STATUS_STALE:
+                return s != STATUS_ARCHIVED and (s == STATUS_STALE or self.is_stale(fm))
+            return s == status
+
         def collect(min_hits: int) -> list[tuple[int, int, str, dict]]:
             out: list[tuple[int, int, str, dict]] = []
             for fm in entries:
-                s = fm.get("status", STATUS_ACTIVE)
-                if status is None and s == STATUS_ARCHIVED:
-                    continue
-                if status is not None and s != status:
+                if not status_match(fm):
                     continue
                 hay = _entry_haystack(fm)
                 hits = sum(1 for term in terms if term in hay)
@@ -585,13 +598,16 @@ class MemoryStore:
             return out
 
         matched = collect(min_full)
-        # 全部命中为空且是多词查询：允许部分命中，按命中数排序。
+        partial = False
+        # 全部命中为空且是多词查询：允许部分命中，按命中数排序并标记降级。
         if not matched and len(terms) > 1:
             matched = collect(min_partial)
+            partial = bool(matched)
 
         matched.sort(key=lambda item: (item[0], item[1], item[2]), reverse=True)
+        total = len(matched)
         sliced = matched[offset:] if limit is None else matched[offset:offset + max(0, int(limit))]
-        return [self._public(item[3]) for item in sliced]
+        return [self._public(item[3]) for item in sliced], total, partial
 
     def read(self, name: str) -> tuple[dict, str]:
         """读条目全文，返回 (fm, body)。
@@ -667,7 +683,8 @@ class MemoryStore:
                     r = str(r).strip()
                     if r and r not in merged:
                         merged.append(r)
-                fm["refs"] = merged
+                # 显式传空列表 = 清空 refs；非空 = 追加去重。
+                fm["refs"] = merged if refs else []
             if source is not None:
                 fm["source"] = source
             if status is not None:
@@ -711,6 +728,8 @@ class MemoryStore:
         with self._lock:
             found = self._locate_in(name, self.archive_dir)
             if not found:
+                if self._locate_in(name, self.entries_dir):
+                    raise ValueError(f"entry '{name}' is already active; nothing to restore")
                 raise ValueError(f"no archived memory entry named '{name}'")
             path, fm, body = found
             fm_type = type_ or fm.get("type") or "fact"
@@ -740,7 +759,10 @@ class MemoryStore:
         result = []
         for fm in entries:
             s = fm.get("status", STATUS_ACTIVE)
-            if status is not None and s != status:
+            if status == STATUS_STALE:
+                if s == STATUS_ARCHIVED or not (s == STATUS_STALE or self.is_stale(fm)):
+                    continue
+            elif status is not None and s != status:
                 continue
             if status is None and s == STATUS_ARCHIVED:
                 continue

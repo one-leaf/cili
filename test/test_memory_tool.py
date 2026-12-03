@@ -36,6 +36,29 @@ class TestMemoryToolStore:
         assert not result.error
         assert "'python-async'" in result.output
 
+    def test_find_partial_match_is_labeled(self, tools, test_workspace):
+        t = _memory_tool(tools)
+        t.execute(action="store", memory_type="fact", name="ab",
+                  title="alpha beta", content="body")
+        result = t.execute(action="find", query="alpha beta nosuchterm")
+        assert "partial matches" in result.output
+        assert "No entry matched all terms" in result.output
+
+    def test_find_archived_result_is_labeled(self, tools, test_workspace):
+        t = _memory_tool(tools)
+        t.execute(action="store", memory_type="fact", name="gone",
+                  title="Gone", content="body")
+        t.execute(action="archive", name="gone")
+        result = t.execute(action="find", query="gone", status="archived")
+        assert "[fact/archived]" in result.output
+
+    def test_update_writes_audit_journal(self, tools, test_workspace):
+        t = _memory_tool(tools)
+        t.execute(action="store", memory_type="fact", name="aud", title="A", content="v1")
+        t.execute(action="update", name="aud", content="v2")
+        keys = [r.get("key", "") for r in t.journal._read_records()]
+        assert any(k.startswith("update:aud:") for k in keys)
+
     def test_store_chinese_title_hash_name(self, tools, test_workspace):
         result = _memory_tool(tools).execute(
             action="store", memory_type="preference", title="用户偏好简洁回复", content="用简洁中文回复"
@@ -103,6 +126,17 @@ class TestMemoryToolStore:
                                title="X", content="Y")
             assert result.error
             assert "kebab-case" in result.output
+
+    def test_name_is_normalized_across_actions(self, tools, test_workspace):
+        """显式大写 name 在 store 后，read/update/delete 用同一字符串仍能命中。"""
+        t = _memory_tool(tools)
+        t.execute(action="store", memory_type="fact", name="ZZ-Up", title="Up", content="v1")
+        read = t.execute(action="read", name="ZZ-Up")
+        assert not read.error and "zz-up" in read.output
+        updated = t.execute(action="update", name="ZZ-Up", content="v2")
+        assert not updated.error
+        deleted = t.execute(action="delete", name="ZZ-Up")
+        assert not deleted.error
 
     def test_store_reject_uuid_name(self, tools, test_workspace):
         result = _memory_tool(tools).execute(
@@ -286,6 +320,7 @@ class TestMemoryToolConsolidate:
         assert not result.error
         assert "test-workspace" in result.output
         assert "1 stored, 1 updated" in result.output
+        assert "0 archived" in result.output
 
     def test_consolidate_no_workspaces(self, monkeypatch, tools, test_workspace):
         from core import memory_pipeline

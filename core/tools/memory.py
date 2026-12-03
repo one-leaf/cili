@@ -107,8 +107,9 @@ class MemoryTool(Tool):
             "content": {
                 "type": "string",
                 "description": (
-                    "Entry body (Markdown). Required when creating a new entry. For an "
-                    "existing same-name entry, omit to keep the old body (pass \"\" to clear). "
+                    "Entry body (Markdown). Required when creating a new entry unless a "
+                    "title-only entry is intended (e.g. a reference stub). For an existing "
+                    "same-name entry, omit to keep the old body (pass \"\" to clear). "
                     "Must be complete, not truncated."
                 )
             },
@@ -151,6 +152,9 @@ class MemoryTool(Tool):
 
     def execute(self, **kwargs: Any) -> ToolResult:
         action = kwargs.get("action", "store")
+        # name 是 slug：统一小写，避免 store 能存大写、read 却严格拒绝的不对称。
+        if isinstance(kwargs.get("name"), str):
+            kwargs["name"] = kwargs["name"].strip().lower()
         try:
             if action == "store":
                 return self._store(kwargs)
@@ -229,6 +233,8 @@ class MemoryTool(Tool):
             pass
         verb = "Updated" if result["replaced"] else "Stored"
         lines = [f"{verb} {result['type']} '{result['name']}' → {result['path']}"]
+        if result.get("unarchived"):
+            lines.append("Note: this entry was archived and has been moved back to active.")
         kept = result.get("preserved") or []
         if kept:
             lines.append(f"Preserved unchanged fields: {', '.join(kept)}")
@@ -245,7 +251,7 @@ class MemoryTool(Tool):
         if limit <= 0:
             return ToolResult("Error: limit must be > 0", error=True)
         offset = max(0, int(kwargs.get("offset") or 0))
-        results = self.store.find(
+        results, total, partial = self.store.find_explained(
             query=query,
             type_=kwargs.get("memory_type"),
             status=kwargs.get("status"),
@@ -273,16 +279,19 @@ class MemoryTool(Tool):
                 f"No memory matches for '{query}'. "
                 "Use the 'store' action to create it if worth keeping."
             )
-        total = len(self.store.find(
-            query=query,
-            type_=kwargs.get("memory_type"),
-            status=kwargs.get("status"),
-            limit=None,
-            offset=0,
-        ))
-        lines = [f"Found {total} match(es) for '{query}' (showing {len(results)}):", ""]
+        if partial:
+            lines = [
+                f"No entry matched all terms in '{query}'; showing partial matches "
+                f"({total} total, {len(results)} shown) — verify relevance:",
+                "",
+            ]
+        else:
+            lines = [f"Found {total} match(es) for '{query}' (showing {len(results)}):", ""]
         for entry in results:
-            lines.append(f"[{entry['type']}] {entry.get('title', entry['name'])} — {entry.get('description', '')}")
+            label = entry["type"]
+            if entry.get("status") == "archived":
+                label += "/archived"
+            lines.append(f"[{label}] {entry.get('title', entry['name'])} — {entry.get('description', '')}")
             lines.append(f"  name: {entry['name']}")
             lines.append(f"  updated: {entry.get('updated', '')} | uses: {entry.get('usage_count', 0)}")
             tags = entry.get("tags")
@@ -335,6 +344,7 @@ class MemoryTool(Tool):
             source=kwargs.get("source"),
             status=kwargs.get("status"),
         )
+        self._audit("update", name, "", kwargs)
         lines = [f"Updated '{name}' → {result['path']}"]
         return ToolResult("\n".join(lines))
 
@@ -417,7 +427,8 @@ class MemoryTool(Tool):
             "Memory statistics:",
             f"- entries: {stats['total']} active/stale ({by_type})",
             f"- older than 30d: {stats['stale']} | status=stale: {stats.get('status_stale', 0)} | archived: {stats['archived']}",
-            f"- journal: {pending} pending, cursor at {self.journal.cursor()}",
+            f"- journal: {pending} pending (all session journals); "
+            f"this session cursor at {self.journal.cursor()}",
         ]
         if self.workspace_uuid:
             try:
@@ -477,5 +488,5 @@ class MemoryTool(Tool):
             f"Consolidated workspace {self.workspace_uuid}: "
             f"processed {r.get('processed', 0)} record(s), "
             f"{stores} stored, {updates} updated, {others} other, "
-            f"{r.get('archived', 0)} archived, pending {r.get('pending_after', 0)}"
+            f"{len(r.get('archived') or [])} archived, pending {r.get('pending_after', 0)}"
         )
