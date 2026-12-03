@@ -1012,3 +1012,57 @@ def get_workspace_git_status(workspace_uuid: str) -> dict:
         "initialized": initialized,
         "commits": commits,
     }
+
+
+def commit_paths(workspace_uuid: str, paths: list[str], message: str,
+                 push: bool = True, retries: int = 2) -> tuple[bool, str]:
+    """只提交指定路径（维护状态文件的乐观锁用），可选 pull/push。
+
+    本地无 Git 或无远程时退化为本地提交/无操作，不作为失败。
+    """
+    workspace_dir = _get_workspace_dir(workspace_uuid)
+    if not workspace_dir:
+        return False, "工作区目录不存在"
+    if not is_git_initialized(workspace_uuid):
+        return True, "git 未初始化（本地模式）"
+    with _workspace_lock(workspace_uuid):
+        try:
+            _sync_remote_to_git(workspace_uuid)
+            _ensure_commit_identity(workspace_dir)
+            rels = [os.path.relpath(str(Path(p).resolve()), str(workspace_dir))
+                    for p in paths]
+            add = _git_cmd(workspace_dir, ["add", "--", *rels])
+            if add.returncode != 0:
+                return False, add.stderr.strip() or "git add 失败"
+            commit = _git_cmd(workspace_dir, ["commit", "-m", message])
+            if commit.returncode != 0:
+                text = f"{commit.stdout}\n{commit.stderr}".lower()
+                if "nothing to commit" in text or "no changes added" in text:
+                    return True, "无变更"
+                return False, commit.stderr.strip() or commit.stdout.strip()
+            if not push:
+                return True, "已提交"
+            remotes = _git_cmd(workspace_dir, ["remote"]).stdout.split()
+            if "origin" not in remotes:
+                return True, "已提交（无远程）"
+
+            # autostash：工作树里其他未提交改动（回合尚未自动提交）不应阻断维护同步。
+            pull = _git_net_cmd(
+                workspace_dir, ["pull", "--rebase", "--autostash", "origin", "HEAD"],
+                timeout=120,
+            )
+            if pull.returncode != 0:
+                text = f"{pull.stdout}\n{pull.stderr}".lower()
+                if ("couldn't find remote ref" not in text
+                        and "no tracking information" not in text):
+                    return False, f"pull 失败: {pull.stderr.strip() or pull.stdout.strip()}"
+
+            last_msg = "拉取成功"
+            for _ in range(max(1, retries)):
+                ok, last_msg = git_push(workspace_uuid)
+                if ok:
+                    return True, last_msg
+            return False, last_msg
+        except Exception as e:  # noqa: BLE001
+            logger.warning("[workspace-git] commit_paths 失败: %s", e)
+            return False, str(e)

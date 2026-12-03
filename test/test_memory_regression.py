@@ -98,12 +98,13 @@ def test_consolidate_only_calls_current_workspace(tools, monkeypatch):
     assert "1 stored" in result.output
 
 
-def test_stat_shows_index_path(tools):
+def test_stat_reports_entries_and_journal(tools):
     t = _tool(tools)
     _store(t, "stat-probe")
     result = t.execute(action="stat")
-    assert "index path:" in result.output
-    assert "MEMORY.md" in result.output
+    assert "entries: 1" in result.output
+    assert "journal:" in result.output
+    assert "MEMORY.md" not in result.output
 
 
 def test_archive_and_restore_actions(tools):

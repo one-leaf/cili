@@ -43,7 +43,9 @@ def test_migrate_data_dir_moves_runtime_and_config(tmp_path, monkeypatch):
     assert (data / "runtime" / "cron" / "j1" / "state.json").is_file()
     assert (data / "runtime" / "todo" / "s1.json").is_file()
     assert (data / "runtime" / "memory" / "sessions" / "s1" / "journal.jsonl").is_file()
-    assert (data / "cache" / "memory" / "MEMORY.md").is_file()
+    assert (data / "cache" / "memory" / "summary.md").is_file()
+    # 旧索引不迁移，留给启动期 cleanup_legacy_index 备份后删除
+    assert (data / "memory" / "MEMORY.md").is_file()
     assert (data / "config" / "approval_rules" / "r-a.json").is_file()
     assert (data / "config" / "sensitive_words" / "settings.json").is_file()
     assert (data / "cache" / "tool_output" / "s1" / "call_1.txt").is_file()

@@ -157,6 +157,14 @@ class TestMemoryToolFind:
         assert not result.error
         assert "[fact]" in result.output
 
+    def test_find_multi_keyword(self, tools, test_workspace):
+        t = _memory_tool(tools)
+        t.execute(action="store", memory_type="skill", name="svg-check", title="SVG 校验",
+                  content="交付前跑 verify_geometry 与 self_check")
+        result = t.execute(action="find", query="SVG 校验")
+        assert not result.error
+        assert "svg-check" in result.output
+
     def test_find_type_filter(self, tools, test_workspace):
         t = _memory_tool(tools)
         t.execute(action="store", memory_type="fact", name="dep-fact", title="Deploy Fact",

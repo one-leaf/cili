@@ -39,6 +39,20 @@ class AppContext:
         from core.layout_migration import ensure_layout_migrated
         ensure_layout_migrated()
 
+        # 旧 MEMORY.md 索引已废弃：备份后一次性删除（幂等）。
+        try:
+            from core.memory_service import cleanup_legacy_index
+            cleanup_legacy_index()
+        except Exception as e:
+            logger.warning(f"[AppContext] 清理旧记忆索引失败: {e}")
+
+        # 记忆月度维护检查（后台，每 6 小时；共享 lease 决定执行者）
+        try:
+            from core.memory_service import schedule_maintenance_check
+            schedule_maintenance_check()
+        except Exception as e:
+            logger.warning(f"[AppContext] 启动记忆维护检查失败: {e}")
+
         # 浏览器服务实例（Playwright 延迟到首次操作时启动）
         try:
             from core.browser_service import get_service

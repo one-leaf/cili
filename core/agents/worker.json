@@ -95,6 +95,11 @@
         "id": "interface_caps",
         "type": "interface_caps",
         "enabled": true
+      },
+      {
+        "id": "memory",
+        "type": "memory",
+        "enabled": true
       }
     ]
   },

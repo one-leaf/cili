@@ -4,6 +4,9 @@
 RAW 降级、游标只在成功时推进、memory_enabled 工作区过滤。
 """
 
+import json
+import os
+import time
 from pathlib import Path
 
 import pytest
@@ -225,7 +228,12 @@ class TestConsolidation:
                      "content": "consolidated body", "tags": ["t"]},
                     {"op": "skip", "name": "unrelated", "reason": "not useful"},
                 ],
-                "summary": "工作区概况：用户偏好简洁回复。",
+                "summary": (
+                    "## User Preferences\nnone\n\n"
+                    "## Project State\n工作区概况：用户偏好简洁回复。\n\n"
+                    "## Reusable Techniques\nnone\n\n"
+                    "## References\nnone"
+                ),
             }
 
         r = run_consolidation("ws1", consolidator=fake)
@@ -240,13 +248,75 @@ class TestConsolidation:
         assert fm["tags"] == ["t"]
         assert fm["source"] == "derived"
 
-        # summary 已写入
-        summary = (_mem(projects_dir, "ws1") / "summary.md").read_text(encoding="utf-8")
+        # summary 写入本机 cache（不进共享 Git）
+        summary = (_mem(projects_dir, "ws1").parent / "cache" / "memory" / "summary.md"
+                   ).read_text(encoding="utf-8")
         assert "用户偏好简洁回复" in summary
         assert r["summary_len"] > 0
 
         # 游标推进到已处理记录
         assert Journal(str(_mem(projects_dir, "ws1"))).cursor() == 1
+
+    def test_writes_shared_basic_summary(self, projects_dir):
+        self._seed(projects_dir)
+
+        def fake(prompt, system, schema):
+            return {
+                "ops": [{"op": "store", "type": "fact", "title": "T", "content": "body"}],
+                "summary": (
+                    "## User Preferences\nnone\n\n## Project State\n事实\n\n"
+                    "## Reusable Techniques\nnone\n\n## References\nnone"
+                ),
+            }
+
+        run_consolidation("ws1", consolidator=fake)
+        path = Path(projects_dir) / "ws1" / ".cili" / "config" / "memory" / "basic-summary.json"
+        data = json.loads(path.read_text(encoding="utf-8"))
+        assert data["entries"] == 1
+        assert data["by_type"]["fact"] == 1
+        assert data["catalog_fingerprint"].startswith("sha256:")
+        assert data["generated_at"]
+
+    def test_invalid_summary_keeps_old(self, projects_dir):
+        self._seed(projects_dir)
+        summary_path = _mem(projects_dir, "ws1") / "summary.md"
+        summary_path.write_text("OLD SUMMARY", encoding="utf-8")
+
+        def fake(prompt, system, schema):
+            # fact 有条目但缺 ## Project State → 校验失败
+            return {
+                "ops": [{"op": "store", "type": "fact", "title": "T", "content": "body"}],
+                "summary": "## User Preferences\nnone",
+            }
+
+        run_consolidation("ws1", consolidator=fake)
+        assert summary_path.read_text(encoding="utf-8") == "OLD SUMMARY"
+
+    def test_write_summary_validates_after_truncation(self, tmp_path):
+        """截断可能切掉尾部必需章节；截断后再校验，失败则保留旧摘要。"""
+        from core.memory_pipeline import _write_summary
+
+        memory = tmp_path / "memory"
+        old = memory / "cache" / "memory" / "summary.md"
+        old.parent.mkdir(parents=True)
+        old.write_text("## Project State\nold", encoding="utf-8")
+        summary = (
+            "## User Preferences\n" + ("x" * 9000) + "\n\n"
+            "## Project State\nfact\n\n## Reusable Techniques\nskill\n\n## References\nnone"
+        )
+        by_type = {"fact": 1, "preference": 1, "skill": 1, "reference": 0}
+
+        assert _write_summary(str(memory), summary, by_type=by_type) is False
+        assert old.read_text(encoding="utf-8") == "## Project State\nold"
+
+    def test_validate_summary_type_coverage(self):
+        from core.memory_pipeline import validate_summary
+
+        by_type = {"fact": 1, "preference": 0, "skill": 0, "reference": 0}
+        assert not validate_summary("## User Preferences\nnone", by_type)
+        assert validate_summary("## Project State\n项目事实", by_type)
+        assert validate_summary("## Project State\nnone", {"fact": 0, "preference": 0,
+                                                          "skill": 0, "reference": 0})
 
     def test_failure_leaves_cursor_untouched(self, projects_dir):
         self._seed(projects_dir)
@@ -319,7 +389,7 @@ class TestConsolidation:
         assert r["processed"] == 0
 
     def test_incomplete_ops_keeps_cursor(self, projects_dir):
-        """op 数 < 待整合记录数（截断丢尾部/模型少输出）→ 不推游标，记录保留供重跑。"""
+        """op 未覆盖记录（截断丢尾部/模型少输出）→ 不推游标，记录保留供重跑。"""
         self._seed(projects_dir)
         journal = Journal(str(_mem(projects_dir, "ws1")))
         assert journal.pending_count() == 1
@@ -328,8 +398,69 @@ class TestConsolidation:
             return {"ops": [], "summary": "partially truncated"}
 
         r = run_consolidation("ws1", consolidator=few)
-        assert "not advanced" in r["error"]
+        assert "remain pending" in r["error"]
         assert r["applied"] == []
+        assert journal.cursor() == 0
+        assert journal.pending_count() == 1
+
+    def test_skip_record_stays_pending(self, projects_dir):
+        """skip 不消费：游标可越过，但记录带 pending 标记，下轮仍读到。"""
+        journal = self._seed(projects_dir)
+
+        def skipper(prompt, system, schema):
+            return {"ops": [{"cursor": 1, "op": "skip", "name": "", "reason": "needs context"}],
+                    "summary": ""}
+
+        r = run_consolidation("ws1", consolidator=skipper)
+        assert r["unhandled"] == []
+        assert journal.cursor() == 1
+        assert journal.pending_count() == 1
+        assert journal.read_pending()[0]["cursor"] == 1
+
+        def later(prompt, system, schema):
+            return {"ops": [{"cursor": 1, "op": "store", "type": "fact",
+                             "title": "Now Clear", "content": "body"}],
+                    "summary": ""}
+
+        run_consolidation("ws1", consolidator=later)
+        assert journal.pending_count() == 0
+        assert journal.read_pending() == []
+
+    def test_uncovered_record_stays_below_watermark(self, projects_dir):
+        """只覆盖第一条时，水位停在第二条之前，未覆盖记录下轮仍可见。"""
+        journal = self._seed(projects_dir)
+        journal.append(key="extract:s1:m2:0", type_guess="fact", title="Second",
+                       content="second body", source="session")
+
+        def first_only(prompt, system, schema):
+            if "[cursor 2]" in prompt[0].content:
+                return {"ops": [], "summary": ""}
+            return {"ops": [{"cursor": 1, "op": "store", "type": "fact",
+                             "title": "First", "content": "body"}],
+                    "summary": ""}
+
+        r = run_consolidation("ws1", consolidator=first_only)
+        assert r["unhandled"] == [2]
+        assert journal.cursor() == 1
+        assert [rec["cursor"] for rec in journal.read_pending()] == [2]
+
+    def test_failed_op_keeps_record(self, projects_dir, monkeypatch):
+        """应用失败记录不标 integrated、水位不动，记录留待重跑。"""
+        journal = self._seed(projects_dir)
+        import core.memory_pipeline as mp
+
+        monkeypatch.setattr(
+            mp, "apply_ops",
+            lambda store, ops: {"applied": [],
+                                "failed": [{"cursor": 1, "op": "store", "error": "boom"}]},
+        )
+
+        def store_op(prompt, system, schema):
+            return {"ops": [{"cursor": 1, "op": "store", "type": "fact",
+                             "title": "X", "content": "y"}], "summary": ""}
+
+        r = run_consolidation("ws1", consolidator=store_op)
+        assert r["unhandled"] == []
         assert journal.cursor() == 0
         assert journal.pending_count() == 1
 
@@ -473,3 +604,59 @@ class TestGating:
         by_uuid = {r["workspace_uuid"]: r for r in results}
         assert "error" in by_uuid["w1"]
         assert "error" not in by_uuid["w2"]
+
+
+class TestEnsureSummary:
+    def test_summary_needs_refresh(self, projects_dir):
+        from core.memory_service import summary_needs_refresh
+
+        _ws(projects_dir, "ws1", enabled=True)
+        mem = _mem(projects_dir, "ws1")
+        assert summary_needs_refresh(mem) is True
+
+        (mem / "summary.md").write_text("fresh", encoding="utf-8")
+        assert summary_needs_refresh(mem) is False
+
+        entry = mem / "entries" / "fact" / "a.md"
+        entry.parent.mkdir(parents=True)
+        entry.write_text("x", encoding="utf-8")
+        future = time.time() + 60
+        os.utime(entry, (future, future))
+        assert summary_needs_refresh(mem) is True
+
+    def test_ensure_summary_writes_basic_and_skips_fresh(self, projects_dir):
+        from core.memory_service import ensure_summary
+
+        d = _ws(projects_dir, "ws1", enabled=True)
+        store = MemoryStore(str(_mem(projects_dir, "ws1")))
+        store.store(type_="fact", name="a", title="A", content="x")
+        (Path(d) / ".cili" / "memory" / "summary.md").write_text("fresh", encoding="utf-8")
+
+        ensure_summary("ws1")
+        shared = Path(d) / ".cili" / "config" / "memory" / "basic-summary.json"
+        assert shared.is_file()
+        data = json.loads(shared.read_text(encoding="utf-8"))
+        assert data["entries"] == 1
+        assert data["by_type"]["fact"] == 1
+
+
+class TestCleanupLegacyIndex:
+    def test_backs_up_and_removes(self, tmp_path, monkeypatch):
+        import core.config as config_mod
+        import core.memory_service as svc
+
+        base = tmp_path / "ws" / ".cili"
+        (base / "memory").mkdir(parents=True)
+        (base / "memory" / "MEMORY.md").write_text("old", encoding="utf-8")
+        (base / "cache" / "memory").mkdir(parents=True)
+        (base / "cache" / "memory" / "MEMORY.md").write_text("new", encoding="utf-8")
+        monkeypatch.setattr(svc, "get_workspace_data_dir", lambda uuid: base)
+        monkeypatch.setattr(svc, "load_workspaces_index", lambda: [{"uuid": "ws1"}])
+        monkeypatch.setattr(config_mod, "DATA_DIR", tmp_path / "data")
+        cleanup_legacy_index = svc.cleanup_legacy_index
+
+        assert cleanup_legacy_index() == 2
+        assert not (base / "memory" / "MEMORY.md").exists()
+        assert not (base / "cache" / "memory" / "MEMORY.md").exists()
+        assert len(list((tmp_path / "data" / "backup").rglob("MEMORY.md"))) == 2
+        assert cleanup_legacy_index() == 0

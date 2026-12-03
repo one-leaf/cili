@@ -137,6 +137,18 @@ def _gen_context(block: dict, runner) -> str:
     return cache[key]
 
 
+def _gen_memory(block: dict, runner) -> str:
+    """memory 块：检索指令 + 基础摘要 + 本机详细摘要。
+
+    目前每轮构建都重算目录指纹（读取 936 个条目的 frontmatter，约 160ms）；
+    后续在缓存失效阶段按目录指纹缓存，避免工具循环里重复扫描。
+    """
+    from core.prompt_sections import build_memory_section
+    active = getattr(runner, "_active_tools", None) or runner.tools
+    tool_names = [t.name for t in active]
+    return build_memory_section(runner.workspace_uuid or "", tool_names)
+
+
 def _gen_rules(block: dict, runner) -> str:
     """rules 块：汇总 active 工具自带的 prompt_guidelines（去重、保序）。
 
@@ -165,6 +177,7 @@ SYSTEM_BLOCK_GENERATORS: dict[str, Callable[[dict, Any], str]] = {
     "rules": _gen_rules,
     "skills": _gen_skills,
     "context": _gen_context,
+    "memory": _gen_memory,
     "interface_hint": _gen_interface_hint,
     "interface_caps": _gen_interface_caps,
 }

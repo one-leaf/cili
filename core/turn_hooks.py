@@ -23,13 +23,18 @@ def _schedule_memory_extraction(runner: SessionRunner) -> None:
         sm = getattr(runner, "session", None)
         if sm is None:
             return
-        from core.memory_service import memory_enabled, schedule_extraction
+        from core.memory_service import (
+            ensure_summary,
+            memory_enabled,
+            schedule_extraction,
+        )
         if memory_enabled(runner.workspace_uuid or ""):
             schedule_extraction(
                 runner.workspace_uuid or "",
                 runner.current_session_id or "",
                 list(sm.messages),
             )
+            ensure_summary(runner.workspace_uuid or "")
     except Exception:
         logger.exception("Failed to schedule memory extraction")
 

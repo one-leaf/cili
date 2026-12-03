@@ -32,13 +32,19 @@ class TestPrompts:
         assert "clock" in ctx
         assert f"**{datetime.now().strftime('%Y-%m-%d')}**" not in ctx
 
-    def test_environment_context_contains_memory_section(self):
-        """context 层包含 memory 段与 clock 提示。"""
+    def test_environment_context_excludes_memory_section(self):
+        """记忆已拆成独立 block，不再跟环境段一起缓存。"""
         from core.prompt_sections import build_environment_context
         ctx = build_environment_context("test-uuid", "/cwd")
-        assert "memory" in ctx.lower()
+        assert "## Memory" not in ctx
         assert "clock" in ctx
         assert "test-uuid" in ctx
+
+    def test_memory_section_gating(self):
+        """没有 memory 工具或没有工作区时不注入记忆段。"""
+        from core.prompt_sections import build_memory_section
+        assert build_memory_section("test-uuid", ["bash"]) == ""
+        assert build_memory_section("", ["memory"]) == ""
 
     def test_environment_context_shell_table(self):
         """context 层含三个 shell 环境的区分表格。"""
@@ -150,24 +156,26 @@ class TestPrompts:
         assert "- rule A" in prompt
         assert "- rule C" in prompt
 
-    def test_memory_index_lists_titles_without_descriptions(self, tmp_path):
-        """系统提示只注入标题 + name，description 走 memory find。"""
+    def test_memory_basic_summary_lists_recent_titles_without_descriptions(self, tmp_path):
+        """系统提示只给基础摘要（最近条目标题 + name），description 走 memory find。"""
         from core.memory_store import MemoryStore
-        from core.prompt_sections import _build_memory_sections
+        from core.prompt_sections import _render_memory_section
 
         mem = tmp_path / "memory"
         (mem / "entries").mkdir(parents=True)
         store = MemoryStore(str(mem))
         store.store(type_="fact", name="cred", title="凭据明文", description="SECRET_DESC", content="body")
 
-        text = "\n".join(_build_memory_sections(str(mem)))
+        text = _render_memory_section(mem)
+        assert "### Basic Summary" in text
         assert "凭据明文" in text and "(`cred`)" in text
         assert "SECRET_DESC" not in text
+        assert "### Memory Index" not in text
 
-    def test_memory_index_budget(self, tmp_path):
-        """标题清单超过预算时按完整行截断并提示 memory find。"""
+    def test_memory_basic_summary_budget(self, tmp_path):
+        """基础摘要只列最近 10 条，不随条目数线性膨胀。"""
         from core.memory_store import MemoryStore
-        from core.prompt_sections import _build_memory_sections
+        from core.prompt_sections import _render_memory_section
 
         mem = tmp_path / "memory"
         (mem / "entries").mkdir(parents=True)
@@ -175,9 +183,29 @@ class TestPrompts:
         for i in range(80):
             store.store(type_="fact", name=f"entry-{i}", title="x" * 160, content="body")
 
-        text = "\n".join(_build_memory_sections(str(mem)))
-        assert "Index truncated" in text
-        assert len(text) < 10_000
+        text = _render_memory_section(mem)
+        assert "Index truncated" not in text
+        assert text.count("(`entry-") == 10
+        assert len(text) < 6_000
+
+    def test_memory_summary_cache_invalidates_on_cache_write(self, tmp_path):
+        """详细摘要写入 cache/memory/ 后，记忆段缓存必须失效并重新渲染。"""
+        from core.memory_store import MemoryStore
+        from core.prompt_sections import _render_memory_section
+
+        mem = tmp_path / ".cili" / "memory"
+        (mem / "entries").mkdir(parents=True)
+        MemoryStore(str(mem)).store(
+            type_="fact", name="a", title="A", content="body")
+
+        before = _render_memory_section(mem)
+        assert "### Memory Summary (local)" not in before
+
+        summary = tmp_path / ".cili" / "cache" / "memory" / "summary.md"
+        summary.parent.mkdir(parents=True)
+        summary.write_text("## Project State\nfresh detail", encoding="utf-8")
+        after = _render_memory_section(mem)
+        assert "fresh detail" in after
 
     def test_system_prompt_skills_block(self):
         """skills 块只给搜索指引，不常驻技能清单。"""

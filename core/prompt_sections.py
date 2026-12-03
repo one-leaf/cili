@@ -12,7 +12,11 @@ JSON 的 text block（core/agents/{role}.json）；本模块仅保留动态生�
 
 from __future__ import annotations
 
+import json
 import logging
+from pathlib import Path
+
+from core.time_utils import now_str
 
 logger = logging.getLogger(__name__)
 
@@ -103,12 +107,12 @@ def build_environment_context(workspace_uuid: str = "", cwd: str = "", *,
     """构建动态环境变量，作为独立 user 消息段注入。
 
     环境事实在会话内缓存；当前时间不注入 prompt，需要时由模型调用 clock。
-    包含：Workspace、OS、Shell、Python、Temporary Files、Memory、Current Time。
+    包含：Workspace、OS、Shell、Python、Temporary Files、Current Time。
+    记忆不在这里：它由独立的 memory block 生成，便于单独失效与更新。
     """
     import platform
     available = set(tools) if tools is not None else {"bash", "pwsh", "python"}
     from core.config import get_workspace_data_dir
-    memory_dir = str(get_workspace_data_dir(workspace_uuid) / "memory")
     # 工作区临时目录：写在 {workspace}/.cili/tmp 内，受统一路径权限（写/删限工作区）约束
     tmp_dir = str(get_workspace_data_dir(workspace_uuid) / "tmp")
 
@@ -188,19 +192,6 @@ def build_environment_context(workspace_uuid: str = "", cwd: str = "", *,
             "are redirected to the workspace temp directory, so `tempfile.gettempdir()` "
             "resolves inside the workspace."
         )
-    parts.extend([
-        "",
-        "## Memory",
-        "",
-        "The workspace's persisted memory is injected below: always-on preferences, "
-        "the MEMORY.md index, and the global summary. Apply relevant facts, preferences "
-        "and skills instead of relying on model memory.",
-        "",
-    ])
-
-    # 记忆注入（v3 三层：preference 常驻 + MEMORY.md 索引 + summary.md 摘要）
-    parts.extend(_build_memory_sections(memory_dir, workspace_uuid))
-
     # 当前时间不注入（环境段按会话缓存，日期会过期）；需要时由模型调用 clock
     parts.extend([
         "",
@@ -212,86 +203,182 @@ def build_environment_context(workspace_uuid: str = "", cwd: str = "", *,
     return "\n".join(parts)
 
 
-# ─── 记忆注入（v3 三层：preference 常驻 + 条目标题清单 + summary.md 摘要）────────
+# ─── 记忆注入（codex 式：检索指令 + 基础摘要 + 本机详细摘要）──────────
 
-# 记忆注入限额：控制 system prompt 体积，避免无限膨胀
-_MEMORY_PREFERENCE_CAP = 10  # 最多注入 10 条 preference
-_MEMORY_SUMMARY_MAX_CHARS = 2 * 1024  # summary.md 最多截取 2048 个字符（中文时约 6KB）
-_MEMORY_INDEX_MAX_CHARS = 8 * 1024  # 标题清单注入预算（按完整行截断）
-_MEMORY_TITLE_MAX_CHARS = 120  # 单条标题展示上限，避免一条长标题占满预算
+_MEMORY_SUMMARY_MAX_CHARS = 6 * 1024  # 详细摘要注入上限（粗保护；生成侧另有硬校验）
+_MEMORY_RECENT_IN_BASIC = 10          # 基础摘要里的最近条目数
+_MEMORY_TOP_TAGS = 6                  # 每类展示的 Top tags 数
+
+# 记忆段渲染缓存：key=memory_dir|shared_path，value=(signature, text)。
+# 签名只看文件数/总大小/最大 mtime，避免每次构建都解析 936 个条目。
+_MEMORY_RENDER_CACHE: dict[str, tuple[str, str]] = {}
+_MEMORY_RENDER_CACHE_MAX = 32
 
 
-def _build_memory_sections(memory_dir: str, workspace_uuid: str = "") -> list[str]:
-    """构建记忆注入段（设计 §5 三层注入；记忆系统不可用时降级为提示语，绝不阻塞请求）。
+def _memory_signature(memory_dir: Path, shared_path: Path | None) -> str:
+    parts: list[str] = []
+    for base in (memory_dir / "entries", memory_dir / "archive"):
+        count = 0
+        latest = 0
+        total = 0
+        if base.is_dir():
+            for path in base.rglob("*.md"):
+                try:
+                    stat = path.stat()
+                except OSError:
+                    continue
+                count += 1
+                latest = max(latest, stat.st_mtime_ns)
+                total += stat.st_size
+        parts.append(f"{count}:{latest}:{total}")
+    from core.memory_paths import resolve_existing
+    summary_path = resolve_existing(memory_dir, "summary.md")
+    for path in (summary_path, shared_path):
+        if path is None:
+            parts.append("none")
+            continue
+        try:
+            stat = path.stat()
+            parts.append(f"{stat.st_mtime_ns}:{stat.st_size}")
+        except OSError:
+            parts.append("0:0")
+    return "|".join(parts)
 
-    user-profile.md 已废弃（用户画像由 memory/preference 承载），不再回退读取。
+
+_MEMORY_INSTRUCTION = """## Memory
+
+You have a persistent workspace memory. The Basic Summary below is a snapshot, not the full memory.
+- Use memory by default when the task may depend on prior decisions, conventions, user preferences, or earlier work. Skip only for clearly self-contained requests (time, translation, one-line commands, formatting).
+- Quick memory pass (<= 4-6 steps): memory(action="find", query="several keywords") -> memory(action="read", name="...") for the 1-2 most relevant entries. If nothing relevant, stop; do not scan everything.
+- Search by type when useful: preference for user habits, skill for reusable techniques, fact for project facts/decisions, reference for external sources.
+- Treat preference and skill entries as guidance to follow unless the user contradicts them; treat fact and reference entries as evidence to verify before asserting.
+- Memory is not live state. Entries older than 30 days are marked stale; verify against current code/files before asserting, and say when a claim comes from memory.
+- Save only when the user explicitly asks to remember, or a durable preference/decision is clearly established. Search first; update an existing entry instead of creating a duplicate."""
+
+
+def build_memory_section(workspace_uuid: str, tools: list[str] | None = None) -> str:
+    """记忆 block：检索指令 + 基础摘要 + 本机详细摘要。
+
+    门控：当前角色必须有 memory 工具，且工作区开启了记忆。任何异常都降级为
+    "只有检索指令"，不阻塞请求。
     """
-    lines: list[str] = []
+    if tools is not None and "memory" not in set(tools or []):
+        return ""
+    if not workspace_uuid:
+        return ""
     try:
-        from core.memory_store import MemoryStore
-        store = MemoryStore(memory_dir)
+        from core.config import get_workspace_data_dir
+        from core.memory_service import memory_enabled
 
-        prefs = store.list(type_="preference")
-        if prefs:
-            lines.append("### User Preferences (always-on)")
-            for p in prefs[:_MEMORY_PREFERENCE_CAP]:
-                stale_note = " ⚠ stale, verify before applying" if store.is_stale(p) else ""
-                lines.append(f"- {p.get('title', p['name'])}: {p.get('description', '')}{stale_note}")
-            lines.append("")
-
-        from core.memory_paths import read_text as read_memory_text
-
-        # 只注入标题 + name：description 可能很长（上限 1024），放进常驻提示
-        # 会挤掉条目；按需用 memory(action="find") 取描述、read 取全文。
-        entries = store.list()
-        if entries:
-            lines.append("### Memory Index (titles only)")
-            try:
-                by_type = store.stat().get("by_type", {})
-                counts = " / ".join(
-                    f"{t} {by_type.get(t, 0)}"
-                    for t in ("fact", "preference", "skill", "reference")
-                )
-                lines.append(f"Entries: {counts}")
-            except Exception:
-                pass
-            entry_lines = []
-            for entry in entries:
-                title = str(entry.get("title") or entry["name"]).strip()
-                if len(title) > _MEMORY_TITLE_MAX_CHARS:
-                    title = title[:_MEMORY_TITLE_MAX_CHARS].rstrip() + "…"
-                entry_lines.append(f"- {title} (`{entry['name']}`)")
-            index_text = "\n".join(entry_lines)
-            truncated = len(index_text) > _MEMORY_INDEX_MAX_CHARS
-            if truncated:
-                cut = index_text[:_MEMORY_INDEX_MAX_CHARS]
-                newline = cut.rfind("\n")
-                if newline > 0:
-                    cut = cut[:newline]
-                index_text = cut.rstrip()
-            lines.append(index_text)
-            if truncated:
-                lines.append(
-                    f"(Index truncated at {_MEMORY_INDEX_MAX_CHARS} chars — "
-                    'use memory(action="find", query="...") for older entries.)'
-                )
-            lines.append("")
-
-        summary_text = read_memory_text(memory_dir, "summary.md").strip()[:_MEMORY_SUMMARY_MAX_CHARS]
-        if summary_text:
-            lines.append("### Memory Summary")
-            lines.append(summary_text)
-            lines.append("")
-
-        lines.extend([
-            "Search/recall: `memory(action=\"find\", query=\"keyword\")` lists matching entries "
-            "with descriptions; then `memory(action=\"read\", name=\"<name>\")` reads the full body.",
-        ])
+        if not memory_enabled(workspace_uuid):
+            return ""
+        data_dir = get_workspace_data_dir(workspace_uuid)
+        return _render_memory_section(
+            data_dir / "memory",
+            data_dir / "config" / "memory" / "basic-summary.json",
+        )
     except Exception:
-        logger.debug("Memory system unavailable, using fallback", exc_info=True)
-        # 记忆系统初始化失败：给出降级提示，不阻塞任何请求
-        lines.extend([
-            f"Memory directory: `{memory_dir}`",
-            'Search: `memory(action="find", query="keyword")`, then `memory(action="read", name="...")`.',
-        ])
-    return lines
+        logger.debug("Memory section unavailable, fallback to instructions", exc_info=True)
+        return _MEMORY_INSTRUCTION
+
+
+def _render_memory_section(memory_dir: Path, shared_path: Path | None = None) -> str:
+    """渲染记忆段。shared_path 为共享基础摘要；指纹不一致时本地重算。"""
+    cache_key = f"{memory_dir}|{shared_path}"
+    signature = _memory_signature(memory_dir, shared_path)
+    cached = _MEMORY_RENDER_CACHE.get(cache_key)
+    if cached and cached[0] == signature:
+        return cached[1]
+
+    parts = [_MEMORY_INSTRUCTION, "", "### Basic Summary"]
+    try:
+        from core.memory_paths import read_text as read_memory_text
+        from core.memory_store import MemoryStore
+
+        store = MemoryStore(str(memory_dir))
+        fingerprint = store.catalog_fingerprint()
+        basic = _load_shared_basic(shared_path, fingerprint)
+        source = "shared"
+        if basic is None:
+            basic = store.basic_summary(
+                recent=_MEMORY_RECENT_IN_BASIC, top_tags=_MEMORY_TOP_TAGS,
+            )
+            basic = {**basic, "generated_at": now_str()}
+            source = "local"
+
+        by_type = basic.get("by_type") or {}
+        counts = " / ".join(
+            f"{t} {int(by_type.get(t, 0) or 0)}"
+            for t in ("fact", "preference", "skill", "reference")
+        )
+        parts.append(
+            f"- entries: {int(basic.get('entries', 0) or 0)} ({counts})"
+        )
+        parts.append(
+            f"- stale: {int(basic.get('stale', 0) or 0)} · "
+            f"archived: {int(basic.get('archived', 0) or 0)} · "
+            f"generated: {basic.get('generated_at') or 'unknown'} · {source}"
+        )
+
+        top_tags = basic.get("top_tags") or {}
+        tag_lines = [
+            f"  - {t}: {', '.join(top_tags.get(t) or [])}"
+            for t in ("fact", "preference", "skill", "reference")
+            if top_tags.get(t)
+        ]
+        if tag_lines:
+            parts.append("- top tags:")
+            parts.extend(tag_lines)
+
+        recent = basic.get("recent") or []
+        if recent:
+            parts.append("- recently updated:")
+            for item in recent[:_MEMORY_RECENT_IN_BASIC]:
+                title = str(item.get("title") or item.get("name") or "").strip()
+                name = str(item.get("name") or "").strip()
+                parts.append(f"  - {title} (`{name}`)")
+
+        detailed = _strip_basic_section(
+            read_memory_text(str(memory_dir), "summary.md")
+        ).strip()[:_MEMORY_SUMMARY_MAX_CHARS]
+        if detailed:
+            parts.extend(["", "### Memory Summary (local)", detailed])
+    except Exception:
+        logger.debug("Memory summary unavailable", exc_info=True)
+    text = "\n".join(parts)
+    _MEMORY_RENDER_CACHE[cache_key] = (signature, text)
+    if len(_MEMORY_RENDER_CACHE) > _MEMORY_RENDER_CACHE_MAX:
+        _MEMORY_RENDER_CACHE.pop(next(iter(_MEMORY_RENDER_CACHE)))
+    return text
+
+
+def _load_shared_basic(path: Path | None, fingerprint: str) -> dict | None:
+    """读取共享基础摘要；缺失、损坏或指纹不一致时返回 None。"""
+    if path is None:
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    if data.get("catalog_fingerprint") != fingerprint:
+        return None
+    return data
+
+
+def _strip_basic_section(text: str) -> str:
+    """从本机 summary.md 中移除代码生成的 Basic Summary，避免重复注入。"""
+    if not text.strip():
+        return ""
+    lines: list[str] = []
+    skipping = False
+    for line in text.splitlines():
+        if line.strip().lower().startswith("## basic summary"):
+            skipping = True
+            continue
+        if skipping and line.startswith("## "):
+            skipping = False
+        if not skipping:
+            lines.append(line)
+    return "\n".join(lines).strip()

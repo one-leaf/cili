@@ -63,9 +63,8 @@ async def list_memory(workspace_uuid: str, memory_type: str = "", status: str = 
     if not md.is_dir():
         return {"enabled": memory_enabled(workspace_uuid),
                 "stats": {"total": 0, "archived": 0, "stale": 0,
-                          "by_type": {"fact": 0, "preference": 0, "skill": 0, "reference": 0},
-                          "index_lines": 0, "index_bytes": 0},
-                "entries": [], "pending": 0}
+                          "by_type": {"fact": 0, "preference": 0, "skill": 0, "reference": 0}},
+                "entries": [], "pending": 0, "maintenance": {}}
     store = MemoryStore(md)
     try:
         entries = await asyncio.to_thread(
@@ -87,11 +86,17 @@ async def list_memory(workspace_uuid: str, memory_type: str = "", status: str = 
         asyncio.to_thread(store.stat),
         asyncio.to_thread(journal.pending_count),
     )
+    try:
+        from core.memory_maintenance import load_state
+        maintenance = load_state(workspace_uuid)
+    except Exception:
+        maintenance = {}
     return {
         "enabled": memory_enabled(workspace_uuid),
         "stats": stats,
         "entries": entries[:500],
         "pending": pending,
+        "maintenance": maintenance,
     }
 
 

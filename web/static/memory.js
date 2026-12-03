@@ -79,7 +79,9 @@ function renderMemoryStats(data) {
         `<span class="memory-stat-sep">·</span><span>${counts}</span>` +
         (s.stale ? `<span class="memory-stat-sep">·</span><span class="memory-stat-stale">待验证 ${s.stale}</span>` : '') +
         (s.archived ? `<span class="memory-stat-sep">·</span><span>已归档 ${s.archived}</span>` : '') +
-        `<span class="memory-stat-sep">·</span><span class="memory-stat-index">索引 ${s.index_lines ?? 0} 行 / ${Math.round((s.index_bytes ?? 0) / 1024)}KB</span>`;
+        (data.maintenance?.next_due_at
+            ? `<span class="memory-stat-sep">·</span><span>下次维护 ${String(data.maintenance.next_due_at).slice(0, 10)}</span>`
+            : '');
 }
 
 function filteredMemoryEntries() {

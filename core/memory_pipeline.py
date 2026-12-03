@@ -73,6 +73,7 @@ CONSOLIDATION_SCHEMA = {
             "items": {
                 "type": "object",
                 "properties": {
+                    "cursor": {"type": "integer", "description": "cursor id of the pending record this op resolves"},
                     "op": {"type": "string", "enum": ["store", "update", "archive", "delete", "skip"]},
                     "name": {"type": "string"},
                     "type": {"type": "string", "enum": list(MEMORY_TYPES)},
@@ -83,7 +84,7 @@ CONSOLIDATION_SCHEMA = {
                     "refs": {"type": "array", "items": {"type": "string"}},
                     "reason": {"type": "string"},
                 },
-                "required": ["op", "name", "reason"],
+                "required": ["cursor", "op", "name", "reason"],
             },
         },
         "summary": {"type": "string"},
@@ -133,8 +134,14 @@ CONSOLIDATION_SYSTEM_PROMPT = (
     "Rules:\n"
     "- 'name' must be an existing entry name for update/archive/delete; for store it should be empty or a new kebab-case slug.\n"
     "- When a record contradicts an existing entry, the new fact wins: use update to replace the old content in place.\n"
+    "- Classify by what the entry is for: fact = project state/decisions, skill = reusable how-to, "
+    "reference = pointer to an external source, preference = user habits. If a record duplicates an "
+    "existing entry under a different type, update that entry and correct its type instead of adding a duplicate.\n"
     f"{_WHAT_NOT_TO_SAVE}\n"
-    "- summary: a refreshed global summary of the workspace memory, <= 2KB, written in the language of the memory content."
+    "- summary: a refreshed global summary of the workspace memory, <= 1500 tokens, written in the language of the memory content.\n"
+    "- The summary MUST contain these exact headings in order: `## User Profile` (optional), "
+    "`## User Preferences`, `## Project State`, `## Reusable Techniques`, `## References`. "
+    "If a type has no entries, write `none` under its heading. Do not add other headings."
 )
 
 
@@ -244,20 +251,13 @@ def _advance_pointer(pointer: "_ExtractPointer", last_id: str) -> None:
         pointer.save(last_id, now_str())
 
 
-def _read_index_text(memory_dir: str) -> str:
-    from core.memory_paths import read_text
-    return read_text(memory_dir, "MEMORY.md").strip()
-
-
 # ─── 提取（§4.2）───────────────────────────────────────────────────
 
-def _build_extraction_input(messages: list[dict], index_text: str) -> list[Message]:
+def _build_extraction_input(messages: list[dict]) -> list[Message]:
     parts = [
-        "Below are new conversation turns from a workspace session, followed by the "
-        "workspace's current memory index. Extract durable memory candidates from the turns."
+        "Below are new conversation turns from a workspace session. "
+        "Extract durable memory candidates from the turns."
     ]
-    if index_text:
-        parts.append("\n## Current memory index\n" + index_text)
     parts.append("\n## New conversation turns")
     shown = 0
     for msg in messages:
@@ -312,7 +312,7 @@ def run_extraction(
         key_base = _msg_id(new_msgs[0]) or _msg_id(new_msgs[-1]) or f"b{len(new_msgs)}"
         last_id = _msg_id(new_msgs[-1]) or ""
 
-        prompt = _build_extraction_input(new_msgs, _read_index_text(memory_dir))
+        prompt = _build_extraction_input(new_msgs)
         if not prompt:
             _advance_pointer(pointer, last_id)
             return {"appended": 0, "raw": 0, "extracted": 0, "skipped": True}
@@ -415,14 +415,14 @@ def _entries_context(store: MemoryStore, pending: list[dict], cap: int = 10) -> 
     return "\n".join(lines)
 
 
-def _build_consolidation_input(pending: list[dict], index_text: str, entries_snapshot: str) -> list[Message]:
+def _build_consolidation_input(pending: list[dict], catalog_text: str, entries_snapshot: str) -> list[Message]:
     parts = [
         "Below are the pending memory records from the workspace journal, together with the "
-        "current memory index and matched existing entries. Decide an op for each record and "
+        "current memory catalog and matched existing entries. Decide an op for each record and "
         "produce a refreshed global summary."
     ]
-    if index_text:
-        parts.append("\n## Current memory index\n" + index_text)
+    if catalog_text:
+        parts.append("\n## Current memory catalog\n" + catalog_text)
     if entries_snapshot:
         parts.append("\n## Matched existing entries\n" + entries_snapshot)
     parts.append(f"\n## Pending records ({len(pending)})")
@@ -510,6 +510,7 @@ def _apply_update(store: MemoryStore, op: dict) -> dict | None:
         return None
     try:
         desc = op.get("description")
+        type_ = op.get("type")
         store.update(
             name,
             title=op.get("title"),
@@ -518,6 +519,7 @@ def _apply_update(store: MemoryStore, op: dict) -> dict | None:
             content=op.get("content"),
             tags=op.get("tags"),
             refs=op.get("refs"),
+            type_=type_ if type_ in MEMORY_TYPES else None,
             # 更新不改 source；只有新建条目才标记 derived。
         )
     except ValueError as e:
@@ -531,6 +533,37 @@ def _apply_update(store: MemoryStore, op: dict) -> dict | None:
                     "note": "target missing, no content"}
         _store_with_retry(store, op, name)
     return {"op": "update", "name": name, "reason": reason}
+
+
+def _op_cursor(op: dict) -> int:
+    """op 绑定的 journal cursor；缺失/非法返回 0。"""
+    try:
+        return int(op.get("cursor"))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _bind_op_cursors(ops: list[dict], records: list[dict]) -> list[dict]:
+    """模型完全没给 cursor 时按顺序补；只缺一部分则保持未绑定，交给重试。
+
+    混合情况下按顺序硬猜会把 op 绑到错误的记录，导致该记录被误标已整合。
+    """
+    cursors = [int(r.get("cursor", 0)) for r in records]
+    valid = set(cursors)
+    typed = [op for op in ops if isinstance(op, dict)]
+    if any(_op_cursor(op) in valid for op in typed):
+        return ops
+    for op, cursor in zip(typed, cursors):
+        if cursor:
+            op["cursor"] = cursor
+    return ops
+
+
+def _covers_all(ops: list[dict], records: list[dict]) -> bool:
+    """每条待整合记录都至少有一个 op 绑定它的 cursor。"""
+    expected = {int(r.get("cursor", 0)) for r in records}
+    covered = {_op_cursor(op) for op in ops if isinstance(op, dict)}
+    return expected <= covered
 
 
 def _apply_archive(store: MemoryStore, op: dict) -> dict | None:
@@ -599,19 +632,73 @@ def apply_ops(store: MemoryStore, ops: list[dict]) -> dict:
             else:
                 continue  # 未知 action：既不 applied 也不 failed
             if entry is not None:
+                if isinstance(entry, dict):
+                    entry["cursor"] = _op_cursor(op)
                 applied.append(entry)
         except Exception as e:
             logger.warning("apply_ops %s(%s) failed: %s", action, name, e)
-            failed.append({"op": action, "name": name, "reason": reason, "error": str(e)})
+            failed.append({"cursor": _op_cursor(op), "op": action, "name": name,
+                           "reason": reason, "error": str(e)})
     return {"applied": applied, "failed": failed}
 
 
-_SUMMARY_MAX_BYTES = 2 * 1024
+_SUMMARY_MAX_BYTES = 8 * 1024  # ≈1,500 tokens（中文按 2.5–3 字符/token 粗估）
+
+# 类型 → 摘要必需章节（标题固定英文，正文跟随记忆内容语言）
+_SUMMARY_SECTION_MAP = {
+    "preference": "## User Preferences",
+    "fact": "## Project State",
+    "skill": "## Reusable Techniques",
+    "reference": "## References",
+}
+_SUMMARY_OPTIONAL_SECTIONS = ("## User Profile",)
 
 
-def _write_summary(memory_dir: str, summary: str) -> None:
-    """写全局摘要 summary.md（≤2KB，超限按整行截断）。"""
-    text = summary.strip()
+def _strip_basic_summary(text: str) -> str:
+    """移除模型误写的 ## Basic Summary（基础摘要由代码生成，不接受模型版本）。"""
+    lines: list[str] = []
+    skipping = False
+    for line in text.splitlines():
+        if line.strip().lower().startswith("## basic summary"):
+            skipping = True
+            continue
+        if skipping and line.startswith("## "):
+            skipping = False
+        if not skipping:
+            lines.append(line)
+    return "\n".join(lines).strip()
+
+
+def _summary_sections(text: str) -> dict[str, str]:
+    sections: dict[str, list[str]] = {}
+    current: str | None = None
+    for line in text.splitlines():
+        if line.startswith("## "):
+            current = line.strip()
+            sections[current] = []
+        elif current is not None:
+            sections[current].append(line)
+    return {key: "\n".join(body).strip() for key, body in sections.items()}
+
+
+def validate_summary(text: str, by_type: dict | None = None) -> bool:
+    """校验摘要必备章节；某类型有条目时对应节必须非空且不是 none。"""
+    sections = _summary_sections(text)
+    for type_, heading in _SUMMARY_SECTION_MAP.items():
+        count = int((by_type or {}).get(type_, 0) or 0)
+        if count <= 0:
+            continue
+        body = sections.get(heading, "").strip()
+        if not body or body.lower() == "none":
+            return False
+    return True
+
+
+def _write_summary(memory_dir: str, summary: str, by_type: dict | None = None) -> bool:
+    """写本机详细摘要 summary.md；校验失败返回 False（保留旧内容）。"""
+    text = _strip_basic_summary(summary)
+    if not text:
+        return False
     if len(text.encode("utf-8")) > _SUMMARY_MAX_BYTES:
         kept: list[str] = []
         size = 0
@@ -622,10 +709,137 @@ def _write_summary(memory_dir: str, summary: str) -> None:
             kept.append(line)
             size += line_size
         text = "\n".join(kept)
-    from core.memory_paths import resolve_existing
-    path = resolve_existing(memory_dir, "summary.md")
-    path.parent.mkdir(parents=True, exist_ok=True)
+    # 截断后再校验：否则尾部必需章节可能被截掉而校验仍通过。
+    if by_type is not None and not validate_summary(text, by_type):
+        logger.warning("[memory] summary missing required type sections; keeping old summary")
+        return False
+    from core.memory_paths import write_path
+    path = write_path(memory_dir, "summary.md")
     atomic_write_text(path, text)
+    return True
+
+
+SUMMARY_SCHEMA = {
+    "type": "object",
+    "properties": {"summary": {"type": "string"}},
+    "required": ["summary"],
+}
+
+SUMMARY_SYSTEM_PROMPT = (
+    "You refresh the workspace memory summary. Return {\"summary\": \"...\"}.\n"
+    "The summary MUST contain these exact headings in order: `## User Profile` (optional), "
+    "`## User Preferences`, `## Project State`, `## Reusable Techniques`, `## References`. "
+    "If a type has no entries, write `none` under its heading. Do not add other headings.\n"
+    "Keep the whole summary <= 1500 tokens. Write in the language of the memory content. "
+    "Summarize themes and current conclusions; do not copy entry bodies. "
+    "Prefer preserving still-valid facts from the previous summary; update or remove ones "
+    "that the catalog contradicts."
+)
+
+_SUMMARY_CATALOG_PER_TYPE = 40
+_SUMMARY_CATALOG_MAX_CHARS = 24 * 1024
+
+
+def _catalog_lines(store: MemoryStore, per_type: int = _SUMMARY_CATALOG_PER_TYPE,
+                   max_chars: int = _SUMMARY_CATALOG_MAX_CHARS) -> str:
+    """按类型抽样目录：每类按 usage/updated 取前 N，控制摘要输入预算。"""
+    grouped: dict[str, list[dict]] = {t: [] for t in MEMORY_TYPES}
+    for item in store.catalog():
+        t = item.get("type") if item.get("type") in MEMORY_TYPES else "fact"
+        grouped[t].append(item)
+    lines: list[str] = []
+    for t in MEMORY_TYPES:
+        items = sorted(
+            grouped[t],
+            key=lambda i: (i.get("usage_count", 0), str(i.get("updated", ""))),
+            reverse=True,
+        )[:max(0, per_type)]
+        if not items:
+            continue
+        lines.append(f"### {t}")
+        for item in items:
+            tags = ",".join(item.get("tags") or [])
+            lines.append(
+                f"- {item.get('name')} | {item.get('title')} | tags:{tags} "
+                f"| updated:{item.get('updated')} | uses:{item.get('usage_count', 0)}"
+            )
+    text = "\n".join(lines)
+    if len(text) > max_chars:
+        cut = text[:max_chars]
+        newline = cut.rfind("\n")
+        text = cut[:newline] if newline > 0 else cut
+    return text
+
+
+def _build_summary_input(store: MemoryStore, previous: str = "") -> list[Message]:
+    basic = store.basic_summary()
+    counts = " / ".join(
+        f"{t} {int(basic['by_type'].get(t, 0) or 0)}" for t in MEMORY_TYPES
+    )
+    parts = [
+        "Refresh the workspace memory summary from the catalog below.",
+        f"\n## Catalog stats\nentries {basic['entries']} ({counts}); "
+        f"stale {basic['stale']}; archived {basic['archived']}",
+        "\n## Catalog sample\n" + _catalog_lines(store),
+    ]
+    if previous.strip():
+        parts.append("\n## Previous summary\n" + previous.strip())
+    return [Message(role="user", content="\n".join(parts))]
+
+
+def run_summary_refresh(workspace_uuid: str, writer: Callable | None = None) -> dict:
+    """只重建本机详细摘要，不消费 journal、不推游标。"""
+    from core.memory_paths import read_text as read_memory_text
+
+    memory_dir = str(get_workspace_data_dir(workspace_uuid) / "memory")
+    store = MemoryStore(memory_dir)
+    previous = read_memory_text(memory_dir, "summary.md")
+    writer_fn = writer or partial(default_summary_writer, workspace_uuid=workspace_uuid)
+    messages = _build_summary_input(store, previous)
+    result = writer_fn(messages, SUMMARY_SYSTEM_PROMPT, SUMMARY_SCHEMA)
+    summary = str((result or {}).get("summary") or "").strip()
+    if not summary:
+        return {"written": False, "reason": "empty summary"}
+    basic = build_basic_summary(store, workspace_uuid)
+    written = _write_summary(memory_dir, summary, by_type=basic.get("by_type"))
+    return {
+        "written": written,
+        "summary_len": len(summary.encode("utf-8")),
+        "entries": basic.get("entries", 0),
+    }
+
+
+def default_summary_writer(messages: list[Message], system: str, schema: dict,
+                           max_tokens: int = 4000, workspace_uuid: str = "") -> dict:
+    client = _lite_client(workspace_uuid)
+    try:
+        return client.chat_structured(messages, system=system, output_schema=schema,
+                                      max_tokens=_output_limit(client, max_tokens))
+    finally:
+        client.close()
+
+
+def build_basic_summary(store: MemoryStore, workspace_uuid: str = "") -> dict:
+    """基础摘要：代码生成 + 元数据；同一份 entries 输出确定。"""
+    data = store.basic_summary()
+    data["version"] = 1
+    data["generated_at"] = now_str()
+    data["catalog_fingerprint"] = store.catalog_fingerprint()
+    try:
+        from core.node_identity import get_node_identity
+        data["generated_by_node"] = str(get_node_identity().get("id", ""))
+    except Exception:
+        data["generated_by_node"] = ""
+    return data
+
+
+def write_basic_summary(store: MemoryStore, workspace_uuid: str = "") -> dict:
+    """写共享基础摘要 config/memory/basic-summary.json。"""
+    data = build_basic_summary(store, workspace_uuid)
+    if workspace_uuid:
+        path = get_workspace_data_dir(workspace_uuid) / "config" / "memory" / "basic-summary.json"
+        atomic_write_json(path, data)
+    return data
 
 
 def _consolidate_pending(
@@ -642,7 +856,7 @@ def _consolidate_pending(
     计数决定是否推进游标（不推则记录保持 pending，绝不丢内容）。
     """
     prompt = _build_consolidation_input(
-        records, _read_index_text(str(store.memory_dir)), _entries_context(store, records)
+        records, _catalog_lines(store), _entries_context(store, records)
     )
     try:
         result = consolidator(prompt, CONSOLIDATION_SYSTEM_PROMPT, CONSOLIDATION_SCHEMA)
@@ -654,8 +868,9 @@ def _consolidate_pending(
     ops = (result or {}).get("ops") or []
     if not isinstance(ops, list):
         ops = []
+    ops = _bind_op_cursors(ops, records)
     summary = str((result or {}).get("summary") or "").strip()
-    if len(ops) >= len(records) or depth >= _MAX_CONSOLIDATION_SPLIT or len(records) <= 1:
+    if _covers_all(ops, records) or depth >= _MAX_CONSOLIDATION_SPLIT or len(records) <= 1:
         return ops, summary
     return _split_consolidation(store, records, consolidator, depth)
 
@@ -712,46 +927,64 @@ def _run_consolidation_for_journal(
 
         if not isinstance(ops, list):
             ops = []
+        ops = _bind_op_cursors(ops, pending)
+        pending_cursors = {int(r.get("cursor", 0)) for r in pending}
+        covered = {_op_cursor(op) for op in ops if _op_cursor(op) in pending_cursors}
+        unhandled = sorted(pending_cursors - covered)
+        skip_cursors = {
+            _op_cursor(op) for op in ops if isinstance(op, dict) and op.get("op") == "skip"
+        } & covered
+
         applied_res = apply_ops(store, ops)
         applied = applied_res["applied"]
         failed = applied_res["failed"]
+        failed_cursors = {int(f.get("cursor") or 0) for f in failed} & pending_cursors
+        handled = covered - failed_cursors - skip_cursors
 
-        incomplete = len(ops) < len(pending)
-        if summary and not (failed or incomplete):
-            _write_summary(memory_dir, summary)
+        # 逐记录记账：成功的标 integrated；skip 标 pending（水位可越过，下轮仍会读到）。
+        journal.mark_integrated(handled)
+        journal.mark_pending(skip_cursors)
 
-        if failed or incomplete:
-            # 有 op 应用失败，或 op 未覆盖全部待整合记录（截断/模型少输出）：
-            # 不推游标，记录保持 pending 供下次整合重跑。store 幂等（同名原地替换），
-            # 重放已成功的 op 无副作用。
-            reason = (f"{len(failed)} op(s) failed to apply" if failed
-                      else f"consolidator returned {len(ops)} ops for {len(pending)} pending records")
-            batch_results.append({
-                "processed": len(pending),
-                "ops": ops,
-                "applied": applied,
-                "failed": failed,
-                "archived": [],
-                "pending_after": journal.pending_count(),
-                "summary_len": len(summary.encode("utf-8")) if summary else 0,
-                "error": f"{reason}; journal cursor not advanced",
-            })
-            break
+        # 基础摘要按应用后的真实 entries 重写（即使部分 op 失败也反映现状）。
+        try:
+            basic = write_basic_summary(store, workspace_uuid)
+        except Exception as e:  # noqa: BLE001 —— 基础摘要失败不阻塞整合
+            logger.warning("write basic summary failed for workspace %s: %s", workspace_uuid, e)
+            basic = {}
+        complete = not unhandled and not failed_cursors
+        if summary and complete:
+            _write_summary(memory_dir, summary, by_type=basic.get("by_type"))
 
-        max_cursor = max((int(r.get("cursor", 0)) for r in pending), default=0)
-        journal.advance(max_cursor)
+        # 水位只推进到第一条未处理/失败记录之前，其余记录仍在游标之后可见。
+        first_unhandled = min(set(unhandled) | failed_cursors, default=0)
+        if first_unhandled:
+            target = max((c for c in pending_cursors if c < first_unhandled),
+                         default=journal.cursor())
+        else:
+            target = max(pending_cursors, default=journal.cursor())
+        journal.advance(target)
         journal.compact(keep=500)
         archived = store.archive_stale()
 
+        reason = ""
+        if failed_cursors:
+            reason = f"{len(failed_cursors)} op(s) failed to apply"
+        if unhandled:
+            detail = f"no op for record cursor(s) {', '.join(str(c) for c in unhandled)}"
+            reason = f"{reason}; {detail}" if reason else detail
         batch_results.append({
             "processed": len(pending),
             "ops": ops,
             "applied": applied,
             "failed": failed,
             "archived": archived,
+            "unhandled": unhandled,
             "pending_after": journal.pending_count(),
             "summary_len": len(summary.encode("utf-8")) if summary else 0,
         })
+        if reason:
+            batch_results[-1]["error"] = f"{reason}; processed records kept, others remain pending"
+            break
         if batch_results[-1]["pending_after"] == 0:
             break
 

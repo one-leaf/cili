@@ -157,8 +157,8 @@ def _migrate_memory(data_dir: Path) -> None:
     if not memory.is_dir():
         return
     cache = data_dir / "cache" / "memory"
-    for name in ("MEMORY.md", "summary.md"):
-        _move(memory / name, cache / name)
+    # MEMORY.md 不再保留：留在 memory/ 由启动期 cleanup_legacy_index 备份后删除。
+    _move(memory / "summary.md", cache / "summary.md")
 
     journal = memory / "journal.jsonl"
     if journal.is_file():

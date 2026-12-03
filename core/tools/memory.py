@@ -1,12 +1,13 @@
 """Memory tool (v3) - delegate to MemoryStore/Journal.
 
-Actions: store / find / read / update / delete / list / stat.
-Data model: entries/{type}/{name}.md + MEMORY.md index + journal.jsonl/.cursor.
+Actions: store / find / read / update / delete / list / stat / consolidate / maintain.
+Data model: entries/{type}/{name}.md + journal.jsonl/.cursor.
 定位键是 name（slug，全局唯一），不再按 title 全目录搜索。
 """
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 from core.config import get_workspace_data_dir
@@ -45,7 +46,7 @@ class MemoryTool(Tool):
             "action": {
                 "type": "string",
                 "enum": ["store", "find", "read", "update", "delete", "list", "stat",
-                         "consolidate", "archive", "restore"],
+                         "consolidate", "maintain", "archive", "restore"],
                 "description": (
                     "Operation type. store: create an entry, or merge into an existing "
                     "same-name entry (only passed fields are overwritten; omitted fields "
@@ -53,8 +54,8 @@ class MemoryTool(Tool):
                     "entries by keyword; read: read an entry's full body; update: replace "
                     "content/metadata; delete: remove an entry; list: enumerate entries; "
                     "stat: memory statistics; consolidate: turn pending journal records "
-                    "into entries for the current workspace only; archive/restore: move "
-                    "an entry to/from archive."
+                    "into entries for the current workspace only; maintain: run the monthly "
+                    "dedupe/merge/archive pass now; archive/restore: move an entry to/from archive."
                 ),
             },
             "memory_type": {
@@ -75,7 +76,12 @@ class MemoryTool(Tool):
             },
             "query": {
                 "type": "string",
-                "description": "Keyword for find (case-insensitive substring match on name/title/description/tags/refs and body). Required for find."
+                "description": (
+                    "Keywords for find. Split on whitespace/punctuation; a multi-word query "
+                    "first requires all terms to match (case-insensitive substring on "
+                    "name/title/description/tags/refs and body), then falls back to partial "
+                    "matches. Prefer several keywords over a full sentence. Required for find."
+                )
             },
             "status": {
                 "type": "string",
@@ -162,6 +168,8 @@ class MemoryTool(Tool):
                 return self._stat(kwargs)
             if action == "consolidate":
                 return self._consolidate()
+            if action == "maintain":
+                return self._maintain()
             if action == "archive":
                 return self._archive(kwargs)
             if action == "restore":
@@ -409,11 +417,44 @@ class MemoryTool(Tool):
             "Memory statistics:",
             f"- entries: {stats['total']} active/stale ({by_type})",
             f"- older than 30d: {stats['stale']} | status=stale: {stats.get('status_stale', 0)} | archived: {stats['archived']}",
-            f"- index: {stats['index_lines']} lines / {stats['index_bytes']} bytes",
-            f"- index path: {self.store.index_path}",
             f"- journal: {pending} pending, cursor at {self.journal.cursor()}",
         ]
+        if self.workspace_uuid:
+            try:
+                basic_path = (get_workspace_data_dir(self.workspace_uuid)
+                              / "config" / "memory" / "basic-summary.json")
+                basic = json.loads(basic_path.read_text(encoding="utf-8"))
+                lines.append(
+                    f"- basic summary: {basic.get('generated_at', '')} "
+                    f"({str(basic.get('catalog_fingerprint', ''))[:19]})"
+                )
+            except (OSError, ValueError):
+                lines.append("- basic summary: missing")
+            try:
+                from core.memory_maintenance import load_state
+                state = load_state(self.workspace_uuid)
+                lines.append(
+                    f"- maintenance: last {state.get('last_run_at') or 'never'} | "
+                    f"next {state.get('next_due_at') or 'unscheduled'}"
+                )
+            except Exception:
+                pass
         return ToolResult("\n".join(lines))
+
+    def _maintain(self) -> ToolResult:
+        """手动触发月度维护（去重/合并/归档 + 全量摘要）。"""
+        from core.memory_maintenance import run
+
+        result = run(self.workspace_uuid, force=True)
+        if result.get("skipped"):
+            return ToolResult(f"Maintenance skipped: {result.get('reason')}")
+        if result.get("error"):
+            return ToolResult(f"Maintenance failed: {result['error']}", error=True)
+        return ToolResult(
+            f"Maintenance finished ({result.get('run_id')}): "
+            f"{result.get('groups', 0)} candidate group(s), "
+            f"{result.get('merged', 0)} merged, {result.get('archived', 0)} archived."
+        )
 
     # ─── consolidate（cron / 手动触发整合）────────────────
 

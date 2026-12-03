@@ -1,10 +1,11 @@
 """MemoryStore + Journal 单元测试（v3 记忆存储引擎）。
 
-不依赖 LLM：直接构造 MemoryStore / Journal，验证条目读写、索引、
+不依赖 LLM：直接构造 MemoryStore / Journal，验证条目读写、
 检索、老化归档、恰好一次游标。
 """
 
 import datetime as dt
+from pathlib import Path
 
 import pytest
 
@@ -39,14 +40,29 @@ class TestStore:
         text = path.read_text(encoding="utf-8")
         assert 'name: "rest-api"' in text
         assert "Use plural nouns" in text
-        # 索引已重建
-        index = (tmp_path / "memory" / "MEMORY.md").read_text(encoding="utf-8")
-        assert "rest-api" in index
 
     def test_store_derived_name_ascii(self, store):
         r = store.store(type_="skill", title="Python Async", content="use asyncio")
         assert r["name"] == "python-async"
         assert r["replaced"] is False
+
+    def test_store_same_title_reuses_existing_entry(self, store):
+        """派生 name 与已有条目标题相同 → 原地更新，不再新建近重复条目。"""
+        first = store.store(type_="fact", name="build-cmd", title="构建命令", content="a")
+        second = store.store(type_="fact", title=" 构建命令 ", content="b")
+
+        assert second["name"] == first["name"]
+        assert second["replaced"] is True
+        assert len(store.list()) == 1
+
+    def test_store_title_match_ignores_case(self, store):
+        """标题大小写不同也视为同一条，避免产生 -2/-3 递增副本。"""
+        first = store.store(type_="fact", name="build-cmd", title="Build Command", content="a")
+        second = store.store(type_="fact", title="build command", content="b")
+
+        assert second["name"] == first["name"]
+        assert second["replaced"] is True
+        assert len(store.list()) == 1
 
     def test_store_derived_name_chinese_hash(self, store):
         """中文标题 → memory-{md5[:8]}，确定性且全局唯一。"""
@@ -81,17 +97,6 @@ class TestStore:
         result = store.store(type_="fact", title="Y", content="Z", description="b" * 1024)
         fm, _ = store.peek(result["name"])
         assert len(fm["description"]) == 1024
-
-    def test_index_truncates_long_description(self, store, tmp_path):
-        """索引只展示前 200 字符，完整描述仍保存在条目里。"""
-        description = "描" * 300
-        result = store.store(type_="fact", title="长描述", content="body", description=description)
-        name = result["name"]
-        index = (tmp_path / "memory" / "MEMORY.md").read_text(encoding="utf-8")
-        assert "描" * 200 in index and "描" * 201 not in index
-        assert "…" in index
-        fm, _ = store.peek(name)
-        assert fm["description"] == description
 
     def test_store_name_validation(self, store):
         """拒绝路径穿越 / 非 ASCII / UUID 样式的 name。"""
@@ -156,6 +161,45 @@ class TestStore:
         assert slugify("用户偏好").startswith("memory-")
 
 
+# ── 目录 / 基础摘要 ──────────────────────────────────
+
+class TestCatalog:
+    def test_catalog_fields_and_fingerprint(self, store):
+        store.store(type_="fact", name="a", title="A", content="x", tags=["t1"])
+        items = store.catalog()
+        assert len(items) == 1
+        assert items[0]["name"] == "a"
+        assert items[0]["type"] == "fact"
+        assert items[0]["title"] == "A"
+        assert items[0]["tags"] == ["t1"]
+
+        fp1 = store.catalog_fingerprint()
+        assert fp1.startswith("sha256:")
+        assert store.catalog_fingerprint() == fp1
+
+        store.store(type_="skill", name="b", title="B", content="y")
+        assert store.catalog_fingerprint() != fp1
+
+    def test_basic_summary_counts_tags_recent(self, store):
+        store.store(type_="fact", name="f1", title="F1", content="x", tags=["cili", "git"])
+        store.store(type_="fact", name="f2", title="F2", content="x", tags=["cili"])
+        store.store(type_="preference", name="p1", title="P1", content="x", tags=["style"])
+        store.store(type_="reference", name="gone", title="Gone", content="x")
+        store.archive("gone")
+
+        summary = store.basic_summary()
+        assert summary["entries"] == 3
+        assert summary["by_type"] == {
+            "fact": 2, "preference": 1, "skill": 0, "reference": 0,
+        }
+        assert summary["archived"] == 1
+        assert summary["stale"] == 0
+        assert summary["top_tags"]["fact"][0] == "cili"
+        assert summary["top_tags"]["preference"] == ["style"]
+        assert {r["name"] for r in summary["recent"]} == {"f1", "f2", "p1"}
+        assert len(store.basic_summary(recent=2)["recent"]) == 2
+
+
 # ── find / read / peek / list ────────────────────────
 
 class TestFindRead:
@@ -183,6 +227,29 @@ class TestFindRead:
 
     def test_find_no_result(self, store):
         assert store.find("nonexistent-xyz") == []
+
+    def test_find_multi_term_requires_all_terms(self, store):
+        """多词查询优先 AND：只返回同时命中全部词的条目。"""
+        store.store(type_="fact", name="both", title="Alpha Beta", content="alpha beta")
+        store.store(type_="fact", name="one", title="Alpha Only", content="alpha")
+        hits = store.find("alpha beta")
+        assert [h["name"] for h in hits] == ["both"]
+
+    def test_find_multi_term_partial_fallback(self, store):
+        """全部命中为空时退化为部分命中（约 60%），按命中数排序。"""
+        store.store(type_="fact", name="two-of-three", title="Alpha Beta", content="alpha beta")
+        store.store(type_="fact", name="one-of-three", title="Alpha", content="alpha")
+        hits = store.find("alpha beta gamma")
+        assert [h["name"] for h in hits] == ["two-of-three"]
+
+    def test_find_multi_term_chinese(self, store):
+        store.store(type_="fact", name="pagoda", title="宋式方塔剖切", content="剖切轴测图")
+        hits = store.find("宋式方塔 剖切")
+        assert [h["name"] for h in hits] == ["pagoda"]
+
+    def test_find_multi_term_no_result(self, store):
+        store.store(type_="fact", name="alpha", title="Alpha", content="alpha")
+        assert store.find("alpha nonexistent") == []
 
     def test_find_requires_query(self, store):
         with pytest.raises(ValueError):
@@ -252,6 +319,16 @@ class TestMutation:
         assert fm["created"]
         assert fm["usage_count"] == 0
 
+    def test_update_moves_entry_to_new_type(self, store, tmp_path):
+        """整合时纠正分类：update(type_=...) 把条目移到对应类型目录。"""
+        store.store(type_="fact", name="up", title="How to", content="steps")
+        result = store.update("up", type_="skill")
+
+        assert result["path"].endswith(str(Path("entries") / "skill" / "up.md"))
+        fm, _ = store.peek("up")
+        assert fm["type"] == "skill"
+        assert not (tmp_path / "memory" / "entries" / "fact" / "up.md").exists()
+
     def test_update_description_too_long(self, store):
         store.store(type_="fact", name="up", title="Old", content="v1")
         with pytest.raises(ValueError):
@@ -261,14 +338,12 @@ class TestMutation:
         with pytest.raises(ValueError):
             store.update("nope", content="x")
 
-    def test_delete_removes_file_and_index(self, store, tmp_path):
+    def test_delete_removes_file(self, store, tmp_path):
         store.store(type_="fact", name="del", title="X", content="y")
         path = tmp_path / "memory" / "entries" / "fact" / "del.md"
         assert path.is_file()
         store.delete("del")
         assert not path.exists()
-        index = (tmp_path / "memory" / "MEMORY.md").read_text(encoding="utf-8")
-        assert "del" not in index
 
     def test_archive_restore_roundtrip(self, store, tmp_path):
         store.store(type_="fact", name="arch", title="A", content="body")
@@ -378,6 +453,17 @@ class TestJournal:
         assert j.pending_count() == 1
         assert [p["cursor"] for p in j.read_pending()] == [2]
 
+    def test_read_pending_prefers_fresh_over_skipped(self, tmp_path):
+        """skip 记录（pending 标记）不占用批次头部，新记录优先。"""
+        j = self._journal(tmp_path)
+        j.append(key="k1", title="Skip", content="x")
+        j.mark_pending([1])
+        j.advance(1)
+        j.append(key="k2", title="Fresh", content="y")
+
+        assert [p["cursor"] for p in j.read_pending(limit=1)] == [2]
+        assert [p["cursor"] for p in j.read_pending(limit=10)] == [2, 1]
+
     def test_pending_excludes_integrated(self, tmp_path):
         j = self._journal(tmp_path)
         j.append(key="k1", title="A", content="x", integrated=True)
@@ -405,12 +491,12 @@ class TestCleanupMemoryGit:
         git_dir = mem / ".git"
         git_dir.mkdir()
         (git_dir / "HEAD").write_text("ref", encoding="utf-8")
-        (mem / "MEMORY.md").write_text("index", encoding="utf-8")
+        (mem / "summary.md").write_text("summary", encoding="utf-8")
 
         removed = cleanup_memory_git(mem)
         assert removed == 1
         assert not git_dir.exists()
-        assert (mem / "MEMORY.md").exists()
+        assert (mem / "summary.md").exists()
 
     def test_cleanup_removes_bak_dirs(self, tmp_path):
         """cleanup_memory_git 同时清理 .git.bak.* 备份目录。"""
@@ -432,13 +518,3 @@ class TestCleanupMemoryGit:
         mem = tmp_path / "memory"
         mem.mkdir()
         assert cleanup_memory_git(mem) == 0
-
-
-def test_index_path_prefers_cache(tmp_path):
-    memory = tmp_path / ".cili" / "memory"
-    cache = tmp_path / ".cili" / "cache" / "memory"
-    memory.mkdir(parents=True)
-    cache.mkdir(parents=True)
-    (cache / "MEMORY.md").write_text("cache index", encoding="utf-8")
-    store = MemoryStore(memory)
-    assert store.index_path == cache / "MEMORY.md"

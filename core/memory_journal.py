@@ -130,27 +130,83 @@ class Journal:
             return []
         return records
 
+    def _is_pending(self, record: dict, cur: int) -> bool:
+        """未整合且（在游标之后 或 被 skip 显式保留）。"""
+        if record.get("integrated"):
+            return False
+        return bool(record.get("pending")) or int(record.get("cursor", 0)) > cur
+
     def read_pending(self, limit: int = 20) -> list[dict]:
-        """游标之后、未整合（integrated!=true）的记录，按 cursor 升序。"""
+        """游标之后的新记录优先；skip 保留的记录只作为兜底，避免长期占满批次。"""
         with self._lock:
             cur = self.cursor()
             records = self._read_records()
-        return [r for r in records if int(r.get("cursor", 0)) > cur and not r.get("integrated")][:limit]
+        fresh = [r for r in records
+                 if not r.get("integrated") and int(r.get("cursor", 0)) > cur]
+        kept = [r for r in records
+                if not r.get("integrated") and int(r.get("cursor", 0)) <= cur
+                and r.get("pending")]
+        fresh.sort(key=lambda r: int(r.get("cursor", 0)))
+        kept.sort(key=lambda r: int(r.get("cursor", 0)))
+        return (fresh + kept)[:limit]
 
     def pending_count(self) -> int:
         with self._lock:  # 与 read_pending 一致（审查 P1-7：cursor 与读取需同锁）
             cur = self.cursor()
             records = self._read_records()
-        return sum(1 for r in records
-                   if int(r.get("cursor", 0)) > cur and not r.get("integrated"))
+        return sum(1 for r in records if self._is_pending(r, cur))
+
+    def mark_integrated(self, cursors: list[int] | set[int]) -> int:
+        """把指定记录标记为已整合（并清除 pending）；原子重写。返回改动条数。"""
+        targets = {int(c) for c in cursors}
+        if not targets:
+            return 0
+        with self._lock:
+            records = self._read_records()
+            changed = 0
+            for record in records:
+                if int(record.get("cursor", 0)) not in targets:
+                    continue
+                if record.get("integrated") and not record.get("pending"):
+                    continue
+                record["integrated"] = True
+                record.pop("pending", None)
+                changed += 1
+            if changed:
+                atomic_write_text(
+                    self.journal_path,
+                    "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in records),
+                )
+                self._key_index = None
+            return changed
+
+    def mark_pending(self, cursors: list[int] | set[int]) -> int:
+        """把 skip 的记录标记为 pending：游标可以越过，但下轮仍会读到。"""
+        targets = {int(c) for c in cursors}
+        if not targets:
+            return 0
+        with self._lock:
+            records = self._read_records()
+            changed = 0
+            for record in records:
+                if int(record.get("cursor", 0)) in targets and not record.get("pending"):
+                    record["pending"] = True
+                    changed += 1
+            if changed:
+                atomic_write_text(
+                    self.journal_path,
+                    "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in records),
+                )
+                self._key_index = None
+            return changed
 
     def compact(self, keep: int = 500) -> int:
         """删除已整合且超预算的旧记录，journal 保底不膨胀（仿 nanobot compact_history）。"""
         with self._lock:
             cur = self.cursor()
             records = self._read_records()
-            pending = [r for r in records if int(r.get("cursor", 0)) > cur]
-            processed = [r for r in records if int(r.get("cursor", 0)) <= cur]
+            pending = [r for r in records if self._is_pending(r, cur)]
+            processed = [r for r in records if not self._is_pending(r, cur)]
             keep_records = sorted(pending + processed[-keep:], key=lambda r: int(r.get("cursor", 0)))
             if len(keep_records) == len(records):
                 return 0

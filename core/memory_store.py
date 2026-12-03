@@ -1,7 +1,7 @@
 """MemoryStore + Journal — cili v3 记忆存储引擎。
 
 纯文件操作、无 LLM 依赖、确定性可测。承担两部分职责：
-- MemoryStore: entries/{type}/{slug}.md 条目读写、MEMORY.md 索引维护、老化/归档
+- MemoryStore: entries/{type}/{slug}.md 条目读写、老化/归档
 - Journal:     journal.jsonl 摄入日志 + .cursor 游标（恰好一次消费的可靠载体）
 
 命名约定：name 是全局唯一定位键（slug），跨类型不重复。store 按 name 原地替换。
@@ -15,6 +15,7 @@ import os
 import re
 import shutil
 import threading
+from collections import Counter
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -39,14 +40,6 @@ MAX_DESCRIPTION_LEN = 1024
 STALE_AFTER_DAYS = 30
 ARCHIVE_AFTER_DAYS = 90
 
-# MEMORY.md 索引展示截断：description 可能很长，索引只放开头，避免挤掉条目
-INDEX_DESCRIPTION_MAX_LEN = 200
-
-# MEMORY.md 常驻注入上限（行数 / 字节双截断）
-# 索引侧按字节裁剪会静默丢尾部条目，留足余量：25KB 时曾长期贴顶（余 56 B）。
-INDEX_MAX_LINES = 200
-INDEX_MAX_BYTES = 32 * 1024
-
 _EPOCH = datetime(1970, 1, 1, 0, 0, 0)
 
 _FM_ORDER = ("type", "name", "title", "description", "tags", "source", "refs",
@@ -65,6 +58,35 @@ def _dir_lock(memory_dir: str) -> threading.Lock:
             lock = threading.Lock()
             _STORE_LOCKS[memory_dir] = lock
         return lock
+
+
+# ── 检索分词 ──────────────────────────────────────────
+
+# 查询按空白与中英文标点切词；不切连字符，保留 diagram-design 这类 slug 的匹配。
+_TERM_SPLIT_RE = re.compile(r"[\s,;，；、/\\|（）()\[\]【】{}<>《》\"'“”‘’!！?？:：]+")
+
+
+def split_terms(query: str) -> list[str]:
+    """把查询切成去重、保序的小写词；空串返回 []。"""
+    terms: list[str] = []
+    seen: set[str] = set()
+    for term in _TERM_SPLIT_RE.split((query or "").strip().lower()):
+        term = term.strip()
+        if term and term not in seen:
+            seen.add(term)
+            terms.append(term)
+    return terms
+
+
+def _entry_haystack(fm: dict) -> str:
+    """条目可检索文本：name/title/description/tags/refs/正文，统一小写。"""
+    return " ".join([
+        str(fm.get("name", "")), str(fm.get("title", "")),
+        str(fm.get("description", "")),
+        " ".join(str(t) for t in (fm.get("tags") or [])),
+        " ".join(str(r) for r in (fm.get("refs") or [])),
+        str(fm.get("_body", "")),
+    ]).lower()
 
 
 # ── 时间与格式化 ──────────────────────────────────────
@@ -265,14 +287,12 @@ def cleanup_all_memory_git() -> int:
             continue
     return removed
 class MemoryStore:
-    """条目存储 + MEMORY.md 索引 + 老化/归档。公共方法线程安全，变更原子写。"""
+    """条目存储 + 老化/归档。公共方法线程安全，变更原子写。"""
 
     def __init__(self, memory_dir: str | Path):
         self.memory_dir = Path(memory_dir).resolve()
         self.entries_dir = self.memory_dir / "entries"
         self.archive_dir = self.memory_dir / "archive"
-        from core.memory_paths import resolve_existing
-        self.index_path = resolve_existing(self.memory_dir, "MEMORY.md")
         self._lock = _dir_lock(str(self.memory_dir))
 
     # ── 内部定位 / 读写 ──
@@ -475,19 +495,33 @@ class MemoryStore:
                 "status": STATUS_ACTIVE,
             }
             self._save_file(path, fm, content or "")
-            self._rebuild_index()
         return {"name": name, "type": type_, "path": str(path),
                 "created": created, "updated": now, "replaced": existing is not None,
                 "preserved": preserved}
+
+    def _find_by_title(self, type_: str, title: str) -> tuple[Path, dict, str] | None:
+        """同类型下按标题（去空白、忽略大小写）查找已有条目。"""
+        target = (title or "").strip().casefold()
+        if not target:
+            return None
+        for fm in self._iter_entries(type_, include_body=True):
+            if str(fm.get("title", "")).strip().casefold() == target:
+                return Path(fm["_path"]), fm, fm.get("_body", "")
+        return None
 
     def _resolve_store_target(self, type_: str, name_param: str, title: str) -> tuple[str, tuple[Path, dict, str] | None]:
         """解析 store 落点：(最终 name, 既有条目 or None)。"""
         derived = not name_param
         name = name_param or slugify(title)
         existing = self._locate(name)
+        if derived and existing is None:
+            # 同类型同标题已存在（历史名字不同/显式命名）→ 原地更新，避免近重复条目。
+            existing = self._find_by_title(type_, title)
+            if existing:
+                name = str(existing[1].get("name") or name)
         if derived and existing:
             existing_title = str(existing[1].get("title", "")).strip()
-            if existing_title and existing_title != title:
+            if existing_title and existing_title.casefold() != title.strip().casefold():
                 n = 2
                 while n < 1000:  # 护栏：碰撞风暴不无限循环（审查 P2）
                     candidate = f"{name}-{n}"
@@ -512,7 +546,13 @@ class MemoryStore:
              limit: int | None = 20, offset: int = 0) -> list[dict]:
         """描述/正文召回：frontmatter 与正文都匹配；status=archived 时检索归档。
 
-        返回按 usage_count 倒序（未指定 status 时不含 archived）。不递增 usage。
+        查询按空白/标点切词：
+        - 单词查询保持整串子串匹配（兼容旧行为）；
+        - 多词查询优先要求全部词命中（AND）；全部命中为空时退化为"至少命中
+          约 60% 的词"，按命中词数排序；
+        - 排序键：(命中词数, usage_count, updated)。
+
+        未指定 status 时不含 archived。不递增 usage。
         """
         query = (query or "").strip().lower()
         if not query:
@@ -524,25 +564,34 @@ class MemoryStore:
         else:
             with self._lock:
                 entries = self._iter_entries(type_, include_body=True)
-        matched = []
-        for fm in entries:
-            s = fm.get("status", STATUS_ACTIVE)
-            if status is None and s == STATUS_ARCHIVED:
-                continue
-            if status is not None and s != status:
-                continue
-            hay = " ".join([
-                str(fm.get("name", "")), str(fm.get("title", "")),
-                str(fm.get("description", "")),
-                " ".join(str(t) for t in (fm.get("tags") or [])),
-                " ".join(str(r) for r in (fm.get("refs") or [])),
-                str(fm.get("_body", "")),
-            ]).lower()
-            if query in hay:
-                matched.append(fm)
-        matched.sort(key=lambda e: (e.get("usage_count", 0), str(e.get("updated", ""))), reverse=True)
+
+        terms = split_terms(query) or [query]
+        min_full = len(terms)
+        min_partial = max(1, (len(terms) * 3 + 4) // 5)
+
+        def collect(min_hits: int) -> list[tuple[int, int, str, dict]]:
+            out: list[tuple[int, int, str, dict]] = []
+            for fm in entries:
+                s = fm.get("status", STATUS_ACTIVE)
+                if status is None and s == STATUS_ARCHIVED:
+                    continue
+                if status is not None and s != status:
+                    continue
+                hay = _entry_haystack(fm)
+                hits = sum(1 for term in terms if term in hay)
+                if hits >= min_hits:
+                    out.append((hits, int(fm.get("usage_count", 0) or 0),
+                                str(fm.get("updated", "")), fm))
+            return out
+
+        matched = collect(min_full)
+        # 全部命中为空且是多词查询：允许部分命中，按命中数排序。
+        if not matched and len(terms) > 1:
+            matched = collect(min_partial)
+
+        matched.sort(key=lambda item: (item[0], item[1], item[2]), reverse=True)
         sliced = matched[offset:] if limit is None else matched[offset:offset + max(0, int(limit))]
-        return [self._public(fm) for fm in sliced]
+        return [self._public(item[3]) for item in sliced]
 
     def read(self, name: str) -> tuple[dict, str]:
         """读条目全文，返回 (fm, body)。
@@ -577,17 +626,31 @@ class MemoryStore:
     def update(self, name: str, *, title: str | None = None, description: str | None = None,
                content: str | None = None, tags: list[str] | None = None,
                refs: list[str] | None = None, source: str | None = None,
-               status: str | None = None) -> dict:
-        """原地更新条目：preserve created/usage_count/last_used；refs 累积去重。"""
+               status: str | None = None, type_: str | None = None) -> dict:
+        """原地更新条目：preserve created/usage_count/last_used；refs 累积去重。
+
+        ``type_`` 与原类型不同且条目在 entries/ 下时，移动到新类型目录（分类纠偏）。
+        """
         if source is not None and source not in SOURCES:
             raise ValueError(f"Unknown source: {source!r}")
         if status is not None and status not in (STATUS_ACTIVE, STATUS_STALE):
             raise ValueError(f"Invalid status: {status!r} (allowed: active, stale)")
+        if type_ is not None and type_ not in MEMORY_TYPES:
+            raise ValueError(f"Unknown memory type: {type_!r}")
         with self._lock:
             found = self._locate(name)
             if not found:
                 raise ValueError(f"no memory entry named '{name}'")
             path, fm, body = found
+            if type_ and type_ != fm.get("type"):
+                if self.entries_dir in path.parents:
+                    dest = self._entry_path(type_, name)
+                    if dest.exists():
+                        raise ValueError(f"entry '{name}' already exists under type {type_!r}")
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    os.replace(path, dest)
+                    path = dest
+                fm["type"] = type_
             if content is not None:
                 body = content
             if title is not None:
@@ -612,7 +675,6 @@ class MemoryStore:
             fm["updated"] = now_str()
             fm.pop("_body", None)
             self._save_file(path, fm, body)
-            self._rebuild_index()
         return {"name": name, "updated": fm["updated"], "path": str(path)}
 
     def delete(self, name: str) -> dict:
@@ -624,7 +686,6 @@ class MemoryStore:
             path.unlink()
             stop = self.entries_dir if self.entries_dir in path.parents else self.archive_dir
             self._cleanup_empty_dirs(path, stop)
-            self._rebuild_index()
         return {"name": name, "type": fm.get("type"), "removed": True}
 
     def archive(self, name: str) -> dict:
@@ -643,7 +704,6 @@ class MemoryStore:
             fm.pop("_body", None)
             self._save_file(dest, fm, body)
             self._cleanup_empty_dirs(path, self.entries_dir)
-            self._rebuild_index()
         return {"name": name, "archived": True}
 
     def restore(self, name: str, type_: str | None = None) -> dict:
@@ -668,7 +728,6 @@ class MemoryStore:
             fm.pop("_body", None)
             self._save_file(dest, fm, body)
             self._cleanup_empty_dirs(path, self.archive_dir)
-            self._rebuild_index()
         return {"name": name, "restored": True}
 
     def list(self, type_: str | None = None, status: str | None = None) -> list[dict]:
@@ -698,19 +757,72 @@ class MemoryStore:
             by_type[fm.get("type", "fact")] += 1
         stale = sum(1 for fm in entries if self.is_stale(fm))
         status_stale = sum(1 for fm in entries if fm.get("status") == "stale")
-        index_lines = index_bytes = 0
-        if self.index_path.is_file():
-            index_text = self.index_path.read_text(encoding="utf-8")
-            index_lines = len(index_text.splitlines())
-            index_bytes = len(index_text.encode("utf-8"))
         return {
             "total": len(entries),
             "archived": len(archived),
             "stale": stale,
             "status_stale": status_stale,
             "by_type": by_type,
-            "index_lines": index_lines,
-            "index_bytes": index_bytes,
+        }
+
+    # ── 目录 / 基础摘要 ──
+
+    def catalog(self) -> list[dict]:
+        """活跃条目的轻量目录（frontmatter，不含正文）；供摘要/维护/降级视图使用。"""
+        with self._lock:
+            entries = self._iter_entries()
+        return [
+            {
+                "name": str(fm.get("name", "")),
+                "type": str(fm.get("type", "fact")),
+                "title": str(fm.get("title", "")),
+                "tags": [str(t) for t in (fm.get("tags") or [])],
+                "updated": str(fm.get("updated", "")),
+                "usage_count": int(fm.get("usage_count", 0) or 0),
+            }
+            for fm in entries
+        ]
+
+    def catalog_fingerprint(self) -> str:
+        """目录指纹：条目数 + 最大 updated + 排序后的 name 列表。"""
+        items = self.catalog()
+        latest = max((i["updated"] for i in items), default="")
+        names = "\n".join(sorted(i["name"] for i in items))
+        raw = f"{len(items)}\n{latest}\n{names}"
+        return "sha256:" + hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+    def basic_summary(self, recent: int = 10, top_tags: int = 6) -> dict:
+        """代码生成的基础摘要数据（不含 generated_at / node，由调用方补）。"""
+        items = self.catalog()
+        by_type = {t: 0 for t in MEMORY_TYPES}
+        stale = 0
+        tags_by_type: dict[str, Counter] = {t: Counter() for t in MEMORY_TYPES}
+        for item in items:
+            t = item["type"] if item["type"] in MEMORY_TYPES else "fact"
+            by_type[t] += 1
+            if self.is_stale(item):
+                stale += 1
+            for tag in item["tags"]:
+                if tag:
+                    tags_by_type[t][tag] += 1
+        with self._lock:
+            archived = len(self._iter_archived())
+        latest = sorted(items, key=lambda i: i["updated"], reverse=True)[:max(0, recent)]
+        return {
+            "entries": len(items),
+            "by_type": by_type,
+            "stale": stale,
+            "archived": archived,
+            "top_tags": {
+                t: [tag for tag, _ in sorted(
+                    tags_by_type[t].items(), key=lambda kv: (-kv[1], kv[0])
+                )[:max(0, top_tags)]]
+                for t in MEMORY_TYPES
+            },
+            "recent": [
+                {"name": i["name"], "title": i["title"], "type": i["type"]}
+                for i in latest
+            ],
         }
 
     # ── 老化 / 归档 ──
@@ -759,33 +871,7 @@ class MemoryStore:
                     self._save_file(dest, fm, body)
                     self._cleanup_empty_dirs(path, self.entries_dir)
                     archived.append(fm["name"])
-            if archived:
-                self._rebuild_index()
         return archived
-
-    # ── MEMORY.md 索引 ──
-
-    def _rebuild_index(self) -> None:
-        """按 updated 倒序重建索引；200 行 / 32KB 双截断。"""
-        entries = [fm for fm in self._iter_entries() if fm.get("status") != STATUS_ARCHIVED]
-        entries.sort(key=lambda e: str(e.get("updated", "")), reverse=True)
-        lines = [
-            "# Memory Index",
-            "<!-- cili 记忆索引：MemoryStore 自动维护，请勿手改 -->",
-            "<!-- 常驻注入预算：≤200 行 / 32KB，按 updated 倒序 -->",
-            "",
-        ]
-        for fm in entries:
-            title = _fm_scalar(fm.get("title") or fm.get("name"))
-            desc = _fm_scalar(fm.get("description") or "")
-            if len(desc) > INDEX_DESCRIPTION_MAX_LEN:
-                desc = desc[:INDEX_DESCRIPTION_MAX_LEN].rstrip() + "…"
-            lines.append(f"- [{title}](entries/{fm.get('type')}/{fm.get('name')}.md) — {desc}")
-        if len(lines) > INDEX_MAX_LINES:
-            lines = lines[:INDEX_MAX_LINES]
-        while len("\n".join(lines).encode("utf-8")) > INDEX_MAX_BYTES and len(lines) > 5:
-            lines.pop()
-        atomic_write_text(self.index_path, "\n".join(lines) + "\n")
 
 
 # ── Journal（摄入日志 + 游标）─────────────────────────
