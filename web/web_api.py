@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import logging
+import mimetypes
 from contextlib import asynccontextmanager
 from datetime import datetime
 
@@ -15,6 +16,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
+from core import skills_catalog
 from core.app_context import app_context
 from core.config import PROJECT_ROOT, load_config
 from core.teen_mode import TeenLockedOut, TeenModeDenied, get_teen_mode
@@ -126,6 +128,16 @@ class NoCacheStaticFiles(StaticFiles):
 
 app.mount("/static", NoCacheStaticFiles(directory=str(WEB_DIR / "static")), name="static")
 app.mount("/docs", NoCacheStaticFiles(directory=str(PROJECT_ROOT / "docs")), name="docs")
+
+# 内置技能的静态资源（约定式 URL：/api/assets/skills/{skill_id}/{path}）。
+# 只挂内置目录，不挂工作区技能；路径穿越与 404 由 StaticFiles 处理。
+mimetypes.add_type("text/javascript", ".mjs")
+mimetypes.add_type("text/javascript", ".js")
+app.mount(
+    "/api/assets/skills",
+    NoCacheStaticFiles(directory=str(skills_catalog.SKILLS_DIR)),
+    name="skill-assets",
+)
 
 
 @app.get("/favicon.ico")

@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>anatomy build host</title>
+<script>
+  // Import map must be parsed before the first module load. build.py opens
+  // this page with ?base=<cili origin> and then dynamically imports build.js.
+  (function () {
+    var base = new URLSearchParams(location.search).get("base") || location.origin;
+    // Only accept a plain http(s) origin; anything else falls back to this page.
+    if (!/^https?:\/\/[^"'<>\\\s]+$/.test(base)) base = location.origin;
+    var imports = {
+      "@kit/": base + "/api/assets/skills/anatomy/kit/",
+      "@skill/": base + "/api/assets/skills/anatomy/"
+    };
+    // Escape "<" so a query value can never close the importmap script tag.
+    var json = JSON.stringify({ imports: imports }).replace(/</g, "\\u003c");
+    document.write('<script type="importmap">' + json + "<\/script>");
+  })();
+</script>
+</head>
+<body></body>
+</html>
