@@ -143,7 +143,8 @@ class TestEnhancedActions:
         service = self._service()
         page = MagicMock()
         service._snapshot_refs[(0, 0)] = {
-            "r1": self._ref(index=0), "r2": self._ref(name="Name", index=1),
+            "r1": self._ref(role="textbox", index=0),
+            "r2": self._ref(role="textbox", name="Name", index=1),
         }
         result = self._run(service, "fill_form", page, fields=[
             {"ref": "r1", "value": "x"}, {"ref": "r2", "value": "y"},

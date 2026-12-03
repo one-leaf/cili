@@ -7,6 +7,8 @@
 import re
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 
 class TestParseAriaSnapshot:
     """_parse_aria_snapshot 解析真实 aria_snapshot 输出。"""
@@ -81,11 +83,81 @@ class TestParseAriaSnapshot:
         assert len(ref_map) == 10
         assert len([1 for _, line in lines if "[ref=" in line]) == 10
 
+    def test_inline_text_named_element_gets_ref(self):
+        """- role "name": 行内文本 也要分配 ref（P1：可见却点不到）。"""
+        lines, ref_map = self._parse(
+            '- region "dropzone": zone2\n- button "dragme2": drag2'
+        )
+        by_role = {entry["role"]: entry for entry in ref_map.values()}
+        assert by_role["button"]["name"] == "dragme2"
+        assert by_role["button"]["mode"] == "role"
+        assert by_role["region"]["name"] == "dropzone"
+        assert sum("[ref=" in line for _, line in lines) == 2
+
+    def test_multiple_attrs_before_inline_text_gets_ref(self):
+        """Playwright 会把多个布尔属性并列输出：- button "Menu" [disabled] [expanded]: x。"""
+        lines, ref_map = self._parse('- button "Menu" [disabled] [expanded]: ≡')
+        entry = next(iter(ref_map.values()))
+        assert entry["role"] == "button"
+        assert entry["name"] == "Menu"
+        assert sum("[ref=" in line for _, line in lines) == 1
+
+    def test_multiple_attrs_without_text_gets_ref(self):
+        lines, ref_map = self._parse('- checkbox "c" [checked] [disabled]')
+        entry = next(iter(ref_map.values()))
+        assert entry["role"] == "checkbox"
+        assert entry["name"] == "c"
+
     def test_property_lines_preserved_without_ref(self):
         lines, ref_map = self._parse(self.SAMPLE)
         joined = "\n".join(line for _, line in lines)
         assert "/url: /home" in joined
         assert "/url" not in ref_map
+
+
+class TestActionableGuard:
+    """fill/type/select 前拒绝 text 节点或其他非表单 ref，避免 10s 超时。"""
+
+    def test_text_node_rejected_for_fill(self):
+        from core.browser_service import (
+            _EDITABLE_ROLES,
+            RefNotActionable,
+            ensure_actionable,
+        )
+
+        with pytest.raises(RefNotActionable, match="text node"):
+            ensure_actionable({"mode": "text", "role": "text", "name": "log:"},
+                              "r2", _EDITABLE_ROLES, "fill")
+
+    def test_button_rejected_for_fill(self):
+        from core.browser_service import (
+            _EDITABLE_ROLES,
+            RefNotActionable,
+            ensure_actionable,
+        )
+
+        with pytest.raises(RefNotActionable, match="button element"):
+            ensure_actionable({"mode": "role", "role": "button", "name": "Go"},
+                              "r1", _EDITABLE_ROLES, "fill")
+
+    def test_text_mode_editable_role_allowed(self):
+        """- textbox: foo（无名 textarea）是 text 定位，但 role 可编辑，不能拒。"""
+        from core.browser_service import _EDITABLE_ROLES, ensure_actionable
+
+        ensure_actionable({"mode": "text", "role": "textbox", "name": "foo"},
+                          "r1", _EDITABLE_ROLES, "fill")
+
+    def test_textbox_and_combobox_allowed(self):
+        from core.browser_service import (
+            _EDITABLE_ROLES,
+            _SELECTABLE_ROLES,
+            ensure_actionable,
+        )
+
+        ensure_actionable({"mode": "role", "role": "textbox", "name": "q"},
+                          "r1", _EDITABLE_ROLES, "fill")
+        ensure_actionable({"mode": "role", "role": "combobox", "name": "s"},
+                          "r2", _SELECTABLE_ROLES, "select_option")
 
 
 class TestBrowserToolDispatch:

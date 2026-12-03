@@ -74,6 +74,11 @@ _CDP_CONNECT_RETRIES = 3
 _NAV_TIMEOUT_MS = 60000
 _HISTORY_TIMEOUT_MS = 30000
 _ACTION_TIMEOUT_MS = 10000
+
+# 可输入/可选择的 ARIA 角色：fill/type 只接受表单类元素，避免把 text 节点
+# 当成输入框后等 10 秒超时。
+_EDITABLE_ROLES = frozenset({"textbox", "searchbox", "combobox", "spinbutton"})
+_SELECTABLE_ROLES = frozenset({"combobox", "listbox"})
 # 输出文本截断上限（字符）：工具输出 / snapshot 展示
 _TRUNCATE_OUTPUT_CHARS = 10000
 _TRUNCATE_SNAPSHOT_CHARS = 20000
@@ -99,6 +104,22 @@ _RECOVERY_MIN_INTERVAL_S = 10.0
 _DIALOG_BEHAVIOR = "dismiss"
 # 请求详情 body 读取上限（字符），超过则跳过 body
 _BODY_MAX_CHARS = 2000
+
+
+class RefNotActionable(ValueError):
+    """ref 指向的元素不支持所请求的动作（如对文本节点 fill）。"""
+
+
+def ensure_actionable(entry: dict, ref: str, allowed: frozenset[str], action: str) -> None:
+    # 只按 role 拒绝：text 模式且 role 是 textbox 的元素（无名 textarea 的
+    # `- textbox: value`）仍可经 get_by_text 操作；报告中的 text 节点 role 是 text。
+    role = entry.get("role")
+    if role not in allowed:
+        kind = "text node" if entry.get("mode") == "text" else f"{role} element"
+        raise RefNotActionable(
+            f"ref '{ref}' points to a {kind}, which cannot be used for {action}. "
+            "Run 'snapshot' again and pick a textbox/combobox ref."
+        )
 
 # Try to import stealth
 try:
@@ -1252,6 +1273,8 @@ class BrowserService:
 
             try:
                 return func(page)
+            except RefNotActionable as e:
+                return ToolResult(f"Browser {operation_name} failed: {e}", error=True)
             except Exception as e:
                 error_type = type(e).__name__
                 error_msg = str(e)
@@ -1639,6 +1662,7 @@ class BrowserService:
         def _do_fill(page):
             actual_tab = self._find_tab_index(page) or 0
             entry = self._resolve_ref(actual_tab, ref, frame)
+            ensure_actionable(entry, ref, _EDITABLE_ROLES, "fill")
             base = self._resolve_frame(page, frame)
             loc = self._locator_for(base, entry)
             loc.fill(text, timeout=_ACTION_TIMEOUT_MS)
@@ -1655,6 +1679,7 @@ class BrowserService:
         def _do_type(page):
             actual_tab = self._find_tab_index(page) or 0
             entry = self._resolve_ref(actual_tab, ref, frame)
+            ensure_actionable(entry, ref, _EDITABLE_ROLES, "type")
             base = self._resolve_frame(page, frame)
             loc = self._locator_for(base, entry)
             loc.press_sequentially(text, delay=_TYPE_DELAY_MS)
@@ -1804,6 +1829,7 @@ class BrowserService:
         def _do_select(page):
             actual_tab = self._find_tab_index(page) or 0
             entry = self._resolve_ref(actual_tab, ref, frame)
+            ensure_actionable(entry, ref, _SELECTABLE_ROLES, "select_option")
             base = self._resolve_frame(page, frame)
             loc = self._locator_for(base, entry)
             kwargs = {"timeout": _ACTION_TIMEOUT_MS}
@@ -1834,6 +1860,7 @@ class BrowserService:
                     results.append(f"  [{ref}]: skipped (missing ref/value)")
                     continue
                 entry = self._resolve_ref(actual_tab, ref, frame)
+                ensure_actionable(entry, ref, _EDITABLE_ROLES, "fill_form")
                 loc = self._locator_for(base, entry)
                 loc.fill(str(value), timeout=_ACTION_TIMEOUT_MS)
                 results.append(

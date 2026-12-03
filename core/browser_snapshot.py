@@ -11,9 +11,15 @@ import re
 #   - paragraph: some text    文本形式（role: content）
 #   - /url: /home             属性行（保留显示，不分配 ref）
 _SNAP_EL_RE = re.compile(
-    r'^(\s*)-\s+(\w+)(?:\s+"((?:[^"\\]|\\.)*)")?(?:\s+\[([^\]]*)\])?:?\s*$'
+    r'^(\s*)-\s+(\w+)(?:\s+"((?:[^"\\]|\\.)*)")?(?:\s+\[([^\]]*)\])*:?\s*$'
 )
 _SNAP_TEXT_RE = re.compile(r"^(\s*)-\s+(\w+):\s+(.+?)\s*$")
+# 「有名元素 + 行内文本」：- button "dragme": drag2。旧正则要求 name 后直接结束，
+# 这类行会掉进属性分支而不分配 ref（现代前端 <div role=button>文字</div> 常见）。
+# 属性可重复（[disabled] [expanded] 等），只允许一个会漏掉这类行。
+_SNAP_EL_INLINE_RE = re.compile(
+    r'^(\s*)-\s+(\w+)\s+"((?:[^"\\]|\\.)*)"(?:\s+\[([^\]]*)\])*:\s*.*$'
+)
 
 # 无「可访问名」时仍分配 ref 的角色。快照里无名元素照样会显示，若不给 ref，模型就
 # 看得见却寻址不了（典型：JS 注入的 <div role="button"> 没有文本标签）。只对交互类
@@ -49,7 +55,7 @@ def parse_aria_snapshot(yaml_text: str, max_refs: int = SNAPSHOT_MAX_REFS):
     for line in yaml_text.splitlines():
         if not line.strip():
             continue
-        m = _SNAP_EL_RE.match(line)
+        m = _SNAP_EL_INLINE_RE.match(line) or _SNAP_EL_RE.match(line)
         if m:
             indent, role, name, _attrs = m.groups()
             if name or role in INTERACTIVE_ROLES:
