@@ -96,7 +96,7 @@ def test_frontmatter_contract(skill_id):
 @pytest.mark.parametrize("skill_id", ACADEMIC)
 def test_size_budget(skill_id):
     """SKILL.md 保持小体量，避免 cili 工具输出外置后首读被截断。"""
-    assert _skill_file(skill_id).stat().st_size <= 10_000
+    assert len(_content(skill_id).encode("utf-8")) <= 10_000
     for rel in ACADEMIC[skill_id].get("references", []):
         path = SKILLS / skill_id / rel
         assert path.is_file(), f"缺少 {skill_id}/{rel}"
