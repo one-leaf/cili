@@ -37,7 +37,9 @@ and architectural structures (cutaway houses, workshops, plants).
 | `blank.html` | Build host page; creates the import map from `?base=` |
 | `build-support.mjs` | Browser helper: `page()`, `kitScript()`, `glScript()` |
 | `examples/*.html` | Ready-made references; open the closest one first |
-| `references/*.md` | Craft, kit API, motion, verification, WebGL, walkthrough |
+| `references/quick.md` | One-page API card; read before the long references |
+| `references/verify-worker.md` | Brief for the mechanical verification worker |
+| `references/*.md` | Long-form references (craft, kit, motion, verify, WebGL, walkthrough) |
 
 The kit is served by cili at `/api/assets/skills/anatomy/`. `build.py`
 opens `blank.html` under that origin, so `@kit/` and `@skill/` imports work
@@ -112,9 +114,27 @@ fails the build, so a typo can never silently disable the gate.
 9. **Make it live.** Time-based easing or springs, idle tour, pointer and
    keyboard response, offscreen pause, still frame under reduced motion.
    Update attributes instead of re-rendering.
-10. **Verify like a critic.** Capture desktop, phone (390), hover and motion;
-    run the geometry audit to zero and the line-end check to zero; inspect 4×
-    close-ups in both themes. Read every PNG you make.
+10. **Verify like a critic.** Run the mechanical pass — audit, line ends,
+    standard shots — yourself or through one verification worker
+    (`references/verify-worker.md`). Then do the final look yourself:
+    desktop, phone (390), both themes, apart, hover/motion and one 4×
+    close-up. Read each final PNG once.
+
+## Loop discipline
+
+- **Batch.** Collect every audit failure and every shot issue, fix them in
+  one edit pass, then build once. One patch per build wastes a full context
+  round.
+- **Audit before pixels.** Do not capture while the audit fails; fix the
+  geometry from the report first.
+- **Sheet, not singles.** During iteration use `drive.py` `sheet` (or a 2×2
+  contact sheet); capture a single view only at a phase gate.
+- **Read each shot once.** After a fix, capture a new file instead of
+  re-reading the old one.
+- **Edit, don't patch.** Use `edit` with exact anchors; a Python patch script
+  that misses the old string costs a whole round.
+- **Stop at the gate.** Audit 0 + line ends 0 + the final visual pass in
+  `references/verify.md` is the finish line; do not keep polishing past it.
 
 ## Craft rules (short form)
 
@@ -137,10 +157,27 @@ fails the build, so a typo can never silently disable the gate.
 - Shader work: contact sheet across transitions; nothing pops, and the
   light-theme ink follows the light monotonically.
 
+### Delegation boundary
+
+- The master owns the design: model, palette, composition, motion and the
+  final visual judgment.
+- One worker may run the mechanical loop: build, audit, line ends, standard
+  shots, and objective fixes (clearance, terminals, support, depth order,
+  line ends). It must not redesign the object or change its parts,
+  dimensions, palette or motion.
+- Give it `references/verify-worker.md`, filled in with the project path and
+  the figure's pose control. Use one worker for the whole pass; never split
+  parts across workers. A simple one-part scene is cheaper to check yourself.
+- The master reviews the worker's diff and then personally reads the final
+  desktop, phone, light, apart, hover/motion and one 4× close-up. That last
+  look is never delegated.
+
 ## References
 
 | File | Read it for |
 |---|---|
+| `references/quick.md` | The API card: skeleton, call shapes, audit fixes |
+| `references/verify-worker.md` | The mechanical verification worker's brief |
 | `references/craft.md` | The look in depth: parts vocabulary, tones, painter's order |
 | `references/kit.md` | The kit API, section by section |
 | `references/motion.md` | Easing, springs, idle tours, reduced motion |

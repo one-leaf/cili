@@ -69,3 +69,11 @@ def test_target_url(tmp_path):
     local.write_text("", encoding="utf-8")
     assert browser.target_url(str(local)).startswith("file://")
     assert browser.target_url("https://example.com/a.html") == "https://example.com/a.html"
+
+
+def test_verification_references_are_wired():
+    text = (SKILL / "skill.md").read_text(encoding="utf-8")
+    assert "references/quick.md" in text
+    assert "references/verify-worker.md" in text
+    assert (SKILL / "references" / "quick.md").is_file()
+    assert (SKILL / "references" / "verify-worker.md").is_file()
