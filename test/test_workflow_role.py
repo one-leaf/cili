@@ -54,21 +54,12 @@ def test_workflow_role_is_business_agnostic():
     for forbidden in ("write", "edit", "bash", "pwsh", "python", "agent",
                       "ask_user", "workflow", "workflow_agent"):
         assert forbidden not in role.tools
-    for allowed in ("read", "grep", "glob", "skill", "todo_write", "clock"):
+    for allowed in ("read", "grep", "glob", "todo_write", "clock"):
         assert allowed in role.tools
     block_types = [b.get("type") for b in role.system_prompt.get("blocks", [])]
     assert "rules" in block_types
-    assert "skills" in block_types
+    assert "skills" not in block_types
     assert role.user_layers == []
-
-
-def test_workflow_skills_follow_master_visibility():
-    """workflow 监督者与 master 同级，可见技能集合一致。"""
-    from core.skills_catalog import list_skills
-
-    master_ids = {s["id"] for s in list_skills("master")}
-    workflow_ids = {s["id"] for s in list_skills("workflow")}
-    assert workflow_ids == master_ids
 
 
 def test_step_executors_are_worker_and_lite():

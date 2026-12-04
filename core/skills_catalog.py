@@ -200,15 +200,10 @@ def _visible_for(meta: dict, role: str, interface: str | None = None) -> bool:
     不可见——宁缺勿猜，与 ``interface_caps`` 的未声明语义一致。
 
     roles 维度语义与原 ``_visible_for_role`` 相同（内置技能只声明 master/worker/lite）。
-    ``workflow`` 监督者与 master 同级，技能可见性沿用 master 的声明。
     """
-    effective_role = "master" if role == "workflow" else role
     roles = meta.get("roles")
-    if roles:
-        declared = _as_frontmatter_list(roles)
-        # 显式声明 workflow 的技能也应可见（不能只认别名后的 master）
-        if effective_role not in declared and role not in declared:
-            return False
+    if roles and role not in _as_frontmatter_list(roles):
+        return False
     interfaces = meta.get("interfaces")
     if interfaces and (interface is None or interface not in _as_frontmatter_list(interfaces)):
         return False

@@ -42,7 +42,7 @@ STAGING_TTL_SECONDS = 3600
 ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 _SAFE_ID_RE = re.compile(r"^[a-zA-Z0-9_-]+$")
 _GITHUB_REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
-_ALLOWED_ROLES = frozenset({"master", "worker", "lite", "workflow"})
+_ALLOWED_ROLES = frozenset({"master", "worker", "lite"})
 # 已知接口名：接口档案随接入端 import 注册，但安装技能时 CLI/未启用接口的档案
 # 可能尚未注册；这里保留静态清单，避免把合法技能误判为非法。
 _KNOWN_INTERFACES = frozenset({"web", "qq", "wechat", "email", "cli", "agent"})
