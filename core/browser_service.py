@@ -439,7 +439,9 @@ class BrowserService:
                     continue
                 if time.monotonic() - self._last_activity_ts < IDLE_CLOSE_SECONDS:
                     continue
-                if not (self._browser or self._playwright or self._chrome_process):
+                # 只有真的开着浏览器（CDP 连接或 Chrome 进程）才需要空闲关闭；
+                # 仅 Playwright 驱动在跑时关闭流程是空操作，不打日志。
+                if not (self._browser or self._chrome_process):
                     continue
                 self._close_idle_browser()
 
@@ -459,10 +461,11 @@ class BrowserService:
                     return
             self._recovering = True
         try:
-            logger.info(
-                f"[BrowserService] 超过 {IDLE_CLOSE_SECONDS // 60} 分钟无调用，关闭浏览器"
-            )
-            self._kill_chrome_internal()
+            killed = self._kill_chrome_internal()
+            if killed:
+                logger.info(
+                    f"[BrowserService] 超过 {IDLE_CLOSE_SECONDS // 60} 分钟无调用，关闭浏览器"
+                )
             if self._worker_thread is not None:
                 try:
                     self._run_in_worker(self._reset_state_in_worker, timeout=5)
@@ -725,8 +728,11 @@ class BrowserService:
         except Exception as e:
             return False, f"Failed to start Chrome: {e}"
 
-    def _kill_chrome_internal(self) -> None:
+    def _kill_chrome_internal(self) -> bool:
         """内部方法：终止本项目 Chrome 进程（不持锁）。
+
+        返回是否真的终止了一个本项目 Chrome 进程（未找到/已退出/身份未验证
+        都返回 False），调用方据此判断「是否关了浏览器」。
 
         安全边界：只终结「记录的 PID 仍存活且命令行确认使用本项目 profile」的
         进程。Windows 会复用 PID——服务运行久了，旧 PID 可能已属于用户自己的
@@ -744,7 +750,7 @@ class BrowserService:
         if not self._chrome_process:
             # 没有我们自己的进程，只清理本项目 profile 的锁文件
             self._remove_chrome_locks(self._chrome_profile_dir)
-            return
+            return False
 
         pid = self._chrome_process.pid
 
@@ -759,7 +765,7 @@ class BrowserService:
             )
             self._chrome_process = None
             self._remove_chrome_locks(self._chrome_profile_dir)
-            return
+            return False
 
         # 2) 身份校验：命令行必须包含本项目 profile（防 PID 复用误杀用户浏览器）
         if not self._pid_uses_our_profile(pid):
@@ -769,12 +775,14 @@ class BrowserService:
                 "other browsers or programs"
             )
             self._chrome_process = None
-            return
+            return False
 
+        killed = False
         try:
             logger.debug(f"[BrowserService] Terminating Chrome PID {pid}")
 
             kill_process_tree(self._chrome_process)
+            killed = True
 
             logger.debug(f"[BrowserService] Chrome PID {pid} killed")
         except Exception as e:
@@ -793,6 +801,8 @@ class BrowserService:
                 break
         else:
             logger.warning(f"[BrowserService] Port {self._cdp_port} still listening after 10s")
+
+        return killed
 
     def _remove_chrome_locks(self, profile_dir: str) -> None:
         """删除 Chrome 的 singleton 锁定文件，防止 profile 被锁定。"""

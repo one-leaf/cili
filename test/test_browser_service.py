@@ -1,5 +1,6 @@
 """Tests for core/browser_service.py — pure logic methods (no Playwright needed)."""
 
+import logging
 import sys
 from unittest.mock import MagicMock, patch
 
@@ -658,6 +659,15 @@ class TestKillChromeSafety:
         service._chrome_process = proc
         return service
 
+    def test_returns_false_when_nothing_to_kill(self):
+        """没有可杀的进程：返回 False（调用方据此决定是否报「关闭浏览器」）。"""
+        from core.browser_service import BrowserService
+        service = BrowserService()
+        with patch.object(service, "_find_chrome_process_by_profile", return_value=None), \
+             patch.object(service, "_is_port_listening", return_value=False), \
+             patch.object(service, "_remove_chrome_locks"):
+            assert service._kill_chrome_internal() is False
+
     def test_skips_when_profile_unverifiable(self):
         service = self._service_with_process()
         with patch.object(service, "_pid_uses_our_profile", return_value=False), \
@@ -709,15 +719,27 @@ class TestIdleCloseAndExternalAttach:
         assert service._browser is None
         assert service._external_cdp is False
 
-    def test_close_idle_browser_kills_chrome(self):
+    def test_close_idle_browser_kills_chrome(self, caplog):
         from core.browser_service import BrowserService
         service = BrowserService()
         service._browser = MagicMock()
         service._chrome_process = MagicMock()
-        with patch.object(service, "_kill_chrome_internal") as kill:
+        with patch.object(service, "_kill_chrome_internal", return_value=True) as kill, \
+             caplog.at_level(logging.INFO, logger="core.browser_service"):
             service._close_idle_browser()
         kill.assert_called_once()
+        assert "关闭浏览器" in caplog.text
         assert service._browser is None
+
+    def test_close_idle_browser_no_log_when_nothing_killed(self, caplog):
+        """浏览器没开（未杀到 Chrome）：不能打印「关闭浏览器」。"""
+        from core.browser_service import BrowserService
+        service = BrowserService()
+        service._playwright = MagicMock()  # 只有 Playwright 驱动在跑
+        with patch.object(service, "_kill_chrome_internal", return_value=False), \
+             caplog.at_level(logging.INFO, logger="core.browser_service"):
+            service._close_idle_browser()
+        assert "关闭浏览器" not in caplog.text
 
 
 class TestAttachedBrowserLifecycle:
