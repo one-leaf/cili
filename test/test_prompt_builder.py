@@ -24,13 +24,20 @@ class TestPrompts:
     # -- build_environment_context (context 层) --
 
     def test_environment_context_basic(self):
-        """context 层包含 workspace/cwd；日期不再注入，改为提示调用 clock。"""
+        """context 层包含 workspace/cwd 与日期；只到日、不到时分，精确时间走 clock。"""
         from core.prompt_sections import build_environment_context
+        today = datetime.now().strftime("%Y-%m-%d")
         ctx = build_environment_context("test-uuid-123", "/test/workspace")
         assert "test-uuid-123" in ctx
         assert "/test/workspace" in ctx
         assert "clock" in ctx
-        assert f"**{datetime.now().strftime('%Y-%m-%d')}**" not in ctx
+        assert f"Session date: {today}" in ctx
+        assert re.search(r"\d{2}:\d{2}", ctx) is None
+
+    def test_env_context_cache_key_includes_date(self):
+        """环境段缓存 key 带当天日期，避免跨天会话沿用旧日期。"""
+        from core.prompt_builder import _env_context_cache_key
+        assert datetime.now().strftime("%Y-%m-%d") in _env_context_cache_key()
 
     def test_environment_context_excludes_memory_section(self):
         """记忆已拆成独立 block，不再跟环境段一起缓存。"""

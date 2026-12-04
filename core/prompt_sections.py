@@ -106,8 +106,8 @@ def build_environment_context(workspace_uuid: str = "", cwd: str = "", *,
                               tools: list[str] | None = None) -> str:
     """构建动态环境变量，作为独立 user 消息段注入。
 
-    环境事实在会话内缓存；当前时间不注入 prompt，需要时由模型调用 clock。
-    包含：Workspace、OS、Shell、Python、Temporary Files、Current Time。
+    环境事实在会话内缓存；只注入日期，不注入时分秒；精确时间由模型调用 clock。
+    包含：Workspace、OS、Shell、Python、Temporary Files、Current Date。
     记忆不在这里：它由独立的 memory block 生成，便于单独失效与更新。
     """
     import platform
@@ -192,12 +192,12 @@ def build_environment_context(workspace_uuid: str = "", cwd: str = "", *,
             "are redirected to the workspace temp directory, so `tempfile.gettempdir()` "
             "resolves inside the workspace."
         )
-    # 当前时间不注入（环境段按会话缓存，日期会过期）；需要时由模型调用 clock
+    # 只注入日期（不含时分秒）；精确当前时间由模型调用 clock
     parts.extend([
         "",
-        "## Current Time",
+        "## Current Date",
         "",
-        "For the current date/time, call the `clock` tool (action='now').",
+        f"Session date: {now_str()[:10]}. For the exact current time, call the `clock` tool (action='now').",
     ])
 
     return "\n".join(parts)

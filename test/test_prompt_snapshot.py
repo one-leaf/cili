@@ -4,10 +4,9 @@
 避免测试依赖默认工作区的记忆/文件系统内容。
 """
 
-from datetime import datetime
 from types import SimpleNamespace
 
-from core.prompt_builder import build_system_prompt
+from core.prompt_builder import _env_context_cache_key, build_system_prompt
 from core.role_config import load_role
 
 
@@ -30,11 +29,12 @@ def _runner(role: str):
         cwd="/tmp",
         session=None,
     )
-    # 固定环境段，避免读取默认工作区的真实记忆
+    # 固定环境段，避免读取默认工作区的真实记忆（key 与生产一致，按天变化）
     runner._prompt_section_cache = {
-        "env_context": (
+        _env_context_cache_key(): (
             "## Workspace\n\nWorkspace ID: `snapshot-test`\n\nCWD: `/tmp`\n\n"
-            "## Current Time\n\nFor the current date/time, call the `clock` tool (action='now')."
+            "## Current Date\n\nSession date: 2026-12-04. For the exact current time, "
+            "call the `clock` tool (action='now')."
         )
     }
     return runner
@@ -44,11 +44,11 @@ def _prompt(role: str) -> str:
     return "\n\n".join(build_system_prompt(_runner(role)))
 
 
-def test_current_time_not_injected():
-    """环境段不再注入日期，只提示调用 clock。"""
+def test_current_date_only_injected():
+    """环境段文案进入 prompt；生成器本身的「只到日、不到时分」由 test_prompt_builder 覆盖。"""
     prompt = _prompt("master")
+    assert "Session date: 2026-12-04" in prompt
     assert "`clock` tool" in prompt
-    assert f"**{datetime.now().strftime('%Y-%m-%d')}**" not in prompt
 
 
 def test_master_prompt_shape():
@@ -60,7 +60,7 @@ def test_master_prompt_shape():
     assert "分支会话" in prompt
     assert "## Tool Rules" not in prompt  # 假工具没有 guidelines
     assert "## Asking the User" not in prompt
-    assert "## Current Time" in prompt
+    assert "## Current Date" in prompt
 
 
 def test_worker_and_lite_prompt_shape():

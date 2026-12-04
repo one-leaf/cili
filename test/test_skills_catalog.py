@@ -95,6 +95,14 @@ class TestDiscovery:
         assert "web-only" not in {s["id"] for s in catalog.list_skills("master", None)}
 
 
+class TestRoleVisibility:
+    def test_workflow_follows_master_and_accepts_literal_role(self):
+        """workflow 可见 master 声明的技能，也接受显式 workflow 声明。"""
+        assert catalog._visible_for({"roles": ["master"]}, "workflow") is True
+        assert catalog._visible_for({"roles": ["workflow"]}, "workflow") is True
+        assert catalog._visible_for({"roles": ["worker"]}, "workflow") is False
+
+
 class TestBuiltinMetadata:
     def test_builtin_descriptions_within_agent_skill_spec(self):
         """内置技能 description 必须满足 Agent Skill 规范：1–1024 字符。"""

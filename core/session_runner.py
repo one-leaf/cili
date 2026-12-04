@@ -602,10 +602,12 @@ class SessionRunner(BaseSessionRunner):
         if ts:
             ts.deferred_tools = self._deferred_tools
             ts.searchable_tools = eligible
-        # 环境段缓存了工具可用性（temp 等）；工具集变化后失效，避免描述过期
+        # 环境段缓存了工具可用性（temp 等）；工具集变化后失效，避免描述过期。
+        # 缓存 key 带当天日期（env_context:YYYY-MM-DD），按前缀整体清除。
         cache = getattr(self, "_prompt_section_cache", None)
         if cache is not None:
-            cache.pop("env_context", None)
+            for key in [k for k in cache if k == "env_context" or k.startswith("env_context:")]:
+                cache.pop(key, None)
 
     def set_turn_interface(self, interface: str | None) -> None:
         """设置本次 run/resume 的驱动接口（接口层在 run() 前调用）。

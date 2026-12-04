@@ -27,6 +27,8 @@ from __future__ import annotations
 import logging
 from typing import Any, Callable
 
+from core.time_utils import now_str
+
 logger = logging.getLogger(__name__)
 
 # ─── system prompt 动态边界标记 ──────────────────────────────────────
@@ -117,18 +119,23 @@ def _gen_interface_caps(block: dict, runner) -> str:
     return render_capability_section(profile)
 
 
+def _env_context_cache_key() -> str:
+    """环境段缓存 key：带当天日期，避免跨天会话继续沿用昨天的日期。"""
+    return f"env_context:{now_str()[:10]}"
+
+
 def _gen_context(block: dict, runner) -> str:
-    """context 块：动态环境上下文（session 内缓存，不每轮重算）。
+    """context 块：动态环境上下文（session 内缓存，按天失效）。
 
     从 runner._prompt_section_cache 读取缓存；未命中则计算并写入。
-    缓存仅在 /clear、/compact 时清除（clear_prompt_section_cache）。
+    缓存按天失效——环境段里的日期不能跨天；工具集变化时由 runner 清掉。
     """
     cache = getattr(runner, "_prompt_section_cache", None)
     if cache is None:
         cache = {}
         runner._prompt_section_cache = cache
 
-    key = "env_context"
+    key = _env_context_cache_key()
     if key not in cache:
         from core.prompt_sections import build_environment_context
         active = getattr(runner, "_active_tools", None) or getattr(runner, "tools", [])
