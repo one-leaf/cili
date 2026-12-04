@@ -40,13 +40,17 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import tempfile
 import threading
 import zipfile
+from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import quote
 
 from core import restart
 from core.config import PROJECT_ROOT
+from core.fs_utils import atomic_write_json, load_json_or_backup
 from core.upgrade_archive import (  # noqa: F401 —— 测试按 updater._copy_tree 打补丁
     _copy_tree,
     _files_equal,
@@ -79,6 +83,30 @@ VERSION_URLS = [
     "https://gh-proxy.com/https://raw.githubusercontent.com/one-leaf/cili/main/web/static/version.json",
     "https://raw.githubusercontent.com/one-leaf/cili/main/web/static/version.json",
 ]
+
+# GitHub 提交日志 API（升级通知里的「本次更新」要点）：
+# 实测 ghfast.top / ghproxy.net 转发 api.github.com 返回 403，只有 gh-proxy
+# 可用，所以这里的顺序与归档下载的 MIRROR_URLS 不同，不要合并两份列表。
+GITHUB_REPO = "one-leaf/cili"
+_API_BASE = f"https://api.github.com/repos/{GITHUB_REPO}"
+_API_PROXY_PREFIX = "https://gh-proxy.com/"
+_API_TIMEOUT = 5.0
+_COMMITS_PER_PAGE = 30
+MAX_UPGRADE_HIGHLIGHTS = 5
+HIGHLIGHT_MAX_CHARS = 60
+_UPGRADE_STATE_NAME = "upgrade_snapshots.json"
+
+# conventional commit 类型 → 通知里的中文标签；未列出的类型（test/ci/chore/style/build）
+# 不进通知，避免把测试与构建噪音推给用户。
+_COMMIT_TYPE_LABELS = {
+    "feat": "新增",
+    "fix": "修复",
+    "refactor": "重构",
+    "perf": "性能",
+    "docs": "文档",
+    "revert": "回滚",
+}
+_CONVENTIONAL_COMMIT_RE = re.compile(r"^([a-zA-Z]+)(?:\([^)]*\))?!?:\s*(\S.*)$")
 
 # 升级时排除的顶层目录（用户数据与版本控制目录不覆盖）
 _EXCLUDE_DIRS = {"data", "workspace", "workspaces", ".git"}
@@ -191,6 +219,48 @@ def _download_text(urls: list[str], timeout: float = 30) -> str | None:
     return None
 
 
+def _api_urls(path: str) -> list[str]:
+    """GitHub API 地址：gh-proxy 转发优先、直连兜底。
+
+    ghfast/ghproxy 对 api.github.com 返回 403（实测），因此不复用 MIRROR_URLS。
+    """
+    url = f"{_API_BASE}{path}"
+    return [f"{_API_PROXY_PREFIX}{url}", url]
+
+
+def _api_get_json(path: str, timeout: float = _API_TIMEOUT):
+    """GET GitHub API 并解析 JSON；网络失败/限流/非法响应返回 None。"""
+    text = _download_text(_api_urls(path), timeout=timeout)
+    if not text:
+        return None
+    try:
+        return json.loads(text)
+    except ValueError as e:
+        logger.warning(f"[updater] 解析 GitHub API 响应失败: {e}")
+        return None
+
+
+def _fetch_head_snapshot() -> dict:
+    """下载前记录 main HEAD 的 SHA 与本次下载时刻；SHA 拉取失败时为空。"""
+    downloaded_at = _utc_now_iso()
+    # HEAD 只是几 KB 的小请求，用更短超时，避免拉日志拖慢真正开始传输的时间
+    data = _api_get_json("/commits?per_page=1", timeout=3.0)
+    sha = ""
+    if isinstance(data, list) and data and isinstance(data[0], dict):
+        sha = str(data[0].get("sha") or "").strip()
+    return {"sha": sha, "downloaded_at": downloaded_at}
+
+
+def _fetch_commits(since: str, until: str) -> list[dict] | None:
+    """拉取时间区间的提交（新→旧，最多一页）；失败返回 None。"""
+    query = (f"/commits?sha=main&since={quote(since, safe='')}"
+             f"&until={quote(until, safe='')}&per_page={_COMMITS_PER_PAGE}")
+    data = _api_get_json(query)
+    if not isinstance(data, list):
+        return None
+    return [item for item in data if isinstance(item, dict)]
+
+
 def fetch_remote_version() -> str | None:
     """获取 GitHub 仓库 version.json 的 version 字段。"""
     text = _download_text(VERSION_URLS)
@@ -230,6 +300,131 @@ def read_zip_version(zip_path: str) -> str | None:
     except Exception as e:
         logger.warning(f"[updater] 读取升级包版本失败: {e}")
     return None
+
+
+# ── 升级快照状态（下载快照 → 应用快照，供通知提取提交区间）──────────────
+
+def _upgrade_state_path() -> Path:
+    """升级快照状态文件（data/ 是升级排除目录，跨版本保留）。"""
+    return Path(PROJECT_ROOT) / "data" / "cili" / _UPGRADE_STATE_NAME
+
+
+def _utc_now_iso() -> str:
+    """当前 UTC 时刻（ISO 8601，秒级）。"""
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _iso_utc(value: datetime) -> str:
+    return value.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _file_mtime_utc(path: str | Path) -> str | None:
+    """文件 mtime 转 UTC ISO；文件不存在或不可读返回 None。"""
+    try:
+        mtime = Path(path).stat().st_mtime
+    except OSError:
+        return None
+    return _iso_utc(datetime.fromtimestamp(mtime, timezone.utc))
+
+
+def _parse_iso_utc(value: object) -> datetime | None:
+    """解析 ISO 时间；不带时区按 UTC 处理，非法值返回 None。"""
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        return parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
+
+
+def _version_bump_anchor(version: str) -> str | None:
+    """vYYYYMMDD → 当天本地 00:00 的 UTC ISO（仅首次升级/状态缺失时的兜底起点）。"""
+    text = str(version or "").strip().lstrip("vV")
+    if len(text) != 8 or not text.isdigit():
+        return None
+    try:
+        day = datetime.strptime(text, "%Y%m%d")
+    except ValueError:
+        return None
+    return _iso_utc(day.astimezone())
+
+
+def _load_upgrade_state() -> dict:
+    """读取状态；缺失/损坏返回空 dict（损坏文件由 load_json_or_backup 转存备份）。"""
+    try:
+        data = load_json_or_backup(_upgrade_state_path(), {})
+    except Exception as e:  # noqa: BLE001 —— 状态只服务通知，读失败按缺失处理
+        logger.warning(f"[updater] 读取升级快照状态失败: {e}")
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _save_upgrade_state(state: dict) -> None:
+    """原子写状态；失败只记日志，绝不影响下载与应用结果。"""
+    try:
+        atomic_write_json(_upgrade_state_path(), state)
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"[updater] 写入升级快照状态失败: {e}")
+
+
+def _write_pending_snapshot(version: str, downloaded_at: str, sha: str = "") -> None:
+    """记录磁盘上升级包的下载快照（版本 + 下载时刻 + HEAD SHA）。"""
+    if not version or not downloaded_at:
+        return
+    state = _load_upgrade_state()
+    state["pending"] = {
+        "version": str(version),
+        "sha": str(sha or ""),
+        "downloaded_at": str(downloaded_at),
+    }
+    _save_upgrade_state(state)
+
+
+def _ensure_pending_snapshot(version: str, zip_path: str | Path) -> None:
+    """升级包已存在而跳过下载时，用 zip 的 mtime 补齐 pending 记录。"""
+    if not version:
+        return
+    pending = _load_upgrade_state().get("pending")
+    if isinstance(pending, dict) and pending.get("version") == version:
+        return
+    downloaded_at = _file_mtime_utc(zip_path)
+    if downloaded_at:
+        _write_pending_snapshot(version, downloaded_at, sha="")
+
+
+def _clear_pending_snapshot() -> None:
+    """升级包被删除（无效/防降级）时清掉对应的 pending 记录。"""
+    state = _load_upgrade_state()
+    if "pending" in state:
+        state.pop("pending", None)
+        _save_upgrade_state(state)
+
+
+def _mark_snapshot_applied(version: str, zip_path: str | Path) -> None:
+    """应用成功后把 pending 提升为 applied；无匹配 pending 时用 zip mtime 兜底。
+
+    必须在删除升级包之前调用——兜底分支需要读 zip 的 mtime。
+    """
+    state = _load_upgrade_state()
+    pending = state.get("pending")
+    if isinstance(pending, dict) and pending.get("version") == version:
+        applied = {
+            "version": str(version),
+            "sha": str(pending.get("sha") or ""),
+            "downloaded_at": str(pending.get("downloaded_at") or ""),
+        }
+    else:
+        applied = {
+            "version": str(version),
+            "sha": "",
+            "downloaded_at": _file_mtime_utc(zip_path) or _utc_now_iso(),
+        }
+    state["applied"] = applied
+    state.pop("pending", None)
+    _save_upgrade_state(state)
 
 
 def is_downloading() -> bool:
@@ -303,21 +498,28 @@ def _do_download(remote_version: str | None) -> dict:
     if zip_path.exists():
         existing = read_zip_version(str(zip_path))
         if existing == remote_version:
+            # 包是之前下载的（可能是 upgrade.ps1）：用 zip mtime 补记下载快照
+            _ensure_pending_snapshot(existing, zip_path)
             return {"success": True, "skipped": True,
                     "message": f"升级包 {remote_version} 已下载，{_post_download_hint()}"}
 
+    # 下载前先记录 HEAD SHA 与时刻：归档内容对应这一时刻的 main，供升级通知
+    # 提取「上次应用到本次下载」的提交区间。SHA 拉取失败不影响下载。
+    head = _fetch_head_snapshot()
     tmp_path = zip_path.parent / (zip_path.name + ".downloading")
     try:
         downloaded, last_error = _download_zip(list(MIRROR_URLS.values()), str(tmp_path))
         if not downloaded:
             return {"success": False, "error": f"所有镜像均下载失败：{last_error}"}
         # 落盘前校验：包损坏或缺版本信息直接判失败，不占用升级包路径
-        if read_zip_version(str(tmp_path)) is None:
+        actual_version = read_zip_version(str(tmp_path))
+        if actual_version is None:
             return {"success": False, "error": "下载的升级包无效（缺少版本信息或已损坏）"}
         os.replace(str(tmp_path), str(zip_path))
     finally:
         tmp_path.unlink(missing_ok=True)
 
+    _write_pending_snapshot(actual_version, head["downloaded_at"], head["sha"])
     return {"success": True, "skipped": False,
             "message": f"升级包 {remote_version} 已下载，{_post_download_hint()}"}
 
@@ -525,7 +727,137 @@ def _log_changes(changes: dict | None) -> None:
 # （apply_pending_upgrade 通过 restart.note_apply_failed 上报）。
 
 
-def _notify_upgrade_applied(version: str, message: str, will_restart: bool) -> None:
+def _resolve_commit_range(local_version: str, zip_version: str,
+                          zip_path: str | Path) -> tuple[str, str, str] | None:
+    """解析「上次应用快照 → 本次下载快照」的提交区间。
+
+    Returns:
+        (since, until, pending_sha)；无可用区间（状态/版本不匹配、时间非法、
+        区间为空）返回 None。
+    """
+    state = _load_upgrade_state()
+    applied = state.get("applied")
+    pending = state.get("pending")
+
+    since = None
+    if isinstance(applied, dict) and applied.get("version") == local_version:
+        since = applied.get("downloaded_at")
+    if not since:
+        # 首次升级（旧代码没写过状态）：退回旧版本号当天本地 00:00
+        since = _version_bump_anchor(local_version)
+
+    until = None
+    pending_sha = ""
+    if isinstance(pending, dict) and pending.get("version") == zip_version:
+        until = pending.get("downloaded_at")
+        pending_sha = str(pending.get("sha") or "")
+    if not until:
+        # 升级包由 scripts/upgrade.ps1 下载（没有 pending）：用 zip 落盘时间
+        until = _file_mtime_utc(zip_path)
+
+    start, end = _parse_iso_utc(since), _parse_iso_utc(until)
+    if start is None or end is None or start >= end:
+        return None
+    return _iso_utc(start), _iso_utc(end), pending_sha
+
+
+def parse_commit_subject(subject: str) -> tuple[str, str] | None:
+    """解析单条提交标题，返回 (类型, 描述)；merge / 非白名单类型返回 None。"""
+    text = str(subject or "").strip()
+    if not text or text.startswith("Merge "):
+        return None
+    match = _CONVENTIONAL_COMMIT_RE.match(text)
+    if match:
+        commit_type = match.group(1).lower()
+        description = match.group(2).strip()
+        if commit_type not in _COMMIT_TYPE_LABELS or not description:
+            return None
+        return commit_type, description
+    if text.startswith('Revert "'):
+        return "revert", text
+    return None
+
+
+def _trim_commits_after_snapshot(commits: list[dict], sha: str) -> list[dict]:
+    """若列表包含快照 SHA，丢弃比它更新的提交；找不到时原样返回。"""
+    target = str(sha or "").strip()
+    if not target:
+        return commits
+    for index, commit in enumerate(commits):
+        if str(commit.get("sha") or "") == target:
+            return commits[index:]
+    return commits
+
+
+def extract_commit_highlights(commits: list[dict],
+                              limit: int = MAX_UPGRADE_HIGHLIGHTS) -> tuple[list[str], int]:
+    """把 GitHub 提交列表整理成通知要点，返回 (要点, 省略条数)。"""
+    seen: set[str] = set()
+    items: list[str] = []
+    omitted = 0
+    for commit in commits or []:
+        if not isinstance(commit, dict):
+            continue
+        parents = commit.get("parents")
+        if isinstance(parents, list) and len(parents) > 1:
+            continue
+        meta = commit.get("commit")
+        if not isinstance(meta, dict):
+            continue
+        message = str(meta.get("message") or "")
+        subject = message.splitlines()[0].strip() if message else ""
+        parsed = parse_commit_subject(subject)
+        if parsed is None:
+            continue
+        commit_type, description = parsed
+        if len(description) > HIGHLIGHT_MAX_CHARS:
+            description = description[: HIGHLIGHT_MAX_CHARS - 1].rstrip() + "…"
+        key = description.casefold()
+        if key in seen:
+            continue
+        seen.add(key)
+        text = f"{_COMMIT_TYPE_LABELS[commit_type]}：{description}"
+        if len(items) < limit:
+            items.append(text)
+        else:
+            omitted += 1
+    return items, omitted
+
+
+def _build_upgrade_highlights(local_version: str, zip_version: str,
+                              zip_path: str | Path) -> str:
+    """生成通知里的「本次更新」段落；任何失败返回空串（通知退回文件计数）。"""
+    try:
+        resolved = _resolve_commit_range(local_version, zip_version, zip_path)
+        if resolved is None:
+            return ""
+        since, until, pending_sha = resolved
+        commits = _fetch_commits(since, until)
+        if not commits:
+            return ""
+        start, end = _parse_iso_utc(since), _parse_iso_utc(until)
+        filtered = []
+        for commit in _trim_commits_after_snapshot(commits, pending_sha):
+            meta = commit.get("commit") or {}
+            committer = meta.get("committer") or {}
+            date = _parse_iso_utc(committer.get("date"))
+            if date is None or (start and date <= start) or (end and date > end):
+                continue
+            filtered.append(commit)
+        items, omitted = extract_commit_highlights(filtered)
+        if not items:
+            return ""
+        lines = ["本次更新：", *[f"- {item}" for item in items]]
+        if omitted:
+            lines.extend(["", f"等 {omitted} 项未列出。"])
+        return "\n".join(lines)
+    except Exception as e:  # noqa: BLE001 —— 要点只是锦上添花，不能影响通知本身
+        logger.warning(f"[updater] 生成升级要点失败: {e}")
+        return ""
+
+
+def _notify_upgrade_applied(version: str, message: str, will_restart: bool,
+                            highlights: str = "") -> None:
     """升级应用成功后在全局收件箱写一条通知（同一版本只提醒一次）。
 
     通知失败（如收件箱文件被占用）只记日志，不阻断升级与重启流程。
@@ -534,8 +866,10 @@ def _notify_upgrade_applied(version: str, message: str, will_restart: bool) -> N
         from core.inbox import get_inbox_store
 
         body = f"{message}。"
-        body += ("服务将自动重启，已打开的网页会自动刷新。"
-                 if will_restart else "重启服务后生效。")
+        if not will_restart:
+            body += "重启服务后生效。"
+        if highlights:
+            body += "\n\n" + highlights
         get_inbox_store().add(
             title=f"系统已升级到 {version}",
             body=body,
@@ -571,11 +905,13 @@ def apply_pending_upgrade() -> dict | None:
     zip_version = read_zip_version(str(zip_path))
     if zip_version is None:
         logger.warning("[updater] 升级包无效（缺少版本信息或已损坏），删除后按原版本启动")
+        _clear_pending_snapshot()
         _safe_unlink(zip_path)
         return {"success": False, "error": "升级包无效，已删除"}
 
     if is_newer_version(local, zip_version):
         logger.info(f"[updater] 本地版本 {local} 高于升级包 {zip_version}，跳过（防降级），删除升级包")
+        _clear_pending_snapshot()
         _safe_unlink(zip_path)
         return {"success": True, "message": f"本地版本 {local} 高于升级包 {zip_version}，已跳过"}
 
@@ -586,6 +922,10 @@ def apply_pending_upgrade() -> dict | None:
     # 「重启 → 应用失败 → 再重启」的循环（启动循环上限耗尽后服务会停掉）
     restart.note_apply_failed(not result.get("success"))
     if result.get("success"):
+        # 先用 pending 快照算通知要点，再提升为 applied；状态提升必须在删除
+        # zip 前——无 pending 时要读 zip 的 mtime 兜底。
+        highlights = _build_upgrade_highlights(local, zip_version, str(zip_path))
+        _mark_snapshot_applied(zip_version, str(zip_path))
         # 删除失败时不置 restart 标记：升级包残留会让下次启动重复应用，
         # 若配合启动循环的退出码协议会形成重启循环
         if _safe_unlink(zip_path):
@@ -597,7 +937,9 @@ def apply_pending_upgrade() -> dict | None:
         _notify_upgrade_applied(
             version=zip_version,
             message=str(result.get("message") or ""),
-            will_restart=bool(result.get("restart")),
+            # 直接 python main.py 启动时不会自动重启，提示用户手动重启后才生效
+            will_restart=bool(result.get("restart")) and restart.is_launcher_managed(),
+            highlights=highlights,
         )
     else:
         logger.warning(f"[updater] 应用升级包失败: {result.get('error')}（保留升级包，下次启动重试）")

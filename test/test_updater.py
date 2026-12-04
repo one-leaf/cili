@@ -5,6 +5,7 @@ import os
 import shutil
 import time
 import zipfile
+from datetime import datetime, timezone
 from types import SimpleNamespace
 
 import pytest
@@ -12,6 +13,21 @@ import pytest
 import core.session_control as session_control_mod
 from core import restart as restart_mod
 from core import updater
+
+
+@pytest.fixture(autouse=True)
+def _no_upgrade_network(monkeypatch):
+    """默认切断外网：GitHub API 拉取返回空，用例需要时自行覆盖 _download_text。"""
+    monkeypatch.setattr(updater, "_download_text", lambda *args, **kwargs: None)
+
+
+def _make_commit(subject, sha="", parents=1, date="2026-09-12T00:00:00Z"):
+    """构造 GitHub commits API 的单条提交（parents>1 表示 merge）。"""
+    return {
+        "sha": sha,
+        "parents": [{"sha": "p"} for _ in range(parents)],
+        "commit": {"message": subject + "\n", "committer": {"date": date}},
+    }
 
 
 def _make_remote_zip(tmp_path, version="v20260912", main_content="new main", extra=None, root="cili-main"):
@@ -450,7 +466,7 @@ class TestUpgradeInboxNotification:
     """升级应用成功后给用户写全局收件箱通知"""
 
     def test_apply_success_writes_notification(self, tmp_path, monkeypatch, inbox_store):
-        """应用成功：写一条 system 通知，标题带新版本，正文带重启提示"""
+        """应用成功：写一条 system 通知，标题带新版本，正文不含自动重启文案"""
         project_root = _make_project(tmp_path, monkeypatch, "v20260911")
         zip_path = _make_remote_zip(tmp_path, "v20260912", "new main")
         shutil.copy(zip_path, project_root / updater.UPGRADE_ZIP_NAME)
@@ -465,7 +481,11 @@ class TestUpgradeInboxNotification:
         assert item.source["type"] == "system"
         assert item.level == "success"
         assert item.dedupe_key == "upgrade-applied:v20260912"
-        assert "自动重启" in item.body
+        assert "升级完成" in item.body
+        assert "v20260911 → v20260912" in item.body
+        # 用户要求通知里不再出现自动重启提示；非托管启动提示手动重启
+        assert "自动重启" not in item.body
+        assert "重启服务后生效" in item.body
 
     def test_same_version_applied_twice_notifies_once(self, tmp_path, monkeypatch, inbox_store):
         """同版本升级包重复应用（修复场景）只提醒一次（dedupe_key 去重）"""
@@ -499,6 +519,194 @@ class TestUpgradeInboxNotification:
         assert result["success"] is True
         assert result.get("restart") is True
         assert (project_root / "main.py").read_text(encoding="utf-8") == "new main"
+
+
+class TestCommitHighlights:
+    """升级通知的提交要点提取（纯函数）"""
+
+    def test_parse_commit_subject_whitelist(self):
+        """白名单类型解析出 (type, 描述)，支持 scope 与 !"""
+        assert updater.parse_commit_subject("feat(memory): 摘要按时间倒序") == (
+            "feat", "摘要按时间倒序")
+        assert updater.parse_commit_subject("fix: 修复 X") == ("fix", "修复 X")
+        assert updater.parse_commit_subject("perf!: 更快") == ("perf", "更快")
+
+    def test_parse_commit_subject_drops_noise(self):
+        """测试/构建/杂项/merge/无类型标题都丢弃"""
+        for subject in ("test: 加测试", "ci: 构建", "chore(deps): bump",
+                        "style: 格式", "build: 打包", "Merge branch 'main'", "随便写写"):
+            assert updater.parse_commit_subject(subject) is None
+
+    def test_parse_commit_subject_revert(self):
+        """GitHub 默认回滚标题归为 revert"""
+        assert updater.parse_commit_subject('Revert "feat: X"') == ("revert", 'Revert "feat: X"')
+
+    def test_extract_filters_merges_and_noise(self):
+        """过滤 merge 与非白名单类型，保留 feat/fix"""
+        commits = [
+            _make_commit("feat: 功能 A"),
+            _make_commit("test: 测试"),
+            _make_commit("Merge pull request #1", parents=2),
+            _make_commit("fix: 修复 B"),
+        ]
+        items, omitted = updater.extract_commit_highlights(commits)
+        assert items == ["新增：功能 A", "修复：修复 B"]
+        assert omitted == 0
+
+    def test_extract_dedupes_and_truncates(self):
+        """重复描述去重，超长描述截断到 60 字"""
+        long_desc = "很长的描述" * 20
+        commits = [
+            _make_commit("feat: 重复描述"),
+            _make_commit("feat: 重复描述"),
+            _make_commit("fix: " + long_desc),
+        ]
+        items, _ = updater.extract_commit_highlights(commits)
+        assert items[0] == "新增：重复描述"
+        assert len(items) == 2
+        assert items[1].endswith("…")
+        assert len(items[1]) <= len("修复：") + updater.HIGHLIGHT_MAX_CHARS
+
+    def test_extract_limit_and_omitted(self):
+        """超过上限的条目计入省略数"""
+        commits = [_make_commit(f"feat: 功能 {i}") for i in range(8)]
+        items, omitted = updater.extract_commit_highlights(commits)
+        assert len(items) == updater.MAX_UPGRADE_HIGHLIGHTS
+        assert omitted == 3
+
+    def test_trim_commits_after_snapshot(self):
+        """快照 SHA 之前的提交被丢弃；SHA 缺失时原样返回"""
+        commits = [_make_commit("feat: c3", sha="c3"),
+                   _make_commit("feat: c2", sha="c2"),
+                   _make_commit("feat: c1", sha="c1")]
+        assert [c["sha"] for c in updater._trim_commits_after_snapshot(commits, "c2")] == ["c2", "c1"]
+        assert updater._trim_commits_after_snapshot(commits, "") == commits
+        assert updater._trim_commits_after_snapshot(commits, "missing") == commits
+
+
+class TestUpgradeSnapshotState:
+    """升级快照状态与提交区间解析"""
+
+    def test_state_roundtrip(self, tmp_path, monkeypatch):
+        """pending 快照写入后可读回"""
+        _make_project(tmp_path, monkeypatch, "v20260911")
+        updater._write_pending_snapshot("v20260912", "2026-09-12T00:00:00Z", sha="abc")
+        state = updater._load_upgrade_state()
+        assert state["pending"] == {"version": "v20260912", "sha": "abc",
+                                    "downloaded_at": "2026-09-12T00:00:00Z"}
+
+    def test_corrupt_state_is_treated_as_empty(self, tmp_path, monkeypatch):
+        """状态文件损坏按缺失处理"""
+        _make_project(tmp_path, monkeypatch, "v20260911")
+        path = updater._upgrade_state_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("{not json", encoding="utf-8")
+        assert updater._load_upgrade_state() == {}
+
+    def test_mark_snapshot_applied_promotes_pending(self, tmp_path, monkeypatch):
+        """应用成功：pending 提升为 applied 并清空 pending"""
+        _make_project(tmp_path, monkeypatch, "v20260911")
+        updater._write_pending_snapshot("v20260912", "2026-09-12T00:00:00Z", sha="abc")
+        zip_path = _make_remote_zip(tmp_path, "v20260912")
+        updater._mark_snapshot_applied("v20260912", str(zip_path))
+        state = updater._load_upgrade_state()
+        assert "pending" not in state
+        assert state["applied"] == {"version": "v20260912", "sha": "abc",
+                                    "downloaded_at": "2026-09-12T00:00:00Z"}
+
+    def test_resolve_uses_snapshot_times(self, tmp_path, monkeypatch):
+        """版本匹配时区间取 applied/pending 的下载时刻与 SHA"""
+        _make_project(tmp_path, monkeypatch, "v20260911")
+        updater._save_upgrade_state({
+            "applied": {"version": "v20260911", "sha": "a",
+                        "downloaded_at": "2026-09-11T00:00:00Z"},
+            "pending": {"version": "v20260912", "sha": "b",
+                        "downloaded_at": "2026-09-12T00:00:00Z"},
+        })
+        zip_path = _make_remote_zip(tmp_path, "v20260912")
+        assert updater._resolve_commit_range("v20260911", "v20260912", str(zip_path)) == (
+            "2026-09-11T00:00:00Z", "2026-09-12T00:00:00Z", "b")
+
+    def test_resolve_falls_back_to_version_anchor_and_zip_mtime(self, tmp_path, monkeypatch):
+        """无状态：起点用版本号日期，终点用 zip mtime"""
+        _make_project(tmp_path, monkeypatch, "v20260911")
+        zip_path = _make_remote_zip(tmp_path, "v20260912")
+        resolved = updater._resolve_commit_range("v20260911", "v20260912", str(zip_path))
+        assert resolved is not None
+        assert resolved[0] == updater._version_bump_anchor("v20260911")
+        assert resolved[1] == updater._file_mtime_utc(str(zip_path))
+        assert resolved[2] == ""
+
+    def test_version_bump_anchor_parses_date(self):
+        """vYYYYMMDD 解析为当天本地零点（转 UTC）"""
+        expected = datetime(2026, 9, 11).astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        assert updater._version_bump_anchor("v20260911") == expected
+        assert updater._version_bump_anchor("0.0.0") is None
+        assert updater._version_bump_anchor("") is None
+
+    def test_resolve_returns_none_for_empty_range(self, tmp_path, monkeypatch):
+        """起止相同（同版本修复重放）时不拉取"""
+        _make_project(tmp_path, monkeypatch, "v20260911")
+        updater._save_upgrade_state({
+            "applied": {"version": "v20260911", "downloaded_at": "2026-09-12T00:00:00Z"},
+            "pending": {"version": "v20260912", "downloaded_at": "2026-09-12T00:00:00Z"},
+        })
+        zip_path = _make_remote_zip(tmp_path, "v20260912")
+        assert updater._resolve_commit_range("v20260911", "v20260912", str(zip_path)) is None
+
+
+class TestUpgradeNotificationHighlights:
+    """升级通知正文包含提交要点"""
+
+    def test_apply_notification_contains_highlights(self, tmp_path, monkeypatch, inbox_store):
+        """有快照状态时正文含「本次更新」与过滤后的要点"""
+        project_root = _make_project(tmp_path, monkeypatch, "v20260911")
+        shutil.copy(_make_remote_zip(tmp_path, "v20260912", "new main"),
+                    project_root / updater.UPGRADE_ZIP_NAME)
+        updater._save_upgrade_state({
+            "applied": {"version": "v20260911", "sha": "old",
+                        "downloaded_at": "2026-09-11T00:00:00Z"},
+            "pending": {"version": "v20260912", "sha": "new",
+                        "downloaded_at": "2026-09-12T00:00:00Z"},
+        })
+        commits = [
+            _make_commit("feat: 功能 A", sha="new", date="2026-09-11T12:00:00Z"),
+            _make_commit("fix: 修复 B", sha="b", date="2026-09-11T08:00:00Z"),
+            _make_commit("test: 测试", sha="c", date="2026-09-11T07:00:00Z"),
+        ]
+        monkeypatch.setattr(updater, "_download_text",
+                            lambda *args, **kwargs: json.dumps(commits))
+
+        result = updater.apply_pending_upgrade()
+        assert result["success"] is True
+
+        items, _ = inbox_store.list(status="all")
+        body = items[0].body
+        assert "本次更新：" in body
+        assert "- 新增：功能 A" in body
+        assert "- 修复：修复 B" in body
+        assert "测试" not in body
+        assert "自动重启" not in body
+
+        state = updater._load_upgrade_state()
+        assert state["applied"]["version"] == "v20260912"
+        assert "pending" not in state
+
+    def test_apply_network_failure_keeps_plain_body(self, tmp_path, monkeypatch, inbox_store):
+        """拉取失败时正文退回文件计数（autouse 桩令 _download_text 返回 None）"""
+        project_root = _make_project(tmp_path, monkeypatch, "v20260911")
+        shutil.copy(_make_remote_zip(tmp_path, "v20260912", "new main"),
+                    project_root / updater.UPGRADE_ZIP_NAME)
+        updater._save_upgrade_state({
+            "applied": {"version": "v20260911", "downloaded_at": "2026-09-11T00:00:00Z"},
+            "pending": {"version": "v20260912", "downloaded_at": "2026-09-12T00:00:00Z"},
+        })
+
+        result = updater.apply_pending_upgrade()
+        assert result["success"] is True
+        items, _ = inbox_store.list(status="all")
+        assert "本次更新" not in items[0].body
+        assert "升级完成" in items[0].body
 
 
 class TestDownloadUpgradeZip:
@@ -641,6 +849,66 @@ class TestDownloadUpgradeZip:
         assert "network down" in result["error"]
         assert updater.get_last_download_result()["success"] is False
         assert updater.is_downloading() is False
+
+
+class TestDownloadSnapshotRecording:
+    """下载成功时记录 pending 快照"""
+
+    def test_download_records_pending_snapshot(self, tmp_path, monkeypatch):
+        """下载成功：pending 写入包内版本、HEAD SHA 与下载时刻"""
+        _make_project(tmp_path, monkeypatch, "v20260911")
+        monkeypatch.setattr(updater, "fetch_remote_version", lambda: "v20260912")
+        monkeypatch.setattr(updater, "_download_text",
+                            lambda *args, **kwargs: '[{"sha": "abc123"}]')
+        real_zip = _make_remote_zip(tmp_path, "v20260912", "remote code")
+
+        def fake_download(urls, dest, timeout=120):
+            with open(dest, "wb") as f:
+                f.write(real_zip.read_bytes())
+            return True, ""
+
+        monkeypatch.setattr(updater, "_download_zip", fake_download)
+
+        assert updater.download_upgrade_zip()["success"] is True
+        pending = updater._load_upgrade_state()["pending"]
+        assert pending["version"] == "v20260912"
+        assert pending["sha"] == "abc123"
+        assert pending["downloaded_at"].endswith("Z")
+
+    def test_download_skip_records_pending_from_zip_mtime(self, tmp_path, monkeypatch):
+        """同版本包已存在：用 zip mtime 补 pending；不发额外网络请求"""
+        project_root = _make_project(tmp_path, monkeypatch, "v20260911")
+        monkeypatch.setattr(updater, "fetch_remote_version", lambda: "v20260912")
+        dest = project_root / updater.UPGRADE_ZIP_NAME
+        shutil.copy(_make_remote_zip(tmp_path, "v20260912"), dest)
+
+        result = updater.download_upgrade_zip()
+        assert result["success"] is True and result.get("skipped") is True
+        pending = updater._load_upgrade_state()["pending"]
+        assert pending["version"] == "v20260912"
+        assert pending["sha"] == ""
+        assert pending["downloaded_at"] == updater._file_mtime_utc(str(dest))
+
+    def test_download_state_write_failure_does_not_fail_download(self, tmp_path, monkeypatch):
+        """状态写失败只记日志，下载仍成功"""
+        _make_project(tmp_path, monkeypatch, "v20260911")
+        monkeypatch.setattr(updater, "fetch_remote_version", lambda: "v20260912")
+        real_zip = _make_remote_zip(tmp_path, "v20260912", "remote code")
+
+        def fake_download(urls, dest, timeout=120):
+            with open(dest, "wb") as f:
+                f.write(real_zip.read_bytes())
+            return True, ""
+
+        monkeypatch.setattr(updater, "_download_zip", fake_download)
+
+        def boom(*args, **kwargs):
+            raise OSError("disk full")
+
+        monkeypatch.setattr(updater, "atomic_write_json", boom)
+
+        result = updater.download_upgrade_zip()
+        assert result["success"] is True
 
 
 class TestDownloadProgress:
