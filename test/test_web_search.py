@@ -17,15 +17,15 @@ class TestWebSearchTool:
         # 测试结束后关闭所有打开的 tab
         try:
             from core.tools import get_tool_by_name
-            browser_tool = get_tool_by_name(tools, "browser")
-            list_result = browser_tool.execute(action="list_tabs")
+            tabs_tool = get_tool_by_name(tools, "browser_tabs")
+            list_result = tabs_tool.execute(action="list")
             if not list_result.error and "No tabs" not in list_result.output:
                 import re
                 # 输出格式: "tab 1: open, idle=..."
                 tab_indices = re.findall(r'^\s*tab\s+(\d+):', list_result.output, re.MULTILINE)
                 for idx in tab_indices:
                     try:
-                        browser_tool.execute(action="close_tab", tab_index=int(idx))
+                        tabs_tool.execute(action="close", tab_id=int(idx))
                     except Exception:
                         pass
         except Exception:

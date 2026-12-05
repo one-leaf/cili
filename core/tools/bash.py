@@ -39,6 +39,7 @@ class BashTool(ShellToolBase):
     shell_kind = "bash"
     prompt_guidelines = (
         "Long shell output keeps the tail; use the printed full-output path for earlier content.",
+        "Commit or create branches only when the user explicitly asks; never amend, reset --hard, or revert the user's changes.",
     )
     _FINDING_PATTERNS = _PATTERNS
     _action_label = "shell command"

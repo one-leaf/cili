@@ -21,7 +21,7 @@ Pillow
 # 自带 MuPDF、纯 pip wheel 无原生依赖（cairosvg 在 Windows 需另装 Cairo 原生库，故不用）
 pymupdf
 openpyxl
-playwright
+playwright>=1.62.0
 playwright-stealth
 python-docx
 python-pptx

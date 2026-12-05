@@ -31,12 +31,27 @@ class TestEnhancedActions:
     def _service(tmp_path="C:\\proj"):
         from core.browser_service import BrowserService
         service = BrowserService.__new__(BrowserService)
+        # 会话容器必须先建立，否则 _SESSION_ATTR_MAP 中的字段会被写成
+        # 实例属性、遮蔽会话代理。
+        import threading
+        service._session_local = threading.local()
+        service._default_session_key = "default"
+        service._sessions = {}
+        service._sessions_lock = threading.Lock()
         service._snapshot_refs = {}
+        service._snapshot_gen = {}
+        service._doc_generation = {0: 0}
         service._page_pool = {}
         service._active_tab_index = 0
         service._dialog_buffers = {}
         service._request_buffers = {}
         service._console_buffers = {}
+        service._page_error_buffers = {}
+        service._ws_buffers = {}
+        service._tab_contexts = {}
+        service._extra_contexts = {}
+        service._evidence_dir = None
+        service._approved_origins = set()
         service._listener_pages = set()
         service._project_root = str(tmp_path)
         service._free_tab_indices = []
@@ -53,11 +68,10 @@ class TestEnhancedActions:
             return getattr(service, method)(**kwargs)
 
     @staticmethod
-    def _ref(role="button", name="Go", index=0):
-        return {"role": role, "name": name, "index": index, "mode": "role"}
+    def _ref(role="button", name="Go", ref="e1", index=None):
+        # index 仅为兼容旧测试调用；原生 ref 不再需要 nth
+        return {"ref": ref, "role": role, "name": name}
 
-    def _ref_page(self, page, *entries):
-        self._snapshot_refs[(0, 0)] = dict(entries)
 
     # ─── scroll ──────────────────────────────────────────────────
 
@@ -91,7 +105,7 @@ class TestEnhancedActions:
         result = self._run(service, "scroll", page, direction="to_element", ref="r1")
         assert not result.error
         assert "into view" in result.output
-        page.get_by_role.return_value.nth.return_value.scroll_into_view_if_needed.assert_called_once()
+        page.locator.return_value.scroll_into_view_if_needed.assert_called_once()
 
     def test_scroll_to_element_missing_ref(self):
         service = self._service()
@@ -114,18 +128,23 @@ class TestEnhancedActions:
         result = self._run(service, "hover", page, ref="r1")
         assert not result.error
         assert "Hovered [r1]" in result.output
-        page.get_by_role.return_value.nth.return_value.hover.assert_called_once()
+        page.locator.return_value.hover.assert_called_once()
 
     def test_drag(self):
         service = self._service()
         page = MagicMock()
-        service._snapshot_refs[(0, 0)] = {"r1": self._ref(index=0), "r2": self._ref(name="Drop", index=1)}
+        service._snapshot_refs[(0, 0)] = {
+            "r1": self._ref(ref="e1"),
+            "r2": self._ref(name="Drop", ref="e2"),
+        }
         result = self._run(service, "drag", page, ref="r1", target_ref="r2")
         assert not result.error
         assert "Dragged [r1]" in result.output
-        # 源/目标各自解析一次 role locator
-        assert page.get_by_role.call_count == 2
-        page.get_by_role.return_value.nth.return_value.drag_to.assert_called_once()
+        # 源/目标各自解析一次 aria-ref locator
+        assert page.locator.call_count == 2
+        page.locator.assert_any_call("aria-ref=e1")
+        page.locator.assert_any_call("aria-ref=e2")
+        page.locator.return_value.drag_to.assert_called_once()
 
     def test_upload(self):
         from core.browser_service import _ACTION_TIMEOUT_MS
@@ -135,7 +154,7 @@ class TestEnhancedActions:
         result = self._run(service, "upload", page, ref="r1", path="C:\\f\\a.txt")
         assert not result.error
         assert "a.txt" in result.output
-        page.get_by_role.return_value.nth.return_value.set_input_files.assert_called_once_with(
+        page.locator.return_value.set_input_files.assert_called_once_with(
             "C:\\f\\a.txt", timeout=_ACTION_TIMEOUT_MS
         )
 
@@ -143,25 +162,54 @@ class TestEnhancedActions:
         service = self._service()
         page = MagicMock()
         service._snapshot_refs[(0, 0)] = {
-            "r1": self._ref(role="textbox", index=0),
-            "r2": self._ref(role="textbox", name="Name", index=1),
+            "r1": self._ref(role="textbox", ref="e1"),
+            "r2": self._ref(role="textbox", name="Name", ref="e2"),
         }
         result = self._run(service, "fill_form", page, fields=[
             {"ref": "r1", "value": "x"}, {"ref": "r2", "value": "y"},
         ])
         assert not result.error
         assert "Fill form (2 fields)" in result.output
-        assert page.get_by_role.return_value.nth.return_value.fill.call_count == 2
+        assert page.locator.return_value.fill.call_count == 2
+        page.locator.assert_any_call("aria-ref=e1")
+        page.locator.assert_any_call("aria-ref=e2")
+
+    def test_fill_accepts_css_selector_for_input(self):
+        """fill 的 target 契约是 ref 或 CSS 选择器；选择器指向 INPUT 应放行。"""
+        service = self._service()
+        page = MagicMock()
+        page.locator.return_value.evaluate.return_value = True
+        result = self._run(service, "fill", page, ref="#kw", text="hello")
+        assert not result.error
+        page.locator.return_value.fill.assert_called_once()
+
+    def test_get_links_respects_limit_and_reports_total(self):
+        service = self._service()
+        page = MagicMock()
+        all_links = [{"text": "a", "href": "https://x/a"},
+                     {"text": "b", "href": "https://x/b"}]
+        page.evaluate.side_effect = lambda _js, limit: {
+            "total": 5, "links": all_links[:limit],
+        }
+        result = self._run(service, "get_links", page, limit=2)
+        assert "Found 5 links (showing 2" in result.output
+        page.evaluate.assert_called_once()
+        assert page.evaluate.call_args.args[1] == 2
+
+        zero = self._run(service, "get_links", page, limit=0)
+        assert "Found 5 links (showing 1" in zero.output
+        assert page.evaluate.call_args.args[1] == 1
 
     def test_type_into_contenteditable_text_node(self):
         """AX 树里表现为 text 的 div[contenteditable] 也要能输入。"""
         service = self._service()
         page = MagicMock()
         service._snapshot_refs[(0, 0)] = {
-            "r9": {"role": "text", "name": "BBB", "index": 0, "mode": "text"}}
-        loc = page.get_by_text.return_value.nth.return_value
+            "e9": {"ref": "e9", "role": "text", "name": "BBB"}}
+        service._snapshot_gen[(0, 0)] = 0
+        loc = page.locator.return_value
         loc.evaluate.return_value = True
-        result = self._run(service, "type", page, ref="r9", text="hello")
+        result = self._run(service, "type", page, ref="e9", text="hello")
         assert not result.error
         loc.press_sequentially.assert_called_once()
 
@@ -190,10 +238,11 @@ class TestEnhancedActions:
         service = self._service()
         page = MagicMock()
         service._snapshot_refs[(0, 0)] = {
-            "r9": {"role": "text", "name": "BBB", "index": 0, "mode": "text"}}
-        page.get_by_text.return_value.nth.return_value.evaluate.return_value = False
-        with pytest.raises(RefNotActionable, match="text node"):
-            self._run(service, "type", page, ref="r9", text="hello")
+            "e9": {"ref": "e9", "role": "text", "name": "BBB"}}
+        service._snapshot_gen[(0, 0)] = 0
+        page.locator.return_value.evaluate.return_value = False
+        with pytest.raises(RefNotActionable, match="text element"):
+            self._run(service, "type", page, ref="e9", text="hello")
 
     def test_fill_form_skips_missing_value(self):
         service = self._service()
@@ -201,7 +250,44 @@ class TestEnhancedActions:
         service._snapshot_refs[(0, 0)] = {"r1": self._ref()}
         result = self._run(service, "fill_form", page, fields=[{"ref": "r1"}, {"value": "no-ref"}])
         assert "skipped" in result.output
-        page.get_by_role.return_value.nth.return_value.fill.assert_not_called()
+        page.locator.return_value.fill.assert_not_called()
+
+    def test_fill_form_validates_all_fields_before_writing(self):
+        service = self._service()
+        page = MagicMock()
+        service._snapshot_refs[(0, 0)] = {"r1": self._ref(role="textbox")}
+        result = self._run(service, "fill_form", page, fields=[
+            {"ref": "r1", "value": "x"},
+            {"ref": "e99", "value": "y"},
+        ])
+        assert result.error
+        assert "aborted before writing" in result.output
+        page.locator.return_value.fill.assert_not_called()
+
+    def test_fill_form_reports_partial_writes(self):
+        service = self._service()
+        page = MagicMock()
+        service._snapshot_refs[(0, 0)] = {
+            "r1": self._ref(role="textbox", ref="e1"),
+            "r2": self._ref(role="textbox", ref="e2"),
+        }
+        page.locator.return_value.fill.side_effect = [None, RuntimeError("bad value")]
+        result = self._run(service, "fill_form", page, fields=[
+            {"ref": "r1", "value": "x"},
+            {"ref": "r2", "value": "y"},
+        ])
+        assert result.error
+        assert "Fields filled before failure: [r1]" in result.output
+
+    def test_type_clears_existing_value_first(self):
+        service = self._service()
+        page = MagicMock()
+        service._snapshot_refs[(0, 0)] = {"r1": self._ref(role="textbox", ref="e1")}
+        loc = page.locator.return_value
+        result = self._run(service, "type", page, ref="r1", text="abc")
+        assert not result.error
+        loc.fill.assert_called_once_with("", timeout=10000)
+        loc.press_sequentially.assert_called_once_with("abc", delay=20)
 
     # ─── extract / extract_table ──────────────────────────────────
 
@@ -280,6 +366,21 @@ class TestEnhancedActions:
         dlg.dismiss.assert_called_once()
         dlg.accept.assert_not_called()
 
+    def test_handle_dialog_records_prompt_default(self):
+        from collections import deque
+        service = self._service()
+        service._dialog_buffers[0] = deque()
+        dlg = MagicMock()
+        dlg.type = "prompt"
+        dlg.message = "Name?"
+        dlg.default_value = "alice"
+        service._handle_dialog(0, dlg)
+        assert service._dialog_buffers[0][0] == ("prompt", "Name?", "alice")
+
+        page = MagicMock()
+        out = self._run(service, "dialogs", page)
+        assert "default: 'alice'" in out.output
+
     # ─── download ─────────────────────────────────────────────────
 
     def _download_cm(self, filename="file.bin"):
@@ -301,7 +402,7 @@ class TestEnhancedActions:
         dl.save_as.assert_called_once_with(expected)
         assert "Downloaded 'file.bin'" in result.output
         # 点击触发下载
-        page.get_by_role.return_value.nth.return_value.click.assert_called_once()
+        page.locator.return_value.click.assert_called_once()
 
     def test_download_by_url(self, tmp_path):
         service = self._service(tmp_path)
@@ -364,7 +465,7 @@ class TestEnhancedActions:
         service = self._service()
         page = MagicMock()
         service._snapshot_refs[(0, 0)] = {}
-        result = self._run(service, "download", page, ref="r99", save_path="dl")
+        result = self._run(service, "download", page, ref="e99", save_path="dl")
         assert result.error
         assert "Unknown ref" in result.output
         assert "没有触发下载事件" not in result.output
@@ -392,7 +493,7 @@ class TestEnhancedActions:
         service._snapshot_refs[(0, 0)] = {"r1": self._ref(role="combobox", name="Pick")}
         result = self._run(service, "select_option", page, ref="r1", value="Two")
         assert not result.error
-        page.get_by_role.return_value.nth.return_value.select_option.assert_called_once_with(
+        page.locator.return_value.select_option.assert_called_once_with(
             value="Two", timeout=10000
         )
 
@@ -402,7 +503,7 @@ class TestEnhancedActions:
         service._snapshot_refs[(0, 0)] = {"r1": self._ref(role="combobox", name="Pick")}
         result = self._run(service, "select_option", page, ref="r1", label="Two")
         assert not result.error
-        page.get_by_role.return_value.nth.return_value.select_option.assert_called_once_with(
+        page.locator.return_value.select_option.assert_called_once_with(
             label="Two", timeout=10000
         )
 
@@ -415,7 +516,7 @@ class TestEnhancedActions:
             "r1": self._ref(role="heading", name="Title"),
             "r2": self._ref(role="button", name="Target"),
         }
-        page.get_by_role.return_value.nth.return_value.get_attribute.return_value = None
+        page.locator.return_value.get_attribute.return_value = None
         result = self._run(service, "drag", page, ref="r1", target_ref="r2")
         assert not result.error
         assert "no draggable=true" in result.output
@@ -527,6 +628,19 @@ class TestEnhancedActions:
         assert "Cookie set: a" in result.output
         page.context.add_cookies.assert_called_once_with([cookie])
 
+    def test_remove_cookie_counts_matched_not_context_delta(self):
+        service = self._service()
+        page = MagicMock()
+        page.context.cookies.return_value = [
+            {"name": "fxck", "domain": "ex.com", "path": "/"},
+            {"name": "other", "domain": "ex.com", "path": "/"},
+        ]
+        result = self._run(service, "remove_cookie", page, name="fxck")
+        assert "fxck (1 cookie(s))" in result.output
+        page.context.clear_cookies.assert_called_once_with(
+            name="fxck", domain=None, path=None,
+        )
+
     # ─── requests dict 格式 ───────────────────────────────────────
 
     def test_requests_summary(self):
@@ -599,7 +713,7 @@ class TestEnhancedActions:
     def test_capture_response_large_body_skipped(self):
         from collections import deque
 
-        from core.browser_service import _BODY_MAX_CHARS
+        from core.browser_service import _BODY_CAPTURE_MAX_CHARS
         service = self._service()
         buf = deque()
         resp = MagicMock()
@@ -607,7 +721,8 @@ class TestEnhancedActions:
         resp.url = "u"
         resp.status = 200
         resp.request.headers = {}
-        resp.headers = {"content-type": "text/html", "content-length": str(_BODY_MAX_CHARS * 4 + 1)}
+        resp.headers = {"content-type": "text/html",
+                        "content-length": str(_BODY_CAPTURE_MAX_CHARS * 4 + 1)}
         service._capture_response(buf, resp)
         assert "body_text" not in buf[0]
         resp.body.assert_not_called()
@@ -630,27 +745,118 @@ class TestEnhancedActions:
         with pytest.raises(ValueError):
             service._resolve_frame(page, 5)
 
-    def test_ref_key_normalizes_none_to_zero(self):
+    def test_ref_key_is_page_wide(self):
+        """原生 ref 已含 frame 前缀，键统一按 (tab, 0) 存。"""
         service = self._service()
         assert service._ref_key(2, None) == (2, 0)
         assert service._ref_key(2, 0) == (2, 0)
-        assert service._ref_key(2, 1) == (2, 1)
+        assert service._ref_key(2, 1) == (2, 0)
 
-    def test_frame_aware_snapshot_resolution(self):
-        """ref 映射按 (tab, frame) 双键隔离：同 ref 不同 frame 不串扰。"""
+    def test_snapshot_rejects_out_of_range_frame(self):
         service = self._service()
         page = MagicMock()
-        frame = MagicMock()
-        page.frames = [page, frame]  # frame 0 = page 自身（mock 简化）
-        # 主 frame snapshot 记录 r1
-        base = service._resolve_frame(page, None)
-        base.locator("body").aria_snapshot.return_value = '- button "Main"'
+        page.frames = [MagicMock()]
+        with pytest.raises(ValueError, match="out of range"):
+            service._build_snapshot(page, 0, 5)
+
+    def test_document_load_bumps_generation(self):
+        """只有新文档 domcontentloaded 推进代际；SPA 同文档导航不触发。"""
+        service = self._service()
+        page = MagicMock()
+        handlers = {}
+        page.on.side_effect = lambda ev, fn: handlers.setdefault(ev, []).append(fn)
+        service._ensure_listeners(page, 0)
+        assert "framenavigated" not in handlers
+        assert "domcontentloaded" in handlers
+        handlers["domcontentloaded"][0]()
+        assert service._doc_generation[0] == 1
+
+    def test_resolve_ref_accepts_aria_ref_prefix(self):
+        service = self._service()
+        service._snapshot_refs[(0, 0)] = {"e1": self._ref(ref="e1")}
+        service._snapshot_gen[(0, 0)] = 0
+        assert service._resolve_ref(0, "aria-ref=e1")["ref"] == "e1"
+
+    def test_non_ref_target_falls_back_to_selector(self):
+        """target 契约：非 eN/fNeM 形态按 CSS/role 选择器处理。"""
+        service = self._service()
+        entry = service._resolve_ref(0, "#submit")
+        assert entry["selector"] == "#submit"
+        assert entry["ref"] is None
+
+    def test_click_with_selector_target(self):
+        service = self._service()
+        page = MagicMock()
+        service._snapshot_refs[(0, 0)] = {}
+        result = self._run(service, "click", page, ref="#submit")
+        assert not result.error
+        page.locator.assert_called_once_with("#submit")
+        page.locator.return_value.click.assert_called_once()
+
+    def test_select_option_with_selector_target(self):
+        service = self._service()
+        page = MagicMock()
+        service._snapshot_refs[(0, 0)] = {}
+        page.locator.return_value.evaluate.return_value = True
+        result = self._run(service, "select_option", page, ref="#pick", value="Two")
+        assert not result.error
+        page.locator.return_value.select_option.assert_called_once()
+
+    def test_snapshot_wraps_untrusted_and_filters_meta(self):
+        from core.tools.base import UNTRUSTED_DATA_BEGIN, UNTRUSTED_DATA_END
+
+        service = self._service()
+        page = MagicMock()
+        page.aria_snapshot.return_value = (
+            '- button "A" [ref=e1]\n'
+            '- button "B" [ref=e2]'
+        )
+        result = self._run(service, "snapshot", page)
+        assert UNTRUSTED_DATA_BEGIN in result.output
+        assert UNTRUSTED_DATA_END in result.output
+        assert set(result.meta["refs"]) == {"e1", "e2"}
+
+    def test_attach_page_state_counts_only_new_console(self):
+        from collections import deque
+
+        from core.tools.base import ToolResult
+
+        service = self._service()
+        page = MagicMock()
+        page.url = "https://example.com/"
+        page.title.return_value = "Example"
+        service._console_buffers[0] = deque([("error", "old")])
+        result = ToolResult("done")
+        out = service._attach_page_state(result, page, console_since=1)
+        assert "Console: 0 errors, 0 warnings" in out.output
+        service._console_buffers[0].append(("warning", "new"))
+        out = service._attach_page_state(result, page, console_since=1)
+        assert "Console: 0 errors, 1 warnings" in out.output
+
+    def test_snapshot_records_refs_and_generation(self):
+        """原生 AI 快照：主 frame 与 iframe ref 都进同一张表，并记录代际。"""
+        service = self._service()
+        page = MagicMock()
+        page.aria_snapshot.return_value = (
+            '- button "Main" [ref=e1]\n'
+            "  - iframe [ref=e2]:\n"
+            '    - button "InFrame" [ref=f1e2]'
+        )
+        service._doc_generation[0] = 3
         service._build_snapshot(page, 0, None)
-        # frame 1 snapshot 记录同名 r1（不同条目）
-        frame.locator("body").aria_snapshot.return_value = '- button "InFrame"'
-        service._build_snapshot(page, 0, 1)
-        assert service._resolve_ref(0, "r1")["name"] == "Main"
-        assert service._resolve_ref(0, "r1", frame=1)["name"] == "InFrame"
+        assert service._resolve_ref(0, "e1")["name"] == "Main"
+        assert service._resolve_ref(0, "f1e2")["name"] == "InFrame"
+        assert service._snapshot_gen[(0, 0)] == 3
+
+    def test_stale_ref_rejected_after_navigation(self):
+        """导航后代际推进，旧快照的 ref 必须明确报错而不是静默复用。"""
+        service = self._service()
+        page = MagicMock()
+        page.aria_snapshot.return_value = '- button "Main" [ref=e1]'
+        service._build_snapshot(page, 0, None)
+        service._doc_generation[0] = 1
+        with pytest.raises(ValueError, match="before a page navigation"):
+            service._resolve_ref(0, "e1")
 
     def test_close_page_cleans_per_tab_state(self):
         from collections import deque
@@ -670,6 +876,15 @@ class TestEnhancedActions:
         assert 1 not in service._console_buffers
         assert 1 not in service._request_buffers
         assert service._active_tab_index is None
+
+    def test_close_active_tab_falls_back_to_recent_page(self):
+        service = self._service()
+        old = MagicMock()
+        recent = MagicMock()
+        service._page_pool = {1: (old, 10.0), 2: (recent, 20.0)}
+        service._active_tab_index = 1
+        service._close_page_internal(1, old)
+        assert service._active_tab_index == 2
 
     def test_closed_tab_index_is_reused(self):
         """关闭的 tab 编号归还并复用于新 tab（编号不再只增不减）。"""
@@ -735,7 +950,7 @@ class TestEnhancedActions:
         page.locator.return_value.first.inner_text.return_value = "H1 TEXT"
         result = self._run(service, "get_text", page, selector="h1")
         assert not result.error
-        assert result.output == "Text of 'h1':\nH1 TEXT"
+        assert result.output == "Text of 'h1' (7 chars):\nH1 TEXT"
         page.locator.assert_called_once_with("h1")
 
     def test_get_text_selector_not_found_errors(self):
@@ -753,8 +968,8 @@ class TestEnhancedActions:
         page = MagicMock()
         page.inner_text.return_value = "WHOLE PAGE"
         result = self._run(service, "get_text", page)
-        assert result.output == "Page text:\nWHOLE PAGE"
+        assert result.output == "Page text (10 chars):\nWHOLE PAGE"
         page.inner_text.assert_called_once_with("body")
 
         blank = self._run(service, "get_text", page, selector="   ")
-        assert blank.output == "Page text:\nWHOLE PAGE"
+        assert blank.output == "Page text (10 chars):\nWHOLE PAGE"

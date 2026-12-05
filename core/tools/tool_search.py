@@ -14,6 +14,8 @@ from typing import Any
 from core.tools.base import Tool, ToolResult
 
 _CJK_ONLY_RE = re.compile(r"^[一-鿿]+$")
+# 命中这些词时按工具组整组激活（而不是按 max_results 截断）
+_GROUP_QUERIES = {"browser", "browser tools", "浏览器", "网页"}
 
 
 def _term_variants(term: str) -> list[str]:
@@ -124,7 +126,10 @@ class ToolSearchTool(Tool):
 
         # 命中关键词越多越靠前，其次按单工具得分
         scored.sort(key=lambda x: (-x[0], -x[1]))
-        matches = [tool for _, _, tool in scored[:max_results]]
+        if query.strip().lower() in _GROUP_QUERIES:
+            matches = [tool for tool in tools if getattr(tool, "group", "") == "browser"]
+        else:
+            matches = [tool for _, _, tool in scored[:max_results]]
 
         if not matches:
             available = [t.name for t in tools]

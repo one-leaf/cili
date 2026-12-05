@@ -1,118 +1,138 @@
 """浏览器 ref 定位（snapshot/find/click/fill/type/press）与诊断（console/requests）测试。
 
-第一部分：_parse_aria_snapshot 纯逻辑解析（不依赖浏览器/网络）。
+第一部分：Playwright 原生 AI 快照的提取/拆分（不依赖浏览器/网络）。
 第二部分：BrowserTool action 分发（mock BrowserService，验证参数转发与缺参校验）。
 """
 
-import re
 from unittest.mock import MagicMock, patch
 
 import pytest
 
 
-class TestParseAriaSnapshot:
-    """_parse_aria_snapshot 解析真实 aria_snapshot 输出。"""
+class TestNativeSnapshot:
+    """Playwright 原生 AI 快照的提取/拆分（不再自写 YAML 解析）。"""
 
-    SAMPLE = """- banner:
-  - heading "Hello World" [level=1]
-- navigation:
-  - link "Home":
+    SAMPLE = """- banner [ref=e1]:
+  - heading "Hello World" [level=1] [ref=e2]
+- navigation [ref=e3]:
+  - link "Home" [ref=e4]:
     - /url: /home
-  - link "About":
+  - link "About" [ref=e5]:
     - /url: /about
-- main:
-  - button "Sign in"
-  - button "Sign in"
-  - textbox "Search..."
-  - paragraph: Some welcome text"""
+- main [ref=e6]:
+  - button "Sign in" [ref=e7]
+  - button "Sign in" [ref=e8]
+  - textbox "Search..." [ref=e9]
+  - paragraph [ref=e10]: Some welcome text"""
 
-    def _parse(self, yaml_text, **kwargs):
-        from core.browser_snapshot import parse_aria_snapshot
-        return parse_aria_snapshot(yaml_text, **kwargs)
+    def test_extracts_native_refs(self):
+        from core.browser_snapshot import extract_ref_map
 
-    def test_refs_assigned_in_dfs_order(self):
-        lines, ref_map = self._parse(self.SAMPLE)
-        ref_lines = [line for _, line in lines if "[ref=" in line]
-        # banner/navigation/main 无 name 不分配；heading→r1, link Home→r2, link About→r3,
-        # button×2→r4/r5, textbox→r6, paragraph→r7
-        assert ["r1", "r2", "r3", "r4", "r5", "r6", "r7"] == [
-            re.search(r"\[ref=(\w+)\]", line).group(1) for line in ref_lines
-        ]
-        assert len(ref_map) == 7
+        ref_map = extract_ref_map(self.SAMPLE)
+        assert list(ref_map) == [f"e{i}" for i in range(1, 11)]
+        assert ref_map["e7"]["role"] == "button"
+        assert ref_map["e7"]["name"] == "Sign in"
 
-    def test_container_nodes_get_no_ref(self):
-        lines, ref_map = self._parse(self.SAMPLE)
-        for _, line in lines:
-            stripped = line.strip()
-            if stripped.startswith("- banner") or stripped.startswith("- navigation") \
-                    or stripped.startswith("- main"):
-                assert "[ref=" not in line
+    def test_duplicate_names_keep_distinct_refs(self):
+        from core.browser_snapshot import extract_ref_map
 
-    def test_duplicate_role_name_increments_index(self):
-        lines, ref_map = self._parse(self.SAMPLE)
+        ref_map = extract_ref_map(self.SAMPLE)
         buttons = [e for e in ref_map.values() if e["role"] == "button"]
-        assert [e["index"] for e in buttons] == [0, 1]
-        assert all(e["name"] == "Sign in" for e in buttons)
+        assert [e["ref"] for e in buttons] == ["e7", "e8"]
 
-    def test_text_mode_node(self):
-        lines, ref_map = self._parse(self.SAMPLE)
-        para = next(e for e in ref_map.values() if e["role"] == "paragraph")
-        assert para["mode"] == "text"
-        assert para["name"] == "Some welcome text"
+    def test_split_preserves_property_lines(self):
+        from core.browser_snapshot import split_snapshot
 
-    def test_role_mode_node(self):
-        lines, ref_map = self._parse(self.SAMPLE)
-        heading = next(e for e in ref_map.values() if e["role"] == "heading")
-        assert heading["mode"] == "role"
-        assert heading["name"] == "Hello World"
-
-    def test_inline_attrs_preserved_in_line(self):
-        lines, ref_map = self._parse(self.SAMPLE)
-        heading_line = next(line for _, line in lines if 'heading "Hello World"' in line)
-        assert "[level=1]" in heading_line
-        assert "[ref=" in heading_line
-
-    def test_quoted_name_unescaped(self):
-        lines, ref_map = self._parse('- button "Save \\"file\\""')
-        entry = next(iter(ref_map.values()))
-        assert entry["name"] == 'Save "file"'
-
-    def test_max_refs_caps_allocations(self):
-        big = "\n".join(f'- button "Btn {i}"' for i in range(50))
-        lines, ref_map = self._parse(big, max_refs=10)
-        assert len(ref_map) == 10
-        assert len([1 for _, line in lines if "[ref=" in line]) == 10
-
-    def test_inline_text_named_element_gets_ref(self):
-        """- role "name": 行内文本 也要分配 ref（P1：可见却点不到）。"""
-        lines, ref_map = self._parse(
-            '- region "dropzone": zone2\n- button "dragme2": drag2'
-        )
-        by_role = {entry["role"]: entry for entry in ref_map.values()}
-        assert by_role["button"]["name"] == "dragme2"
-        assert by_role["button"]["mode"] == "role"
-        assert by_role["region"]["name"] == "dropzone"
-        assert sum("[ref=" in line for _, line in lines) == 2
-
-    def test_multiple_attrs_before_inline_text_gets_ref(self):
-        """Playwright 会把多个布尔属性并列输出：- button "Menu" [disabled] [expanded]: x。"""
-        lines, ref_map = self._parse('- button "Menu" [disabled] [expanded]: ≡')
-        entry = next(iter(ref_map.values()))
-        assert entry["role"] == "button"
-        assert entry["name"] == "Menu"
-        assert sum("[ref=" in line for _, line in lines) == 1
-
-    def test_multiple_attrs_without_text_gets_ref(self):
-        lines, ref_map = self._parse('- checkbox "c" [checked] [disabled]')
-        entry = next(iter(ref_map.values()))
-        assert entry["role"] == "checkbox"
-        assert entry["name"] == "c"
-
-    def test_property_lines_preserved_without_ref(self):
-        lines, ref_map = self._parse(self.SAMPLE)
+        lines = split_snapshot(self.SAMPLE)
         joined = "\n".join(line for _, line in lines)
         assert "/url: /home" in joined
-        assert "/url" not in ref_map
+        assert ("    ", "    - /url: /home") in lines
+
+    def test_quoted_name_unescaped(self):
+        from core.browser_snapshot import extract_ref_map
+
+        ref_map = extract_ref_map('- button "Save \\"file\\"" [ref=e1]')
+        assert ref_map["e1"]["name"] == 'Save "file"'
+
+    def test_ref_followed_by_attrs(self):
+        from core.browser_snapshot import extract_ref_map
+
+        ref_map = extract_ref_map(
+            '- link "锚点链接" [ref=e74] [cursor=pointer]\n'
+            '- button "普通按钮" [ref=e75]'
+        )
+        assert ref_map["e74"]["role"] == "link"
+        assert ref_map["e74"]["name"] == "锚点链接"
+        assert ref_map["e75"]["role"] == "button"
+
+    def test_ref_followed_by_box_attr(self):
+        from core.browser_snapshot import extract_ref_map
+
+        ref_map = extract_ref_map('- button "Save" [ref=e7] [box=0,0,120,32]')
+        assert ref_map["e7"]["name"] == "Save"
+
+    def test_inline_text_and_multiple_attrs(self):
+        from core.browser_snapshot import extract_ref_map
+
+        ref_map = extract_ref_map('- button "Menu" [disabled] [expanded] [ref=e2]: ≡')
+        assert ref_map["e2"]["role"] == "button"
+        assert ref_map["e2"]["name"] == "Menu"
+
+    def test_iframe_ref_extracted(self):
+        from core.browser_snapshot import extract_ref_map
+
+        ref_map = extract_ref_map('  - button "Inside" [ref=f1e2]')
+        assert ref_map["f1e2"]["name"] == "Inside"
+
+    def test_ref_like_text_is_not_a_ref(self):
+        from core.browser_snapshot import extract_ref_map
+
+        assert extract_ref_map("- text: use [ref=e5]") == {}
+
+    def test_inline_text_after_ref_is_ignored(self):
+        from core.browser_snapshot import extract_ref_map
+
+        ref_map = extract_ref_map("- paragraph [ref=e10]: Some text [ref=e99]")
+        assert list(ref_map) == ["e10"]
+
+    def test_count_refs(self):
+        from core.browser_snapshot import count_refs
+
+        assert count_refs(self.SAMPLE) == 10
+
+    def test_is_ref_and_normalize(self):
+        from core.browser_snapshot import is_ref, normalize_ref
+
+        assert is_ref("e12")
+        assert is_ref("f1e2")
+        assert is_ref("aria-ref=e12")
+        assert not is_ref("#submit")
+        assert normalize_ref("aria-ref=e12") == "e12"
+        assert normalize_ref("f1e2") == "f1e2"
+
+    def test_ref_locator_uses_page_not_frame(self):
+        from unittest.mock import MagicMock
+
+        from core.browser_snapshot import ref_locator
+
+        page = MagicMock()
+
+        class Frame:
+            def __init__(self, page):
+                self.page = page
+
+        ref_locator(Frame(page), "f1e2")
+        page.locator.assert_called_once_with("aria-ref=f1e2")
+
+    def test_take_snapshot_requests_ai_mode(self):
+        from unittest.mock import MagicMock
+
+        from core.browser_snapshot import take_snapshot
+
+        page = MagicMock()
+        page.aria_snapshot.return_value = "- button [ref=e1]"
+        assert take_snapshot(page, depth=3, boxes=True) == "- button [ref=e1]"
+        page.aria_snapshot.assert_called_once_with(mode="ai", depth=3, boxes=True)
 
 
 class TestActionableGuard:
@@ -125,9 +145,9 @@ class TestActionableGuard:
             ensure_actionable,
         )
 
-        with pytest.raises(RefNotActionable, match="text node"):
-            ensure_actionable({"mode": "text", "role": "text", "name": "log:"},
-                              "r2", _EDITABLE_ROLES, "fill")
+        with pytest.raises(RefNotActionable, match="text element"):
+            ensure_actionable({"role": "text", "name": "log:"},
+                              "e2", _EDITABLE_ROLES, "fill")
 
     def test_button_rejected_for_fill(self):
         from core.browser_service import (
@@ -169,14 +189,15 @@ class TestBrowserToolDispatch:
         return svc
 
     def _execute(self, svc, **kwargs):
-        from core.tools.browser import BrowserTool
+        from core.tools.browser_actions import BrowserTool
         with patch("core.browser_service.get_service", return_value=svc):
             return BrowserTool().execute(**kwargs)
 
     def test_snapshot(self):
         svc = self._service()
         self._execute(svc, action="snapshot", tab_index=2)
-        svc.snapshot.assert_called_once_with(tab_index=2, frame=None)
+        svc.snapshot.assert_called_once_with(tab_index=2, frame=None, depth=None,
+                                             boxes=False, save_path=None)
 
     def test_find(self):
         svc = self._service()
@@ -226,12 +247,13 @@ class TestBrowserToolDispatch:
         svc = self._service()
         self._execute(svc, action="console", clear=True)
         svc.console.assert_called_once_with(
-            clear=True, limit=20, console_type="", tab_index=None
+            clear=True, limit=20, console_type="", since=None, tab_index=None
         )
         self._execute(svc, action="requests")
         svc.requests.assert_called_once_with(
-            clear=False, details=False, body=False,
-            include_extensions=False, tab_index=None,
+            clear=False, details=False, body=False, include_extensions=False,
+            filter_text="", status="", method="", resource_type="",
+            failed_only=False, limit=200, since=None, tab_index=None,
         )
 
     def test_missing_required_args(self):
@@ -264,7 +286,7 @@ class TestEnhancedDispatch:
         return svc
 
     def _execute(self, svc, **kwargs):
-        from core.tools.browser import BrowserTool
+        from core.tools.browser_actions import BrowserTool
         with patch("core.browser_service.get_service", return_value=svc):
             return BrowserTool().execute(**kwargs)
 
@@ -346,7 +368,8 @@ class TestEnhancedDispatch:
         self._execute(svc, action="click", ref="r1", frame=2)
         svc.click.assert_called_once_with("r1", button="left", tab_index=None, frame=2)
         self._execute(svc, action="snapshot", frame="1")
-        svc.snapshot.assert_called_once_with(tab_index=None, frame=1)
+        svc.snapshot.assert_called_once_with(tab_index=None, frame=1, depth=None,
+                                             boxes=False, save_path=None)
 
     def test_navigate_public_url_no_gate(self):
         svc = self._service()
@@ -365,7 +388,7 @@ class TestEnhancedDispatch:
         )
 
     def test_navigate_private_url_placeholder(self):
-        from core.tools.browser import BrowserTool
+        from core.tools.browser_actions import BrowserTool
         from core.tools.permission import META_KEY, PermissionStore
         svc = self._service()
         with patch("core.browser_service.get_service", return_value=svc):
@@ -379,7 +402,7 @@ class TestEnhancedDispatch:
         svc.navigate.assert_not_called()
 
     def test_navigate_private_url_approved_bypasses(self):
-        from core.tools.browser import BrowserTool
+        from core.tools.browser_actions import BrowserTool
         from core.tools.permission import PermissionStore, permission_decision_id
         url = "http://127.0.0.1:8885/tcmp-war/"
         store = PermissionStore()
@@ -396,13 +419,41 @@ class TestEnhancedDispatch:
         assert result.error
         svc.navigate.assert_not_called()
 
+    def test_api_private_url_requires_approval(self):
+        from core.tools.browser_actions import BrowserTool
+        from core.tools.permission import META_KEY, PermissionStore
+
+        svc = self._service()
+        with patch("core.browser_service.get_service", return_value=svc):
+            result = BrowserTool(permission_store=PermissionStore()).execute(
+                action="api_request", url="http://127.0.0.1:8885/api")
+        assert result.completed is False
+        assert META_KEY in result.meta
+        svc.api_request.assert_not_called()
+
+    def test_api_hard_deny_url_rejected(self):
+        from core.tools.browser_actions import BrowserTool
+        from core.tools.permission import PermissionStore
+
+        svc = self._service()
+        with patch("core.browser_service.get_service", return_value=svc):
+            result = BrowserTool(permission_store=PermissionStore()).execute(
+                action="api_request", url="file:///etc/passwd")
+        assert result.error
+        svc.api_request.assert_not_called()
+
+    def test_api_public_url_passes(self):
+        svc = self._service()
+        self._execute(svc, action="api_request", url="https://example.com/api")
+        svc.api_request.assert_called_once()
+
     def test_hard_deny_url_gets_no_approval_card(self):
         """回归：scheme 白名单与云元数据端点不提供批准通道。
 
         此前工具层对任何被拦截的 URL 都弹批准卡，批准后 skip_ssrf=True
         跳过整段校验 —— 批准 file:/// 或元数据端点即可绕过防护。
         """
-        from core.tools.browser import BrowserTool
+        from core.tools.browser_actions import BrowserTool
         from core.tools.permission import (
             META_KEY,
             PermissionStore,
@@ -438,10 +489,10 @@ class TestEnhancedDispatch:
             cwd=".", workspace_uuid="d1b45267",
             config=None, permission_store=store,
         )
-        bt = next(t for t in tools if t.name == "browser")
+        bt = next(t for t in tools if t.name == "browser_navigate")
         assert bt.permission_store is store
         svc = self._service()
         with patch("core.browser_service.get_service", return_value=svc):
-            bt.execute(action="navigate", url=url)
+            bt.execute(url=url)
         svc.navigate.assert_called_once_with(url, tab_index=None, approved_non_public=True)
 

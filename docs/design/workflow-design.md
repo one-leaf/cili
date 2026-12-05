@@ -52,7 +52,7 @@
 
 每项可带 `title`（显示名，缺省用 key）、`description`、`default`（类型必须匹配，
 字符串下拉的默认值必须在 enum 内）；字符串/数字单值 ≤4000 字。
-运行前由面板表单或普通会话收集，`validate_run_inputs` 按 schema 校验并归一化
+运行前由面板表单收集，`validate_run_inputs` 按 schema 校验并归一化
 （布尔/数字保留原生类型，多选保留数组），缺失时抛 `WorkflowInputRequiredError`，
 `input_fields()` 提供渲染/提示用的扁平字段列表。
 
@@ -154,8 +154,10 @@ reset_run → 确定主目录（results_dir）→ save_state
 | 场景 | 可用 action |
 |---|---|
 | 工作流对话（`metadata.workflow_panel`） | `list/get/run/run_step/stop/status/update/update_inputs/delete/fork/send_to_user`（改/删仅创建者） |
-| 普通 master 会话 | `list/get/run/stop/status`（`run` 必须带 `workflow_id`） |
 | 运行中的监督者（工作流对话） | 动态注入 `workflow_agent(step)`；运行结束后对话恢复 master 工具集 |
+
+普通 master/worker/lite 会话不加载 `workflow` 工具（按会话 metadata 动态注入面板会话），
+运行入口只有工作流面板。
 
 `run` 的 `inputs` 必须是 `{key: value}`；缺必填项返回 `{"error":"missing_inputs","missing":[...]}`，
 提示用户补充后再重试，绝不自行编造输入。`update/update_inputs/delete` 仅面板可用；面板会话始终绑定一个工作流（新建时为 0 步草稿）。

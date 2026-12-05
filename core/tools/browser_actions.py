@@ -12,6 +12,7 @@ tab_index 指定目标 tab。Inactive tab 在 10 分钟后自动关闭。
 from __future__ import annotations
 
 import os
+import re
 from urllib.parse import quote
 
 from core.security.path_target import OP_WRITE, PathTarget
@@ -26,6 +27,7 @@ from core.tools.permission import (
 
 
 class BrowserTool(Tool):
+    # 内部动作分发器的稳定标识；导航审批规则按此名归档，改名会让旧 allow 规则失效。
     name = "browser"
     search_keywords = ("浏览器", "网页", "网页操作", "chrome", "browser")
     prompt_guidelines = (
@@ -34,12 +36,12 @@ class BrowserTool(Tool):
     description = """Connect to a real Chrome browser for sites that block bots or need JS rendering.
 
 Actions:
-- navigate (new tab, returns tab_index; localhost/private IP needs approval), snapshot/find (accessibility tree + refs), click/fill/type/press/hover/drag/upload/fill_form/select_option/scroll/extract/extract_table, download, dialogs, get_frames, cookies (get/clear/set), go_back/go_forward/reload, console/requests, screenshot, save_pdf, execute JS, get_text/get_links, wait_for, switch_tab/list_tabs/close_tab, reset.
+- navigate (new tab, returns tab_index; localhost/private IP needs approval), snapshot/find (Playwright AI accessibility tree + stable refs), click/fill/type/press/hover/drag/upload/fill_form/select_option/scroll/extract/extract_table, download, dialogs, get_frames, cookies (get/clear/set), go_back/go_forward/reload, console/requests, screenshot, save_pdf, execute JS, get_text/get_links, wait_for, switch_tab/list_tabs/close_tab, reset.
 - click supports button='right'/'middle'; fill_form takes fields=[{ref, value}]; requests supports details/body; reset kills Chrome and restarts on the next action.
 - execute takes an expression; wrap statements containing a top-level `return` in an IIFE: `(() => { ... })()`.
 - get_cookies defaults to the current site, masks sensitive values, and refuses cross-site URLs.
-Element flow: snapshot → act by ref → re-snapshot after page changes (refs are per snapshot).
-Frames: get_frames → pass frame=<index> to actions inside an iframe.
+Element flow: snapshot → act by ref → refs stay valid until the page navigates; re-snapshot after navigation.
+Frames: iframe refs look like 'f1e2'; pass them directly to actions (no frame index needed).
 Tabs: navigate opens a tab; inactive tabs auto-close after 10 minutes; close_tab when done.
 Use web_search for simple lookups; use browser when results are insufficient or the site needs a real browser.
 """
@@ -54,7 +56,12 @@ Use web_search for simple lookups; use browser when results are insufficient or 
                          "get_links", "wait_for", "switch_tab", "list_tabs", "close_tab",
                          "scroll", "download", "fill_form", "select_option", "extract", "extract_table",
                          "dialogs", "upload", "hover", "drag", "get_frames",
-                         "get_cookies", "clear_cookies", "set_cookie", "reset"],
+                         "get_cookies", "clear_cookies", "set_cookie", "remove_cookie", "reset",
+                         "page_errors", "request_detail", "websocket",
+                         "storage_get", "storage_set", "storage_remove", "storage_clear",
+                         "api_request", "route", "emulate", "evidence_start", "evidence_stop",
+                         "verify", "context_new", "context_close", "context_list",
+                         "context_export"],
                 "description": "Action to perform on the browser.",
             },
             "url": {
@@ -74,9 +81,10 @@ Use web_search for simple lookups; use browser when results are insufficient or 
             },
             "ref": {
                 "type": "string",
-                "description": "Element ref (like 'r3') from the 'snapshot' action. Used by "
-                               "click/fill/type/press/hover/drag/upload/select_option to target "
-                               "a specific element.",
+                "description": "Target element: a ref from the 'snapshot' action like "
+                               "'e12' (iframe: 'f1e2'), 'aria-ref=e12', or a CSS/role "
+                               "selector like '#submit' or 'button[type=submit]'. Used by "
+                               "click/fill/type/press/hover/drag/upload/select_option.",
             },
             "text": {
                 "type": "string",
@@ -125,9 +133,9 @@ Use web_search for simple lookups; use browser when results are insufficient or 
             },
             "frame": {
                 "type": "integer",
-                "description": "Frame index to operate in (see 'get_frames'). 0 or omitted = main frame. "
-                               "Used by snapshot/find/click/fill/type/press/hover/drag/upload/"
-                               "fill_form/select_option/extract/extract_table/scroll.",
+                "description": "Deprecated. AI snapshots are page-wide and iframe refs "
+                               "already look like 'f1e2'; pass the ref directly. This value "
+                               "is only range-checked when snapshot/find is called.",
             },
             "button": {
                 "type": "string",
@@ -219,7 +227,28 @@ Use web_search for simple lookups; use browser when results are insufficient or 
         "required": ["action"],
     }
 
-    def execute(
+    @property
+    def _session_key(self) -> str:
+        """实时读取 session（runner 可在构造后 attach/切换会话）。"""
+        session = getattr(self, "session", None)
+        sid = getattr(session, "session_id", "") if session is not None else ""
+        if not sid:
+            sid = getattr(self, "workspace_uuid", "") or ""
+        return str(sid) or "default"
+
+    def execute(self, **kwargs) -> ToolResult:
+        """执行浏览器操作，并把本次调用标记到当前 cili 会话。"""
+        from core.browser_service import get_service
+
+        service = get_service()
+        # 测试/独立工具可能注入不含会话作用域的 duck-typed service。
+        scope = getattr(service, "session_scope", None)
+        if scope is None:
+            return self._execute_dispatch(**kwargs)
+        with scope(self._session_key):
+            return self._execute_dispatch(**kwargs)
+
+    def _execute_dispatch(
         self,
         action: str,
         url: str | None = None,
@@ -229,7 +258,7 @@ Use web_search for simple lookups; use browser when results are insufficient or 
         tab_index: int | None = None,
         **kwargs,
     ) -> ToolResult:
-        """执行浏览器操作，委托给 BrowserService。"""
+        """动作分发（由 execute 包一层会话作用域）。"""
         # 懒导入避免 core.browser_service → core.tools.base 触发 registry 的循环依赖
         from core.browser_service import get_service
         from core.browser_url_policy import check_navigate_url, hard_deny_reason
@@ -304,7 +333,27 @@ Use web_search for simple lookups; use browser when results are insufficient or 
             return service.navigate(url, tab_index=tab_index, **nav_kwargs)
 
         elif action == "snapshot":
-            return service.snapshot(tab_index=tab_index, frame=frame)
+            save_path = kwargs.get("save_path")
+            depth = kwargs.get("depth")
+            if depth is not None:
+                depth = max(1, min(int(depth), 20))
+            if save_path:
+                escape = self._relative_escape_guard(str(save_path))
+                if escape is not None:
+                    return escape
+                path = str(save_path)
+                if not os.path.isabs(path):
+                    path = os.path.join(self.cwd, path)
+                gate = self._path_gate(
+                    [PathTarget(OP_WRITE, path, "browser.snapshot",
+                                resolved=os.path.realpath(path))])
+                if gate is not None:
+                    return gate
+            else:
+                path = None
+            return service.snapshot(tab_index=tab_index, frame=frame, depth=depth,
+                                    boxes=bool(kwargs.get("boxes")),
+                                    save_path=path)
 
         elif action == "find":
             pattern = kwargs.get("pattern")
@@ -357,6 +406,14 @@ Use web_search for simple lookups; use browser when results are insufficient or 
                 clear=bool(kwargs.get("clear")),
                 limit=int(kwargs.get("limit") or 20),
                 console_type=str(kwargs.get("console_type") or ""),
+                since=kwargs.get("since"),
+                tab_index=tab_index,
+            )
+
+        elif action == "page_errors":
+            return service.page_errors(
+                clear=bool(kwargs.get("clear")),
+                limit=int(kwargs.get("limit") or 20),
                 tab_index=tab_index,
             )
 
@@ -366,6 +423,28 @@ Use web_search for simple lookups; use browser when results are insufficient or 
                 details=bool(kwargs.get("details")),
                 body=bool(kwargs.get("body")),
                 include_extensions=bool(kwargs.get("include_extensions")),
+                filter_text=str(kwargs.get("filter_text") or ""),
+                status=str(kwargs.get("status") or ""),
+                method=str(kwargs.get("method") or ""),
+                resource_type=str(kwargs.get("resource_type") or ""),
+                failed_only=bool(kwargs.get("failed_only")),
+                limit=int(kwargs.get("limit") or 200),
+                since=kwargs.get("since"),
+                tab_index=tab_index,
+            )
+
+        elif action == "request_detail":
+            return service.request_detail(
+                index=int(kwargs.get("index") if kwargs.get("index") is not None else -1),
+                tab_index=tab_index,
+            )
+
+        elif action == "websocket":
+            return service.websocket_frames(
+                clear=bool(kwargs.get("clear")),
+                limit=int(kwargs.get("limit") or 100),
+                direction=str(kwargs.get("direction") or ""),
+                url_filter=str(kwargs.get("filter_text") or ""),
                 tab_index=tab_index,
             )
 
@@ -510,6 +589,15 @@ Use web_search for simple lookups; use browser when results are insufficient or 
         elif action == "get_cookies":
             return service.get_cookies(url=url, tab_index=tab_index)
 
+        elif action == "remove_cookie":
+            name = kwargs.get("name") or kwargs.get("key")
+            if not name:
+                return ToolResult("Error: cookie name is required for remove_cookie", error=True)
+            return service.remove_cookie(
+                str(name), domain=kwargs.get("domain") or None,
+                path=kwargs.get("path") or None, tab_index=tab_index,
+            )
+
         elif action == "clear_cookies":
             return service.clear_cookies(tab_index=tab_index)
 
@@ -518,6 +606,144 @@ Use web_search for simple lookups; use browser when results are insufficient or 
             if not cookie:
                 return ToolResult("Error: 'cookie' object is required for set_cookie action", error=True)
             return service.set_cookie(cookie, tab_index=tab_index)
+
+        elif action == "storage_get":
+            return service.storage_get(
+                kind=str(kwargs.get("storage_kind") or "local"), tab_index=tab_index)
+
+        elif action == "storage_set":
+            key = kwargs.get("key")
+            if not key:
+                return ToolResult("Error: 'key' is required for storage set", error=True)
+            return service.storage_set(
+                str(kwargs.get("storage_kind") or "local"), str(key),
+                str(kwargs.get("value") if kwargs.get("value") is not None else ""),
+                tab_index=tab_index,
+            )
+
+        elif action == "storage_remove":
+            key = kwargs.get("key")
+            if not key:
+                return ToolResult("Error: 'key' is required for storage remove", error=True)
+            return service.storage_remove(
+                str(kwargs.get("storage_kind") or "local"), str(key),
+                tab_index=tab_index,
+            )
+
+        elif action == "storage_clear":
+            return service.storage_clear(
+                str(kwargs.get("storage_kind") or "local"), tab_index=tab_index)
+
+        elif action == "api_request":
+            if not url:
+                return ToolResult("Error: 'url' is required for api_request", error=True)
+            from core.browser_url_policy import check_navigate_url, hard_deny_reason
+
+            hard_deny = hard_deny_reason(url)
+            if hard_deny:
+                return ToolResult(f"Error: API request rejected — {hard_deny}", error=True)
+            block_reason = check_navigate_url(url)
+            if block_reason:
+                did = permission_decision_id(url)
+                verdict = self._permission_policy().url_verdict(
+                    url, decision_id=did, tool=self.name,
+                )
+                if verdict.action != "allow":
+                    approval = self._pending_permission(
+                        url, did, [], [],
+                        kind="browser:navigate", reason=block_reason,
+                        mode=verdict.action, rule=verdict.rule,
+                    )
+                    if not self._permission_has_channel():
+                        if verdict.action == "deny":
+                            return ToolResult(
+                                denied_rule_text(approval, verdict.rule), error=True)
+                        return ToolResult(no_channel_text(approval), error=True)
+                    return ToolResult(
+                        permission_placeholder_text(approval),
+                        completed=False,
+                        meta={META_KEY: approval},
+                    )
+            return service.api_request(
+                url,
+                method=str(kwargs.get("method") or "GET"),
+                headers=kwargs.get("headers"),
+                params=kwargs.get("params"),
+                json_body=kwargs.get("json"),
+                data=kwargs.get("data"),
+                timeout=int(kwargs.get("timeout") or 30000),
+                tab_index=tab_index,
+            )
+
+        elif action == "route":
+            return service.route(
+                str(kwargs.get("route_action") or ""),
+                pattern=str(kwargs.get("pattern") or ""),
+                status=int(kwargs.get("status") or 200),
+                body=str(kwargs.get("body") or ""),
+                headers=kwargs.get("headers"),
+                delay_ms=int(kwargs.get("delay_ms") or 0),
+                offline=kwargs.get("offline"),
+                tab_index=tab_index,
+            )
+
+        elif action == "emulate":
+            return service.emulate(
+                width=kwargs.get("width"),
+                height=kwargs.get("height"),
+                color_scheme=kwargs.get("color_scheme"),
+                offline=kwargs.get("offline"),
+                tab_index=tab_index,
+            )
+
+        elif action == "evidence_start":
+            name = re.sub(r"[^A-Za-z0-9._-]+", "_", str(kwargs.get("name") or ""))
+            return service.evidence_start(self.cwd, name=name.strip("._-"))
+
+        elif action == "evidence_stop":
+            return service.evidence_stop(tab_index=tab_index)
+
+        elif action == "verify":
+            checks = kwargs.get("checks")
+            if not isinstance(checks, list) or not checks:
+                return ToolResult("Error: 'checks' list is required for verify", error=True)
+            return service.verify(checks, tab_index=tab_index, evidence_base=self.cwd)
+
+        elif action == "context_new":
+            state = kwargs.get("storage_state")
+            if state:
+                state = str(state)
+                if not os.path.isabs(state):
+                    state = os.path.join(self.cwd, state)
+                gate = self._read_gate([state])
+                if gate is not None:
+                    return gate
+            return service.context_new(
+                name=str(kwargs.get("name") or ""),
+                storage_state=state,
+            )
+
+        elif action == "context_close":
+            name = str(kwargs.get("name") or "")
+            if not name:
+                return ToolResult("Error: 'name' is required for context close", error=True)
+            return service.context_close(name)
+
+        elif action == "context_list":
+            return service.context_list()
+
+        elif action == "context_export":
+            path = str(kwargs.get("path") or "")
+            if not path:
+                return ToolResult("Error: 'path' is required for context export", error=True)
+            if not os.path.isabs(path):
+                path = os.path.join(self.cwd, path)
+            gate = self._path_gate(
+                [PathTarget(OP_WRITE, path, "browser.context.export",
+                            resolved=os.path.realpath(path))])
+            if gate is not None:
+                return gate
+            return service.context_export_storage(path)
 
         elif action == "screenshot":
             if screenshot_path:
@@ -574,7 +800,9 @@ Use web_search for simple lookups; use browser when results are insufficient or 
                                     selector=str(kwargs.get("selector") or ""))
 
         elif action == "get_links":
-            return service.get_links(tab_index=tab_index)
+            raw_limit = kwargs.get("limit")
+            limit = 100 if raw_limit is None else int(raw_limit)
+            return service.get_links(limit=limit, tab_index=tab_index)
 
         elif action == "wait_for":
             selector = kwargs.get("selector")

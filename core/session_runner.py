@@ -604,6 +604,35 @@ class SessionRunner(BaseSessionRunner):
                 # 后台 session 完成后自动恢复 master 循环
                 agent_tool.on_background_complete = self._handle_background_session_complete
 
+        self._sync_workflow_tool()
+
+    def _sync_workflow_tool(self) -> None:
+        """工作流工具只注入工作流面板会话；普通 master/worker/lite 不加载。
+
+        面板会话沿用 master 角色（编辑与运行共用同一对话），因此不能在角色
+        白名单里静态声明 workflow 工具——否则普通会话也会带上完整 schema。
+        """
+        if self.role != "master" or self._mode != "interactive":
+            return
+        metadata = getattr(getattr(self, "session", None), "metadata", None)
+        want = isinstance(metadata, dict) and isinstance(metadata.get("workflow_panel"), dict)
+        current = get_tool_by_name(self.tools, "workflow") is not None
+        if want == current:
+            return
+        if want:
+            from core.tools.workflow import WorkflowTool
+
+            tool = WorkflowTool(
+                cwd=self.cwd,
+                workspace_uuid=self.workspace_uuid,
+                session=self.session,
+            )
+            tool.agent_role = self.role
+            self.tools.append(tool)
+        else:
+            self.tools = [t for t in self.tools if t.name != "workflow"]
+        self._apply_tool_visibility()
+
     def _eligible_tools(self) -> list:
         """本回合可用的工具：接口专属工具只在自己的接口下出现；
         DeepSeek 服务端联网工具只在 DeepSeek 模型 + Anthropic 协议下出现。"""
@@ -1459,6 +1488,8 @@ class SessionRunner(BaseSessionRunner):
         self._ensure_current_turn_id()
         for tool in self.tools:
             tool.session = session_store
+        # 工作流面板会话才挂 workflow 工具；普通会话切换后移除
+        self._sync_workflow_tool()
         # 切换会话后清除 prompt section 缓存（不同会话可能有不同上下文）
         self._prompt_section_cache.clear()
         # 重置缓存基线（不同会话的 cache_read 不可比），但保留累计统计
@@ -1490,6 +1521,10 @@ class SessionRunner(BaseSessionRunner):
             self._sync_to_session()
             self.session.save()
         super().close()
+        from core.browser_service import release_browser_session
+
+        release_browser_session(
+            getattr(self, "_session_id", "") or getattr(self, "current_session_id", ""))
 
     # ─── autonomous（worker/lite）：自主执行 ────────────────────────
 

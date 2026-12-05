@@ -1081,6 +1081,14 @@ class WorkflowRunner:
                 runner.close()
             except Exception:  # noqa: BLE001
                 pass
+            try:
+                from core.browser_service import release_browser_session
+
+                release_browser_session(
+                    getattr(runner, "_session_id", "")
+                    or getattr(runner, "current_session_id", ""))
+            except Exception:  # noqa: BLE001
+                pass
 
 
 def _human_duration(state: WorkflowState) -> str:

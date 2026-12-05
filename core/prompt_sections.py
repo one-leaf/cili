@@ -45,7 +45,11 @@ def _build_tools_section(tools: list) -> str:
     """从工具实例生成工具列表段落（name + 一句话摘要）。"""
     if not tools:
         return ""
-    lines = ["## Tools", "", "You have access to the following tools:"]
+    lines = [
+        "## Tools", "",
+        "You have access to the following tools:",
+        "Issue independent tool calls in the same turn; they run in parallel.",
+    ]
     for tool in tools:
         lines.append(f"- **{tool.name}** — {_tool_snippet(tool)}")
     return "\n".join(lines)

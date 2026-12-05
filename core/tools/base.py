@@ -70,6 +70,8 @@ class Tool(ShellMixin, BackgroundMixin):
     prompt_guidelines: tuple[str, ...] = ()
     # 工具搜索别名（中英文），用于 tool_search 的关键词匹配
     search_keywords: tuple[str, ...] = ()
+    # 工具组：tool_search 命中组名时一次性激活整组（如 browser）
+    group: str = ""
 
     # 并发安全标志：纯读、无副作用、非流式的工具标记为 True，允许同一批内并行执行。
     # 未标记（默认 False）的工具在批内始终单线程执行（各自成单批）。

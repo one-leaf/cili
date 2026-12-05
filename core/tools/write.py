@@ -16,6 +16,7 @@ class WriteTool(Tool):
     name = "write"
     prompt_guidelines = (
         "Use write only for new files or complete rewrites; prefer edit for existing files.",
+        "Avoid introducing command injection, XSS, SQL injection, or other exploitable vulnerabilities; never write secrets or credentials into files.",
     )
     description = (
         "Create a new file or overwrite an existing file with the given content. "

@@ -16,7 +16,7 @@ from core.tools.agent import AgentTool
 from core.tools.ask_user import AskUserTool
 from core.tools.base import Tool
 from core.tools.bash import BashTool
-from core.tools.browser import BrowserTool
+from core.tools.browser import BROWSER_TOOL_CLASSES
 from core.tools.clock import ClockTool
 from core.tools.cron import CronTool
 from core.tools.deepseek_web import DeepSeekReadUrlTool, DeepSeekWebSearchTool
@@ -92,7 +92,7 @@ def _factory(cls: type, *, needs_config: bool = False, needs_permission: bool = 
 
 # 全部工具类（能力集合与注册表共用同一清单）
 TOOL_CLASSES: tuple[type[Tool], ...] = (
-    AgentTool, AskUserTool, BashTool, BrowserTool, ClockTool, CronTool,
+    AgentTool, AskUserTool, BashTool, *BROWSER_TOOL_CLASSES, ClockTool, CronTool,
     DeepSeekReadUrlTool, DeepSeekWebSearchTool, EditTool, GlobTool, GrepTool,
     LatexTool, MailTool, MemoryTool, MessageBusTool, Office2PDFTool,
     PDF2MarkdownTool, PwshTool, PythonTool, ReadTool,
@@ -119,7 +119,10 @@ TOOL_REGISTRY: dict[str, Factory] = {
     "pwsh": _factory(PwshTool, needs_permission=True),
     "grep": _factory(GrepTool, needs_permission=True),
     "glob": _factory(GlobTool, needs_permission=True),
-    "browser": _factory(BrowserTool, needs_permission=True),
+    **{
+        cls.name: _factory(cls, needs_permission=True)
+        for cls in BROWSER_TOOL_CLASSES
+    },
     "web_search": _factory(WebSearchTool),
     # DeepSeek 服务端联网工具（客户端包装；按模型门控，见 core/llm/deepseek_capabilities.py）
     "deepseek_web_search": _factory(DeepSeekWebSearchTool),
@@ -156,16 +159,19 @@ TOOL_REGISTRY: dict[str, Factory] = {
 
 
 def _workflow_tool_allowed(session) -> bool:
-    """工作流工具：工作流对话（编辑与运行共用）、普通 master 可用；步骤会话不可用。
+    """工作流工具：只允许工作流面板会话与旧结果会话；普通会话不挂载。
 
-    旧结果会话仍兼容（只开放运行类动作）；create/update/delete 由工具自身按面板会话门控。
+    面板会话由 SessionRunner 按 metadata 动态注入；这里兜住未来把 workflow
+    加回角色白名单的情况。步骤会话（metadata.workflow）始终不可用。
     """
     metadata = getattr(session, "metadata", None)
     if not isinstance(metadata, dict):
-        return True
+        return False
     if isinstance(metadata.get("workflow"), dict):
         return False
-    return True
+    return isinstance(metadata.get("workflow_panel"), dict) or isinstance(
+        metadata.get("run_results"), dict
+    )
 
 
 def create_tools(

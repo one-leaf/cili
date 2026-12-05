@@ -1,9 +1,8 @@
 """Workflow tool - 维护或运行工作流。
 
-两种模式：
-- 工作流对话会话（``metadata.workflow_panel``）：绑定一个已存在的工作流，
-  编辑与运行共用；可 get/update/update_inputs/run/run_step/stop/status 等；
-- 普通 master 会话：list/get/run/stop/status，用于通过对话调用工作流。
+只挂载在工作流面板会话（``metadata.workflow_panel``）：绑定一个已存在的工作流，
+编辑与运行共用；可 get/update/update_inputs/run/run_step/stop/status 等。
+普通 master/worker/lite 会话不加载该工具（由 SessionRunner 按会话元数据动态注入）。
 
 旧结果会话（``metadata.run_results``，已不再新建）仍可读；步骤执行器不挂载该工具。
 """
@@ -42,8 +41,8 @@ def _compact_item(item: dict[str, Any]) -> dict[str, Any]:
 class WorkflowTool(Tool):
     name = "workflow"
     description = (
-        "Manage or run workflows in this workspace. In a workflow conversation the workflow is bound; "
-        "in normal chat pass workflow_id.\n\n"
+        "Manage or run the workflow bound to this workflow conversation. "
+        "The session is already bound; workflow_id is optional for explicit targeting.\n\n"
         "Actions (required): list, get, run, run_step, stop, status, fork, send_to_user; "
         "update/update_inputs/delete are panel-only. A panel session is always bound to an "
         "existing workflow (freshly created panels are empty drafts); edit it with update.\n"
@@ -101,7 +100,7 @@ class WorkflowTool(Tool):
                 },
                 "workflow_id": {
                     "type": "string",
-                    "description": "Target workflow id (normal chat; omitted in a bound panel).",
+                    "description": "Target workflow id (optional; omitted in a bound panel).",
                 },
                 "inputs": {
                     "type": "object",

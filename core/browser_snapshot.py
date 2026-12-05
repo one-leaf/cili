@@ -1,37 +1,28 @@
-"""ARIA snapshot YAML 解析：为可交互元素分配 ref。"""
+"""AI 快照与 ref 定位：使用 Playwright 原生 snapshot-for-AI。
+
+不再自行解析 ARIA YAML 并分配 rN；Playwright 在 mode="ai" 下直接输出
+``[ref=eN]``（iframe 内为 ``[ref=fNeM]``），并可用 ``aria-ref=...`` 选择器定位。
+"""
 
 from __future__ import annotations
 
 import re
 
-# aria_snapshot YAML 行解析（ref 定位模型）
-# 行形态：
-#   - banner:                 容器（无 name）
-#   - button "Sign in"        带名元素（可带内联属性如 [level=1] 或子节点冒号）
-#   - paragraph: some text    文本形式（role: content）
-#   - /url: /home             属性行（保留显示，不分配 ref）
-_SNAP_EL_RE = re.compile(
-    r'^(\s*)-\s+(\w+)(?:\s+"((?:[^"\\]|\\.)*)")?(?:\s+\[([^\]]*)\])*:?\s*$'
+# 快照行里的 ref（用于提取元数据：role/name 仅展示，不参与定位）。
+# ref 只认「属性区、行内文本冒号之前」的那一个；行内文本里出现的
+# 字面量 [ref=...]（教程页常见）不能被当成真 ref。
+_REF_LINE_RE = re.compile(
+    r'^(\s*)-\s+(\w+)'
+    r'(?:\s+"((?:[^"\\]|\\.)*)")?'
+    r'((?:\s+\[[^\]]*\])*?)'
+    r'\s+\[ref=([^\]\s]+)\]'
+    r'((?:\s+\[[^\]]*\])*)'   # ref 之后仍可能有 cursor/box 等属性
+    r'(?::.*)?$'
 )
-_SNAP_TEXT_RE = re.compile(r"^(\s*)-\s+(\w+):\s+(.+?)\s*$")
-# 「有名元素 + 行内文本」：- button "dragme": drag2。旧正则要求 name 后直接结束，
-# 这类行会掉进属性分支而不分配 ref（现代前端 <div role=button>文字</div> 常见）。
-# 属性可重复（[disabled] [expanded] 等），只允许一个会漏掉这类行。
-_SNAP_EL_INLINE_RE = re.compile(
-    r'^(\s*)-\s+(\w+)\s+"((?:[^"\\]|\\.)*)"(?:\s+\[([^\]]*)\])*:\s*.*$'
-)
-
-# 无「可访问名」时仍分配 ref 的角色。快照里无名元素照样会显示，若不给 ref，模型就
-# 看得见却寻址不了（典型：JS 注入的 <div role="button"> 没有文本标签）。只对交互类
-# 角色放宽，避免把 ref 预算耗在 - generic: 这类结构性节点上（SNAPSHOT_MAX_REFS 有限）。
-INTERACTIVE_ROLES = frozenset({
-    "button", "link", "textbox", "searchbox", "checkbox", "radio", "switch",
-    "combobox", "listbox", "option", "slider", "spinbutton", "menuitem",
-    "menuitemcheckbox", "menuitemradio", "tab", "treeitem", "gridcell",
-})
-
-# 单次 snapshot 最多分配的 ref 数（超出的元素保留显示但不给 ref）
-SNAPSHOT_MAX_REFS = 400
+# 任意位置的 ref，用于统计/校验
+_REF_RE = re.compile(r"\[ref=([^\]\s]+)\]")
+# 模型可传入的 ref 形态：e12 / f1e2 / aria-ref=e12
+_REF_INPUT_RE = re.compile(r"^(?:aria-ref=)?((?:f\d+)?e\d+)$")
 
 
 def unescape_quoted(s: str) -> str:
@@ -39,59 +30,67 @@ def unescape_quoted(s: str) -> str:
     return s.replace('\\"', '"').replace("\\\\", "\\")
 
 
-def parse_aria_snapshot(yaml_text: str, max_refs: int = SNAPSHOT_MAX_REFS):
-    """解析 aria_snapshot YAML，为可交互元素分配 ref。
+def take_snapshot(page, *, depth: int | None = None, boxes: bool = False) -> str:
+    """获取 Playwright 原生 AI 快照（含 ref 与 iframe 子树）。"""
+    kwargs: dict = {"mode": "ai"}
+    if depth is not None:
+        kwargs["depth"] = depth
+    if boxes:
+        kwargs["boxes"] = True
+    try:
+        return page.aria_snapshot(**kwargs)
+    except TypeError as exc:
+        raise RuntimeError(
+            "Playwright >= 1.62 is required for AI snapshots "
+            "(aria_snapshot(mode='ai')). Upgrade playwright and retry."
+        ) from exc
 
-    Returns:
-        lines: list[tuple[str, str]] — (indent, 带 ref 标注的重建行)
-        ref_map: dict[str, dict] — ref → {"role", "name", "index", "mode"}
-            index: 同 (role, name) 元素出现次序（0 起），用于 get_by_role().nth()
-            mode: "role" 用 get_by_role 定位，"text" 用 get_by_text 定位
+
+def split_snapshot(text: str) -> list[tuple[str, str]]:
+    """拆成 (indent, line)，保持原有输出格式。"""
+    return [
+        (line[: len(line) - len(line.lstrip())], line)
+        for line in text.splitlines()
+        if line.strip()
+    ]
+
+
+def extract_ref_map(text: str) -> dict[str, dict]:
+    """从 AI 快照提取 ref → {ref, role, name}。
+
+    role/name 只用于工具输出展示和输入类型提示；定位始终走 ``aria-ref=``。
     """
     ref_map: dict[str, dict] = {}
-    lines_out: list[tuple[str, str]] = []
-    seen: dict[tuple, int] = {}
-    ref_counter = 0
-    for line in yaml_text.splitlines():
-        if not line.strip():
+    for line in text.splitlines():
+        m = _REF_LINE_RE.match(line)
+        if not m:
             continue
-        m = _SNAP_EL_INLINE_RE.match(line) or _SNAP_EL_RE.match(line)
-        if m:
-            indent, role, name, _attrs = m.groups()
-            if name or role in INTERACTIVE_ROLES:
-                key = (role, name or "")
-                idx = seen.get(key, 0)
-                seen[key] = idx + 1
-                if ref_counter < max_refs:
-                    ref_counter += 1
-                    ref = f"r{ref_counter}"
-                    ref_map[ref] = {
-                        "role": role,
-                        "name": unescape_quoted(name) if name else "",
-                        "index": idx,
-                        "mode": "role",
-                    }
-                    line = line.rstrip() + f" [ref={ref}]"
-            lines_out.append((indent, line))
-            continue
-        m = _SNAP_TEXT_RE.match(line)
-        if m:
-            indent, role, text = m.groups()
-            key = (role, text)
-            idx = seen.get(key, 0)
-            seen[key] = idx + 1
-            if ref_counter < max_refs:
-                ref_counter += 1
-                ref = f"r{ref_counter}"
-                ref_map[ref] = {
-                    "role": role,
-                    "name": text,
-                    "index": idx,
-                    "mode": "text",
-                }
-                line = line.rstrip() + f" [ref={ref}]"
-            lines_out.append((indent, line))
-            continue
-        # 属性行（/url 等）原样保留，不分配 ref
-        lines_out.append(("", line))
-    return lines_out, ref_map
+        _indent, role, name, _attrs, ref, _tail = m.groups()
+        ref_map[ref] = {
+            "ref": ref,
+            "role": role,
+            "name": unescape_quoted(name) if name else "",
+        }
+    return ref_map
+
+
+def count_refs(text: str) -> int:
+    return len(_REF_RE.findall(text))
+
+
+def is_ref(value: str) -> bool:
+    return bool(_REF_INPUT_RE.match((value or "").strip()))
+
+
+def normalize_ref(value: str) -> str:
+    """把 ``aria-ref=e12`` / ``e12`` 归一为 ``e12``；非法输入原样返回。"""
+    m = _REF_INPUT_RE.match((value or "").strip())
+    return m.group(1) if m else (value or "").strip()
+
+
+def ref_locator(base, ref: str):
+    """用 Playwright 维护的 aria-ref 定位元素；iframe 的 fNeM 也走 page 级。"""
+    # Frame 有 .page；Page 没有。按类名判断，避免 MagicMock 自动生成的 .page
+    # 属性把测试/调用方带偏。
+    page = base.page if type(base).__name__ == "Frame" else base
+    return page.locator(f"aria-ref={ref}")

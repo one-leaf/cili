@@ -383,3 +383,20 @@ def test_update_forbidden_is_reported():
     result = tool.execute(action="update", steps=[])
     assert result.is_error
     assert "不能修改" in result.output
+
+
+def test_workflow_tool_only_mounted_in_panel_session(runner):
+    """普通 master 会话不挂 workflow 工具；面板会话才动态注入。"""
+    from core.session import SessionStore
+    from core.tools import get_tool_by_name
+
+    assert get_tool_by_name(runner.tools, "workflow") is None
+
+    panel = SessionStore("panel-test", runner.sessions_dir)
+    panel.metadata["workflow_panel"] = {"workflow_id": "x"}
+    runner.attach_session(panel)
+    assert get_tool_by_name(runner.tools, "workflow") is not None
+
+    normal = SessionStore("normal-test", runner.sessions_dir)
+    runner.attach_session(normal)
+    assert get_tool_by_name(runner.tools, "workflow") is None

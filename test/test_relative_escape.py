@@ -6,7 +6,7 @@ import os
 from core.security.shell_targets import find_relative_escapes
 from core.tools.base import ToolResult
 from core.tools.bash import BashTool
-from core.tools.browser import BrowserTool
+from core.tools.browser_actions import BrowserTool
 from core.tools.edit import EditTool
 from core.tools.glob import GlobTool
 from core.tools.grep import GrepTool
@@ -163,3 +163,26 @@ class TestBrowserDownloadDefault:
             result = tool.execute(action=action, **{key: "../escape.bin"})
             assert result.error, action
             assert "工作区边界" in result.output
+
+    def test_snapshot_save_and_context_export_outside_rejected(
+            self, test_workspace, monkeypatch):
+        from contextlib import nullcontext
+
+        class _FakeService:
+            def is_running(self):
+                return True
+
+            def session_scope(self, key):
+                return nullcontext()
+
+        monkeypatch.setattr("core.browser_service.get_service", lambda: _FakeService())
+        outside = _outside_file(test_workspace, "browser_out.txt")
+        tool = BrowserTool(cwd=test_workspace, workspace_uuid="test-workspace")
+
+        snap = tool.execute(action="snapshot", save_path=outside)
+        assert snap.error or snap.completed is False
+        assert not os.path.exists(outside)
+
+        export = tool.execute(action="context_export", path=outside)
+        assert export.error or export.completed is False
+        assert not os.path.exists(outside)

@@ -101,7 +101,6 @@ LOOP_REPEAT_EXEMPT_ACTIONS: dict[str, frozenset[str]] = {
     "message_bus": frozenset({"check", "receive"}),
     "workflow": frozenset({"status", "runs", "get_run"}),
     "cron": frozenset({"history"}),
-    "browser": frozenset({"wait_for"}),
 }
 _BASH_SLEEP_RE = re.compile(r"^\s*sleep\s+\d+(?:\.\d+)?\s*$")
 
@@ -116,6 +115,8 @@ def _is_wait_call(name: str, args_json: str) -> bool:
         args = {}
     if name == "bash":
         return bool(_BASH_SLEEP_RE.match(str(args.get("command") or "")))
+    if name == "browser_wait_for":
+        return True
     exempt = LOOP_REPEAT_EXEMPT_ACTIONS.get(name)
     if not exempt:
         return False

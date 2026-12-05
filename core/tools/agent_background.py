@@ -169,6 +169,13 @@ class AgentBackgroundMixin:
                     runner.close()
                 except Exception:
                     pass
+                try:
+                    from core.browser_service import release_browser_session
+                    release_browser_session(
+                        getattr(runner, "_session_id", "")
+                        or getattr(runner, "current_session_id", ""))
+                except Exception:
+                    pass
                 # 用量不在这里转发：runner 已把累计用量写进 exec 日志
                 # metadata.usage，会话总量由读取端聚合。
                 status = (task.result or {}).get("status", "completed")

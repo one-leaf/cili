@@ -704,6 +704,16 @@ def _install_deps_python() -> bool:
     return True
 
 
+def _version_tuple(version: str) -> tuple[int, ...]:
+    """轻量版本号解析，仅用于最低版本比较（如 1.62.0）。"""
+    parts: list[int] = []
+    for part in re.split(r"[.\-+]", version or ""):
+        if not part.isdigit():
+            break
+        parts.append(int(part))
+    return tuple(parts)
+
+
 def _check_installed_packages() -> dict[str, str]:
     """Check which packages are installed in deps Python and return {name: version}."""
     try:
@@ -1072,9 +1082,15 @@ def _install_packages(
 
     # Find missing packages
     missing = []
+    # 名字在 ≠ 版本够：AI 快照需要 Playwright >= 1.62，低于则强制升级
+    pw_installed = installed.get("playwright", "")
+    if pw_installed and _version_tuple(pw_installed) < (1, 62, 0):
+        print(f"[setup] Playwright {pw_installed} is too old for AI snapshots; upgrading")
+        missing.append("playwright>=1.62.0")
     for pkg in required:
-        # Handle extras like uvicorn[standard]
-        base_name = pkg.split('[')[0]
+        # 去掉 extras 与版本/环境标记（playwright>=1.62.0 → playwright）
+        names = _requirement_dist_names([pkg])
+        base_name = names[0] if names else pkg
         # Normalize: PEP 503 says - and _ are equivalent
         normalized = base_name.lower().replace('-', '_')
 

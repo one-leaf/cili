@@ -134,4 +134,29 @@ class RuntimeStatusTool(Tool):
             lines.append(_usage_line("Usage compact", compact_usage))
         if _has_usage(subagent_usage):
             lines.append(_usage_line("Usage subagents", subagent_usage))
+        if any(getattr(t, "name", "") == "browser_navigate"
+               for t in getattr(runner, "tools", []) or []):
+            lines.append(
+                "Browser capabilities: observe console/pageerror/network/request/"
+                "websocket; test tools browser_api, browser_route, browser_verify, "
+                "browser_evidence, browser_context, browser_emulate; "
+                "storage cookie/local/session."
+            )
+            try:
+                from core.browser_service import get_service
+
+                status = get_service().session_status(session_id)
+                if status.get("active"):
+                    lines.append(
+                        f"Browser session: tabs {status['tabs']}"
+                        f" (active {status['active_tab']}, url {status['url'] or '-'}),"
+                        f" worker {'alive' if status['worker_alive'] else 'down'}"
+                        f" gen {status['generation']}, recoveries {status['recoveries']},"
+                        f" Chrome pid {status['chrome_pid'] or '-'}"
+                        f" port {status['port']}"
+                        + (f", last error: {status['last_error']}"
+                           if status.get("last_error") else "")
+                    )
+            except Exception:
+                pass
         return ToolResult("\n".join(lines))

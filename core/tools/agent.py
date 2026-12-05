@@ -392,6 +392,13 @@ class AgentTool(AgentBackgroundMixin, Tool):
                 entry["result"] = {"status": "error", "summary": str(e), "stats": {}}
             finally:
                 runner.close()
+                try:
+                    from core.browser_service import release_browser_session
+                    release_browser_session(
+                        getattr(runner, "_session_id", "")
+                        or getattr(runner, "current_session_id", ""))
+                except Exception:
+                    pass
                 # 注销子代理的 AgentMailbox 注册（exec_id + 所有别名如 label）
                 try:
                     # 终态后关闭消息队列：否则按 exec_id 的 send 会假成功，

@@ -15,7 +15,9 @@ class TestBrowserTool:
         """浏览器测试准备：检查浏览器可用性；测试后清理：关闭所有打开的 tab。"""
         from core.tools import get_tool_by_name
 
-        browser_tool = get_tool_by_name(tools, "browser")
+        # 真实浏览器用例继续走内部动作分发器；工具外形已拆成 browser_*。
+        nav_tool = get_tool_by_name(tools, "browser_navigate")
+        browser_tool = nav_tool._actions
 
         # 检查浏览器是否可用（about:blank 已被 SSRF 防护拦截，改用公网地址探测）
         try:
@@ -104,32 +106,28 @@ class TestBrowserToolSchemaAndParsing:
 
     def test_upload_schema_exposes_path(self):
         """upload 实现要求 path，schema 必须暴露它，否则模型无从传参（曾整条不可用）。"""
-        from core.tools.browser import BrowserTool
+        from core.tools.browser_actions import BrowserTool
 
         assert "path" in BrowserTool.parameters["properties"]
 
     def test_nameless_interactive_element_gets_ref(self):
-        """无可访问名的交互元素也要分配 ref。
-
-        回归：JS 注入的 <div role="button"> 常无文本标签，快照里看得见却寻址不了
-        （drag/click 报 Unknown ref）。结构性无名节点仍不应占用 ref 预算。
-        """
-        from core.browser_snapshot import parse_aria_snapshot
+        """原生 AI 快照会给无名交互元素也分配 ref（可见即可寻址）。"""
+        from core.browser_snapshot import extract_ref_map
 
         yaml_text = "\n".join([
-            "- banner:",
-            '  - button "Sign in"',
-            "  - button",
+            "- banner [ref=e1]:",
+            '  - button "Sign in" [ref=e2]',
+            "  - button [ref=e3]",
             "  - generic:",
-            "    - paragraph: hello",
+            "    - paragraph [ref=e4]: hello",
         ])
-        _lines, ref_map = parse_aria_snapshot(yaml_text)
+        ref_map = extract_ref_map(yaml_text)
 
         assert len([r for r, e in ref_map.items() if e["name"] == "Sign in"]) == 1
         assert len([r for r, e in ref_map.items()
                     if e["role"] == "button" and not e["name"]]) == 1
-        assert not [r for r, e in ref_map.items()
-                    if e["role"] == "generic" and not e["name"]]
+        assert ref_map["e2"]["ref"] == "e2"
+        assert ref_map["e3"]["ref"] == "e3"
 
     def test_extract_passes_single_object_arg(self, monkeypatch):
         """回归：Playwright 的 evaluate 只收 1 个 arg。
@@ -160,33 +158,27 @@ class TestBrowserToolSchemaAndParsing:
         assert "alpha" in r.output and "beta" in r.output
         assert captured["arg"] == {"sel": "div.item", "attr": "text", "limit": 5}
 
-    def test_locator_for_nameless_ref_uses_role_only(self):
-        """无名 ref 按 role 定位，不能传 name=""（那是「可访问名为空」的另一种语义）。"""
+    def test_locator_for_uses_aria_ref(self):
+        """ref 定位走 Playwright aria-ref，iframe 的 f1e2 也在 page 级解析。"""
+        from unittest.mock import MagicMock
+
         from core import browser_service as bs
 
-        calls = []
+        page = MagicMock()
 
-        class _FakeBase:
-            def get_by_role(self, role, name=None, exact=False):
-                calls.append({"role": role, "name": name, "exact": exact})
-                return self
+        class Frame:
+            def __init__(self, page):
+                self.page = page
 
-            def nth(self, index):
-                calls.append({"nth": index})
-                return self
+        frame = Frame(page)
 
         svc = bs.BrowserService.__new__(bs.BrowserService)
-        svc._locator_for(
-            _FakeBase(), {"role": "button", "name": "", "index": 1, "mode": "role"}
-        )
+        svc._locator_for(frame, {"ref": "f1e2", "role": "button", "name": ""})
 
-        assert calls == [
-            {"role": "button", "name": None, "exact": False},
-            {"nth": 1},
-        ]
+        page.locator.assert_called_once_with("aria-ref=f1e2")
 
     def test_reset_action_exposed(self):
         """被原生弹窗/渲染器卡死时的恢复入口必须对模型可见。"""
-        from core.tools.browser import BrowserTool
+        from core.tools.browser_actions import BrowserTool
 
         assert "reset" in BrowserTool.parameters["properties"]["action"]["enum"]

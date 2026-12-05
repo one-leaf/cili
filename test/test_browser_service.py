@@ -582,7 +582,7 @@ class TestWorkerTimeoutMessaging:
 
 
 class TestWorkerRecovery:
-    """超时自愈：杀 Chrome 释放卡住的调用；线程不退出则换代重建。"""
+    """超时自愈：只复位超时会话的 worker，共享 Chrome 与其他会话不受影响。"""
 
     def test_timeout_recovers_and_restarts_wedged_worker(self):
         import threading as _threading
@@ -604,10 +604,10 @@ class TestWorkerRecovery:
                 service._run_in_worker(stuck, timeout=0.2)
 
             deadline = time.time() + 5
-            while service._recovering and time.time() < deadline:
+            while service._worker_generation < 2 and time.time() < deadline:
                 time.sleep(0.01)
 
-        assert kill.called, "超时应触发杀 Chrome 以释放卡住的调用"
+        assert not kill.called, "超时只复位本会话，不应杀共享 Chrome"
         assert service._worker_generation >= 2, "卡死的线程应被换代重建"
         assert service._worker_thread is not None and service._worker_thread.is_alive()
 
@@ -772,3 +772,70 @@ class TestAttachedBrowserLifecycle:
         tab_index = service._open_new_page()
         assert tab_index == 1
         new_context.new_page.assert_called_once()
+
+
+class TestSessionIsolation:
+    """Phase 3：会话各自的 tab 池 / worker；超时只复位本会话。"""
+
+    def test_sessions_have_separate_tabs_and_workers(self):
+        from core.browser_service import BrowserService
+
+        service = BrowserService()
+        a = service._session_for("session-a")
+        b = service._session_for("session-b")
+        assert a is not b
+        assert a.tabs is not b.tabs
+        assert a.worker is not b.worker
+        assert a.snapshot_refs is not b.snapshot_refs
+
+        def _touch():
+            service._tabs.touch(1, "page-a", 0.0)
+
+        service._run_in_worker(_touch, session_key="session-a")
+        assert 1 in a.tabs.pages
+        assert 1 not in b.tabs.pages
+
+    def test_release_session_stops_worker_and_forgets_state(self):
+        from core.browser_service import BrowserService
+
+        service = BrowserService()
+        sess = service._session_for("session-to-release")
+        service._run_in_worker(lambda: None, session_key="session-to-release")
+        assert sess.worker.thread is not None
+
+        service.release_session("session-to-release")
+        assert "session-to-release" not in service._sessions
+        assert sess.worker.thread is None
+        # 幂等
+        service.release_session("session-to-release")
+
+    def test_timeout_only_restarts_timed_out_session(self):
+        import threading as _threading
+        import time
+
+        import core.browser_service as mod
+        from core.browser_service import BrowserService
+
+        service = BrowserService()
+        a = service._session_for("session-a")
+        b = service._session_for("session-b")
+        block = _threading.Event()
+
+        def stuck():
+            block.wait(10)
+            return "late"
+
+        with patch.object(mod, "_RECOVERY_WORKER_GRACE_S", 0.1):
+            with pytest.raises(TimeoutError):
+                service._run_in_worker(stuck, timeout=0.2, session_key="session-a")
+
+            deadline = time.time() + 5
+            while (a.worker.generation < 2 and time.time() < deadline):
+                time.sleep(0.01)
+
+        assert a.worker.generation >= 2
+        assert b.worker.generation == 0
+        # 会话 B 的 worker 仍可正常执行
+        assert service._run_in_worker(lambda: "ok", timeout=5,
+                                      session_key="session-b") == "ok"
+        block.set()

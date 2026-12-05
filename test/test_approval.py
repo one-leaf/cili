@@ -24,7 +24,7 @@ from core.security.permission_rules import (
 )
 from core.tools.base import ToolResult
 from core.tools.bash import BashTool
-from core.tools.browser import BrowserTool
+from core.tools.browser_actions import BrowserTool
 from core.tools.permission import (
     APPROVE_LABEL,
     META_KEY,

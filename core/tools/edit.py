@@ -15,6 +15,7 @@ class EditTool(Tool):
     prompt_guidelines = (
         "Batch all changes to one file in a single call.",
         "Keep old_text short, unique, and non-overlapping; merge nearby changes.",
+        "Avoid introducing command injection, XSS, SQL injection, or other exploitable vulnerabilities; never write secrets or credentials into files.",
     )
 
     # 结果文本上限（与 WriteTool.MAX_RESULT_SIZE_CHARS 一致）

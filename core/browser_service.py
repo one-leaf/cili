@@ -16,6 +16,7 @@ import subprocess
 import threading
 import time
 from collections import deque
+from contextlib import contextmanager
 from typing import TYPE_CHECKING
 from urllib.parse import urlparse
 
@@ -35,8 +36,14 @@ from core.browser_chrome import (
     remove_chrome_locks,
     spawn_chrome,
 )
+from core.browser_session import BrowserSession
 from core.browser_snapshot import (
-    parse_aria_snapshot,
+    extract_ref_map,
+    is_ref,
+    normalize_ref,
+    ref_locator,
+    split_snapshot,
+    take_snapshot,
 )
 from core.browser_tabs import TabPool
 from core.browser_url_policy import check_navigate_url
@@ -44,8 +51,9 @@ from core.browser_worker import WorkerExecutor
 from core.config import PROJECT_ROOT
 from core.tools.base import UNTRUSTED_DATA_BEGIN, UNTRUSTED_DATA_END, ToolResult
 
-# 每 tab 的 console/request 缓冲上限
-BUFFER_MAXLEN = 200
+# 每 tab 的 console / network / dialog 缓冲上限；WS 帧单独限量
+BUFFER_MAXLEN = 1000
+WS_BUFFER_MAXLEN = 500
 
 logger = logging.getLogger(__name__)
 
@@ -83,6 +91,9 @@ _SELECTABLE_ROLES = frozenset({"combobox", "listbox"})
 # 输出文本截断上限（字符）：工具输出 / snapshot 展示
 _TRUNCATE_OUTPUT_CHARS = 10000
 _TRUNCATE_SNAPSHOT_CHARS = 20000
+# meta 回传的 ref 上限：只保留截断后仍在正文里的 ref，避免重页面把整张表
+# 写进 session JSON；Playwright 側仍保留全部 aria-ref，模型可 find 后再取。
+_SNAPSHOT_META_MAX_REFS = 400
 # 顺序输入按键间隔（ms）
 _TYPE_DELAY_MS = 20
 # 下载等待超时（ms）
@@ -91,6 +102,13 @@ _DOWNLOAD_TIMEOUT_MS = 15000
 IDLE_CLOSE_SECONDS = 30 * 60
 _IDLE_CHECK_INTERVAL_S = 60
 _SCREENSHOT_TIMEOUT_MS = 20000
+
+# 改变页面状态的动作：结果末尾追加 Page 状态，模型不必自己再查一次
+_STATEFUL_OPS = frozenset({
+    "click", "fill", "type", "press", "scroll", "hover", "drag",
+    "select_option", "fill_form", "upload", "go_back", "go_forward", "reload",
+    "switch_tab",
+})
 # worker 等待时间必须大于操作自身超时，否则外层先抛 TimeoutError、操作仍在跑
 _NAV_WORKER_TIMEOUT = _NAV_TIMEOUT_MS / 1000 + 20
 _DOWNLOAD_WORKER_TIMEOUT = _DOWNLOAD_TIMEOUT_MS / 1000 + 20
@@ -103,8 +121,312 @@ _RECOVERY_WORKER_GRACE_S = 8.0
 _RECOVERY_MIN_INTERVAL_S = 10.0
 # 弹窗自动处理行为：dismiss（记录后关闭）/ accept（记录后确认）
 _DIALOG_BEHAVIOR = "dismiss"
+# 单条 body 内联上限；超过仍可完整落入证据文件（capture 上限内）
+_BODY_CAPTURE_MAX_CHARS = 64 * 1024
 # 请求详情 body 读取上限（字符），超过则跳过 body
-_BODY_MAX_CHARS = 2000
+_BODY_MAX_CHARS = 4000
+
+
+def _int_or_zero(value) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _redirect_chain(req) -> list[str]:
+    """返回重定向前的 URL 链（最近 5 跳）。"""
+    chain: list[str] = []
+    prev = getattr(req, "redirected_from", None)
+    while prev is not None and len(chain) < 5:
+        chain.append(prev.url)
+        prev = getattr(prev, "redirected_from", None)
+    return list(reversed(chain))
+
+
+def _on_ws_frame(buf: deque, direction: str, payload, url: str = "") -> None:
+    try:
+        if isinstance(payload, bytes):
+            text = payload.decode("utf-8", errors="replace")
+        else:
+            text = str(payload)
+        buf.append({"direction": direction, "url": url,
+                    "payload": text[:2000], "ts": time.time()})
+    except Exception:
+        pass
+
+
+def _route_logged(buf, req) -> bool:
+    """route mock/abort 已手工记过同一 Request 时，避免 response/requestfailed 重复。"""
+    try:
+        rid = id(req)
+        return any(e.get("_req_id") == rid and e.get("route_action")
+                   for e in list(buf)[-32:])
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _log_route(buf, req, action: str, *, status: int = 0,
+               headers: dict | None = None, body: str = "") -> None:
+    """把 route 的合成响应/中断记进网络缓冲（这些事件不一定走到 page 监听器）。"""
+    if buf is None:
+        return
+    try:
+        entry: dict = {
+            "method": req.method,
+            "url": req.url,
+            "status": status,
+            "ts": time.time(),
+            "route_action": action,
+            "_req_id": id(req),
+        }
+        try:
+            entry["resource_type"] = req.resource_type
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            entry["req_headers"] = dict(req.headers)
+        except Exception:  # noqa: BLE001
+            pass
+        if headers:
+            entry["resp_headers"] = dict(headers)
+        if body:
+            entry["body_text"] = str(body)[:_BODY_MAX_CHARS]
+        if action == "abort":
+            entry["failure"] = "route aborted"
+        buf.append(entry)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _capture_failed_request(buf: deque, req) -> None:
+    """requestfailed 不会产生 response，单独记一条，供失败筛选。"""
+    if _route_logged(buf, req):
+        return
+    try:
+        entry: dict = {
+            "method": req.method,
+            "url": req.url,
+            "status": 0,
+            "failure": str(req.failure or "failed"),
+            "ts": time.time(),
+        }
+        try:
+            entry["resource_type"] = req.resource_type
+        except Exception:
+            pass
+        try:
+            entry["req_headers"] = dict(req.headers)
+        except Exception:
+            pass
+        try:
+            entry["req_body"] = (req.post_data or "")[:_BODY_MAX_CHARS]
+        except Exception:
+            pass
+        try:
+            entry["redirect_chain"] = _redirect_chain(req)
+        except Exception:
+            pass
+        buf.append(entry)
+    except Exception:
+        pass
+
+
+def _url_matches(url: str, pattern: str) -> bool:
+    try:
+        return re.search(pattern, url, re.IGNORECASE) is not None
+    except re.error:
+        return pattern.lower() in url.lower()
+
+
+def _status_matches(status: int, expr: str) -> bool:
+    """状态筛选：failed / 4xx / 500 / 200-299。"""
+    expr = (expr or "").strip().lower()
+    if expr == "failed":
+        return status == 0
+    if len(expr) == 3 and expr.endswith("xx") and expr[0].isdigit():
+        base = int(expr[0]) * 100
+        return base <= status < base + 100
+    if "-" in expr:
+        lo, _, hi = expr.partition("-")
+        try:
+            return int(lo) <= status <= int(hi)
+        except ValueError:
+            return False
+    try:
+        return status == int(expr)
+    except ValueError:
+        return False
+
+
+def _storage_sensitive(key: str) -> bool:
+    lowered = key.lower()
+    if any(token in lowered for token in
+           ("token", "auth", "jwt", "session", "secret", "password")):
+        return True
+    # "key" 只在它是完整词（api_key / access-key / key）时才视为凭证；
+    # 否则 fxkey、monkey 之类普通键也会被误掩码。
+    return bool(re.search(r"(^|[_-])(api_?)?key$", lowered))
+
+
+_SENSITIVE_HEADERS = frozenset({
+    "authorization", "cookie", "set-cookie", "x-api-key",
+    "proxy-authorization", "x-auth-token",
+})
+
+
+def _redact_headers(headers) -> dict:
+    if not isinstance(headers, dict):
+        return {}
+    return {
+        k: ("***" if str(k).lower() in _SENSITIVE_HEADERS else v)
+        for k, v in headers.items()
+    }
+
+
+def release_browser_session(session_id: str) -> None:
+    """runner 结束时释放该会话的浏览器连接/worker（幂等，异常不影响收尾）。"""
+    if not session_id:
+        return
+    try:
+        get_service().release_session(str(session_id))
+    except Exception:
+        pass
+
+
+def _har_headers(headers) -> list[dict]:
+    if not isinstance(headers, dict):
+        return []
+    return [{"name": str(k), "value": str(v)}
+            for k, v in _redact_headers(headers).items()]
+
+
+def _write_evidence_files(path: str, *, tab: int, requests: list[dict],
+                          console: list, page_errors: list[dict],
+                          ws: list[dict], page) -> None:
+    """把当前缓冲写成证据文件；失败不抛出（证据缺失不应让工具失败）。"""
+    try:
+        entries = []
+        for r in requests:
+            entries.append({
+                "startedDateTime": time.strftime(
+                    "%Y-%m-%dT%H:%M:%S", time.localtime(float(r.get("ts") or 0))),
+                "request": {
+                    "method": r.get("method"),
+                    "url": r.get("url"),
+                    "headers": _har_headers(r.get("req_headers")),
+                    "postData": {"text": r.get("req_body")} if r.get("req_body") else None,
+                },
+                "response": {
+                    "status": r.get("status"),
+                    "headers": _har_headers(r.get("resp_headers")),
+                    "content": {"text": r.get("body_text") or ""},
+                },
+                "time": (r.get("timing") or {}).get("responseEnd", 0),
+                "_failure": r.get("failure"),
+                "_resourceType": r.get("resource_type"),
+            })
+        with open(os.path.join(path, "network.har"), "w", encoding="utf-8") as f:
+            json.dump({"log": {"version": "1.2", "entries": entries}},
+                      f, ensure_ascii=False, indent=2)
+        bodies_dir = os.path.join(path, "bodies")
+        os.makedirs(bodies_dir, exist_ok=True)
+        for i, r in enumerate(requests):
+            if not r.get("body_text"):
+                continue
+            with open(os.path.join(bodies_dir, f"{i}.txt"), "w",
+                      encoding="utf-8") as f:
+                f.write(str(r["body_text"]))
+    except Exception:
+        pass
+    try:
+        lines = []
+        for item in console:
+            t, m = item[0], item[1]
+            ts = item[2] if len(item) > 2 else None
+            stamp = time.strftime("%H:%M:%S", time.localtime(ts)) if ts else ""
+            lines.append(f"{stamp} [{t}] {m}")
+        with open(os.path.join(path, "console.log"), "w", encoding="utf-8") as f:
+            f.write("\n".join(lines))
+    except Exception:
+        pass
+    try:
+        with open(os.path.join(path, "page-errors.log"), "w", encoding="utf-8") as f:
+            for err in page_errors:
+                f.write(f"{err.get('name')}: {err.get('message')}\n")
+                f.write(f"{err.get('stack') or ''}\n\n")
+    except Exception:
+        pass
+    try:
+        snap_dir = os.path.join(path, "snapshots")
+        os.makedirs(snap_dir, exist_ok=True)
+        with open(os.path.join(snap_dir, f"tab-{tab}.txt"), "w", encoding="utf-8") as f:
+            f.write(page.aria_snapshot(mode="ai"))
+    except Exception:
+        pass
+    try:
+        shot_dir = os.path.join(path, "screenshots")
+        os.makedirs(shot_dir, exist_ok=True)
+        page.screenshot(path=os.path.join(shot_dir, f"tab-{tab}.png"), full_page=True)
+    except Exception:
+        pass
+    try:
+        with open(os.path.join(path, "report.md"), "w", encoding="utf-8") as f:
+            f.write("# 浏览器证据\n\n")
+            f.write(f"- 时间：{time.strftime('%Y-%m-%d %H:%M:%S')}\n")
+            f.write(f"- URL：{page.url}\n")
+            f.write(f"- 标题：{page.title()}\n")
+            f.write(f"- 网络请求：{len(requests)}（failed: "
+                    f"{sum(1 for r in requests if r.get('failure') or r.get('status') == 0)}）\n")
+            f.write(f"- Console：{len(console)} 条\n")
+            f.write(f"- PageError：{len(page_errors)} 条\n")
+            f.write(f"- WebSocket 帧：{len(ws)} 条\n")
+            f.write("\n## 文件\n\n")
+            f.write("- `trace.zip`：Playwright trace\n")
+            f.write("- `network.har`：网络请求（HAR 结构）\n")
+            f.write("- `console.log` / `page-errors.log`\n")
+            f.write("- `snapshots/` / `screenshots/`\n")
+    except Exception:
+        pass
+
+
+def _capture_failure_evidence(service, page, tab: int, base_dir: str) -> str:
+    """断言失败时保存截图/快照/最近网络与 console，供报告引用。"""
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    path = os.path.join(base_dir, ".cili", "browser", "evidence",
+                        f"{stamp}-verify-fail")
+    try:
+        os.makedirs(os.path.join(path, "bodies"), exist_ok=True)
+        _write_evidence_files(
+            path,
+            tab=tab,
+            requests=list(service._request_buffers.get(tab) or [])[-50:],
+            console=list(service._console_buffers.get(tab) or [])[-50:],
+            page_errors=list(service._page_error_buffers.get(tab) or []),
+            ws=list(service._ws_buffers.get(tab) or [])[-50:],
+            page=page,
+        )
+    except Exception:
+        pass
+    return path
+
+
+def _status_counts(reqs: list[dict]) -> dict[str, int]:
+    counts = {"2xx": 0, "3xx": 0, "4xx": 0, "5xx": 0, "failed": 0}
+    for r in reqs:
+        if r.get("failure") or r.get("status") == 0:
+            counts["failed"] += 1
+            continue
+        status = int(r.get("status") or 0)
+        if 200 <= status < 300:
+            counts["2xx"] += 1
+        elif 300 <= status < 400:
+            counts["3xx"] += 1
+        elif 400 <= status < 500:
+            counts["4xx"] += 1
+        elif 500 <= status < 600:
+            counts["5xx"] += 1
+    return counts
 
 
 class RefNotActionable(ValueError):
@@ -112,15 +434,49 @@ class RefNotActionable(ValueError):
 
 
 def ensure_actionable(entry: dict, ref: str, allowed: frozenset[str], action: str) -> None:
-    # 只按 role 拒绝：text 模式且 role 是 textbox 的元素（无名 textarea 的
-    # `- textbox: value`）仍可经 get_by_text 操作；报告中的 text 节点 role 是 text。
-    role = entry.get("role")
+    # ref 由 AI 快照分配，role 仅作提示；真正的可编辑性由 ensure_editable 兜底。
+    role = entry.get("role") or ""
     if role not in allowed:
-        kind = "text node" if entry.get("mode") == "text" else f"{role} element"
+        kind = f"{role} element" if role else "non-editable element"
         raise RefNotActionable(
             f"ref '{ref}' points to a {kind}, which cannot be used for {action}. "
             "Run 'snapshot' again and pick a textbox/combobox ref."
         )
+
+
+def ensure_selectable(loc, ref: str, action: str) -> None:
+    """选择器/ref 指向的必须是 <select> 或 combobox/listbox 角色。"""
+    try:
+        ok = loc.evaluate(
+            "el => el.tagName === 'SELECT' || "
+            "['combobox', 'listbox'].includes(el.getAttribute('role'))",
+            timeout=1000,
+        )
+    except Exception:  # noqa: BLE001 —— 元素不存在/过期时直接按不可选处理
+        ok = False
+    if not ok:
+        raise RefNotActionable(
+            f"ref '{ref}' does not point to a select/combobox element, "
+            f"which cannot be used for {action}."
+        )
+
+
+def _is_editable_element(loc) -> bool:
+    try:
+        # 短超时：ref 过期/元素不存在时最多等 1s，不能退回默认 30s——
+        # 浏览器动作跑在单线程 worker 上，等满会拖住整队调用。
+        return bool(loc.evaluate(
+            """el => {
+                if (el.isContentEditable) return true;
+                if (el.tagName === 'TEXTAREA') return true;
+                if (el.tagName !== 'INPUT') return false;
+                return !['button', 'submit', 'reset', 'checkbox', 'radio',
+                        'file', 'image', 'range', 'color', 'hidden'].includes(el.type);
+            }""",
+            timeout=1000,
+        ))
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def ensure_editable(loc, entry: dict, ref: str, action: str) -> None:
@@ -128,20 +484,21 @@ def ensure_editable(loc, entry: dict, ref: str, action: str) -> None:
 
     aria snapshot 会把不带 role 的 div[contenteditable] 渲染成普通 text 行，
     仅凭 role 判断会把这类富文本编辑器一起挡掉；这里拿到元素后用
-    isContentEditable 兜底。
+    isContentEditable 兜底。CSS 选择器没有 role 信息，直接按元素类型判断。
     """
+    if entry.get("role") == "selector":
+        if _is_editable_element(loc):
+            return
+        raise RefNotActionable(
+            f"selector '{ref}' does not point to an editable element, "
+            f"which cannot be used for {action}."
+        )
     try:
         ensure_actionable(entry, ref, _EDITABLE_ROLES, action)
         return
     except RefNotActionable:
         pass
-    try:
-        # 短超时：ref 过期/元素不存在时最多等 1s，不能退回默认 30s——
-        # 浏览器动作跑在单线程 worker 上，等满会拖住整队调用。
-        editable = loc.evaluate("el => el.isContentEditable", timeout=1000)
-    except Exception:  # noqa: BLE001
-        editable = False
-    if editable:
+    if _is_editable_element(loc):
         return
     ensure_actionable(entry, ref, _EDITABLE_ROLES, action)
 
@@ -167,11 +524,48 @@ def _cookie_sensitive(name: str, http_only: bool) -> bool:
     ))
 
 
+def _url_origin(url: str) -> str:
+    """返回 http(s) 的 scheme://host:port；非法/非 http(s) 返回空串。"""
+    try:
+        parsed = urlparse(url or "")
+    except Exception:
+        return ""
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        return ""
+    port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    return f"{parsed.scheme}://{parsed.hostname.lower()}:{port}"
+
+
 def _cookie_host(url: str) -> str:
     try:
         return (urlparse(url or "").hostname or "").lower()
     except Exception:
         return ""
+
+
+# BrowserService 上按会话隔离的状态名 → BrowserSession 字段。
+# 通过 __getattr__/__setattr__ 代理，方法体无需改动，也不会被多个 worker 线程
+# 共享同一份全局状态。
+_SESSION_ATTR_MAP = {
+    "_playwright": "playwright",
+    "_browser": "browser",
+    "_context": "context",
+    "_external_cdp": "external_cdp",
+    "_tabs": "tabs",
+    "_snapshot_refs": "snapshot_refs",
+    "_snapshot_gen": "snapshot_gen",
+    "_doc_generation": "doc_generation",
+    "_console_buffers": "console_buffers",
+    "_request_buffers": "request_buffers",
+    "_dialog_buffers": "dialog_buffers",
+    "_page_error_buffers": "page_error_buffers",
+    "_ws_buffers": "ws_buffers",
+    "_listener_pages": "listener_pages",
+    "_tab_contexts": "tab_contexts",
+    "_extra_contexts": "extra_contexts",
+    "_evidence_dir": "evidence_dir",
+    "_approved_origins": "approved_origins",
+}
 
 
 class BrowserService:
@@ -186,7 +580,17 @@ class BrowserService:
     """
 
     def __init__(self):
-        # Playwright 连接（全局唯一）
+        # 会话状态容器必须最先建立：下面所有 _SESSION_ATTR_MAP 中的赋值都会
+        # 通过 __setattr__ 落到当前会话（默认会话）。
+        object.__setattr__(self, "_sessions", {})
+        object.__setattr__(self, "_sessions_lock", threading.RLock())
+        object.__setattr__(self, "_session_local", threading.local())
+        object.__setattr__(self, "_default_session_key", "default")
+        object.__setattr__(self, "_chrome_lock", threading.RLock())
+        object.__setattr__(self, "_recovering_sessions", set())
+        object.__setattr__(self, "_last_recovery_by_session", {})
+
+        # Playwright 连接（每会话独立）
         self._playwright = None
         self._browser = None
         self._context = None
@@ -217,24 +621,29 @@ class BrowserService:
         # 环境变量（用于 Chrome 启动）
         self._env = os.environ.copy()
 
-        # 专用工作线程（所有 Playwright 操作在此线程执行）
-        self._worker = WorkerExecutor(
-            name="BrowserService",
-            task_timeout=_WORKER_TASK_TIMEOUT,
-            on_timeout=self._schedule_recovery,
-            before_task=self._cleanup_expired_tabs,
-        )
+        # 专用工作线程在会话创建时建立（每会话一个）。
 
-        # ref 定位：(tab_index, frame_index) → {ref: {role, name, index, mode}}；
-        # frame_index None/0 均归一为主 frame（None 为默认主 frame 上下文）
+        # ref 定位：(tab_index, frame_index) → {ref: {ref, role, name}}；
+        # frame_index None/0 均归一为主 frame（None 为默认主 frame 上下文）。
+        # ref 由 Playwright 原生 AI 快照分配，定位走 aria-ref=。
         self._snapshot_refs: dict[tuple[int, int | None], dict[str, dict]] = {}
+        # 文档代际：主 frame 每次导航 +1；快照记录当时的代际，旧代际的 ref 拒绝使用
+        self._doc_generation: dict[int, int] = {}
+        self._snapshot_gen: dict[tuple[int, int | None], int] = {}
         # console / 网络请求 / dialog 缓冲：tab_index → deque[(type, text)] /
         # deque[dict]（请求详情）/ deque[(type, message)]
         self._console_buffers: dict[int, deque] = {}
         self._request_buffers: dict[int, deque] = {}
         self._dialog_buffers: dict[int, deque] = {}
+        self._page_error_buffers: dict[int, deque] = {}
+        self._ws_buffers: dict[int, deque] = {}
         # 已挂监听器的 page（按 id(page) 去重）
         self._listener_pages: set[int] = set()
+        # 额外隔离 context：id → context；tab → 所属 context（默认 context 不登记）
+        self._extra_contexts: dict[str, object] = {}
+        self._tab_contexts: dict[int, object] = {}
+        # 证据目录（browser_evidence 设置），capture 回调据此落 body 文件
+        self._evidence_dir: str | None = None
 
         # 自愈状态：工作线程卡死（被原生弹窗/渲染器阻塞的 sync 调用占住）时，
         # 杀 Chrome 让卡住的调用失败；仍未退出则换代重建 worker
@@ -250,6 +659,68 @@ class BrowserService:
         self._ops_lock = threading.Lock()
         self._idle_stop = threading.Event()
         self._idle_thread: threading.Thread | None = None
+
+    # ─── 会话状态代理 ───────────────────────────────────────────
+
+    def __getattr__(self, name):
+        mapped = _SESSION_ATTR_MAP.get(name)
+        if mapped is None or "_session_local" not in self.__dict__:
+            raise AttributeError(name)
+        return getattr(self._read_session(), mapped)
+
+    def __setattr__(self, name, value):
+        mapped = _SESSION_ATTR_MAP.get(name)
+        if mapped is not None and "_session_local" in self.__dict__:
+            setattr(self._write_session(), mapped, value)
+        else:
+            object.__setattr__(self, name, value)
+
+    def _read_session(self) -> BrowserSession:
+        sess = getattr(self._session_local, "session", None)
+        if sess is None:
+            sess = self._session_for(self._current_session_key())
+            self._session_local.session = sess
+        return sess
+
+    def _write_session(self) -> BrowserSession:
+        return self._read_session()
+
+    def _session_for(self, key: str) -> BrowserSession:
+        key = key or self._default_session_key
+        sessions = object.__getattribute__(self, "_sessions")
+        with object.__getattribute__(self, "_sessions_lock"):
+            sess = sessions.get(key)
+            if sess is None:
+                sess = BrowserSession(key)
+                sess.worker = WorkerExecutor(
+                    name=f"BrowserService-{key}",
+                    task_timeout=_WORKER_TASK_TIMEOUT,
+                    on_timeout=lambda reason, k=key: self._schedule_recovery(reason, k),
+                    before_task=lambda s=sess: self._run_before_task(s),
+                )
+                sessions[key] = sess
+            return sess
+
+    def _run_before_task(self, sess: BrowserSession) -> None:
+        self._session_local.session = sess
+        self._cleanup_expired_tabs()
+
+    @contextmanager
+    def session_scope(self, key: str | None = None):
+        """在调用线程标注本次浏览器操作属于哪个 cili 会话。"""
+        prev = getattr(self._session_local, "key", None)
+        self._session_local.key = key or self._default_session_key
+        try:
+            yield
+        finally:
+            self._session_local.key = prev
+
+    def _current_session_key(self) -> str:
+        return getattr(self._session_local, "key", None) or self._default_session_key
+
+    @property
+    def _worker(self) -> WorkerExecutor:
+        return self._read_session().worker
 
     # 标签页池状态（测试与工具只读/整体替换）
     @property
@@ -308,13 +779,22 @@ class BrowserService:
         """启动专用工作线程；每次启动分配新队列与代号（换代）。"""
         self._worker.ensure_started()
 
-    def _run_in_worker(self, func, *args, timeout: float | None = None, **kwargs):
-        """在专用工作线程中执行函数（实现见 ``WorkerExecutor.submit``）。"""
+    def _run_in_worker(self, func, *args, timeout: float | None = None,
+                       session_key: str | None = None, **kwargs):
+        """在会话专用工作线程中执行函数（每个会话一个 Playwright 连接）。"""
+        key = session_key or self._current_session_key()
+        sess = self._session_for(key)
+
+        def _scoped():
+            self._session_local.session = sess
+            self._session_local.key = key
+            return func(*args, **kwargs)
+
         self._last_activity_ts = time.monotonic()
         with self._ops_lock:
             self._active_ops += 1
         try:
-            return self._worker.submit(func, *args, timeout=timeout, **kwargs)
+            return sess.worker.submit(_scoped, timeout=timeout)
         finally:
             with self._ops_lock:
                 self._active_ops -= 1
@@ -322,92 +802,96 @@ class BrowserService:
 
     # ─── 超时自愈（原生弹窗/渲染器阻塞导致工作线程卡死）────────────────
 
-    def _schedule_recovery(self, reason: str) -> None:
-        """异步触发恢复；节流并去重（多个排队超时的调用只恢复一次）。"""
+    def _schedule_recovery(self, reason: str, session_key: str | None = None) -> None:
+        """异步恢复**单个会话**；不杀 Chrome，不影响其他会话的页面与连接。"""
+        key = session_key or self._current_session_key()
         if self._stopping:
             return
         with self._recovery_lock:
             now = time.time()
-            if self._recovering or (now - self._last_recovery_ts) < _RECOVERY_MIN_INTERVAL_S:
+            if key in self._recovering_sessions:
                 return
+            if (now - self._last_recovery_by_session.get(key, 0.0)
+                    < _RECOVERY_MIN_INTERVAL_S):
+                return
+            self._recovering_sessions.add(key)
+            self._last_recovery_by_session[key] = now
             self._recovering = True
-            self._last_recovery_ts = now
         threading.Thread(
             target=self._recover,
-            args=(reason,),
-            name="BrowserService-Recovery",
+            args=(reason, key),
+            name=f"BrowserService-Recovery-{key}",
             daemon=True,
         ).start()
 
-    def _recover(self, reason: str) -> None:
-        """杀 Chrome 释放卡住的 CDP 调用；worker 仍未退出则换代重建。
+    def _recover(self, reason: str, session_key: str) -> None:
+        """只复位超时会话：换代其 worker、作废其连接与 tab 池。
 
-        调用方须已置 ``_recovering``（``_schedule_recovery`` 或 ``reset``）。
+        共享 Chrome 进程保留，其他会话的 Playwright 连接与页面不受影响。
         """
+        sess = self._session_for(session_key)
         try:
-            logger.warning(f"[BrowserService] 自动恢复浏览器（{reason}）")
-            try:
-                self._kill_chrome_internal()
-            except Exception as e:  # noqa: BLE001 —— 恢复流程尽力而为
-                logger.warning(f"[BrowserService] 恢复时终止 Chrome 失败: {e}")
-
-            worker = self._worker_thread
-            if worker is not None:
-                worker.join(timeout=_RECOVERY_WORKER_GRACE_S)
-
-            if worker is not None and worker.is_alive():
-                # 杀 Chrome 也没能让卡住的调用退出（如 driver 线程死锁）：
-                # 放弃旧线程，换代重建（旧 Playwright 实例随之废弃）
-                logger.warning(
-                    "[BrowserService] 工作线程未退出，换代重建 worker"
-                )
-                self._restart_worker()
-                return
-
-            # worker 已恢复：作废旧连接与 page 池，下一次操作重连/重启 Chrome
-            if self._worker_thread is not None:
-                try:
-                    self._run_in_worker(self._reset_state_in_worker, timeout=5)
-                except Exception as e:  # noqa: BLE001
-                    logger.warning(
-                        f"[BrowserService] 复位连接状态失败，换代重建 worker: {e}"
-                    )
-                    self._restart_worker()
+            logger.warning(
+                f"[BrowserService] 恢复会话 {session_key}（{reason}）"
+            )
+            sess.recoveries += 1
+            worker = sess.worker
+            thread = worker.thread
+            if thread is not None:
+                thread.join(timeout=_RECOVERY_WORKER_GRACE_S)
+            with worker.start_lock:
+                self._clear_session_state(sess)
+                worker.replace_locked()
         finally:
             with self._recovery_lock:
-                self._recovering = False
+                self._recovering_sessions.discard(session_key)
+                if not self._recovering_sessions:
+                    self._recovering = False
+
+    def _clear_session_state(self, sess: BrowserSession) -> None:
+        sess.playwright = None
+        sess.browser = None
+        sess.context = None
+        sess.external_cdp = False
+        sess.tabs.clear(reset_indices=True)
+        sess.listener_pages.clear()
+        sess.snapshot_refs.clear()
+        sess.snapshot_gen.clear()
+        sess.doc_generation.clear()
+        sess.console_buffers.clear()
+        sess.request_buffers.clear()
+        sess.dialog_buffers.clear()
+        sess.page_error_buffers.clear()
+        sess.ws_buffers.clear()
+        sess.tab_contexts.clear()
+        sess.extra_contexts.clear()
+        sess.evidence_dir = None
+        sess.evidence_tab = None
+        sess.evidence_since = 0.0
+        sess.evidence_context = None
+        sess.approved_origins.clear()
+        sess.last_url = ""
+        sess.last_error = ""
+        sess.tab_urls.clear()
 
     def _restart_worker(self) -> None:
-        """丢弃可能卡死的 worker：换代启动新线程，旧实例引用全部作废。
+        """全局重置：换代所有会话 worker（Chrome 重启后调用）。"""
+        with self._sessions_lock:
+            sessions = list(self._sessions.values())
+        for sess in sessions:
+            self._restart_session_worker(sess)
 
-        新 worker 在首次操作时懒启动新的 Playwright 实例；旧线程从卡住调用
-        返回后按 sentinel 退出（daemon，不阻塞进程退出）。
-        """
-        # 与 submit 的提交串行化：交换期间不会有任务落进旧队列
-        with self._worker.start_lock:
-            self._playwright = None
-            self._browser = None
-            self._context = None
-            self._external_cdp = False
-            self._tabs.clear()
-            self._listener_pages.clear()
-            self._snapshot_refs.clear()
-            self._console_buffers.clear()
-            self._request_buffers.clear()
-            self._dialog_buffers.clear()
-            self._worker.replace_locked()
+    def _restart_session_worker(self, sess: BrowserSession) -> None:
+        with sess.worker.start_lock:
+            self._clear_session_state(sess)
+            sess.worker.replace_locked()
 
     def _reset_state_in_worker(self) -> None:
-        """作废连接与 page 池（必须在 worker 线程内执行）。"""
-        self._disconnect_internal()
-        # page 已全部关闭：监听器/快照/缓冲区状态一并作废，避免旧 tab_index 残留
-        self._listener_pages.clear()
-        self._snapshot_refs.clear()
-        self._console_buffers.clear()
-        self._request_buffers.clear()
-        self._dialog_buffers.clear()
-        self._browser = None
-        self._context = None
+        """作废所有会话的连接与 page 池（Chrome 已停止后调用）。"""
+        with self._sessions_lock:
+            sessions = list(self._sessions.values())
+        for sess in sessions:
+            self._clear_session_state(sess)
 
     def reset(self, reason: str = "manual") -> ToolResult:
         """强制恢复浏览器：杀 Chrome、作废连接；卡死的工作线程会被换代重建。
@@ -423,10 +907,15 @@ class BrowserService:
             self._recovering = True
             self._last_recovery_ts = time.time()
         logger.warning(f"[BrowserService] 手动重置浏览器（{reason}）")
-        self._recover(reason)
+        try:
+            self._kill_chrome_internal()
+            self._restart_worker()
+        finally:
+            with self._recovery_lock:
+                self._recovering = False
         return ToolResult(
-            "Browser reset: Chrome was stopped and the connection invalidated. "
-            "The next browser action will restart Chrome automatically."
+            "Browser reset: Chrome was stopped and all session connections were "
+            "invalidated. The next browser action will restart Chrome automatically."
         )
 
     def _ensure_playwright(self) -> bool:
@@ -463,9 +952,12 @@ class BrowserService:
                     continue
                 if time.monotonic() - self._last_activity_ts < IDLE_CLOSE_SECONDS:
                     continue
-                # 只有真的开着浏览器（CDP 连接或 Chrome 进程）才需要空闲关闭；
+                # 只有真的开着浏览器（任一 CDP 连接或 Chrome 进程）才需要空闲关闭；
                 # 仅 Playwright 驱动在跑时关闭流程是空操作，不打日志。
-                if not (self._browser or self._chrome_process):
+                with self._sessions_lock:
+                    any_browser = any(
+                        s.browser for s in self._sessions.values())
+                if not (any_browser or self._chrome_process):
                     continue
                 self._close_idle_browser()
 
@@ -490,15 +982,7 @@ class BrowserService:
                 logger.info(
                     f"[BrowserService] 超过 {IDLE_CLOSE_SECONDS // 60} 分钟无调用，关闭浏览器"
                 )
-            if self._worker_thread is not None:
-                try:
-                    self._run_in_worker(self._reset_state_in_worker, timeout=5)
-                except Exception as e:  # noqa: BLE001
-                    logger.warning(f"[BrowserService] 空闲关闭复位失败，换代重建 worker: {e}")
-                    self._restart_worker()
-            else:
-                self._browser = None
-                self._context = None
+            self._reset_state_in_worker()
         finally:
             with self._recovery_lock:
                 self._recovering = False
@@ -512,48 +996,41 @@ class BrowserService:
         self._ensure_idle_monitor()
 
     def stop(self) -> None:
-        """完整清理：断连接 -> 停 Playwright -> 杀 Chrome。"""
+        """完整清理：断各会话连接 -> 停 Playwright -> 杀 Chrome。"""
         self._stopping = True
         self._idle_stop.set()
         with self._lock:
+            with self._sessions_lock:
+                sessions = list(self._sessions.values())
+
             def _cleanup():
                 self._disconnect_internal()
-
                 if self._playwright:
                     try:
                         self._playwright.stop()
                     except Exception:
                         pass
                     self._playwright = None
-
-                self._kill_chrome_internal()
-                self._running = False
-                logger.debug("[BrowserService] Service stopped")
                 return None
 
-            try:
-                self._run_in_worker(_cleanup, timeout=15)
-            except Exception as e:
-                logger.warning(f"[BrowserService] Error during cleanup: {e}")
-
-            # 停止工作线程；卡死的 sync 调用无法从外部中断，杀 Chrome 令其失败后
-            # 放弃旧线程（daemon），进程退出时由 OS 回收
-            if self._worker.stop(join_timeout=5):
-                logger.warning(
-                    "[BrowserService] Worker thread did not exit; abandoning it"
-                )
+            for sess in sessions:
                 try:
-                    self._kill_chrome_internal()
-                except Exception:  # noqa: BLE001
-                    pass
+                    self._run_in_worker(_cleanup, timeout=15, session_key=sess.key)
+                except Exception as e:
+                    logger.warning(
+                        f"[BrowserService] Error during cleanup ({sess.key}): {e}")
 
-            # 旧线程可能仍持有 Playwright 实例：引用置空，避免下次使用误判为可用
-            self._playwright = None
-            self._browser = None
-            self._context = None
-            self._external_cdp = False
-            self._tabs.clear()
-            self._listener_pages.clear()
+            self._kill_chrome_internal()
+            self._running = False
+
+            # 停止各会话工作线程；卡死的 sync 调用无法从外部中断，杀 Chrome 后
+            # 放弃旧线程（daemon），进程退出时由 OS 回收
+            for sess in sessions:
+                if sess.worker is not None and sess.worker.stop(join_timeout=5):
+                    logger.warning(
+                        "[BrowserService] Worker thread did not exit; abandoning it"
+                    )
+                self._clear_session_state(sess)
             self._running = False
 
     def is_running(self) -> bool:
@@ -562,6 +1039,64 @@ class BrowserService:
         返回 True 表示服务实例存在（Playwright 会在首次操作时启动）。
         """
         return self._running
+
+    def session_status(self, key: str) -> dict:
+        """返回指定会话的浏览器诊断信息（不启动浏览器，不触碰 Page）。"""
+        sess = self._sessions.get(key)
+        if sess is None:
+            return {"active": False}
+        worker = sess.worker
+        # 先复制键再排序：请求线程与浏览器 worker 线程并发读写 tab 池，直接
+        # sorted(dict) 可能在字典扩容时抛 "changed size during iteration"。
+        tab_indices = list(sess.tabs.pages)
+        tabs = [
+            {"index": idx, "url": sess.tab_urls.get(idx, ""),
+             "active": idx == sess.tabs.active}
+            for idx in sorted(tab_indices)
+        ]
+        return {
+            "active": True,
+            "tabs": len(tabs),
+            "tab_list": tabs,
+            "active_tab": sess.tabs.active,
+            "url": sess.last_url,
+            "worker_alive": bool(worker and worker.thread and worker.thread.is_alive()),
+            "generation": worker.generation if worker else 0,
+            "recoveries": sess.recoveries,
+            "last_error": sess.last_error,
+            "chrome_pid": (self._chrome_process.pid
+                           if self._chrome_process is not None else None),
+            "port": self._cdp_port,
+        }
+
+    def release_session(self, key: str) -> None:
+        """释放一个 cili 会话的 Playwright 连接/页面/worker（幂等）。
+
+        runner 淘汰/关闭时调用；共享 Chrome 不受影响。
+        """
+        sess = self._sessions.get(key)
+        if sess is None:
+            return
+
+        if sess.worker is not None and sess.worker.thread is not None:
+            def _cleanup():
+                self._disconnect_internal()
+                if self._playwright:
+                    try:
+                        self._playwright.stop()
+                    except Exception:
+                        pass
+                    self._playwright = None
+
+            try:
+                self._run_in_worker(_cleanup, timeout=10, session_key=key)
+            except Exception as e:  # noqa: BLE001
+                logger.debug(f"[BrowserService] release_session cleanup failed: {e}")
+            sess.worker.stop(join_timeout=3)
+
+        self._clear_session_state(sess)
+        with self._sessions_lock:
+            self._sessions.pop(key, None)
 
     # ==================== 内部方法 ====================
 
@@ -932,63 +1467,72 @@ class BrowserService:
                 self._context = None
                 self._browser = None
 
-        # 默认端口若被用户自己的浏览器占用，先切到随机端口，绝不复用其登录态。
-        if self._is_port_listening(self._cdp_port) and self._port_owner_is_foreign(self._cdp_port):
-            logger.warning(
-                f"[BrowserService] Port {self._cdp_port} is owned by a foreign browser; "
-                f"switching to a dedicated port"
-            )
-            self._cdp_port = self._pick_free_port()
+        return self._ensure_chrome_transport()
 
-        # 尝试连接到现有的 Chrome
-        if self._connect_browser():
-            return None  # 已连接
+    def _ensure_chrome_transport(self) -> ToolResult | None:
+        """确保共享 Chrome 进程在跑，并让当前会话连上 CDP。
 
-        # 连接失败 - 检查 Chrome 是否已在运行
-        if self._is_port_listening(self._cdp_port):
-            logger.debug(f"[BrowserService] Port {self._cdp_port} listening but CDP failed, retrying...")
-            # Chrome 在运行但连不上 - 重试连接
-            for attempt in range(_CDP_CONNECT_RETRIES):
-                time.sleep(_POLL_INTERVAL_S)
-                logger.debug(f"[BrowserService] CDP retry attempt {attempt + 1}/3")
-                if self._connect_browser():
-                    return None
-            # 全部失败，杀死并重启
-            logger.warning("[BrowserService] CDP retry failed, restarting Chrome")
-            self._kill_chrome_internal()
-            # _kill_chrome_internal 已等待端口释放并清理锁文件
-        else:
-            # 没有 Chrome 在运行，先清理可能残留的锁文件
-            self._remove_chrome_locks(self._chrome_profile_dir)
+        多个会话 worker 可能同时首次进入；用进程级锁串行化端口选择、启动与
+        重连，避免每个会话各起一个 Chrome。
+        """
+        with self._chrome_lock:
+            # 默认端口若被用户自己的浏览器占用，先切到随机端口，绝不复用其登录态。
+            if self._is_port_listening(self._cdp_port) and self._port_owner_is_foreign(self._cdp_port):
+                logger.warning(
+                    f"[BrowserService] Port {self._cdp_port} is owned by a foreign browser; "
+                    f"switching to a dedicated port"
+                )
+                self._cdp_port = self._pick_free_port()
 
-        # 没有 Chrome 在运行（或已杀死旧进程）- 启动新的
-        success, error_msg = self._start_chrome(self._cdp_port)
-        if not success:
-            chrome_path = self._find_browser()
-            return ToolResult(
-                f"Error: Failed to start/connect Chrome.\n"
-                f"Detail: {error_msg}\n"
-                f"Chrome path: {chrome_path}\n"
-                f"Profile: {self._chrome_profile_dir}\n"
-                f"Port: {self._cdp_port}\n"
-                f"Playwright: {'OK' if self._playwright else 'NOT STARTED'}\n"
-                f"Chrome process: {self._chrome_process.pid if self._chrome_process else 'None'}\n"
-                f"Port listening: {self._is_port_listening(self._cdp_port)}",
-                error=True,
-            )
+            # 尝试连接到现有的 Chrome
+            if self._connect_browser():
+                return None  # 已连接
 
-        # 再次尝试连接
-        if not self._connect_browser():
-            return ToolResult(
-                f"Error: Chrome started but CDP connection failed.\n"
-                f"Port: {self._cdp_port}\n"
-                f"Chrome PID: {self._chrome_process.pid if self._chrome_process else 'None'}\n"
-                f"Chrome alive: {self._chrome_process.poll() is None if self._chrome_process else False}\n"
-                f"Port listening: {self._is_port_listening(self._cdp_port)}",
-                error=True,
-            )
+            # 连接失败 - 检查 Chrome 是否已在运行
+            if self._is_port_listening(self._cdp_port):
+                logger.debug(f"[BrowserService] Port {self._cdp_port} listening but CDP failed, retrying...")
+                # Chrome 在运行但连不上 - 重试连接
+                for attempt in range(_CDP_CONNECT_RETRIES):
+                    time.sleep(_POLL_INTERVAL_S)
+                    logger.debug(f"[BrowserService] CDP retry attempt {attempt + 1}/3")
+                    if self._connect_browser():
+                        return None
+                # 全部失败，杀死并重启
+                logger.warning("[BrowserService] CDP retry failed, restarting Chrome")
+                self._kill_chrome_internal()
+                # _kill_chrome_internal 已等待端口释放并清理锁文件
+            else:
+                # 没有 Chrome 在运行，先清理可能残留的锁文件
+                self._remove_chrome_locks(self._chrome_profile_dir)
 
-        return None  # 成功
+            # 没有 Chrome 在运行（或已杀死旧进程）- 启动新的
+            success, error_msg = self._start_chrome(self._cdp_port)
+            if not success:
+                chrome_path = self._find_browser()
+                return ToolResult(
+                    f"Error: Failed to start/connect Chrome.\n"
+                    f"Detail: {error_msg}\n"
+                    f"Chrome path: {chrome_path}\n"
+                    f"Profile: {self._chrome_profile_dir}\n"
+                    f"Port: {self._cdp_port}\n"
+                    f"Playwright: {'OK' if self._playwright else 'NOT STARTED'}\n"
+                    f"Chrome process: {self._chrome_process.pid if self._chrome_process else 'None'}\n"
+                    f"Port listening: {self._is_port_listening(self._cdp_port)}",
+                    error=True,
+                )
+
+            # 再次尝试连接
+            if not self._connect_browser():
+                return ToolResult(
+                    f"Error: Chrome started but CDP connection failed.\n"
+                    f"Port: {self._cdp_port}\n"
+                    f"Chrome PID: {self._chrome_process.pid if self._chrome_process else 'None'}\n"
+                    f"Chrome alive: {self._chrome_process.poll() is None if self._chrome_process else False}\n"
+                    f"Port listening: {self._is_port_listening(self._cdp_port)}",
+                    error=True,
+                )
+
+            return None  # 成功
 
     def _get_page(self, tab_index: int | None = None) -> "Page | None":
         """获取指定 tab_index 的 page，或当前活跃 page。
@@ -1093,9 +1637,81 @@ class BrowserService:
             new_page = self._context.new_page()
 
         tab_index = self._tabs.allocate()
+        self._doc_generation[tab_index] = 0
 
         self._touch_page(tab_index, new_page)
         return tab_index
+
+    # ==================== 隔离 context ====================
+
+    def context_new(self, name: str = "", storage_state: str | None = None) -> ToolResult:
+        """新建隔离 context 并打开一个 tab；storage_state 可导入登录态。"""
+        def _do_new(page):
+            browser = page.context.browser or self._browser
+            kwargs: dict = {}
+            if storage_state:
+                kwargs["storage_state"] = storage_state
+            if name and name in self._extra_contexts:
+                return ToolResult(f"Context '{name}' already exists", error=True)
+            ctx = browser.new_context(**kwargs)
+            if name:
+                ctx_id = name
+            else:
+                n = 1
+                while f"ctx{n}" in self._extra_contexts:
+                    n += 1
+                ctx_id = f"ctx{n}"
+            self._extra_contexts[ctx_id] = ctx
+            new_page = ctx.new_page()
+            tab_index = self._tabs.allocate()
+            self._doc_generation[tab_index] = 0
+            self._tab_contexts[tab_index] = ctx
+            self._touch_page(tab_index, new_page)
+            return ToolResult(
+                f"Context '{ctx_id}' created (tab {tab_index})",
+                meta={"context_id": ctx_id, "tab_index": tab_index},
+            )
+
+        return self._execute_operation("context_new", _do_new, tab_index=None)
+
+    def context_close(self, context_id: str) -> ToolResult:
+        """关闭隔离 context 及其全部 tab。"""
+        def _do_close(page):
+            ctx = self._extra_contexts.pop(context_id, None)
+            if ctx is None:
+                return ToolResult(f"Context '{context_id}' not found", error=True)
+            for tab_index in [t for t, c in self._tab_contexts.items() if c is ctx]:
+                entry = self._page_pool.get(tab_index)
+                if entry:
+                    self._close_page_internal(tab_index, entry[0])
+            try:
+                ctx.close()
+            except Exception:
+                pass
+            return ToolResult(f"Context '{context_id}' closed")
+
+        return self._execute_operation("context_close", _do_close, tab_index=None)
+
+    def context_list(self) -> ToolResult:
+        """列出默认 context 与隔离 context。"""
+        def _do_list(page):
+            lines = [f"default context: tab(s) "
+                     f"{[t for t in self._page_pool if t not in self._tab_contexts]}"]
+            for ctx_id, ctx in self._extra_contexts.items():
+                tabs = [t for t, c in self._tab_contexts.items() if c is ctx]
+                lines.append(f"{ctx_id}: tab(s) {tabs}")
+            return ToolResult("Contexts:\n" + "\n".join(lines))
+
+        return self._execute_operation("context_list", _do_list, tab_index=None)
+
+    def context_export_storage(self, path: str) -> ToolResult:
+        """导出当前 context 的 storage state 到文件。"""
+        def _do_export(page):
+            os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+            page.context.storage_state(path=path)
+            return ToolResult(f"Storage state exported: {path}")
+
+        return self._execute_operation("context_export", _do_export, tab_index=None)
 
     def _ensure_listeners(self, page, tab_index: int) -> None:
         """为 page 挂上 console / response / dialog 监听器（幂等）。
@@ -1108,13 +1724,92 @@ class BrowserService:
         console_buf: deque = deque(maxlen=BUFFER_MAXLEN)
         request_buf: deque = deque(maxlen=BUFFER_MAXLEN)
         dialog_buf: deque = deque(maxlen=BUFFER_MAXLEN)
+        error_buf: deque = deque(maxlen=BUFFER_MAXLEN)
+        ws_buf: deque = deque(maxlen=WS_BUFFER_MAXLEN)
         self._console_buffers[tab_index] = console_buf
         self._request_buffers[tab_index] = request_buf
         self._dialog_buffers[tab_index] = dialog_buf
+        self._page_error_buffers[tab_index] = error_buf
+        self._ws_buffers[tab_index] = ws_buf
+        # 捕获 set 引用：route 回调在 driver 线程运行，不能依赖线程局部会话。
+        approved_origins = self._approved_origins
+
+        def _guard_document(route):
+            """重定向/子文档请求也做 SSRF 校验；同 origin 的显式批准放行。"""
+            try:
+                req = route.request
+                target = req.url or ""
+                if (getattr(req, "resource_type", "") == "document"
+                        and target.startswith(("http://", "https://"))
+                        and check_navigate_url(target)
+                        and _url_origin(target) not in approved_origins):
+                    route.abort("blockedbyclient")
+                    return
+                route.continue_()
+            except Exception:  # noqa: BLE001
+                try:
+                    route.continue_()
+                except Exception:
+                    pass
+
+        def _on_document_loaded():
+            # 只在新文档提交时推进代际。framenavigated 对 SPA 的
+            # pushState/replaceState/hash 变化也会触发，误推进会让同一份快照的
+            # ref 在每次输入后失效；domcontentloaded 只在真正加载新文档时触发。
+            try:
+                self._doc_generation[tab_index] = (
+                    self._doc_generation.get(tab_index, 0) + 1
+                )
+            except Exception:
+                pass
+
+        def _on_console(msg):
+            try:
+                text = msg.text
+                loc = getattr(msg, "location", None) or {}
+                url = str(loc.get("url") or "")
+                line = loc.get("lineNumber")
+                if url:
+                    text = f"{text} ({url}:{line if line is not None else 0})"
+                console_buf.append((msg.type, text, time.time()))
+            except Exception:
+                pass
+
+        def _on_page_error(err):
+            try:
+                error_buf.append({
+                    "message": str(getattr(err, "message", err) or ""),
+                    "name": str(getattr(err, "name", "") or ""),
+                    "stack": str(getattr(err, "stack", "") or ""),
+                    "ts": time.time(),
+                })
+            except Exception:
+                pass
+
+        def _on_websocket(ws):
+            try:
+                ws_buf.append({"direction": "open", "url": ws.url,
+                               "payload": "", "ts": time.time()})
+                ws.on("framesent", lambda payload: _on_ws_frame(
+                    ws_buf, "sent", payload, ws.url))
+                ws.on("framereceived", lambda payload: _on_ws_frame(
+                    ws_buf, "received", payload, ws.url))
+                ws.on("close", lambda _ws: ws_buf.append({
+                    "direction": "close", "url": ws.url, "payload": "",
+                    "ts": time.time(),
+                }))
+            except Exception:
+                pass
+
         try:
-            page.on("console", lambda msg: console_buf.append((msg.type, msg.text)))
+            page.route("**/*", _guard_document)
+            page.on("console", _on_console)
+            page.on("pageerror", _on_page_error)
             page.on("response", lambda resp: self._capture_response(request_buf, resp))
+            page.on("requestfailed", lambda req: _capture_failed_request(request_buf, req))
+            page.on("websocket", _on_websocket)
             page.on("dialog", lambda dlg: self._handle_dialog(tab_index, dlg))
+            page.on("domcontentloaded", _on_document_loaded)
         except Exception:
             pass
 
@@ -1122,15 +1817,24 @@ class BrowserService:
         """捕获响应详情为 dict（driver 线程回调，绝不调 page 方法，全部 try/except 包裹）。
 
         body 仅对文本类 content-type 且 content-length 在阈值内才读取，避免大响应拖慢页面。
+        完整 body（capture 上限内）写入证据目录，内联只保留展示上限。
         """
         try:
+            req = resp.request
+            if _route_logged(buf, req):
+                return
             entry: dict = {
-                "method": resp.request.method,
+                "method": req.method,
                 "url": resp.url,
                 "status": resp.status,
+                "ts": time.time(),
             }
             try:
-                entry["req_headers"] = dict(resp.request.headers)
+                entry["resource_type"] = req.resource_type
+            except Exception:
+                pass
+            try:
+                entry["req_headers"] = dict(req.headers)
             except Exception:
                 pass
             try:
@@ -1138,15 +1842,30 @@ class BrowserService:
             except Exception:
                 pass
             try:
-                ct = (resp.headers.get("content-type") or "").lower()
-                cl = resp.headers.get("content-length")
-                if ("text/" in ct or "json" in ct or "xml" in ct or "+json" in ct) \
-                        and cl is not None and cl.isdigit() and int(cl) <= _BODY_MAX_CHARS * 4:
-                    body = resp.body()
-                    if len(body) <= _BODY_MAX_CHARS:
-                        entry["body_text"] = body.decode("utf-8", errors="replace")
+                entry["req_body"] = (req.post_data or "")[:_BODY_MAX_CHARS]
             except Exception:
                 pass
+            try:
+                entry["timing"] = dict(req.timing)
+            except Exception:
+                pass
+            try:
+                entry["redirect_chain"] = _redirect_chain(req)
+            except Exception:
+                pass
+            try:
+                ct = (resp.headers.get("content-type") or "").lower()
+                cl = resp.headers.get("content-length")
+                if ("text/" in ct or "json" in ct or "xml" in ct) \
+                        and (cl is None or not cl.isdigit()
+                             or int(cl) <= _BODY_CAPTURE_MAX_CHARS * 4):
+                    body = resp.body()
+                    if len(body) <= _BODY_CAPTURE_MAX_CHARS:
+                        entry["body_text"] = body.decode("utf-8", errors="replace")
+                        entry["size"] = len(body)
+            except Exception:
+                pass
+            entry.setdefault("size", _int_or_zero(resp.headers.get("content-length")))
             buf.append(entry)
         except Exception:
             pass
@@ -1156,7 +1875,10 @@ class BrowserService:
         try:
             buf = self._dialog_buffers.get(tab_index)
             if buf is not None:
-                buf.append((dlg.type, (dlg.message or "")[:500]))
+                item = (dlg.type, (dlg.message or "")[:500])
+                if dlg.type == "prompt":
+                    item += ((getattr(dlg, "default_value", "") or "")[:500],)
+                buf.append(item)
         except Exception:
             pass
         try:
@@ -1190,53 +1912,76 @@ class BrowserService:
             )
         return frames[frame]
 
-    def _ref_key(self, tab_index: int, frame: int | None) -> tuple[int, int | None]:
-        """ref 映射键：主 frame 统一用 0（None 与 0 等价）。"""
-        return (tab_index, 0 if frame is None else frame)
+    def _ref_key(self, tab_index: int, frame: int | None = None) -> tuple[int, int | None]:
+        """ref 映射键：原生 ref 已含 frame 前缀，统一按 (tab, 0) 存。
+
+        frame 参数保留但不再参与键：快照是 page-wide 的，iframe ref 形如 f1e2。
+        """
+        return (tab_index, 0)
 
     def _resolve_ref(self, tab_index: int, ref: str, frame: int | None = None) -> dict:
-        """把 ref 解析为定位条目；未知 ref 报错提示先跑 snapshot。"""
-        ref_map = self._snapshot_refs.get(self._ref_key(tab_index, frame)) or {}
+        """把 ref 解析为定位条目；未知/跨代际 ref 明确报错。"""
+        ref = normalize_ref(ref)
+        key = self._ref_key(tab_index, frame)
+        ref_map = self._snapshot_refs.get(key) or {}
         entry = ref_map.get(ref)
         if not entry:
+            # 非 ref 形态按 CSS/role 选择器处理（target 契约）；ref-like 但不在
+            # 当前快照里的仍然报错，避免模型拿旧代际/拼错的 eN 静默点空。
+            if not is_ref(ref):
+                return {"ref": None, "selector": ref, "role": "selector", "name": ref}
             fdesc = "" if frame is None else f" (frame {frame})"
             raise ValueError(
                 f"Unknown ref '{ref}' for tab {tab_index}{fdesc}. "
                 f"Run the 'snapshot' action first to get fresh refs."
             )
+        issued = self._snapshot_gen.get(key)
+        current = self._doc_generation.get(tab_index, 0)
+        if issued is not None and issued != current:
+            raise ValueError(
+                f"Ref '{ref}' is from before a page navigation (snapshot generation "
+                f"{issued}, current {current}). Run the 'snapshot' action again."
+            )
         return entry
 
     def _locator_for(self, base, entry: dict):
-        """根据 ref 定位条目生成 Playwright locator（base 为 Page 或 Frame）。
+        """按 target 定位：ref 走 aria-ref，非 ref 走 CSS/role 选择器。"""
+        if entry.get("selector"):
+            page = base.page if type(base).__name__ == "Frame" else base
+            return page.locator(entry["selector"])
+        ref = entry.get("ref")
+        if not ref:
+            raise ValueError(
+                "Ref is missing its aria-ref handle; run the 'snapshot' action again."
+            )
+        return ref_locator(base, ref)
 
-        mode=role 用 get_by_role(role, name).nth(index)；
-        mode=text（paragraph/generic 等文本节点）用 get_by_text(name).nth(index)。
+    def _build_snapshot(self, page, tab_index: int, frame: int | None = None,
+                        depth: int | None = None,
+                        boxes: bool = False) -> tuple[list[tuple[str, str]], dict]:
+        """生成页面 AI 快照并记录该 tab 的 ref 映射与文档代际。
+
+        frame 参数仅做范围校验（保留旧调用兼容期）；快照始终是 page-wide，
+        iframe 内容内联为 fNeM ref。
         """
-        if entry["mode"] == "text":
-            return base.get_by_text(entry["name"], exact=True).nth(entry["index"])
-        if not entry["name"]:
-            # 无名元素（role in INTERACTIVE_ROLES）：按 role 定位。
-            # 不能传 name=""——那会去匹配「可访问名为空」这一条件，语义不同。
-            return base.get_by_role(entry["role"]).nth(entry["index"])
-        return base.get_by_role(
-            entry["role"], name=entry["name"], exact=True
-        ).nth(entry["index"])
-
-    def _build_snapshot(self, page, tab_index: int, frame: int | None = None) -> tuple[list[tuple[str, str]], dict]:
-        """生成页面 aria snapshot 并更新该 tab+frame 的 ref 映射。
-
-        Returns:
-            (lines, ref_map)：lines 用于文本展示，ref_map 存入 _snapshot_refs[(tab_index, frame)]
-        """
-        base = self._resolve_frame(page, frame)
-        yaml_text = base.locator("body").aria_snapshot()
-        lines, ref_map = parse_aria_snapshot(yaml_text)
-        self._snapshot_refs[self._ref_key(tab_index, frame)] = ref_map
-        return lines, ref_map
+        if frame is not None:
+            self._resolve_frame(page, frame)
+        yaml_text = take_snapshot(page, depth=depth, boxes=boxes)
+        ref_map = extract_ref_map(yaml_text)
+        key = self._ref_key(tab_index, frame)
+        self._snapshot_refs[key] = ref_map
+        self._snapshot_gen[key] = self._doc_generation.get(tab_index, 0)
+        return split_snapshot(yaml_text), ref_map
 
     def _touch_page(self, tab_index: int, page) -> None:
         """更新 page 的最后活动时间，设为活跃 tab。"""
         self._tabs.touch(tab_index, page, time.time())
+        try:
+            sess = self._read_session()
+            sess.last_url = page.url or ""
+            sess.tab_urls[tab_index] = sess.last_url
+        except Exception:
+            pass
         self._ensure_listeners(page, tab_index)
 
     def _cleanup_expired_tabs(self) -> None:
@@ -1256,11 +2001,27 @@ class BrowserService:
     def _close_page_internal(self, tab_index: int, page) -> None:
         """关闭单个 page 并从池中移除（index 归还给空闲列表复用）。"""
         self._tabs.release(tab_index)
+        # 关掉的如果是活跃页，把 active 指回最近使用的存活页；否则下一次
+        # 无 tab_index 的动作会新建 about:blank。
+        if self._tabs.active is None and self._tabs.pages:
+            self._tabs.active = max(
+                self._tabs.pages,
+                key=lambda idx: self._tabs.pages[idx][1],
+            )
         self._listener_pages.discard(id(page))
         self._snapshot_refs = {k: v for k, v in self._snapshot_refs.items() if k[0] != tab_index}
+        self._snapshot_gen = {k: v for k, v in self._snapshot_gen.items() if k[0] != tab_index}
+        self._doc_generation.pop(tab_index, None)
         self._console_buffers.pop(tab_index, None)
         self._request_buffers.pop(tab_index, None)
         self._dialog_buffers.pop(tab_index, None)
+        self._page_error_buffers.pop(tab_index, None)
+        self._ws_buffers.pop(tab_index, None)
+        self._tab_contexts.pop(tab_index, None)
+        try:
+            self._read_session().tab_urls.pop(tab_index, None)
+        except Exception:
+            pass
         try:
             if not page.is_closed():
                 page.close()
@@ -1306,14 +2067,26 @@ class BrowserService:
             self._apply_stealth()
 
             try:
-                return func(page)
+                gen_before = self._doc_generation.get(actual_tab_index, 0)
+                console_before = len(self._console_buffers.get(actual_tab_index) or ())
+                result = func(page)
+                if operation_name in _STATEFUL_OPS and not getattr(result, "is_error", False):
+                    navigated = self._doc_generation.get(actual_tab_index, 0) != gen_before
+                    return self._attach_page_state(
+                        result, page, navigated=navigated, console_since=console_before,
+                    )
+                return result
             except RefNotActionable as e:
+                self._read_session().last_error = f"{operation_name}: {e}"
                 return ToolResult(f"Browser {operation_name} failed: {e}", error=True)
             except ValueError as e:
                 # 参数类错误（未知 ref / frame 越界）：消息本身已给出下一步，
                 # 不要再附带「关标签页/重启浏览器」这类无关诊断。
+                self._read_session().last_error = f"{operation_name}: {e}"
                 return ToolResult(f"Browser {operation_name} failed: {e}", error=True)
             except Exception as e:
+                self._read_session().last_error = (
+                    f"{operation_name}: {type(e).__name__}: {e}")
                 error_type = type(e).__name__
                 error_msg = str(e)
 
@@ -1346,6 +2119,13 @@ class BrowserService:
                 else:
                     chrome_info = "no process"
 
+                stuck = (isinstance(e, TimeoutError) or "timeout" in error_type.lower()
+                         or "closed" in error_msg.lower())
+                suggestion = (
+                    "Close unnecessary tabs or restart the browser, then retry."
+                    if stuck else
+                    "Check the action arguments and the current page state, then retry."
+                )
                 return ToolResult(
                     f"Browser {operation_name} failed.\n"
                     f"Error type: {error_type}\n"
@@ -1356,13 +2136,24 @@ class BrowserService:
                     f"  Chrome: {chrome_info}\n"
                     f"  Tab pool: {len(self._page_pool)} page(s)\n"
                     f"  Port listening: {self._is_port_listening(self._cdp_port)}\n\n"
-                    f"Suggestion: Close unnecessary tabs or restart the browser, then retry.",
+                    f"Suggestion: {suggestion}",
                     error=True,
                 )
 
+        key = self._current_session_key()
+        started = time.monotonic()
+        outcome = "ok"
         try:
-            return self._run_in_worker(_do_operation, timeout=timeout)
+            result = self._run_in_worker(_do_operation, timeout=timeout)
+            if getattr(result, "is_error", False):
+                outcome = "error"
+            elif getattr(result, "completed", True) is False:
+                outcome = "pending"
+            self._log_browser_action(key, operation_name, started, outcome, result)
+            return result
         except TimeoutError as e:
+            self._log_browser_action(key, operation_name, started, "timeout")
+            # _run_in_worker 已在超时处触发自愈（只复位本会话 worker）
             # _run_in_worker 已在超时处触发自愈（杀 Chrome → 必要时换代重建）
             return ToolResult(
                 f"Browser {operation_name} timed out ({e}).\n"
@@ -1373,7 +2164,59 @@ class BrowserService:
                 error=True,
             )
         except Exception as e:
+            self._log_browser_action(key, operation_name, started, "exception")
             return ToolResult(f"Browser {operation_name} failed with worker error: {e}", error=True)
+
+    def _log_browser_action(self, session_key: str, action: str, started: float,
+                            outcome: str, result=None) -> None:
+        try:
+            sess = self._session_for(session_key)
+            tab = sess.tabs.active
+            detail = ""
+            if outcome in ("error", "exception", "timeout") and result is not None:
+                detail = (getattr(result, "output", "") or "").splitlines()[0][:200]
+            logger.info(
+                "[BrowserAction] session=%s tab=%s action=%s duration_ms=%d "
+                "outcome=%s error=%s",
+                session_key, tab, action, int((time.monotonic() - started) * 1000),
+                outcome, detail,
+            )
+        except Exception:
+            pass
+
+    def _attach_page_state(self, result: ToolResult, page, *, navigated: bool = False,
+                           console_since: int = 0) -> ToolResult:
+        """动作成功后追加页面状态，避免模型下一步拿旧 ref 盲操作。"""
+        try:
+            actual_tab = self._find_tab_index(page)
+            if actual_tab is not None:
+                try:
+                    self._read_session().tab_urls[actual_tab] = page.url or ""
+                except Exception:
+                    pass
+            console = list(self._console_buffers.get(actual_tab) or [])[console_since:]
+            errors = sum(1 for item in console if item[0] == "error")
+            warnings = sum(1 for item in console if item[0] == "warning")
+            network = list(self._request_buffers.get(actual_tab) or [])
+            counts = _status_counts(network)
+            page_errors = len(self._page_error_buffers.get(actual_tab) or [])
+            suffix = (
+                "\n\n### Page\n"
+                f"- URL: {page.url}\n"
+                f"- Title: {page.title()}\n"
+                f"- Network: {len(network)} req (2xx:{counts['2xx']} "
+                f"4xx:{counts['4xx']} 5xx:{counts['5xx']} failed:{counts['failed']})\n"
+                f"- Console: {errors} errors, {warnings} warnings / "
+                f"PageError: {page_errors}"
+            )
+            if navigated:
+                suffix += "\n- Navigation: page changed; run snapshot before reusing refs."
+        except Exception:  # noqa: BLE001 —— 状态附加失败不影响动作结果
+            return result
+        return ToolResult(
+            output=(result.output or "") + suffix,
+            meta=result.meta,
+        )
 
     def navigate(self, url: str, tab_index: int | None = None,
                  approved_non_public: bool = False,
@@ -1410,13 +2253,21 @@ class BrowserService:
             except Exception:
                 # fallback: 如果 inner_text 失败（如页面结构异常），取 HTML
                 text = page.content()
-            if len(text) > _TRUNCATE_OUTPUT_CHARS:
+            original_len = len(text)
+            truncated = original_len > _TRUNCATE_OUTPUT_CHARS
+            if truncated:
                 text = text[:_TRUNCATE_OUTPUT_CHARS] + "\n... (truncated)"
+            length_note = (
+                f"Content length: {original_len} chars "
+                f"(showing first {_TRUNCATE_OUTPUT_CHARS})\n"
+                if truncated else
+                f"Content length: {original_len} chars\n"
+            )
 
             return ToolResult(
                 f"Navigated to {url}\n"
                 f"Title: {title}\n"
-                f"Content length: {len(text)} chars\n"
+                f"{length_note}"
                 f"Tab index: {current_tab_index}\n\n"
                 f"--- Page content ---\n{UNTRUSTED_DATA_BEGIN}{text}{UNTRUSTED_DATA_END}",
                 meta={"tab_index": current_tab_index}
@@ -1426,6 +2277,10 @@ class BrowserService:
             error = self._ensure_connected()
             if error:
                 return error
+            if approved_non_public:
+                origin = _url_origin(url)
+                if origin:
+                    self._approved_origins.add(origin)
             # 创建新 tab 或使用指定 tab
             if tab_index is not None:
                 actual_tab_index = self._ensure_page(tab_index)
@@ -1438,10 +2293,11 @@ class BrowserService:
             try:
                 return _do_navigate(page, actual_tab_index)
             except Exception:
-                # 本次新建的 tab 导航失败时关掉，避免累积 about:blank。
+                # 本次新建的 tab 导航失败时关掉并从池中移除，避免留下
+                # about:blank 墓碑并被设为活跃 tab。
                 if tab_index is None:
                     try:
-                        page.close()
+                        self._close_page_internal(actual_tab_index, page)
                     except Exception:  # noqa: BLE001
                         pass
                 raise
@@ -1458,7 +2314,16 @@ class BrowserService:
                 error=True,
             )
         except Exception as e:
-            return ToolResult(f"Browser navigate failed with worker error: {e}", error=True)
+            msg = str(e)
+            if "ERR_HTTP_RESPONSE_CODE_FAILURE" in msg:
+                return ToolResult(
+                    f"Browser navigate failed: {url} returned an HTTP error status "
+                    f"with no response body (success responses without a body work). "
+                    f"Retry with wait_until='commit', or call browser_api to read the "
+                    f"status. Error: {msg}",
+                    error=True,
+                )
+            return ToolResult(f"Browser navigate failed with worker error: {msg}", error=True)
 
     def screenshot(self, path: str, tab_index: int | None = None,
                    image_url: str | None = None) -> ToolResult:
@@ -1542,7 +2407,7 @@ class BrowserService:
                 仍被占住（后续操作全部排队超时）。
             tab_index: 指定 tab 编号，None 表示使用活跃 tab
         """
-        effective_ms = max(1000, min(int(timeout), _WAIT_FOR_MAX_TIMEOUT_MS))
+        effective_ms = max(100, min(int(timeout), _WAIT_FOR_MAX_TIMEOUT_MS))
 
         def _do_wait(page):
             page.wait_for_selector(selector, timeout=effective_ms)
@@ -1572,57 +2437,90 @@ class BrowserService:
             else:
                 text = page.inner_text("body")
                 label = "Page text"
-            if len(text) > _TRUNCATE_SNAPSHOT_CHARS:
-                text = text[:_TRUNCATE_SNAPSHOT_CHARS] + "\n... (truncated)"
-            return ToolResult(f"{label}:\n{text}")
+            original_len = len(text)
+            truncated = original_len > _TRUNCATE_SNAPSHOT_CHARS
+            if truncated:
+                text = text[:_TRUNCATE_SNAPSHOT_CHARS] + \
+                    f"\n... (truncated from {original_len} chars)"
+            return ToolResult(f"{label} ({original_len} chars):\n{text}")
 
         return self._execute_operation("get_text", _do_get_text, tab_index=tab_index)
 
-    def get_links(self, tab_index: int | None = None) -> ToolResult:
-        """获取页面上的所有链接。
+    def get_links(self, limit: int = 100,
+                  tab_index: int | None = None) -> ToolResult:
+        """获取页面上的链接（按 limit 截断并报告原始总数）。
 
         Args:
+            limit: 最多返回多少条
             tab_index: 指定 tab 编号，None 表示使用活跃 tab
         """
+        effective_limit = max(1, int(limit))
+
         def _do_get_links(page):
-            links = page.evaluate("""
-                () => Array.from(document.querySelectorAll('a[href]'))
-                    .map(a => ({text: a.textContent?.trim() || '', href: a.href}))
-                    .filter(l => l.href && !l.href.startsWith('javascript:'))
-                    .slice(0, 100)
-            """)
+            data = page.evaluate("""
+                (limit) => {
+                    const all = Array.from(document.querySelectorAll('a[href]'))
+                        .map(a => ({text: a.textContent?.trim() || '', href: a.href}))
+                        .filter(l => l.href && !l.href.startsWith('javascript:'));
+                    return {total: all.length, links: all.slice(0, limit)};
+                }
+            """, effective_limit)
+            links = data.get("links") or []
+            total = int(data.get("total") or 0)
             if not links:
                 return ToolResult("No links found on page")
             lines = [f"- [{it['text'][:50]}]({it['href']})" for it in links]
-            return ToolResult(f"Found {len(links)} links:\n\n" + "\n".join(lines))
+            shown = (f"Found {total} links (showing {len(links)}; "
+                     f"increase limit to see more):"
+                     if total > len(links)
+                     else f"Found {total} links:")
+            return ToolResult(shown + "\n\n" + "\n".join(lines))
 
         return self._execute_operation("get_links", _do_get_links, tab_index=tab_index)
 
     # ==================== ref 定位交互（snapshot/find/click/fill/type/press） ====================
 
-    def snapshot(self, tab_index: int | None = None, frame: int | None = None) -> ToolResult:
-        """获取页面 accessibility snapshot，为可交互元素分配 ref。
+    def snapshot(self, tab_index: int | None = None, frame: int | None = None,
+                 depth: int | None = None, boxes: bool = False,
+                 save_path: str | None = None) -> ToolResult:
+        """获取页面 AI accessibility snapshot 与原生 ref。
 
-        返回的 YAML 树中带 [ref=rN] 的元素可用 click/fill/type/press 定位；
-        ref 仅在本次返回的 snapshot 有效，页面变化后请重新 snapshot。
-        frame: 指定 frame 索引（见 get_frames），None 表示主 frame。
+        返回的树中带 [ref=eN]（iframe 内 fNeM）的元素可用 click/fill/type/press
+        定位；ref 在页面导航前保持稳定。frame 参数仅做范围校验，快照是 page-wide。
+        depth 限制树深度（1–20），boxes 附带元素坐标；save_path 保存完整快照。
         """
         def _do_snapshot(page):
             actual_tab = self._find_tab_index(page) or 0
-            lines, ref_map = self._build_snapshot(page, actual_tab, frame)
+            lines, ref_map = self._build_snapshot(page, actual_tab, frame,
+                                                  depth=depth, boxes=boxes)
             if not lines:
                 return ToolResult("Snapshot empty: no accessible elements found", error=True)
             body = "\n".join(line for _indent, line in lines)
+            if save_path:
+                try:
+                    os.makedirs(os.path.dirname(os.path.abspath(save_path)),
+                                exist_ok=True)
+                    with open(save_path, "w", encoding="utf-8") as f:
+                        f.write(body)
+                except OSError as exc:
+                    return ToolResult(f"Error: cannot save snapshot: {exc}", error=True)
             if len(body) > _TRUNCATE_SNAPSHOT_CHARS:
                 body = body[:_TRUNCATE_SNAPSHOT_CHARS] + "\n... (truncated)"
-            fdesc = "" if frame is None else f", frame {frame}"
+            visible_refs = {
+                ref: entry for ref, entry in ref_map.items()
+                if f"[ref={ref}]" in body
+            }
+            meta_refs = dict(list(visible_refs.items())[:_SNAPSHOT_META_MAX_REFS])
+            fdesc = "" if frame is None else ", page-wide (iframe refs prefixed fN)"
+            saved = f"Saved full snapshot to {save_path}\n" if save_path else ""
             return ToolResult(
+                saved +
                 f"Accessibility snapshot (tab {actual_tab}{fdesc}, {len(ref_map)} refs):\n"
-                f"---\n{body}\n---\n"
+                f"---\n{UNTRUSTED_DATA_BEGIN}{body}{UNTRUSTED_DATA_END}\n---\n"
                 "Use a ref from this snapshot to interact: click / fill / type / press. "
                 "fill and type need a textbox/combobox ref or a contenteditable element. "
-                "Refs are regenerated for this snapshot; refs from earlier snapshots may be invalid.",
-                meta={"refs": ref_map},
+                "Refs are Playwright aria-refs; they stay valid until the page navigates.",
+                meta={"refs": meta_refs},
             )
 
         return self._execute_operation("snapshot", _do_snapshot, tab_index=tab_index)
@@ -1668,11 +2566,17 @@ class BrowserService:
                 for j in range(start, end):
                     marker = ">" if j == idx else " "
                     out_lines.append(f"{marker} {lines[j][1]}")
+            snippet = "\n".join(out_lines)
+            visible_refs = {
+                ref: entry for ref, entry in ref_map.items()
+                if f"[ref={ref}]" in snippet
+            }
+            meta_refs = dict(list(visible_refs.items())[:_SNAPSHOT_META_MAX_REFS])
             return ToolResult(
                 f"Found {len(matches)} element(s) matching '{pattern}' (tab {actual_tab}; "
-                "refs regenerated, earlier refs may be invalid):\n"
-                + "\n".join(out_lines),
-                meta={"refs": ref_map},
+                "refs refreshed, page navigation invalidates them):\n"
+                f"{UNTRUSTED_DATA_BEGIN}{snippet}{UNTRUSTED_DATA_END}",
+                meta={"refs": meta_refs},
             )
 
         return self._execute_operation("find", _do_find, tab_index=tab_index)
@@ -1720,6 +2624,8 @@ class BrowserService:
             base = self._resolve_frame(page, frame)
             loc = self._locator_for(base, entry)
             ensure_editable(loc, entry, ref, "type")
+            # 逐键输入前先清空，保持与 fill 相同的“替换”语义
+            loc.fill("", timeout=_ACTION_TIMEOUT_MS)
             loc.press_sequentially(text, delay=_TYPE_DELAY_MS)
             return ToolResult(
                 f"Typed {len(text)} chars into [{ref}] ({entry['role']} \"{entry['name']}\")",
@@ -1867,9 +2773,9 @@ class BrowserService:
         def _do_select(page):
             actual_tab = self._find_tab_index(page) or 0
             entry = self._resolve_ref(actual_tab, ref, frame)
-            ensure_actionable(entry, ref, _SELECTABLE_ROLES, "select_option")
             base = self._resolve_frame(page, frame)
             loc = self._locator_for(base, entry)
+            ensure_selectable(loc, ref, "select_option")
             kwargs = {"timeout": _ACTION_TIMEOUT_MS}
             if label is not None:
                 kwargs["label"] = label
@@ -1891,16 +2797,37 @@ class BrowserService:
             actual_tab = self._find_tab_index(page) or 0
             base = self._resolve_frame(page, frame)
             results = []
+            planned = []
+            # 先全部解析/校验再落笔：后面的字段非法时，前面的字段不会被改掉。
             for field in fields or []:
                 ref = field.get("ref")
                 value = field.get("value")
                 if not ref or value is None:
                     results.append(f"  [{ref}]: skipped (missing ref/value)")
                     continue
-                entry = self._resolve_ref(actual_tab, ref, frame)
-                loc = self._locator_for(base, entry)
-                ensure_editable(loc, entry, ref, "fill_form")
-                loc.fill(str(value), timeout=_ACTION_TIMEOUT_MS)
+                try:
+                    entry = self._resolve_ref(actual_tab, ref, frame)
+                    loc = self._locator_for(base, entry)
+                    ensure_editable(loc, entry, ref, "fill_form")
+                except Exception as e:  # noqa: BLE001
+                    return ToolResult(
+                        f"Fill form aborted before writing: [{ref}] {e}\n"
+                        f"Fields filled: none",
+                        error=True,
+                    )
+                planned.append((ref, value, entry, loc))
+            filled: list[str] = []
+            for ref, value, entry, loc in planned:
+                try:
+                    loc.fill(str(value), timeout=_ACTION_TIMEOUT_MS)
+                except Exception as e:  # noqa: BLE001
+                    done = ", ".join(filled) if filled else "none"
+                    return ToolResult(
+                        f"Fill form failed at [{ref}]: {e}\n"
+                        f"Fields filled before failure: {done}",
+                        error=True,
+                    )
+                filled.append(f"[{ref}]")
                 results.append(
                     f"  Filled [{ref}] ({entry['role']} \"{entry['name']}\") with {len(str(value))} chars"
                 )
@@ -2068,7 +2995,13 @@ class BrowserService:
                 buf.clear()
             if not msgs:
                 return ToolResult("No dialogs captured.")
-            lines = [f"[{t}] {m}" for t, m in msgs]
+            lines = []
+            for item in msgs:
+                t, m = item[0], item[1]
+                line = f"[{t}] {m}"
+                if len(item) > 2:
+                    line += f" (default: {item[2]!r})"
+                lines.append(line)
             return ToolResult(
                 f"Dialogs (tab {actual_tab}, {len(lines)}):\n" + "\n".join(lines)
             )
@@ -2159,9 +3092,366 @@ class BrowserService:
         def _do_set_cookie(page):
             ctx = page.context
             ctx.add_cookies([cookie])
-            return ToolResult(f"Cookie set: {cookie.get('name')} (domain={cookie.get('domain')})")
+            name = cookie.get("name")
+            domain = cookie.get("domain")
+            try:
+                actual = [c for c in ctx.cookies() if c.get("name") == name]
+                if actual:
+                    domain = actual[-1].get("domain") or domain
+            except Exception:  # noqa: BLE001
+                pass
+            return ToolResult(f"Cookie set: {name} (domain={domain})")
 
         return self._execute_operation("set_cookie", _do_set_cookie, tab_index=tab_index)
+
+    def remove_cookie(self, name: str, domain: str | None = None,
+                      path: str | None = None,
+                      tab_index: int | None = None) -> ToolResult:
+        """删除指定 cookie（可按 domain/path 收窄）。"""
+        def _do_remove_cookie(page):
+            ctx = page.context
+            matched = [
+                c for c in ctx.cookies()
+                if c.get("name") == name
+                and (not domain or c.get("domain") == domain)
+                and (not path or c.get("path") == path)
+            ]
+            if not matched:
+                return ToolResult(f"No cookie named '{name}' matched")
+            ctx.clear_cookies(name=name, domain=domain or None, path=path or None)
+            return ToolResult(f"Cookie removed: {name} ({len(matched)} cookie(s))")
+
+        return self._execute_operation("remove_cookie", _do_remove_cookie,
+                                       tab_index=tab_index)
+
+    # ==================== localStorage / sessionStorage ====================
+
+    def storage_get(self, kind: str = "local", tab_index: int | None = None) -> ToolResult:
+        """读取 localStorage/sessionStorage；敏感键值掩码。"""
+        storage = "localStorage" if kind == "local" else "sessionStorage"
+
+        def _do_get(page):
+            data = page.evaluate(
+                """(name) => {
+                    const s = window[name];
+                    const out = {};
+                    for (let i = 0; i < s.length; i++) {
+                        const k = s.key(i);
+                        out[k] = s.getItem(k);
+                    }
+                    return out;
+                }""",
+                storage,
+            )
+            if not isinstance(data, dict) or not data:
+                return ToolResult(f"{storage} is empty")
+            lines = []
+            masked = 0
+            for key, value in data.items():
+                text = str(value)
+                if _storage_sensitive(str(key)):
+                    text = "***"
+                    masked += 1
+                lines.append(f"  {key} = {text[:500]}")
+            head = f"{storage} ({len(data)}):"
+            if masked:
+                head += f"\nSensitive values masked: {masked}"
+            return ToolResult(head + "\n" + "\n".join(lines))
+
+        return self._execute_operation("storage_get", _do_get, tab_index=tab_index)
+
+    def storage_set(self, kind: str, key: str, value: str,
+                    tab_index: int | None = None) -> ToolResult:
+        """写入一个 localStorage/sessionStorage 键。"""
+        storage = "localStorage" if kind == "local" else "sessionStorage"
+
+        def _do_set(page):
+            page.evaluate(
+                """(a) => { window[a.storage].setItem(a.key, a.value); return true; }""",
+                {"storage": storage, "key": key, "value": value},
+            )
+            return ToolResult(f"{storage} set: {key}")
+
+        return self._execute_operation("storage_set", _do_set, tab_index=tab_index)
+
+    def storage_remove(self, kind: str, key: str,
+                       tab_index: int | None = None) -> ToolResult:
+        """删除一个 localStorage/sessionStorage 键。"""
+        storage = "localStorage" if kind == "local" else "sessionStorage"
+
+        def _do_remove(page):
+            page.evaluate(
+                """(a) => { window[a.storage].removeItem(a.key); return true; }""",
+                {"storage": storage, "key": key},
+            )
+            return ToolResult(f"{storage} removed: {key}")
+
+        return self._execute_operation("storage_remove", _do_remove, tab_index=tab_index)
+
+    def storage_clear(self, kind: str = "local",
+                      tab_index: int | None = None) -> ToolResult:
+        """清空 localStorage/sessionStorage。"""
+        storage = "localStorage" if kind == "local" else "sessionStorage"
+
+        def _do_clear(page):
+            page.evaluate("(name) => { window[name].clear(); return true; }", storage)
+            return ToolResult(f"{storage} cleared")
+
+        return self._execute_operation("storage_clear", _do_clear, tab_index=tab_index)
+
+    # ==================== 后台接口 / 路由 / 仿真 / 证据 ====================
+
+    def api_request(self, url: str, method: str = "GET",
+                    headers: dict | None = None, params: dict | None = None,
+                    json_body=None, data: str | None = None,
+                    timeout: int = 30000,
+                    tab_index: int | None = None) -> ToolResult:
+        """用 context.request 调后台接口：共享浏览器 cookie，不受页面 CORS 限制。"""
+        def _do_api(page):
+            kwargs: dict = {
+                "method": method.upper(),
+                "headers": headers or {},
+                "timeout": timeout,
+                "fail_on_status_code": False,
+            }
+            if params:
+                kwargs["params"] = params
+            if json_body is not None:
+                kwargs["data"] = json_body
+            elif data is not None:
+                kwargs["data"] = data
+            resp = page.context.request.fetch(url, **kwargs)
+            body = resp.text()
+            lines = [f"{method.upper()} {url} -> {resp.status}"]
+            try:
+                lines.append("Response headers: " + json.dumps(
+                    _redact_headers(dict(resp.headers)), ensure_ascii=False)[:2000])
+            except Exception:
+                pass
+            if body:
+                lines.append("Response body: " + body[:_BODY_MAX_CHARS * 4])
+            return ToolResult("\n".join(lines), meta={"status": resp.status})
+
+        return self._execute_operation("api_request", _do_api, tab_index=tab_index)
+
+    def route(self, action: str, pattern: str = "", status: int = 200,
+              body: str = "", headers: dict | None = None,
+              delay_ms: int = 0, offline: bool | None = None,
+              tab_index: int | None = None) -> ToolResult:
+        """拦截/改写/延迟/中断请求，或切换 context 离线。"""
+        def _do_route(page):
+            if action == "offline":
+                page.context.set_offline(bool(offline))
+                return ToolResult(f"Offline mode: {bool(offline)}")
+            if not pattern:
+                return ToolResult("Error: pattern is required", error=True)
+            if action == "unroute":
+                page.unroute(pattern)
+                return ToolResult(f"Route removed: {pattern}")
+            actual_tab = self._find_tab_index(page) or 0
+            req_buf = self._request_buffers.get(actual_tab)
+            if action == "mock":
+                def _mock(route):
+                    _log_route(req_buf, route.request, "mock",
+                               status=status, headers=headers, body=body)
+                    route.fulfill(status=status, body=body, headers=headers or {})
+                page.route(pattern, _mock)
+                return ToolResult(f"Route mocked: {pattern} -> {status}")
+            if action == "abort":
+                def _abort(route):
+                    _log_route(req_buf, route.request, "abort")
+                    route.abort()
+                page.route(pattern, _abort)
+                return ToolResult(f"Route aborted: {pattern}")
+            if action == "delay":
+                def _delayed(route):
+                    # route 回调本身在 Playwright 调度线程；这里阻塞该回调即可
+                    # 延后本次请求，随后必须显式 continue，否则请求会悬空。
+                    time.sleep(max(0, delay_ms) / 1000.0)
+                    route.continue_()
+                page.route(pattern, _delayed)
+                return ToolResult(f"Route delayed {delay_ms}ms: {pattern}")
+            return ToolResult(f"Error: unknown route action '{action}'", error=True)
+
+        return self._execute_operation("route", _do_route, tab_index=tab_index)
+
+    def emulate(self, width: int | None = None, height: int | None = None,
+                color_scheme: str | None = None, offline: bool | None = None,
+                tab_index: int | None = None) -> ToolResult:
+        """调整视口/配色/离线状态。"""
+        def _do_emulate(page):
+            notes = []
+            if width is not None or height is not None:
+                vp = page.viewport_size or {"width": 1280, "height": 720}
+                page.set_viewport_size({
+                    "width": int(width or vp["width"]),
+                    "height": int(height or vp["height"]),
+                })
+                notes.append(f"viewport={page.viewport_size}")
+            if color_scheme:
+                page.emulate_media(color_scheme=color_scheme)
+                notes.append(f"color_scheme={color_scheme}")
+            if offline is not None:
+                page.context.set_offline(bool(offline))
+                notes.append(f"offline={bool(offline)}")
+            return ToolResult("Emulated: " + ", ".join(notes) if notes
+                              else "Nothing to emulate")
+
+        return self._execute_operation("emulate", _do_emulate, tab_index=tab_index)
+
+    def evidence_start(self, base_dir: str, name: str = "") -> ToolResult:
+        """开始 tracing，创建证据目录。"""
+        def _do_start(page):
+            stamp = time.strftime("%Y%m%d-%H%M%S")
+            suffix = f"-{name}" if name else ""
+            path = os.path.join(base_dir, ".cili", "browser", "evidence",
+                                f"{stamp}{suffix}")
+            os.makedirs(os.path.join(path, "bodies"), exist_ok=True)
+            page.context.tracing.start(screenshots=True, snapshots=True, sources=True)
+            self._evidence_dir = path
+            sess = self._read_session()
+            sess.evidence_tab = self._find_tab_index(page)
+            sess.evidence_since = time.time()
+            sess.evidence_context = page.context
+            return ToolResult(f"Evidence started: {path}", meta={"path": path})
+
+        return self._execute_operation("evidence_start", _do_start, tab_index=None)
+
+    def evidence_stop(self, tab_index: int | None = None) -> ToolResult:
+        """停止 tracing 并导出 trace/网络/console/pageerror/report。"""
+        def _do_stop(page):
+            path = self._evidence_dir
+            if not path:
+                return ToolResult("Error: evidence not started", error=True)
+            os.makedirs(path, exist_ok=True)
+            trace_path = os.path.join(path, "trace.zip")
+            sess = self._read_session()
+            evidence_ctx = sess.evidence_context or page.context
+            evidence_ctx.tracing.stop(path=trace_path)
+            since = sess.evidence_since
+            tab = sess.evidence_tab
+            if tab is None:
+                tab = self._find_tab_index(page) or 0
+
+            def _since_dicts(buffers):
+                out = []
+                for buf in buffers.values():
+                    for item in list(buf):
+                        if float(item.get("ts") or 0) >= since:
+                            out.append(item)
+                return sorted(out, key=lambda x: float(x.get("ts") or 0))
+
+            def _since_console(buffers):
+                out = []
+                for buf in buffers.values():
+                    for item in list(buf):
+                        ts = item[2] if len(item) > 2 else 0.0
+                        if ts >= since:
+                            out.append(item)
+                return out
+
+            recorded_page = self._get_page(tab)
+            if recorded_page is not None and recorded_page.is_closed():
+                recorded_page = None
+            _write_evidence_files(
+                path,
+                tab=tab,
+                requests=_since_dicts(self._request_buffers),
+                console=_since_console(self._console_buffers),
+                page_errors=_since_dicts(self._page_error_buffers),
+                ws=_since_dicts(self._ws_buffers),
+                page=recorded_page or page,
+            )
+            self._evidence_dir = None
+            sess.evidence_tab = None
+            sess.evidence_since = 0.0
+            sess.evidence_context = None
+            return ToolResult(
+                f"Evidence saved to {path}\n"
+                f"Files: trace.zip, network.har, console.log, page-errors.log, "
+                f"report.md, snapshots/, screenshots/",
+                meta={"path": path},
+            )
+
+        return self._execute_operation("evidence_stop", _do_stop, tab_index=tab_index)
+
+    def verify(self, checks: list[dict], tab_index: int | None = None,
+               evidence_base: str | None = None) -> ToolResult:
+        """执行断言列表；失败时可选自动留证（截图/快照/网络/console）。"""
+        def _do_verify(page):
+            actual_tab = self._find_tab_index(page) or 0
+            lines: list[str] = []
+            failed = False
+            for i, check in enumerate(checks):
+                kind = str(check.get("kind") or "").lower()
+                target = str(check.get("target") or "")
+                expected = check.get("expected")
+                status = "PASS"
+                actual = ""
+                try:
+                    if kind == "url":
+                        actual = page.url or ""
+                        exp = str(expected)
+                        ok = (actual == exp if check.get("match") == "equals"
+                              else exp in actual)
+                    elif kind == "status":
+                        reqs = list(self._request_buffers.get(actual_tab) or [])
+                        if target:
+                            reqs = [r for r in reqs if _url_matches(
+                                str(r.get("url", "")), target)]
+                        if not reqs:
+                            raise ValueError("no matching request captured")
+                        actual = str(reqs[-1].get("status"))
+                        ok = _status_matches(int(reqs[-1].get("status") or 0),
+                                             str(expected))
+                    elif kind in ("visible", "text", "value", "count"):
+                        entry = self._resolve_ref(actual_tab, target)
+                        loc = self._locator_for(page, entry)
+                        if kind == "visible":
+                            actual = str(loc.is_visible(timeout=2000))
+                            if expected is None:
+                                want = True
+                            elif isinstance(expected, str):
+                                want = expected.strip().lower() not in (
+                                    "", "false", "0", "no", "off")
+                            else:
+                                want = bool(expected)
+                            ok = (actual == "True") is want
+                        elif kind == "text":
+                            actual = loc.inner_text(timeout=2000)
+                            exp = str(expected)
+                            ok = (actual == exp if check.get("match") == "equals"
+                                  else exp in actual)
+                        elif kind == "value":
+                            actual = loc.input_value(timeout=2000)
+                            ok = actual == str(expected)
+                        else:
+                            actual = str(loc.count())
+                            ok = int(expected) == int(actual)
+                    else:
+                        raise ValueError(f"unsupported check kind '{kind}'")
+                    if not ok:
+                        status = "FAIL"
+                except Exception as exc:  # noqa: BLE001
+                    status = "INCONCLUSIVE"
+                    actual = str(exc)
+                    ok = False
+                if not ok:
+                    failed = True
+                lines.append(
+                    f"[{status}] {i}. {kind} target={target!r} "
+                    f"expected={expected!r} actual={actual!r}"
+                )
+            if failed and evidence_base:
+                _capture_failure_evidence(self, page, actual_tab, evidence_base)
+            return ToolResult(
+                f"Verification ({len(checks)} checks, "
+                f"{sum(1 for line in lines if line.startswith('[PASS]'))} passed):\n"
+                + "\n".join(lines),
+                error=failed,
+            )
+
+        return self._execute_operation("verify", _do_verify, tab_index=tab_index)
 
     # ==================== 导航（go_back/go_forward/reload） ====================
 
@@ -2218,21 +3508,30 @@ class BrowserService:
     # ==================== 诊断（console/requests） ====================
 
     def console(self, clear: bool = False, tab_index: int | None = None,
-                limit: int = 20, console_type: str = "") -> ToolResult:
+                limit: int = 20, console_type: str = "",
+                since: float | None = None) -> ToolResult:
         """返回该 tab 捕获的浏览器 console 消息（自挂载以来累积）。
 
         limit 默认 20，避免广告/统计警告把上下文塞满；console_type 可按
-        error/warning/info/log/debug 过滤。
+        error/warning/info/log/debug 过滤；since 只保留最近 N 秒。
         """
         def _do_console(page):
             actual_tab = self._find_tab_index(page) or 0
             buf = self._console_buffers.get(actual_tab)
             if not buf:
                 return ToolResult("No console messages captured yet.")
-            msgs = list(buf)
-            buffered = len(msgs)
+            raw = list(buf)
+            buffered = len(raw)
             if clear:
                 buf.clear()
+            now = time.time()
+            msgs = []
+            for item in raw:
+                t, m = item[0], item[1]
+                ts = item[2] if len(item) > 2 else None
+                if since is not None and ts is not None and now - ts > since:
+                    continue
+                msgs.append((t, m))
             if console_type:
                 msgs = [(t, m) for t, m in msgs if t == console_type]
                 if not msgs:
@@ -2254,15 +3553,134 @@ class BrowserService:
 
         return self._execute_operation("console", _do_console, tab_index=tab_index)
 
+    def page_errors(self, clear: bool = False, tab_index: int | None = None,
+                    limit: int = 20) -> ToolResult:
+        """返回未捕获异常（pageerror），带堆栈。"""
+        def _do_errors(page):
+            actual_tab = self._find_tab_index(page) or 0
+            buf = self._page_error_buffers.get(actual_tab)
+            if not buf:
+                return ToolResult("No page errors captured yet.")
+            errors = list(buf)
+            if clear:
+                buf.clear()
+            if not errors:
+                return ToolResult("No page errors captured.")
+            limit_n = max(1, min(int(limit or 20), 100))
+            total = len(errors)
+            errors = errors[-limit_n:]
+            lines = []
+            for i, err in enumerate(errors):
+                head = f"[{i}] {err.get('name') or 'Error'}: {err.get('message', '')}"
+                stack = (err.get("stack") or "").strip()
+                if stack:
+                    head += "\n" + "\n".join(stack.splitlines()[:20])
+                lines.append(head)
+            more = "" if total <= len(lines) else f" (showing last {len(lines)} of {total})"
+            return ToolResult(
+                f"Page errors (tab {actual_tab}, {len(lines)}{more}):\n"
+                + "\n".join(lines)
+            )
+
+        return self._execute_operation("page_errors", _do_errors, tab_index=tab_index)
+
+    def websocket_frames(self, clear: bool = False, tab_index: int | None = None,
+                         limit: int = 100, direction: str = "",
+                         url_filter: str = "") -> ToolResult:
+        """返回 WebSocket 连接与收发帧。"""
+        def _do_ws(page):
+            actual_tab = self._find_tab_index(page) or 0
+            buf = self._ws_buffers.get(actual_tab)
+            if not buf:
+                return ToolResult("No WebSocket frames captured yet.")
+            frames = list(buf)
+            if clear:
+                buf.clear()
+            if direction:
+                frames = [f for f in frames if f.get("direction") == direction]
+            if url_filter:
+                frames = [f for f in frames if url_filter in str(f.get("url", ""))]
+            if not frames:
+                return ToolResult("No matching WebSocket frames.")
+            limit_n = max(1, min(int(limit or 100), 500))
+            total = len(frames)
+            frames = frames[-limit_n:]
+            lines = []
+            for f in frames:
+                d = f.get("direction", "")
+                payload = str(f.get("payload") or "")
+                lines.append(f"[{d}] {payload}" if payload else f"[{d}] {f.get('url', '')}")
+            more = "" if total <= len(lines) else f" (showing last {len(lines)} of {total})"
+            return ToolResult(
+                f"WebSocket frames (tab {actual_tab}, {len(lines)}{more}):\n"
+                + "\n".join(lines)
+            )
+
+        return self._execute_operation("websocket", _do_ws, tab_index=tab_index)
+
+    def request_detail(self, index: int = -1, tab_index: int | None = None) -> ToolResult:
+        """返回单条网络请求的完整详情（按列表下标，负数从末尾算）。"""
+        def _do_detail(page):
+            actual_tab = self._find_tab_index(page) or 0
+            buf = self._request_buffers.get(actual_tab)
+            if not buf:
+                return ToolResult("No network requests captured yet.")
+            reqs = list(buf)
+            try:
+                item = reqs[index]
+            except IndexError:
+                return ToolResult(
+                    f"Request index {index} out of range (0..{len(reqs) - 1})",
+                    error=True,
+                )
+            lines = [f"Request #{index if index >= 0 else len(reqs) + index}: "
+                     f"{item.get('method')} {item.get('url')} {item.get('status')}"]
+            if item.get("route_action"):
+                lines.append(f"Route action: {item['route_action']}")
+            if item.get("failure"):
+                lines.append(f"Failure: {item['failure']}")
+            if item.get("resource_type"):
+                lines.append(f"Resource type: {item['resource_type']}")
+            if item.get("redirect_chain"):
+                lines.append("Redirect chain: " + " -> ".join(item["redirect_chain"]))
+            if item.get("req_headers"):
+                lines.append("Request headers: " + json.dumps(
+                    _redact_headers(item["req_headers"]), ensure_ascii=False)[:2000])
+            if item.get("resp_headers"):
+                lines.append("Response headers: " + json.dumps(
+                    _redact_headers(item["resp_headers"]), ensure_ascii=False)[:2000])
+            if item.get("req_body"):
+                lines.append("Request body: " + str(item["req_body"])[:2000])
+            if item.get("body_text"):
+                lines.append("Response body: " + str(item["body_text"])[:_BODY_MAX_CHARS])
+            if item.get("timing"):
+                lines.append("Timing: "
+                             + json.dumps(item["timing"], ensure_ascii=False)[:1000])
+            if item.get("size"):
+                lines.append(f"Size: {item['size']} bytes")
+            return ToolResult("\n".join(lines))
+
+        return self._execute_operation("request_detail", _do_detail, tab_index=tab_index)
+
     def requests(self, clear: bool = False, details: bool = False, body: bool = False,
-                 tab_index: int | None = None, include_extensions: bool = False) -> ToolResult:
-        """返回该 tab 捕获的网络请求。
+                 tab_index: int | None = None, include_extensions: bool = False,
+                 filter_text: str = "", status: str = "", method: str = "",
+                 resource_type: str = "", failed_only: bool = False,
+                 limit: int = 200, since: float | None = None) -> ToolResult:
+        """返回该 tab 捕获的网络请求，支持筛选与聚合。
 
         Args:
             clear: 读取后清空缓冲
             details: True 时展开请求/响应头（默认仅 方法 URL 状态码）
             body: True 时展开捕获到的响应 body（受 content-type/length 阈值限制）
             tab_index: 指定 tab 编号，None 表示使用活跃 tab
+            filter_text: URL 正则（非法正则回退为子串）
+            status: 状态筛选，如 "4xx"、"500"、"200-299"、"failed"
+            method: HTTP 方法精确匹配（不区分大小写）
+            resource_type: document/script/xhr/fetch/image/...
+            failed_only: 只保留 requestfailed 条目
+            limit: 最多返回末尾 N 条
+            since: 只保留最近 N 秒
         """
         def _do_requests(page):
             actual_tab = self._find_tab_index(page) or 0
@@ -2281,26 +3699,54 @@ class BrowserService:
                     else:
                         kept.append(r)
                 reqs = kept
+            if since is not None:
+                cutoff = time.time() - since
+                reqs = [r for r in reqs if float(r.get("ts") or 0) >= cutoff]
+            if filter_text:
+                reqs = [r for r in reqs if _url_matches(r.get("url", ""), filter_text)]
+            if method:
+                reqs = [r for r in reqs if str(r.get("method", "")).upper() == method.upper()]
+            if resource_type:
+                reqs = [r for r in reqs
+                        if str(r.get("resource_type", "")).lower() == resource_type.lower()]
+            if failed_only:
+                reqs = [r for r in reqs if r.get("failure") or r.get("status") == 0]
+            if status:
+                reqs = [r for r in reqs if _status_matches(int(r.get("status") or 0), status)]
             if not reqs:
-                return ToolResult("No network requests captured.")
-            if details:
-                lines = []
-                for r in reqs:
-                    head = f"{r['method']} {r['url']} {r['status']}"
-                    if body and r.get("body_text"):
-                        head += "\n  body: " + r["body_text"][:500]
-                    if r.get("req_headers"):
-                        head += "\n  req headers: " + json.dumps(r["req_headers"], ensure_ascii=False)[:800]
-                    if r.get("resp_headers"):
-                        head += "\n  resp headers: " + json.dumps(r["resp_headers"], ensure_ascii=False)[:800]
-                    lines.append(head)
-            else:
-                lines = [f"{r['method']} {r['url']} {r['status']}" for r in reqs]
-            suffix = f" ({hidden_ext} extension request(s) hidden)" if hidden_ext else ""
-            return ToolResult(
-                f"Network requests (tab {actual_tab}, {len(lines)}){suffix}:\n"
-                + "\n".join(lines)
+                return ToolResult("No matching network requests.")
+            total = len(reqs)
+            counts = _status_counts(reqs)
+            limit_n = max(1, min(int(limit or 200), 1000))
+            reqs = reqs[-limit_n:]
+            head = (
+                f"Network requests (tab {actual_tab}, {len(reqs)} shown / {total} "
+                f"matched) — 2xx:{counts['2xx']} 3xx:{counts['3xx']} "
+                f"4xx:{counts['4xx']} 5xx:{counts['5xx']} failed:{counts['failed']}"
             )
+            lines = []
+            for r in reqs:
+                line = f"{r['method']} {r['url']} {r['status']}"
+                if r.get("route_action"):
+                    line += f" [route:{r['route_action']}]"
+                if r.get("failure"):
+                    line += f" ({r['failure']})"
+                if details:
+                    if r.get("resource_type"):
+                        line += f"\n  type: {r['resource_type']}"
+                    if r.get("req_headers"):
+                        line += "\n  req headers: " + json.dumps(
+                            _redact_headers(r["req_headers"]), ensure_ascii=False)[:800]
+                    if r.get("resp_headers"):
+                        line += "\n  resp headers: " + json.dumps(
+                            _redact_headers(r["resp_headers"]), ensure_ascii=False)[:800]
+                    if r.get("req_body"):
+                        line += "\n  req body: " + str(r["req_body"])[:_BODY_MAX_CHARS]
+                if body and r.get("body_text"):
+                    line += "\n  body: " + r["body_text"][:_BODY_MAX_CHARS]
+                lines.append(line)
+            suffix = f" ({hidden_ext} extension request(s) hidden)" if hidden_ext else ""
+            return ToolResult(head + suffix + ":\n" + "\n".join(lines))
 
         return self._execute_operation("requests", _do_requests, tab_index=tab_index)
 
@@ -2338,6 +3784,11 @@ class BrowserService:
             ToolResult 包含每个 tab 的信息（index, url, title, active）
         """
         def _do_list():
+            # 站点自身关闭的页面不会经过 close_tab；列表示前先清理墓碑。
+            for idx in list(self._page_pool):
+                entry = self._page_pool.get(idx)
+                if entry and entry[0].is_closed():
+                    self._close_page_internal(idx, entry[0])
             if not self._page_pool:
                 return ToolResult("No tabs open")
             lines = []

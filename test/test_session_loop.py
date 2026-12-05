@@ -50,7 +50,7 @@ class TestLoopRepetitionExempt:
             ("message_bus", '{"action": "check"}'),
             ("workflow", '{"action": "status"}'),
             ("cron", '{"action": "history", "job_id": "j"}'),
-            ("browser", '{"action": "wait_for", "selector": "#x"}'),
+            ("browser_wait_for", '{"selector": "#x"}'),
             ("bash", '{"command": "sleep 5"}'),
         )
         for name, args in cases:

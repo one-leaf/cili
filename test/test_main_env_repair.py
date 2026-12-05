@@ -12,6 +12,13 @@ def _fake_result(stdout="", stderr="", returncode=0):
     return SimpleNamespace(stdout=stdout, stderr=stderr, returncode=returncode)
 
 
+def test_requirement_dist_name_strips_version_and_extras():
+    """requirements 行 → 发行名；否则 playwright>=1.62.0 会被当成永远缺失。"""
+    assert main_mod._requirement_dist_names(["playwright>=1.62.0"]) == ["playwright"]
+    assert main_mod._requirement_dist_names(["uvicorn[standard]>=0.27"]) == ["uvicorn"]
+    assert main_mod._requirement_dist_names(["httpx; python_version>'3.8'"]) == ["httpx"]
+
+
 class TestFindBrokenImports:
     """导入探测：解析、失败容错与空输入。"""
 
