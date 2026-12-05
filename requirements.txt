@@ -1,45 +1,43 @@
 # Cili Agent dependencies
 # Web framework dependencies
-httpx
-fastapi
-uvicorn[standard]
-python-multipart
+httpx==0.29.0
+fastapi==0.165.2
+uvicorn[standard]==0.55.0
+python-multipart==0.0.34
 # Agent packages
-requests
-beautifulsoup4
-lxml
-numpy
-pandas
-scipy
-matplotlib
-# matplotlib 的必需传递依赖；显式声明，避免用户 site 隔离后只缺 dateutil
-python-dateutil
-pyyaml
-toml
-Pillow
+requests==2.34.2
+beautifulsoup4==4.15.0
+lxml==6.2.1
+# numpy / scipy 的最新版要求 Python >=3.12，deps Python 是 3.11，钉在最后兼容版本
+numpy==2.4.6
+pandas==3.1.2
+scipy==1.17.1
+matplotlib==3.11.2
+pyyaml==6.0.4
+toml==0.10.2
+Pillow==13.0.0
 # pymupdf：PDF 解析/渲染能力（skills 的 fitz 用法依赖它；SVG 不在此列，按文本读源码）
 # 自带 MuPDF、纯 pip wheel 无原生依赖（cairosvg 在 Windows 需另装 Cairo 原生库，故不用）
-pymupdf
-openpyxl
-playwright>=1.62.0
-playwright-stealth
-python-docx
-python-pptx
-pdfplumber
-pytest
+pymupdf==2.2
+openpyxl==3.1.5
+playwright==1.65.3
+playwright-stealth==2.0.3
+python-docx==1.2.0
+python-pptx==1.0.2
+pdfplumber==0.11.11
+pytest==9.2.0
 # MCP (Model Context Protocol) server client
-mcp
+mcp==2.3.0
 # QQ 接入端（官方 QQ 机器人，仅私聊；未启用时不加载）
-qqbot-agent-sdk
+qqbot-agent-sdk==1.2.2
 # 微信接入端（iLink 个人微信，仅私聊；未启用时不加载）
 # cryptography：媒体 AES-128-ECB 加解密（iLink 的图片/文件是加密传输的）
 # qrcode：扫码登录用，服务端生成二维码 PNG（复用已有的 Pillow）
-cryptography
-qrcode
+cryptography==51.0.1
+qrcode==8.2
 
 # PDF 拆分（pdf2markdown 大文件分片解析）
-pypdf
+pypdf==7.2.0
 
 # TUI 终端渲染（interfaces/tui/render.py）
-rich
-markdown-it-py
+rich==15.0.0

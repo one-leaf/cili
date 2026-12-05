@@ -19,6 +19,16 @@ def test_requirement_dist_name_strips_version_and_extras():
     assert main_mod._requirement_dist_names(["httpx; python_version>'3.8'"]) == ["httpx"]
 
 
+def test_requirement_min_version_parsing():
+    """版本约束 → 最低版本；无约束或排除版本（!=）不触发升级。"""
+    assert main_mod._requirement_min_version("playwright>=1.62.0") == (1, 62, 0)
+    assert main_mod._requirement_min_version("playwright >= 1.62.0") == (1, 62, 0)
+    assert main_mod._requirement_min_version("fastapi==0.165.1") == (0, 165, 1)
+    assert main_mod._requirement_min_version("uvicorn[standard]>=0.27") == (0, 27)
+    assert main_mod._requirement_min_version("httpx") is None
+    assert main_mod._requirement_min_version("httpx!=0.28.0") is None
+
+
 class TestFindBrokenImports:
     """导入探测：解析、失败容错与空输入。"""
 
@@ -150,6 +160,89 @@ class TestInstallPackagesSelfCheck:
 
         assert main_mod._install_packages([""], deep=True) == (True, False)
         assert probe_calls == [["fastapi", "uvicorn"]]
+
+
+class TestOutdatedPackageUpgrade:
+    """requirements 声明版本约束时，已装旧版需升级、已满足不折腾。"""
+
+    @staticmethod
+    def _patch(monkeypatch, required, installed, install_calls):
+        monkeypatch.setattr(main_mod, "_load_requirements", lambda: required)
+        monkeypatch.setattr(main_mod, "_check_installed_packages", lambda: installed)
+        monkeypatch.setattr(main_mod, "_find_broken_packages", lambda pip_exe: [])
+        monkeypatch.setattr(main_mod, "_find_broken_imports", lambda names: [])
+        monkeypatch.setattr(main_mod, "_save_pip_mirror", lambda mirror: None)
+        monkeypatch.setattr(
+            main_mod, "_pip_install_one",
+            lambda pip_exe, pkg, mirrors, idx, extra_args=(): (
+                install_calls.append(pkg) or (True, idx)
+            ),
+        )
+
+    def test_outdated_package_gets_upgraded(self, monkeypatch):
+        install_calls = []
+        self._patch(
+            monkeypatch, ["playwright>=1.62.0", "httpx"],
+            {"playwright": "1.60.0", "httpx": "0.28.1"}, install_calls,
+        )
+
+        # 有包要装 → 调用方重启进程加载新版本
+        assert main_mod._install_packages([""]) == (True, True)
+        assert install_calls == ["playwright>=1.62.0"]
+
+    def test_outdated_upgrade_failure_keeps_running(self, monkeypatch):
+        install_calls = []
+        self._patch(
+            monkeypatch, ["playwright>=1.62.0"],
+            {"playwright": "1.60.0"}, install_calls,
+        )
+        monkeypatch.setattr(
+            main_mod, "_pip_install_one",
+            lambda pip_exe, pkg, mirrors, idx, extra_args=(): (False, idx),
+        )
+
+        # 升级失败（如离线）不阻断启动，也不重启；继续用已装旧版
+        assert main_mod._install_packages([""]) == (True, False)
+
+    def test_failed_package_does_not_exhaust_mirrors_for_next(self, monkeypatch):
+        """首个包全部镜像失败后，后续包仍要从镜像 0 开始尝试。"""
+        install_calls = []
+        self._patch(
+            monkeypatch, ["numpy==2.5.5", "pyyaml==6.0.4"],
+            {"numpy": "2.3.5", "pyyaml": "6.0.2"}, install_calls,
+        )
+        mirror_tries = []
+
+        def fake_install(pip_exe, pkg, mirrors, idx, extra_args=()):
+            mirror_tries.append((pkg, idx))
+            if pkg == "numpy==2.5.5":
+                return False, len(mirrors)  # 全部镜像失败
+            return True, 0
+
+        monkeypatch.setattr(main_mod, "_pip_install_one", fake_install)
+
+        assert main_mod._install_packages(["m1", "m2"]) == (True, True)
+        assert mirror_tries == [("numpy==2.5.5", 0), ("pyyaml==6.0.4", 0)]
+
+    def test_satisfied_or_unconstrained_version_not_upgraded(self, monkeypatch):
+        install_calls = []
+        self._patch(
+            monkeypatch, ["playwright>=1.62.0", "httpx"],
+            {"playwright": "1.65.3", "httpx": "0.28.1"}, install_calls,
+        )
+
+        assert main_mod._install_packages([""]) == (True, False)
+        assert install_calls == []
+
+    def test_pinned_version_does_not_downgrade(self, monkeypatch):
+        install_calls = []
+        self._patch(
+            monkeypatch, ["fastapi==0.165.1"],
+            {"fastapi": "0.170.0"}, install_calls,
+        )
+
+        assert main_mod._install_packages([""]) == (True, False)
+        assert install_calls == []
 
 
 class TestEnvironmentErrorDetection:

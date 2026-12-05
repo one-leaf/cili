@@ -962,6 +962,18 @@ def _requirement_dist_names(required: list[str]) -> list[str]:
     return names
 
 
+def _requirement_min_version(requirement: str) -> tuple[int, ...] | None:
+    """requirements 行 → 最低可接受版本（>= / == / ~= / >），无约束返回 None。
+
+    仅用于判断「已装版本是否太旧需要升级」；``==`` 视为不低于该版本，
+    已装更高时不降级。
+    """
+    match = re.search(r"(>=|==|~=|>)\s*([0-9][^,;\s]*)", requirement)
+    if not match:
+        return None
+    return _version_tuple(match.group(2)) or None
+
+
 def _find_broken_imports(dist_names: list[str]) -> list[dict]:
     """导入探测：找出 dist-info 完好、但模块文件损坏/丢失的包。
 
@@ -1080,13 +1092,9 @@ def _install_packages(
     pip_exe = os.path.join(_DEPS_PYTHON_SCRIPTS, "pip.exe")
     installed = _check_installed_packages()
 
-    # Find missing packages
+    # Find missing or too-old packages
     missing = []
-    # 名字在 ≠ 版本够：AI 快照需要 Playwright >= 1.62，低于则强制升级
-    pw_installed = installed.get("playwright", "")
-    if pw_installed and _version_tuple(pw_installed) < (1, 62, 0):
-        print(f"[setup] Playwright {pw_installed} is too old for AI snapshots; upgrading")
-        missing.append("playwright>=1.62.0")
+    outdated: set[str] = set()
     for pkg in required:
         # 去掉 extras 与版本/环境标记（playwright>=1.62.0 → playwright）
         names = _requirement_dist_names([pkg])
@@ -1095,15 +1103,26 @@ def _install_packages(
         normalized = base_name.lower().replace('-', '_')
 
         # Check if any installed package matches (normalized comparison)
-        found = False
-        for installed_name in installed.keys():
+        installed_version = ""
+        for installed_name, version in installed.items():
             inst_normalized = installed_name.lower().replace('-', '_')
             if inst_normalized == normalized:
-                found = True
+                installed_version = version
                 break
 
-        if not found:
+        if not installed_version:
             missing.append(pkg)
+            continue
+
+        # 名字在 ≠ 版本够：requirements 声明了版本下限/精确版本时，旧版也升级
+        min_version = _requirement_min_version(pkg)
+        if min_version and _version_tuple(installed_version) < min_version:
+            print(
+                f"[setup] {base_name} {installed_version} is older than "
+                f"required ({pkg}); upgrading"
+            )
+            missing.append(pkg)
+            outdated.add(pkg)
 
     if not missing:
         # 名字齐全 ≠ 装得好，两道检查：
@@ -1194,14 +1213,28 @@ def _install_packages(
     print("[setup] Installing...")
 
     current_mirror_idx = 0
+    installed_any = False
     for pkg in missing:
-        ok, current_mirror_idx = _pip_install_one(
+        ok, final_idx = _pip_install_one(
             pip_exe, pkg, pip_mirrors, current_mirror_idx
         )
         if not ok:
+            # final_idx 已走到镜像列表末尾，不能沿用给下一个包——否则后续包
+            # 会从「末尾」开始、一个镜像都不尝试。只在成功时更新工作镜像。
+            if pkg in outdated:
+                print(
+                    f"[setup] Warning: failed to upgrade {pkg}; "
+                    f"continuing with the installed version"
+                )
+                continue
             print(f"[setup] Error: all mirrors failed for {pkg}")
             return False, False
+        installed_any = True
+        current_mirror_idx = final_idx
 
+    if not installed_any:
+        print("[setup] Package upgrades failed; keeping current versions.")
+        return True, False
     # Save the working mirror to config
     _save_pip_mirror(pip_mirrors[min(current_mirror_idx, len(pip_mirrors) - 1)])
     print("[setup] All packages installed.")
