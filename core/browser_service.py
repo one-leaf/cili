@@ -503,11 +503,24 @@ def ensure_editable(loc, entry: dict, ref: str, action: str) -> None:
     ensure_actionable(entry, ref, _EDITABLE_ROLES, action)
 
 # Try to import stealth
+# playwright-stealth 2.x 删除了函数式 stealth_sync，改成 Stealth 实例方法；
+# 1.x 仍只有 stealth_sync。这里做双版本兼容，避免「装了但静默失效」。
 try:
-    from playwright_stealth import stealth_sync
+    from playwright_stealth import Stealth as _StealthClass
+
+    _STEALTH_INSTANCE = _StealthClass()
+
+    def stealth_sync(page):
+        """兼容层：把 2.x 的 Stealth.apply_stealth_sync 适配成旧函数式调用。"""
+        return _STEALTH_INSTANCE.apply_stealth_sync(page)
+
     STEALTH_AVAILABLE = True
-except ImportError:
-    STEALTH_AVAILABLE = False
+except Exception:  # noqa: BLE001 —— 2.x 不可用时回退到 1.x
+    try:
+        from playwright_stealth import stealth_sync  # type: ignore[no-redef]
+        STEALTH_AVAILABLE = True
+    except Exception:  # noqa: BLE001
+        STEALTH_AVAILABLE = False
 
 
 def _cookie_sensitive(name: str, http_only: bool) -> bool:
@@ -2035,8 +2048,13 @@ class BrowserService:
         page = self._get_page()
         if not page:
             return
+        # init script 在页面生命周期内一直生效，每个 page 只需注入一次；
+        # 本方法每次操作都会调用，playwright-stealth 2.x 对重复注入会告警。
+        if getattr(page, "_cili_stealth_applied", False):
+            return
         try:
             stealth_sync(page)
+            setattr(page, "_cili_stealth_applied", True)
         except Exception:
             # Stealth 失败，继续
             pass
