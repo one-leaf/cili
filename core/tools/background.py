@@ -201,11 +201,13 @@ class BackgroundTaskManager:
             cls._tasks.pop(task_id, None)
 
     @classmethod
-    def list_tasks(cls) -> list[dict[str, Any]]:
-        """List all background tasks with their status."""
+    def list_tasks(cls, session_id: str = "") -> list[dict[str, Any]]:
+        """List background tasks, optionally scoped to one session (owner)."""
         with cls._lock:
             result = []
             for task_id, task in cls._tasks.items():
+                if session_id and task.session_id and task.session_id != session_id:
+                    continue
                 # Check status
                 if task.kind == "shell" and task.process:
                     if task.process.poll() is not None and task.status not in ("killed", "stopped"):
@@ -225,6 +227,24 @@ class BackgroundTaskManager:
                     "created_at": task.created_at,
                 })
             return result
+
+
+def owned_task(task_id: str, session: Any):
+    """取任务并校验归属：只允许操作本会话（含其子代理）创建的任务。
+
+    注册表是进程级单例，任务编号还会跨会话递增；不做归属校验时，A 会话
+    可以读到 B 会话的输出、甚至 kill 掉别人的进程。BackgroundMixin 与
+    AgentBackgroundMixin 共用（后者经 AgentTool 混入，不继承 BackgroundMixin）。
+    """
+    task = BackgroundTaskManager.get(task_id)
+    if not task:
+        return None, ToolResult(f"Error: task '{task_id}' not found", error=True)
+    owner = owner_session_id(session)
+    if owner and getattr(task, "session_id", "") and task.session_id != owner:
+        return None, ToolResult(
+            f"Error: task '{task_id}' belongs to another session "
+            "(background tasks are session-scoped)", error=True)
+    return task, None
 
 
 class BackgroundMixin:
@@ -377,9 +397,9 @@ class BackgroundMixin:
 
     def _read_background_task(self, task_id: str) -> ToolResult:
         """Read accumulated output from a background task (non-blocking)."""
-        task = BackgroundTaskManager.get(task_id)
-        if not task:
-            return ToolResult(f"Error: task '{task_id}' not found", error=True)
+        task, denied = owned_task(task_id, getattr(self, "session", None))
+        if denied:
+            return denied
 
         # Drain queue (non-blocking)
         output_parts = []
@@ -445,9 +465,9 @@ class BackgroundMixin:
 
     def _kill_background_task(self, task_id: str) -> ToolResult:
         """Terminate a background task."""
-        task = BackgroundTaskManager.get(task_id)
-        if not task:
-            return ToolResult(f"Error: task '{task_id}' not found", error=True)
+        task, denied = owned_task(task_id, getattr(self, "session", None))
+        if denied:
+            return denied
 
         if task.process is None:
             return ToolResult(f"Error: task '{task_id}' is a session/agent task (no process)", error=True)
@@ -478,9 +498,9 @@ class BackgroundMixin:
         if not task_id:
             return ToolResult("Error: task_id is required", error=True)
 
-        task = BackgroundTaskManager.get(task_id)
-        if not task:
-            return ToolResult(f"Error: task '{task_id}' not found", error=True)
+        task, denied = owned_task(task_id, getattr(self, "session", None))
+        if denied:
+            return denied
 
         # Session 型任务没有 process（审查 P1-22）
         if task.process is None:
@@ -504,7 +524,8 @@ class BackgroundMixin:
 
     def _list_background_tasks(self) -> ToolResult:
         """List all background tasks with their status."""
-        tasks = BackgroundTaskManager.list_tasks()
+        session_id = owner_session_id(getattr(self, "session", None))
+        tasks = BackgroundTaskManager.list_tasks(session_id=session_id)
         if not tasks:
             return ToolResult("No background tasks")
 

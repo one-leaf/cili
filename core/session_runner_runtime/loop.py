@@ -33,7 +33,12 @@ from core.tools.permission import (
     judge_unavailable_text,
     no_channel_text,
 )
-from core.untrusted import UNTRUSTED_DATA_BEGIN, UNTRUSTED_DATA_END
+from core.untrusted import (
+    TRUSTED_COMMAND_HEADER,
+    UNTRUSTED_DATA_BEGIN,
+    UNTRUSTED_DATA_END,
+    split_inbox_messages,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -934,15 +939,28 @@ class Loop:
                 # 未读、下轮重投，不再「消费后失败即丢失」（审查 P2）
                 unread = mbus.receive(session_id, mark_read=False)
                 if unread:
-                    # 合并所有通知内容，注入为单条 user 消息
-                    notifications = [m.get("content", "") for m in unread if m.get("content")]
-                    if notifications:
-                        combined = "\n".join(notifications)
+                    # 按来源分流：父代理下发的 command 属可信指令，其余（含兄弟代理、
+                    # 通知、转述网页内容）一律仍按不可信数据处理，包不可信边界。
+                    # 发送者 id 由邮箱在服务端按调用方身份赋值，无法冒充父会话。
+                    master_id = getattr(runner, "master_session_id", "") or ""
+                    trusted_cmds, untrusted = split_inbox_messages(
+                        unread, {master_id} if master_id else set())
+                    parts: list[str] = []
+                    if trusted_cmds:
+                        parts.append(TRUSTED_COMMAND_HEADER + "\n"
+                                     + "\n".join(m.get("content", "") for m in trusted_cmds))
+                    if untrusted:
                         # 跨会话/跨代理消息可能转述网页等外部内容：与 receive 工具一致，
                         # 整段包一次不可信边界（合并后包一次，不逐条包）。
+                        parts.append(UNTRUSTED_DATA_BEGIN
+                                     + "\n".join(m.get("content", "") for m in untrusted)
+                                     + UNTRUSTED_DATA_END)
+                    if parts:
+                        # 单条消息注入：避免相邻两条 user 消息触发角色交替限制，
+                        # 也避免第二条失败时第一条已被消费、下轮重复注入可信指令。
                         runner.add_message(
                             "user",
-                            UNTRUSTED_DATA_BEGIN + combined + UNTRUSTED_DATA_END,
+                            "\n\n".join(parts),
                             meta={"background_notification": True},
                         )
                         # 只确认本次注入的这批；注入期间新到的消息保持未读。

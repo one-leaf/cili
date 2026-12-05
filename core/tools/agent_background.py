@@ -15,6 +15,7 @@ from core.agent_stats import AgentStats
 from core.tools.background import (
     BackgroundTask,
     BackgroundTaskManager,
+    owned_task,
     owner_session_id,
 )
 from core.tools.result import ToolResult
@@ -288,9 +289,9 @@ class AgentBackgroundMixin:
 
     def _read_background_runner(self, task_id: str) -> ToolResult:
         """Read status and output from a background Runner."""
-        task = BackgroundTaskManager.get(task_id)
-        if not task:
-            return ToolResult(f"Error: task '{task_id}' not found", error=True)
+        task, denied = owned_task(task_id, getattr(self, "session", None))
+        if denied:
+            return denied
 
         if task.kind != "agent":
             return ToolResult(f"Error: task '{task_id}' is not a Runner", error=True)
@@ -339,9 +340,9 @@ class AgentBackgroundMixin:
 
     def _kill_background_runner(self, task_id: str) -> ToolResult:
         """Terminate a background Runner."""
-        task = BackgroundTaskManager.get(task_id)
-        if not task:
-            return ToolResult(f"Error: task '{task_id}' not found", error=True)
+        task, denied = owned_task(task_id, getattr(self, "session", None))
+        if denied:
+            return denied
 
         if task.kind != "agent":
             return ToolResult(f"Error: task '{task_id}' is not a Runner", error=True)

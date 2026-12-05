@@ -121,3 +121,19 @@ class TestBashOutputStreaming:
             tool.on_output = None
         assert not result.error
         assert "streamed-line" in "".join(chunks)
+
+
+def test_background_tasks_scoped_by_owner_session():
+    """后台任务注册表是进程级单例：按会话过滤后不能再看到他人任务。"""
+    from core.tools.background import BackgroundTask, BackgroundTaskManager
+
+    saved = dict(BackgroundTaskManager._tasks)
+    BackgroundTaskManager._tasks.clear()
+    try:
+        BackgroundTaskManager.register(BackgroundTask(task_id="bg-a", command="a", session_id="s1"))
+        BackgroundTaskManager.register(BackgroundTask(task_id="bg-b", command="b", session_id="s2"))
+        assert [t["task_id"] for t in BackgroundTaskManager.list_tasks(session_id="s1")] == ["bg-a"]
+        assert {t["task_id"] for t in BackgroundTaskManager.list_tasks()} == {"bg-a", "bg-b"}
+    finally:
+        BackgroundTaskManager._tasks.clear()
+        BackgroundTaskManager._tasks.update(saved)
