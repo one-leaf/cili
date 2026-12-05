@@ -35,6 +35,7 @@ from core.session import (
     MESSAGES_FILE,
     META_FILE,
     SessionStore,
+    is_real_user_input,
     load_history_messages,
     load_history_meta,
     preview_from_messages,
@@ -45,6 +46,7 @@ from core.session import (
 )
 from core.session_owner import is_mine, owner_fields, owner_label
 from core.teen_mode import deny_message, get_teen_mode
+from core.text_extract import real_user_text
 from core.time_utils import now_str
 from core.workspace_relocation import (
     MigrationError,
@@ -439,15 +441,16 @@ def _scan_session_brief(session_dir: Path) -> tuple[str, int]:
     message_count = 0
     for line in read_jsonl(session_dir / MESSAGES_FILE):
         message_count += 1
-        if line.get("role") == "user":
-            content = line.get("content", "")
-            if isinstance(content, list):
-                for block in content:
-                    if block.get("type") == "text":
-                        preview = block.get("text", "")[:200]
-                        break
-            elif isinstance(content, str):
-                preview = content[:200]
+        if line.get("role") != "user":
+            continue
+        msg = {"role": "user", "content": line.get("content", ""),
+               "_meta": line.get("meta") or {}}
+        # 跳过 baseline / 附件 / 合成消息，只取真实用户输入
+        if not is_real_user_input(msg):
+            continue
+        text = real_user_text(msg, join_all=True).strip()
+        if text:
+            preview = text[:200]
     return preview, message_count
 
 
@@ -652,7 +655,9 @@ async def import_session(workspace_uuid: str, payload: dict = Body(...),
             raise HTTPException(status_code=400, detail="消息格式非法")
         role = str(item.get("role") or "")
         content = item.get("content")
-        if role not in ("user", "assistant") or not isinstance(content, (str, list)):
+        # system 是安全边界的系统事件（环境 baseline / 循环警告等），导出会保留，
+        # 导入时必须原样接受，否则带事件的会话导出后无法再导入。
+        if role not in ("user", "assistant", "system") or not isinstance(content, (str, list)):
             raise HTTPException(status_code=400, detail="消息格式非法（role/content）")
         if isinstance(content, list):
             # 外部工具结果文件不随导入复制；内容已内联在 block 里

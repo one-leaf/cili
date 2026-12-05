@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from core.session import MESSAGES_FILE, message_from_line, read_jsonl, read_meta
-from core.text_extract import message_text
+from core.text_extract import message_text, real_user_text
 from core.untrusted import UNTRUSTED_DATA_BEGIN, UNTRUSTED_DATA_END
 
 _SNIPPET_MAX = 200
@@ -49,6 +49,17 @@ def _blocks(content: Any) -> list[dict[str, Any]]:
     return [block for block in content if isinstance(block, dict)] if isinstance(content, list) else []
 
 
+def _summary_text(meta: dict[str, Any], content: Any) -> str:
+    """摘要节点只取摘要 block，跳过重建消息里的 baseline / 项目指令前缀。"""
+    idx = meta.get("summary_block")
+    if isinstance(idx, int) and not isinstance(idx, bool) and isinstance(content, list):
+        if 0 <= idx < len(content):
+            block = content[idx]
+            if isinstance(block, dict) and block.get("type") == "text":
+                return str(block.get("text") or "")
+    return _text_from_content(content)
+
+
 def _compaction_event(seq: int, ts: str, meta: dict[str, Any], content: Any) -> dict[str, Any]:
     event_meta = meta.get("compaction_event")
     if isinstance(event_meta, dict):
@@ -73,7 +84,7 @@ def _compaction_event(seq: int, ts: str, meta: dict[str, Any], content: Any) -> 
         "ts": ts,
         "type": "compaction",
         "title": _COMPACTION_TITLES.get(layer, f"上下文压缩 · L{layer}"),
-        "snippet": _clip(_text_from_content(content), _SUMMARY_MAX),
+        "snippet": _clip(_summary_text(meta, content), _SUMMARY_MAX),
         "meta": {
             "seq": seq,
             "compaction_layer": layer,
@@ -163,7 +174,12 @@ def build_timeline(session_dir: Path | str) -> dict[str, Any]:
             continue
 
         if role == "user":
-            text = _text_from_content(content)
+            # 动态注入 / 附件 / 收尾提示不是用户输入，不出节点
+            if any(msg_meta.get(key) for key in
+                   ("dynamic_context", "attachment", "separate", "agent_wrapup")):
+                continue
+            # 首条 user 里的 baseline / 项目指令 block 不算用户输入
+            text = real_user_text(msg)
             if text:
                 events.append({
                     "id": f"msg:{seq}",

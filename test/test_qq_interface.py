@@ -87,11 +87,13 @@ class TestInterfaceCapsPromptBlock:
     """interface_caps 块按驱动接口注入能力段。
 
     原 ``interface_hint`` 的两块 send_user_file 散文已并入接口能力档案
-    （``core/interface_profile.py``），QQ 的提示词断言随之改为能力段内容。
+    （``core/interface_profile.py``），动态上下文把它作为首条 user 的
+    ``<system-reminder>`` 注入，**不再进静态 system prompt**。
     """
 
     def _prompt_text(self, runner) -> str:
-        return "\n".join(runner._build_system_prompt())
+        from core.dynamic_context import gather
+        return "\n".join(gather(runner)["user_blocks"])
 
     def test_absent_when_undeclared(self, runner):
         """交互态未声明接口：不注入任何能力段（宁缺勿猜）。"""
@@ -103,6 +105,7 @@ class TestInterfaceCapsPromptBlock:
         text = self._prompt_text(runner)
         assert "Response Surface" in text
         assert "QQ private chat" in text
+        assert "Response Surface" not in "\n".join(runner._build_system_prompt())
 
     def test_present_for_web(self, runner):
         runner.set_turn_interface("web")

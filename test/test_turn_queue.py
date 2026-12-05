@@ -177,8 +177,9 @@ class TestDrainBudget:
 class TestMergeQueuedTurns:
     def test_text_items_joined_with_blank_line(self):
         items = [_item("a"), _item("b")]
-        user_input, meta = merge_queued_turns(items)
+        user_input, meta, extra = merge_queued_turns(items)
         assert user_input == "a\n\nb"
+        assert extra == []
         assert meta["merged_count"] == 2
         assert meta["queued_ids"] == [it.item_id for it in items]
         assert meta["queued_interfaces"] == ["web", "web"]
@@ -189,7 +190,7 @@ class TestMergeQueuedTurns:
             _item("", image_data="BBB"),
             _item("third"),
         ]
-        user_input, meta = merge_queued_turns(items)
+        user_input, meta, extra = merge_queued_turns(items)
         assert isinstance(user_input, list)
         types = [b["type"] for b in user_input]
         assert types == ["text", "image", "image", "text"]

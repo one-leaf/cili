@@ -65,6 +65,49 @@ def _messages():
     ]
 
 
+class TestExtractionInput:
+    """记忆提取只看真实用户文本，注入 block 不参与。"""
+
+    def test_skips_injected_blocks(self):
+        from core.memory_pipeline import _build_extraction_input
+
+        msgs = [
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": "记忆 baseline：用户喜欢深色主题"},
+                    {"type": "text", "text": "<project_instructions>项目规则</project_instructions>"},
+                    {"type": "text", "text": "帮我重构登录模块"},
+                ],
+                "_meta": {"injected_blocks": [0, 1], "real_input_block": 2},
+            },
+            {"role": "assistant", "content": "好的"},
+        ]
+        prompt = _build_extraction_input(msgs)
+        assert prompt
+        content = prompt[0].content
+        assert "帮我重构登录模块" in content
+        assert "记忆 baseline" not in content
+        assert "项目规则" not in content
+
+    def test_skips_attachment_and_dynamic_messages(self):
+        from core.memory_pipeline import _build_extraction_input
+
+        msgs = [
+            {"role": "user", "content": "真实输入", "_meta": {"id": "m1"}},
+            {"role": "user", "content": "<ide_opened_file>a.py</ide_opened_file>",
+             "_meta": {"attachment": {"path": "a.py"}, "separate": True}},
+            {"role": "user", "content": "<system-reminder>[block 0] 记忆更新</system-reminder>",
+             "_meta": {"dynamic_context": "diff"}},
+        ]
+        prompt = _build_extraction_input(msgs)
+        assert prompt
+        content = prompt[0].content
+        assert "真实输入" in content
+        assert "ide_opened_file" not in content
+        assert "记忆更新" not in content
+
+
 class TestUpdatePreservesFields:
     def test_update_without_description_keeps_existing(self, projects_dir):
         """P1-6：整合 op 只改 content 时，不能把 description 清空或 source 改成 derived。"""

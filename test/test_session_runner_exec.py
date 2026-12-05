@@ -239,7 +239,7 @@ class TestContextPressure:
         assert ratio >= 1.0
 
     def test_no_mid_turn_compact_between_80_and_100(self, runner, monkeypatch):
-        """80%–100% 只记待压缩，不注入模型可见收尾提示。"""
+        """80%–100% 不压缩，只发一条 context_warning system 提示（同周期一次）。"""
         monkeypatch.setattr(runner.model, "max_context_tokens", 1000)
         runner.add_message("user", "x" * 4800)
 
@@ -249,10 +249,12 @@ class TestContextPressure:
             runner._check_and_compress()
 
         compact.assert_not_called()
-        assert not any(
-            (m.get("_meta") or {}).get("context_warning")
-            for m in runner.messages
-        )
+        warnings = [
+            m for m in runner.messages
+            if (m.get("_meta") or {}).get("context_warning")
+        ]
+        assert len(warnings) == 1
+        assert warnings[0]["role"] == "system"
         assert runner._pending_compact_notified is True
 
     def test_force_compact_at_100_percent(self, runner, monkeypatch):
@@ -313,6 +315,34 @@ class TestContextPressure:
         runner.add_message("user", "循环警告", meta={"loop_warning": True})
         assert runner.runner._last_user_input_text() == "真实输入"
 
+    def test_last_user_input_attachment_only_turn(self, runner):
+        """纯附件回合：不回退到上一轮任务描述。"""
+        runner.add_message("user", "旧任务")
+        runner.add_message("user", "", meta={"queued_ids": ["q1"]})
+        runner.add_message("user", [{
+            "type": "text", "text": "<ide_opened_file>a.png</ide_opened_file>",
+        }], meta={"attachment": {"path": "a.png"}, "separate": True})
+        assert runner.runner._last_user_input_text() == "（用户发送了附件）"
+
+    def test_last_user_input_direct_attachment_only_turn(self, runner):
+        """直连附件回合（没有空 user 消息）：不能回退到上一轮任务。"""
+        runner.add_message("user", "旧任务")
+        runner.add_message("assistant", "旧答复")
+        runner.add_message("user", [{
+            "type": "text", "text": "<ide_opened_file>a.png</ide_opened_file>",
+        }], meta={"attachment": {"path": "a.png"}, "separate": True})
+        assert runner.runner._last_user_input_text() == "（用户发送了附件）"
+
+    def test_last_user_input_attachment_turn_keeps_same_turn_text(self, runner):
+        """正文 + 附件同回合：仍取本回合正文。"""
+        runner.add_message("user", "旧任务")
+        runner.add_message("assistant", "旧答复")
+        runner.add_message("user", "本轮问题")
+        runner.add_message("user", [{
+            "type": "text", "text": "<ide_opened_file>a.png</ide_opened_file>",
+        }], meta={"attachment": {"path": "a.png"}, "separate": True})
+        assert runner.runner._last_user_input_text() == "本轮问题"
+
     def test_force_compact_failure_does_not_inject_warning(self, runner, monkeypatch):
         """100% 压缩未生效（消息不足/摘要失败）时只记录，不注入收尾提示。"""
         monkeypatch.setattr(runner.model, "max_context_tokens", 1000)
@@ -331,3 +361,33 @@ class TestContextPressure:
             (m.get("_meta") or {}).get("context_warning")
             for m in runner.messages
         )
+
+
+def test_autonomous_exec_uses_session_store(tmp_path):
+    """worker/lite 的 exec 目录与主会话同构：messages/index/meta 三件套。"""
+    from unittest.mock import MagicMock
+
+    from core.session import SessionStore
+    from core.session_runner import SessionRunner
+    from test.support import make_dgx_config
+
+    master = SessionStore.create_new_session(tmp_path, "M")
+    exec_id = "exec_ab12"
+    exec_dir = master.session_dir / exec_id
+    with patch("core.session_runner.create_tools", return_value=[]), \
+         patch("core.session_runner.create_llm_client", return_value=MagicMock()):
+        runner = SessionRunner(
+            make_dgx_config("anthropic"), role="worker", task="测试任务",
+            exec_id=exec_id, session_dir=exec_dir,
+        )
+
+    assert runner.session is not None
+    runner.add_message("user", "hello", meta={"pinned": True})
+    runner._finalize("completed", "done", 1)
+
+    assert (exec_dir / "messages.jsonl").exists()
+    assert (exec_dir / "meta.json").exists()
+    data = master.agent_logs.load_execution(exec_id)
+    assert data["status"] == "completed"
+    assert data["task"] == "测试任务"
+    assert any(m["content"] == "hello" for m in data["messages"])

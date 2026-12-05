@@ -15,7 +15,7 @@ from core.output_sink import OutputSink
 from core.session import SessionStore
 
 # 从 conftest 导入 DGX 配置工具
-from test.support import make_dgx_config
+from test.support import make_dgx_config, mid_system_unsupported
 
 # ── Fixtures ──────────────────────────────────────────────────────────────────
 
@@ -31,7 +31,10 @@ def dgx_config(protocol, dgx_available):
     """当前协议对应的 DGX Config。
 
     依赖 dgx_available：服务器不可达时使用本 fixture 的测试整组跳过。
+    后端拒绝中途 system 时同样跳过：该模型无法运行本方案（设计 5.10.11）。
     """
+    if mid_system_unsupported(protocol):
+        pytest.skip(f"DGX {protocol} 后端不支持中途 system 消息（设计 5.10.11）")
     return make_dgx_config(protocol)
 
 
@@ -98,7 +101,8 @@ class TestMasterAgentIntegration:
         assert "4" in full_output, f"[{protocol}] Expected '4' in output, got: {full_output}"
         assert len(runner.messages) >= 2
         assert runner.messages[0]["role"] == "user"
-        assert runner.messages[1]["role"] == "assistant"
+        # 首条 user 之后是环境 system，assistant 在其后（设计 3.1.4）
+        assert any(m["role"] == "assistant" for m in runner.messages)
         runner.cleanup()
 
     def test_tool_execution(self, dgx_config, workspace_uuid, test_workspace_dir, protocol):
@@ -152,9 +156,9 @@ class TestMasterAgentIntegration:
         assert len(agent2.messages) == msg_count_1, \
             f"[{protocol}] Expected {msg_count_1} messages, got {len(agent2.messages)}"
 
+        from core.text_extract import real_user_text
         user_msg = next(
-            (m for m in agent2.messages
-             if m["role"] == "user" and isinstance(m["content"], str) and "pineapple" in m["content"]),
+            (m for m in agent2.messages if "pineapple" in real_user_text(m)),
             None
         )
         assert user_msg is not None, f"[{protocol}] 'pineapple' message not found"
@@ -218,6 +222,8 @@ class TestAgentIntegration:
         """创建并运行 Worker Agent（DGX 配置直传）。"""
         from core.session_runner import SessionRunner
 
+        if mid_system_unsupported(protocol):
+            pytest.skip(f"DGX {protocol} 后端不支持中途 system 消息（设计 5.10.11）")
         dgx_config = make_dgx_config(protocol)
         session_dir = test_workspace_dir / f"agent_{secrets.token_hex(4)}"
         session_dir.mkdir(parents=True, exist_ok=True)
@@ -289,6 +295,8 @@ class TestAgentIntegration:
         session_dir = test_workspace_dir / "cron_sessions" / exec_id
         session_dir.mkdir(parents=True, exist_ok=True)
 
+        if mid_system_unsupported(protocol):
+            pytest.skip(f"DGX {protocol} 后端不支持中途 system 消息（设计 5.10.11）")
         dgx_config = make_dgx_config(protocol)
         from core.session_runner import SessionRunner
         runner = SessionRunner(
@@ -308,16 +316,23 @@ class TestAgentIntegration:
         with open(index_file, "r", encoding="utf-8") as f:
             saved_data = json.load(f)
         assert saved_data.get("session_id") == exec_id
-        # 消息已独立到 epoch JSONL（index.json 只留元数据）
+        # 消息已独立到 messages.jsonl（index.json 只留 commits 元数据）
         assert "messages" not in saved_data
-        assert _read_agent_messages(session_dir), "epoch messages jsonl should exist"
+        assert _read_agent_messages(session_dir), "messages.jsonl should exist"
 
 
 # ── 辅助函数 ──────────────────────────────────────────────────────────────────
 
 
 def _read_agent_messages(session_dir):
-    """读取 Agent 的消息列表：优先 epoch JSONL，回退旧版 index.json messages。"""
+    """读取 Agent 的消息列表：优先新格式 messages.jsonl，回退旧 epoch / index。"""
+    jsonl = session_dir / "messages.jsonl"
+    if jsonl.exists():
+        return [
+            json.loads(line)
+            for line in jsonl.read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        ]
     epoch_files = sorted(
         (session_dir / "epochs").glob("*.messages.jsonl"),
         key=lambda p: int(p.name.split(".", 1)[0]) if p.name.split(".", 1)[0].isdigit() else 0,

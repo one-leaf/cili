@@ -112,8 +112,11 @@ function _renderGauge(data) {
     const pct = Math.round(ratio * 100);
     const maxTokens = Number(data.max_context_tokens) || 0;
     const messageTokens = Number(data.context_tokens) || 0;
-    const tokens = data.total_context_tokens != null
-        ? Number(data.total_context_tokens) : messageTokens;
+    const last = data.last_request || null;
+    const tokens = last
+        ? Number(last.total_tokens) || 0
+        : (data.total_context_tokens != null
+            ? Number(data.total_context_tokens) : messageTokens);
 
     _ctxBtn.hidden = false;
     if (ratio >= CONTEXT_LEVEL_DANGER) {
@@ -128,8 +131,10 @@ function _renderGauge(data) {
     _ctxBar.style.strokeDashoffset = String(100 - ringPct);
     _ctxPct.textContent = pct < 1 && tokens > 0 ? '<1%' : `${pct}%`;
 
+    const staleNote = data.stale ? '（已压缩，下一轮请求后更新）' : '';
+    const switchNote = last && last.note ? `（${last.note}）` : '';
     const label = maxTokens > 0
-        ? `上下文占用 ${pct}%（${_fmtInt(tokens)} / ${_fmtInt(maxTokens)} tokens）`
+        ? `上下文占用 ${pct}%（${_fmtInt(tokens)} / ${_fmtInt(maxTokens)} tokens）${staleNote}${switchNote}`
         : '上下文占用（上下文预算未配置）';
     _ctxBtn.title = label;
     _ctxBtn.setAttribute('aria-label', label);
@@ -152,8 +157,11 @@ function _renderPopover(data) {
     const ratio = Number(data.ratio) || 0;
     const pct = Math.round(ratio * 100);
     const messageTokens = Number(data.context_tokens) || 0;
-    const tokens = data.total_context_tokens != null
-        ? Number(data.total_context_tokens) : messageTokens;
+    const last = data.last_request || null;
+    const tokens = last
+        ? Number(last.total_tokens) || 0
+        : (data.total_context_tokens != null
+            ? Number(data.total_context_tokens) : messageTokens);
     const maxTokens = Number(data.max_context_tokens) || 0;
     const usage = data.usage || {};
     const sess = data.session || {};
@@ -164,9 +172,14 @@ function _renderPopover(data) {
     const thresholdPct = Math.round((Number(data.compact_threshold_ratio) || 0.8) * 100);
     const overThreshold = maxTokens > 0 && tokens >= Number(data.compact_threshold_tokens || 0);
 
+    const sourceTag = last
+        ? (data.stale
+            ? '<span class="ctx-tag">上次请求实际 · 已压缩</span>'
+            : '<span class="ctx-tag">上次请求实际</span>')
+        : (data.estimated ? '<span class="ctx-tag">存盘估算</span>' : '');
     const modelLabel = `${escapeHtml(model.name || '—')}`
         + (model.protocol ? `（${escapeHtml(model.protocol)}）` : '')
-        + (data.estimated ? '<span class="ctx-tag">存盘估算</span>' : '');
+        + sourceTag;
 
     // 按模型分桶：最多 5 条
     const buckets = Object.entries(usage.models || {}).filter(([, b]) => b && typeof b === 'object');
@@ -176,6 +189,9 @@ function _renderPopover(data) {
     )).join('');
     const more = buckets.length > 5
         ? `<div class="ctx-model">等 ${buckets.length} 个模型</div>` : '';
+    const msgBreakdown = Number(sess.subagent_message_count) > 0
+        ? `（主 ${_fmtInt(sess.main_message_count)} + 子代理 ${_fmtInt(sess.subagent_message_count)}）`
+        : '';
 
     const warning = overThreshold
         ? `<div class="ctx-warning">已达 80% 软线（${thresholdPct}%）：先降级图片，下一轮用户输入前压缩早期历史</div>`
@@ -192,6 +208,8 @@ function _renderPopover(data) {
         </div>
         <div class="ctx-bar-meta">
             ${_fmtInt(tokens)} / ${_fmtInt(maxTokens)} tokens · 剩余 ${_fmtInt(data.remaining_tokens)}
+            ${data.stale ? ' · 已压缩，下一轮请求后更新' : ''}
+            ${last && last.note ? ` · ${escapeHtml(last.note)}` : ''}
         </div>
         ${warning}
         <div class="ctx-section">
@@ -201,6 +219,7 @@ function _renderPopover(data) {
         </div>
         <div class="ctx-section-title">上下文构成</div>
         <div class="ctx-section">
+            ${last ? _row('上次请求', `${_fmtInt(last.prompt_tokens)} + ${_fmtInt(last.output_tokens)} = ${_fmtInt(last.total_tokens)} tokens`) : ''}
             ${_row('消息体', `${_fmtInt(messageTokens)} tokens`)}
             ${_row('系统提示词', data.system_prompt_tokens == null
                 ? '—（需下一次回合后统计）' : `≈ ${_fmtInt(data.system_prompt_tokens)} tokens`)}
@@ -214,7 +233,7 @@ function _renderPopover(data) {
             ${_row('会话 ID', escapeHtml(data.session_id || ''),
                 '<button class="ctx-copy" type="button" data-copy-session '
                 + 'title="复制会话 ID" aria-label="复制会话 ID">⧉</button>')}
-            ${_row('消息', `${_fmtInt(sess.message_count)} 条 · 用户 ${_fmtInt(sess.user_turn_count)} 轮`)}
+            ${_row('消息', `${_fmtInt(sess.message_count)} 条${msgBreakdown} · 用户 ${_fmtInt(sess.user_turn_count)} 轮`)}
             ${_row('创建', escapeHtml(sess.created_at || '未知'))}
             ${_row('更新', escapeHtml(sess.updated_at || '未知'))}
         </div>

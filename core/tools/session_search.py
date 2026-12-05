@@ -9,7 +9,8 @@ from __future__ import annotations
 from datetime import datetime
 
 from core.config import get_workspace_sessions_dir
-from core.session import MESSAGES_FILE, read_jsonl, read_meta
+from core.session import MESSAGES_FILE, USER_TEXT_SKIP_META, read_jsonl, read_meta
+from core.text_extract import real_user_text
 from core.tools.base import Tool, ToolResult
 
 
@@ -77,11 +78,28 @@ class SessionSearchTool(Tool):
                 if scanned >= self.MAX_MESSAGES_SCANNED:
                     break
                 scanned += 1
-                text = self._extract_text(line.get("content"))
+                role = line.get("role", "?")
+                line_meta = line.get("meta") if isinstance(line.get("meta"), dict) else {}
+                if role == "user" and any(line_meta.get(k) for k in USER_TEXT_SKIP_META):
+                    continue
+                if role == "user":
+                    has_injection = any(
+                        line_meta.get(k)
+                        for k in ("injected_blocks", "user_layer_blocks", "summary_block")
+                    )
+                    text = real_user_text(
+                        {"role": "user", "content": line.get("content"), "_meta": line_meta},
+                        join_all=True,
+                    )
+                    if not text and not has_injection:
+                        # 工具结果等非文本 user 消息仍按原逻辑递归提取
+                        text = self._extract_text(line.get("content"))
+                else:
+                    text = self._extract_text(line.get("content"))
                 if text and needle in text.lower():
                     matches.append({
                         "seq": line.get("seq"),
-                        "role": line.get("role", "?"),
+                        "role": role,
                         "text": self._clip(text),
                     })
                     if len(matches) >= per_session:

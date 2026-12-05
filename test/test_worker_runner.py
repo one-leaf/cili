@@ -192,7 +192,8 @@ class TestWorkerBudgetAwareness:
 
         warn_msgs = [m for m in runner.messages if m.get("_meta", {}).get("budget") == "warn"]
         assert len(warn_msgs) == 1
-        assert "8/10" in warn_msgs[0]["content"][0]["text"]
+        assert warn_msgs[0]["role"] == "system"
+        assert "8/10" in warn_msgs[0]["content"]
 
     def test_final_notice_skips_check_phase(self):
         """final 预警后模型输出文本 → 跳过检查阶段，直接返回 budget_wrapup"""
@@ -232,8 +233,8 @@ class TestWorkerBudgetAwareness:
         assert len(warn_msgs) == 0
         assert result["budget_wrapup"] is True
 
-    def test_timeout_wrapup_success(self):
-        """循环耗尽 → 兜底 LLM 调用生成总结，status=timeout 且带 summary/wrapped_up"""
+    def test_iteration_exhaustion_hard_stops(self):
+        """迭代耗尽不再调用 LLM 兜底：直接 hard-stop，标 truncated。"""
         runner = self._make_runner()
         runner.max_iterations = 3
 
@@ -242,34 +243,12 @@ class TestWorkerBudgetAwareness:
              patch.object(runner, "_execute_tool", return_value=_make_tool_result()), \
              patch.object(runner, "_call_llm", side_effect=responses), \
              patch.object(runner.client, "chat") as mock_chat:
-            mock_resp = MagicMock()
-            mock_resp.usage = None  # 防 MagicMock 混入 _update_usage
-            mock_resp.get_text.return_value = "兜底总结文本"
-            mock_chat.return_value = mock_resp
-            result = runner.run()
-
-        assert result["status"] == "timeout"
-        assert result["summary"] == "兜底总结文本"
-        assert result["wrapped_up"] is True
-        assert "summary" in result
-        # 兜底调用不带 tools，杜绝再次触发工具循环
-        assert "tools" not in mock_chat.call_args.kwargs
-
-    def test_timeout_wrapup_failure_falls_back(self):
-        """兜底调用失败 → 回退到原始 timeout 文本，不抛异常"""
-        runner = self._make_runner()
-        runner.max_iterations = 3
-
-        responses = [_make_tool_call_response() for _ in range(3)]
-        with patch.object(runner, "_check_and_compress"), \
-             patch.object(runner, "_execute_tool", return_value=_make_tool_result()), \
-             patch.object(runner, "_call_llm", side_effect=responses), \
-             patch.object(runner.client, "chat", side_effect=Exception("boom")):
             result = runner.run()
 
         assert result["status"] == "timeout"
         assert result["summary"] == "Exceeded max iterations (3)"
-        assert "wrapped_up" not in result
+        assert result["truncated"] is True
+        mock_chat.assert_not_called()
 
     def test_no_notice_below_threshold(self):
         """额度充足时正常走完执行+检查流程，无任何预算消息"""
@@ -455,3 +434,86 @@ class TestWorkerEventCallbacks:
         assert results and len(results[0]) == 500 + len("\n... (1000 chars total)")
         assert "1000 chars total" in results[0]
         assert results[0].count("x") == 500
+
+
+class TestAutonomousDynamicContext:
+    def test_baseline_and_environment_written(self, tmp_path, monkeypatch):
+        """worker 有 exec 会话时：pinned 任务前写 baseline，环境走中途 system。"""
+        from core import dynamic_context
+
+        runner = _make_runner(task="t", exec_id="exec_dyn", session_dir=tmp_path)
+        monkeypatch.setattr(
+            dynamic_context, "gather",
+            lambda r: {"user_blocks": ["<system-reminder>记忆</system-reminder>"],
+                       "system_blocks": ["ENV"]},
+        )
+        monkeypatch.setattr(dynamic_context, "_environment_text", lambda r: "ENV")
+        monkeypatch.setattr(
+            dynamic_context, "_injected_blocks",
+            lambda r: ([{"type": "text", "text": "<system-reminder>记忆</system-reminder>"}], []),
+        )
+        monkeypatch.setattr(runner.loop, "_run_loop", lambda autonomous: None)
+
+        runner.loop.run_autonomous()
+
+        first = runner.messages[0]
+        assert first["_meta"]["injected_blocks"] == [0]
+        assert first["_meta"]["real_input_block"] == 1
+        assert any(
+            m.get("role") == "system" and m.get("content") == "ENV"
+            for m in runner.messages
+        )
+        assert runner.session.metadata.get("dynamic_context")
+
+
+class TestSubagentWrapup:
+    def test_90_percent_wrapup_once_no_full_compact(self):
+        from unittest.mock import patch
+
+        runner = _make_runner(task="t", exec_id="exec_x")
+        runner.max_iterations = 10
+        runner._turn_iterations = 0
+
+        with patch.object(runner.runner, "_context_ratio", return_value=(900, 1000, 0.9)), \
+             patch.object(runner.runner, "_perform_full_compact") as compact:
+            assert runner.runner._enforce_context_pressure([]) is True
+            assert runner.runner._enforce_context_pressure([]) is False
+
+        compact.assert_not_called()
+        wraps = [
+            m for m in runner.messages
+            if (m.get("_meta") or {}).get("agent_wrapup")
+        ]
+        assert len(wraps) == 1
+        assert wraps[0]["role"] == "user"
+
+    def test_wrapup_after_trailing_system_keeps_boundary(self, tmp_path):
+        """尾部刚有 system 事件时，wrapup 用户消息不能直接跟在 system 之后。"""
+        from unittest.mock import patch
+
+        from core.session_runner_runtime.events import add_system_event
+
+        runner = _make_runner(task="t", exec_id="exec_z", session_dir=tmp_path)
+        runner.max_iterations = 10
+        runner._turn_iterations = 9
+        runner.add_message("user", "工具结果")
+        add_system_event(runner, "循环警告", {"loop_warning": True, "scope": "turn"})
+        assert runner.messages[-1]["role"] == "system"
+
+        with patch.object(runner.runner, "_context_ratio", return_value=(100, 1000, 0.1)):
+            assert runner.runner._enforce_context_pressure([]) is True
+
+        assert runner.messages[-1]["role"] == "user"
+        assert (runner.messages[-1].get("_meta") or {}).get("agent_wrapup")
+        pending = runner.session.metadata.get("pending_system_events") or []
+        assert any("循环警告" in str(e.get("text", "")) for e in pending)
+
+    def test_90_percent_iterations_triggers_wrapup(self):
+        from unittest.mock import patch
+
+        runner = _make_runner(task="t", exec_id="exec_y")
+        runner.max_iterations = 10
+        runner._turn_iterations = 9
+
+        with patch.object(runner.runner, "_context_ratio", return_value=(100, 1000, 0.1)):
+            assert runner.runner._enforce_context_pressure([]) is True

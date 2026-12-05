@@ -49,6 +49,8 @@ class QueuedTurn:
     client_id: str | None = None
     created_at: str = ""
     has_images: bool = False
+    # 独立 user attachment 消息（编辑器当前文件 / 选区 / 上传文件）
+    extra_messages: list[dict] = field(default_factory=list)
 
     def preview(self) -> dict:
         """UI/HTTP 快照：不含 base64 大对象，避免广播放大。"""
@@ -92,12 +94,13 @@ def new_item_id() -> str:
     return f"q_{uuid.uuid4().hex[:8]}"
 
 
-def merge_queued_turns(items: list[QueuedTurn]) -> tuple[Any, dict]:
-    """把一批排队项合并成一条 user 消息的入参 + 审计 meta。
+def merge_queued_turns(items: list[QueuedTurn]) -> tuple[Any, dict, list[dict]]:
+    """把一批排队项合并成一条 user 消息的入参 + 审计 meta + 附件消息。
 
     - 纯文本：各条 ``content`` 按 FIFO 以空行连接成一个字符串。
     - 含图片：按条目前后顺序拼 content blocks（文本块 + 图片块）；
       纯图片项不产生空文本块。
+    - 附件消息按入队顺序保留，跨条目按 ``path`` 去重。
     """
     texts = [it.content for it in items if it.content]
     has_images = any(it.has_images for it in items)
@@ -110,18 +113,8 @@ def merge_queued_turns(items: list[QueuedTurn]) -> tuple[Any, dict]:
             if isinstance(b, dict) and (b.get("_meta") or {}).get("file_mention")
         ]
 
-    def _attachment_blocks(user_input: Any) -> list[dict]:
-        if not isinstance(user_input, list):
-            return []
-        return [
-            b for b in user_input
-            if isinstance(b, dict) and b.get("type") == "text"
-            and (b.get("_meta") or {}).get("attachment")
-        ]
-
     has_mentions = any(_mention_blocks(it.user_input) for it in items)
-    has_attachments = any(_attachment_blocks(it.user_input) for it in items)
-    if has_images or has_mentions or has_attachments:
+    if has_images or has_mentions:
         blocks: list[dict] = []
         for it in items:
             ui = it.user_input
@@ -150,7 +143,17 @@ def merge_queued_turns(items: list[QueuedTurn]) -> tuple[Any, dict]:
         "queued_interfaces": [it.interface for it in items],
         "merged_count": len(items),
     }
-    return user_input, meta
+    extra_messages: list[dict] = []
+    seen_paths: set[str] = set()
+    for it in items:
+        for msg in it.extra_messages or []:
+            path = str(((msg.get("_meta") or {}).get("attachment") or {}).get("path") or "")
+            if path:
+                if path in seen_paths:
+                    continue
+                seen_paths.add(path)
+            extra_messages.append(msg)
+    return user_input, meta, extra_messages
 
 
 class TurnQueue:

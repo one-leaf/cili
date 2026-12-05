@@ -299,31 +299,26 @@ def test_invalid_action_rejected():
         assert "invalid action" in result.output
 
 
-def test_continuation_result_meta_and_chain(agent_tool):
-    """worker 迭代耗尽 -> 同一 exec_id 的后台 continuation，不提前 complete。"""
+def test_handoff_result_reported_as_timeout_without_chain(agent_tool):
+    """旧版 handoff 不再续任：按 timeout 终态返回，不启动续任链（设计 5.9.1）。"""
     mock_agent = MagicMock()
     mock_agent.run.return_value = {
         "status": "handoff",
         "summary": "exhausted",
         "iterations": 200,
         "usage": {},
-        "continuation": {
-            "exec_id": "exec_123", "epoch": 1, "exit_reason": "max_iterations",
-            "truncated": True, "document": "DOC", "next_steps": "continue",
-            "summary": "exhausted", "iterations": 200, "max_iterations": 200,
-        },
+        "continuation": {"exec_id": "exec_123", "epoch": 1},
     }
     mock_agent.close.return_value = None
     mock_agent.messages = []
     mock_agent._started_at = None
     mock_agent.max_iterations = 200
 
-    with patch("core.session_runner.SessionRunner", return_value=mock_agent),          patch.object(agent_tool, "_start_continuation_chain") as chain:
+    with patch("core.session_runner.SessionRunner", return_value=mock_agent):
         result = agent_tool.execute(task="test task")
 
-    assert result.meta["status"] == "running"
-    assert result.meta["continuation"] is True
-    assert result.meta["epoch"] == 1
-    assert result.meta["max_epochs"] == 3
-    chain.assert_called_once()
+    assert result.meta["status"] == "timeout"
+    assert result.meta["phase"] == "done"
+    assert "continuation" not in result.meta
+    assert "max_epochs" not in result.meta
 

@@ -458,19 +458,21 @@ class TestSessionExportImport:
         store = SessionStore.create_new_session(sessions_dir, "导出会话")
         store.add_message("user", "你好", flush=True)
         store.add_message("assistant", "你也好", flush=True)
+        # system 事件是模型侧上下文：导出应跳过，否则导入端拒绝 role=system
+        store.add_message("system", "循环警告", meta={"loop_warning": True}, flush=True)
         store.save()
 
         exported = asyncio.run(export_session("test-workspace", store.session_id, ws_dir=ws_dir))
         assert exported["format"] == "cili-session"
         assert exported["name"] == "导出会话"
-        assert [m["role"] for m in exported["messages"]] == ["user", "assistant"]
+        assert [m["role"] for m in exported["messages"]] == ["user", "assistant", "system"]
 
         imported = asyncio.run(import_session("test-workspace", exported, ws_dir=ws_dir))
         assert imported["session_id"] != store.session_id
         assert imported["name"] == "导出会话"
         loaded = SessionStore.load_session(imported["session_id"], sessions_dir)
         assert loaded is not None
-        assert [m["role"] for m in loaded.messages] == ["user", "assistant"]
+        assert [m["role"] for m in loaded.messages] == ["user", "assistant", "system"]
 
     def test_import_rejects_bad_payload(self, test_workspace):
         import asyncio
@@ -484,7 +486,7 @@ class TestSessionExportImport:
         with pytest.raises(HTTPException) as exc_info:
             asyncio.run(import_session(
                 "test-workspace",
-                {"messages": [{"role": "system", "content": "x"}]},
+                {"messages": [{"role": "tool", "content": "x"}]},
                 ws_dir=ws_dir))
         assert exc_info.value.status_code == 400
 

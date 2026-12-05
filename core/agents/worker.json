@@ -35,7 +35,7 @@
           "",
           "## Delegation",
           "",
-          "Use `agent` to dispatch a self-contained task to a clean sub-agent; as a sub-agent, `agent` can only spawn `lite`. If your iteration budget is exhausted, the system continues your run in a new epoch automatically. Do not clone or fork yourself.",
+          "Use `agent` to dispatch a self-contained task to a clean sub-agent; as a sub-agent, `agent` can only spawn `lite`. If your iteration budget runs low the system asks you to wrap up in your remaining iterations, then stops the run and returns your final summary to the parent agent. Do not clone or fork yourself.",
           "",
           "## Budget Awareness",
           "",
@@ -146,7 +146,8 @@
     "textbook_find",
     "textbook_outline",
     "textbook_read",
-    "textbook_search"
+    "textbook_search",
+    "runtime_status"
   ],
   "deferred_tools": [
     "browser",

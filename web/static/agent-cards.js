@@ -9,7 +9,7 @@ const AgentCardStore = (() => {
     let _sessionKey = null;
     let _seen = new Set();
 
-    const TERMINAL_STATUSES = new Set(['completed', 'failed', 'error', 'timeout', 'stopped', 'interrupted']);
+    const TERMINAL_STATUSES = new Set(['completed', 'failed', 'error', 'timeout', 'stopped', 'interrupted', 'wrapup', 'deprecated']);
     const STATUS_ICONS = {
         completed: '✅',
         error: '❌',
@@ -18,6 +18,8 @@ const AgentCardStore = (() => {
         running: '🔄',
         stopped: '⏹️',
         interrupted: '⚠️',
+        wrapup: '📝',
+        deprecated: '🗑️',
         check: '🔍',
         handoff: '🔄',
         continuation: '🔄',
@@ -143,6 +145,8 @@ const AgentCardStore = (() => {
                 : (PHASE_TITLES[model.phase] || '运行中'))
             : (model.status === 'failed' ? '失败'
                 : model.status === 'stopped' ? '已停止'
+                : model.status === 'wrapup' ? '已收尾'
+                : model.status === 'deprecated' ? '已作废'
                 : model.status === 'interrupted' ? '已中断' : '完成');
         let meta = stats
             ? `${stats.iterations} 轮 · ${stats.tool_call_count} 次工具`
@@ -166,9 +170,12 @@ const AgentCardStore = (() => {
         const active = !isTerminalStatus(model.status);
         const statusText = active ? '运行中'
             : model.status === 'failed' ? '失败'
-            : model.status === 'stopped' ? '已停止' : '完成';
+            : model.status === 'stopped' ? '已停止'
+            : model.status === 'wrapup' ? '已收尾'
+            : model.status === 'deprecated' ? '已作废' : '完成';
         const icon = active ? '🔄' : (model.status === 'failed' ? '❌'
             : model.status === 'stopped' ? '⏹️'
+            : model.status === 'deprecated' ? '🗑️'
             : model.status === 'interrupted' ? '⚠️' : '✅');
         const name = model.stepName || model.taskSummary || '步骤';
         const prefix = model.stepIndex ? `${model.stepIndex}. ` : '';

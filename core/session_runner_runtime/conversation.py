@@ -16,15 +16,60 @@ from typing import Any
 
 from core.fs_utils import atomic_write_json
 from core.session import INTERNAL_META_FIELDS as INTERNAL_META
-from core.session import generate_short_id, is_message_in_context
+from core.session import USER_TEXT_SKIP_META, generate_short_id, is_message_in_context
 from core.time_utils import now_str
-from core.usage import add_usage
+from core.usage import COUNTER_KEYS, add_usage
 
 logger = logging.getLogger(__name__)
 
 # 速度滚动平均的权重上限（秒）：达到上限后旧样本按比例衰减，
 # 均值反映近期调用的实际速度而非全会话历史
 SPEED_WEIGHT_CAP = 120.0
+
+
+def _is_turn_boundary(msg: dict) -> bool:
+    """真实用户回合起点：user、非合成/附件/摘要、非 tool_result。"""
+    if msg.get("role") != "user" or not is_message_in_context(msg):
+        return False
+    meta = msg.get("_meta") or {}
+    if any(meta.get(key) for key in USER_TEXT_SKIP_META):
+        return False
+    content = msg.get("content")
+    if isinstance(content, list) and not content:
+        return False
+    if isinstance(content, list) and any(
+        isinstance(block, dict) and block.get("type") == "tool_result"
+        for block in content
+    ):
+        return False
+    return True
+
+
+def _project_request_messages(messages: list[dict]) -> list[dict]:
+    """丢弃上一回合的 ``scope:"turn"`` 合成消息。
+
+    autonomous 没有真实 user 时，边界退到最后一条 pinned；再没有就取 0
+    （宁可多留，不把 wrapup / 预算提示全部投掉）。``agent_wrapup`` 不标
+    ``scope:"turn"``，因此不会被这里丢掉。
+    """
+    boundary = None
+    for i, msg in enumerate(messages):
+        if _is_turn_boundary(msg):
+            boundary = i
+    if boundary is None:
+        for i, msg in enumerate(messages):
+            if (msg.get("_meta") or {}).get("pinned"):
+                boundary = i
+    if boundary is None:
+        boundary = 0
+
+    projected: list[dict] = []
+    for i, msg in enumerate(messages):
+        meta = msg.get("_meta") or {}
+        if i < boundary and meta.get("scope") == "turn":
+            continue
+        projected.append(msg)
+    return projected
 
 
 class ConversationStore:
@@ -139,8 +184,12 @@ class ConversationStore:
         return result
 
     def get_messages_with_header(self) -> list[dict]:
-        """供 LLM 调用的有效消息（保留 _meta，由 Runner 后续剥除）。"""
-        return self.get_valid_messages(strip_meta=False)
+        """供 LLM 调用的有效消息（保留 _meta，由 Runner 后续剥除）。
+
+        请求组装时做 turn 级投影：``scope:"turn"`` 的合成消息只保留当前回合的，
+        ``agent_wrapup`` 不进入父会话上下文。
+        """
+        return _project_request_messages(self.get_valid_messages(strip_meta=False))
 
     def count_messages_tokens(self, messages: list[dict]) -> int:
         """统计消息 token 数（委托 core.compression）。"""
@@ -160,7 +209,13 @@ class ConversationStore:
         user_text_indices = []
         user_any_indices = []
         for i, msg in enumerate(messages):
-            if msg.get("_meta", {}).get("pinned"):
+            meta = msg.get("_meta", {})
+            if meta.get("pinned"):
+                continue
+            # 附件 / 摘要 / 动态注入不是真实用户输入，不能占用 KEEP_USER_MESSAGES 名额
+            if meta.get("attachment") or meta.get("separate"):
+                continue
+            if meta.get("summary") or meta.get("dynamic_context"):
                 continue
             if msg.get("role") != "user":
                 continue
@@ -351,10 +406,13 @@ class ConversationStore:
         duration: float | None = None,
         ttft: float | None = None,
         model: str = "",
+        kind: str = "main",
     ) -> None:
         """累计 usage 统计；带 duration 时按单次调用更新速度滚动平均。
 
         ``model`` 非空时同步累计 per-model 分桶（_usage["models"]，随 sync 持久化）。
+        ``kind`` 为调用来源（main 主回合 / compact 摘要与 handoff），同步累计
+        到 _usage["kinds"]，供上下文报告拆桶；总数仍等于各桶相加。
         Models 分桶随 _usage 覆盖式写入 session.metadata["usage"]，无需单独同步。
 
         duration 为本次 LLM 调用墙钟时长，ttft 为流式首 token 延迟。
@@ -368,6 +426,15 @@ class ConversationStore:
         self._usage["api_calls"] += api_calls
         self._usage["cache_read_tokens"] += cache_read_tokens
         self._usage["cache_creation_tokens"] += cache_creation_tokens
+
+        bucket = self._usage.setdefault("kinds", {}).setdefault(
+            kind, {key: 0 for key in COUNTER_KEYS}
+        )
+        bucket["input_tokens"] += input_tokens
+        bucket["output_tokens"] += output_tokens
+        bucket["api_calls"] += api_calls
+        bucket["cache_read_tokens"] += cache_read_tokens
+        bucket["cache_creation_tokens"] += cache_creation_tokens
 
         if model:
             models: dict = self._usage.setdefault("models", {})

@@ -19,8 +19,8 @@ from core.config import (
     ProviderConfig,
     SystemConfig,
 )
+from core.usage import cache_hit_ratio as _cache_hit_ratio
 from web import routes_chat
-from web.routes_chat import _cache_hit_ratio
 
 
 def _config(interface="anthropic", max_ctx=10000, extra_models=None):
@@ -156,6 +156,8 @@ class TestFallbackPath:
         assert data["body_size"] > 0
         # 有效消息 3 条（失效 + 文件卡片被过滤）；纯文本 user 仅 1 条
         assert data["session"]["message_count"] == 3
+        assert data["session"]["main_message_count"] == 3
+        assert data["session"]["subagent_message_count"] == 0
         assert data["session"]["user_turn_count"] == 1
         assert data["session"]["created_at"] == "2026-11-12 10:00:00"
         # Anthropic 语义：300 / (100 + 300 + 50)
@@ -193,6 +195,49 @@ class TestFallbackPath:
         assert data["remaining_tokens"] == max(
             0, 10000 - data["total_context_tokens"]
         )
+
+    def test_stale_model_ref_uses_resolved_window(self, monkeypatch):
+        """会话存的历史 model_ref 失效时，按实际回退模型窗口算主百分比。"""
+        cfg = _config()
+        sm = _FakeSM(
+            [{"role": "user", "content": "hi"}],
+            metadata={
+                "model_ref": "p/missing",
+                "created_at": "",
+                "updated_at": "",
+                "last_server_usage": {
+                    "prompt_tokens": 8000,
+                    "output_tokens": 500,
+                    "total_tokens": 8500,
+                    "captured_at": "2026-12-05 10:00:00",
+                },
+            },
+        )
+        _patch(monkeypatch, cfg, sm=sm, runner=None)
+
+        data = _call()
+
+        assert data["max_context_tokens"] == 10000  # 回退 master 默认
+        assert data["ratio"] == 0.85
+        assert data["remaining_tokens"] == 1500
+
+    def test_subagent_message_count_aggregated(self, monkeypatch, tmp_path):
+        """会话消息数 = 主会话投影条数 + 各 exec meta 的 stats.message_count。"""
+        exec_dir = tmp_path / "exec_1"
+        exec_dir.mkdir()
+        (exec_dir / "meta.json").write_text(
+            '{"metadata": {"exec_id": "exec_1", "stats": {"message_count": 4}}}',
+            encoding="utf-8",
+        )
+        cfg = _config()
+        sm = _FakeSM([{"role": "user", "content": "hi"}], session_dir=tmp_path)
+        _patch(monkeypatch, cfg, sm=sm, runner=None)
+
+        data = _call()
+
+        assert data["session"]["main_message_count"] == 1
+        assert data["session"]["subagent_message_count"] == 4
+        assert data["session"]["message_count"] == 5
 
     def test_model_override_changes_window(self, monkeypatch):
         cfg = _config(extra_models={"b": ModelSpec(name="Model B", max_context_tokens=200000)})
@@ -267,6 +312,29 @@ class TestRunnerPath:
         assert data["usage"]["api_calls"] == 1
         assert data["session"]["message_count"] == 1
         assert data["session"]["user_turn_count"] == 1
+        assert data["last_request"] is None
+        assert data["stale"] is False
+        assert data["usage"]["main"]["api_calls"] == 1
+        assert data["usage"]["subagent"]["api_calls"] == 0
+
+    def test_last_request_overrides_ratio(self, monkeypatch):
+        """有服务端实际值时，主百分比与剩余额度按它计算。"""
+        cfg = _config()
+        sm = _FakeSM([{"role": "user", "content": "hi"}])
+        runner = _FakeRunner(sm, [{"role": "user", "content": "hi"}], cfg)
+        runner._last_server_usage = {
+            "prompt_tokens": 8000, "output_tokens": 500, "total_tokens": 8500,
+            "model": "Model A", "protocol": "anthropic",
+            "captured_at": "2026-12-05 10:00:00",
+        }
+        _patch(monkeypatch, cfg, sm=sm, runner=runner)
+
+        data = _call()
+
+        assert data["last_request"]["total_tokens"] == 8500
+        assert data["ratio"] == 0.85
+        assert data["remaining_tokens"] == 1500
+        assert data["context_tokens"] == 1234  # 投影明细仍保留
 
 
 class TestCacheHitRatio:

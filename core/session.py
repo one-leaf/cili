@@ -31,11 +31,10 @@ import threading
 from pathlib import Path
 from typing import Any
 
-from core.agent_stats import AgentStats
 from core.fs_utils import atomic_write_json, atomic_write_text, load_json_or_backup
 from core.image_pipeline import sanitize_images_for_persistence
 from core.teen_mode import guard_or_raise
-from core.text_extract import message_text
+from core.text_extract import real_user_text
 from core.time_utils import now_str
 
 # exec_id 白名单：只允许字母、数字、下划线、短横线，防止路径穿越
@@ -98,6 +97,15 @@ _HISTORY_ONLY_META = frozenset({
     "summary", "persist_history", "compaction", "compaction_event",
 })
 
+# 行级 _meta 白名单：索引重建 / UI 回放 / 搜索仍要识别的注入标记。
+_LINE_META_KEYS = (
+    "scope", "dynamic_context", "dynamic_kind",
+    "injected_blocks", "user_layer_blocks", "real_input_block", "summary_block",
+    "attachment", "separate", "agent_wrapup", "context_warning",
+    "loop_warning", "budget", "mode_change", "approval_change", "todo_stale",
+    "background_notification",
+)
+
 
 def _strip_internal_meta(meta: dict) -> dict | None:
     """剥离 _meta 中的内部字段；无剩余字段时返回 None。"""
@@ -123,45 +131,63 @@ def build_exec_log_data(*, exec_id: str, session_id: str, task: str,
     }
 
 
-def preview_from_messages(messages: list[dict]) -> str:
-    """取最后一条含文本的 user 消息的前 200 字符，用作会话列表预览。
+def preview_from_messages(messages: list[dict], *, fallback: str = "") -> str:
+    """取最后一条真实 user 消息里的用户输入文本，前 200 字符作会话列表预览。
 
-    语义对齐旧 jsonl 扫描：跳过 _meta.summary 消息（摘要不进 jsonl）；
-    content 为字符串取原文，为 list 取第一个 type=="text" block；
-    纯工具结果等无文本的 user 消息跳过，继续往前找。
+    跳过摘要、错误/后台/循环/上下文提示、附件、动态上下文与收尾消息；
+    ``messages[0]`` 用 ``real_user_text()`` 过滤记忆/项目指令等注入 block。
+    压缩后原首条 user 失效时回退到 ``fallback``（metadata.initial_preview）。
     """
     for msg in reversed(messages):
         if not isinstance(msg, dict) or msg.get("role") != "user":
             continue
         meta = msg.get("_meta") or {}
-        if meta.get("summary"):
+        if any(meta.get(key) for key in USER_TEXT_SKIP_META):
             continue
-        if meta.get("error_notice"):
-            continue
-        if meta.get("background_notification"):
-            continue  # 后台子 Runner 完成通知：非用户输入，继续往前找
-        if meta.get("loop_warning"):
-            continue  # 循环重复检测警告（交互/自主共用）：合成消息，不算输入
-        if meta.get("context_warning"):
-            continue  # 上下文超限收尾提示：合成消息，不算输入
-        text = message_text(msg.get("content"), first=True, strip=False)
-        if text:
+        text = real_user_text(msg)
+        if text.strip():
             return text[:200]
+    return (fallback or "")[:200]
+
+
+# 非真实用户文本的合成标记；preview / 搜索 / 压缩指令共用一份。
+USER_TEXT_SKIP_META = (
+    "summary", "error_notice", "background_notification",
+    "loop_warning", "context_warning", "budget",
+    "attachment", "separate", "dynamic_context", "agent_wrapup",
+    "mode_change", "approval_change", "todo_stale",
+)
+
+# 权限/轮次判定额外排除的锚点类消息（pinned 任务、fork/handoff 交接）。
+_USER_SYNTHETIC_META = USER_TEXT_SKIP_META + ("fork", "handoff", "pinned")
+
+
+def first_real_user_text(messages: list[dict], *, limit: int = 200) -> str:
+    """最早一条真实用户输入的文本（压缩回填 initial_preview 用）。"""
+    for msg in messages:
+        if not is_real_user_input(msg):
+            continue
+        text = real_user_text(msg).strip()
+        if text:
+            return text[:limit]
     return ""
 
 
-_USER_SYNTHETIC_META = (
-    "summary", "error_notice", "background_notification",
-    "loop_warning", "context_warning", "budget",
-    "fork", "handoff", "pinned",
-)
+def is_real_user_input(msg: dict) -> bool:
+    """该消息是否是用户真实发言（合成消息 / 附件 / 动态注入都不算）。
 
-
-def _is_real_user_input(msg: dict) -> bool:
+    纯 ``tool_result`` 的 user 消息是工具回路，不是用户发言：轮数统计、
+    分支点等场景都不应把它当作一轮用户输入。
+    """
     if not isinstance(msg, dict) or msg.get("role") != "user":
         return False
     if not is_message_in_context(msg):
         return False
+    content = msg.get("content")
+    if isinstance(content, list):
+        blocks = [block for block in content if isinstance(block, dict)]
+        if blocks and all(block.get("type") == "tool_result" for block in blocks):
+            return False
     meta = msg.get("_meta") or {}
     return not any(meta.get(key) for key in _USER_SYNTHETIC_META)
 
@@ -180,6 +206,35 @@ def _clip_user_text(text: str, limit: int) -> str:
     return text[:head] + marker + text[-tail:]
 
 
+TURN_USER_INTENT_KEY = "turn_user_intent"
+
+
+def set_turn_user_intent(session, turn_id: str, text: str) -> None:
+    """回合开始时记录真实输入：全量压缩会把它从消息里摘掉，权限判定仍需可见。"""
+    if session is None or not text:
+        return
+    session.metadata[TURN_USER_INTENT_KEY] = {
+        "turn_id": str(turn_id or ""),
+        "text": str(text)[:4000],
+    }
+
+
+def clear_turn_user_intent(session) -> None:
+    if session is not None:
+        session.metadata.pop(TURN_USER_INTENT_KEY, None)
+
+
+def get_turn_user_intent(session, turn_id: str) -> list[str]:
+    """只返回与当前回合 id 匹配的意图，避免旧回合授权被恢复回合误用。"""
+    if session is None:
+        return []
+    data = session.metadata.get(TURN_USER_INTENT_KEY)
+    if (isinstance(data, dict) and data.get("turn_id") == str(turn_id or "")
+            and data.get("text")):
+        return [str(data["text"])]
+    return []
+
+
 def recent_user_texts(messages: list[dict], *, limit: int = 3,
                       max_chars: int = 2000) -> list[str]:
     """最近 N 条真实用户输入文本；跳过合成消息与纯工具结果。
@@ -192,9 +247,9 @@ def recent_user_texts(messages: list[dict], *, limit: int = 3,
     for msg in reversed(messages or []):
         if len(items) >= limit or total >= max_chars:
             break
-        if not _is_real_user_input(msg):
+        if not is_real_user_input(msg):
             continue
-        text = message_text(msg.get("content"), first=True)
+        text = real_user_text(msg).strip()
         if not text:
             continue
         room = max_chars - total
@@ -452,6 +507,19 @@ def _jsonl_line(msg: dict, seq: int, image_mode: str = "full") -> dict:
         line_meta["compaction"] = meta["compaction"]
     if meta.get("summary"):
         line_meta["summary"] = True
+    if meta.get("persist_history"):
+        line_meta["persist_history"] = True
+    for key in _LINE_META_KEYS:
+        value = meta.get(key)
+        if value is None or value is False or value == "":
+            continue
+        if isinstance(value, (list, tuple, dict)) and not value:
+            # 空 injected_blocks 也要保留：它表示「baseline 已写过（可能为空）」，
+            # 丢了会被当成旧会话重新走 overlay。
+            if key == "injected_blocks":
+                line_meta[key] = []
+            continue
+        line_meta[key] = value
     if line_meta:
         line["meta"] = line_meta
     created_at = meta.get("created_at")
@@ -570,12 +638,12 @@ def usage_total_for_session_dir(
 ) -> dict:
     """会话级用量 = 主会话自身用量 + 所有子执行记录的用量。
 
-    每个 runner 只在自己的 exec 日志 ``metadata.usage`` 里记自己的累计用量
-    （worker 的 epoch 续任用量已由 runner 播种累计），所以会话总量在读取时
-    把 ``{session_dir}/exec_*/index.json`` 逐一相加即可，不存在双重记账。
+    每个 runner 只在自己的 exec 日志 ``metadata.usage`` 里记自己的累计用量，
+    会话总量在读取时把 ``{session_dir}/exec_*/meta.json`` 逐一相加即可，
+    不存在双重记账。旧格式（run.json / epochs / 无 exec_id 的 index.json）
+    不解析，用量按 0 计（设计 5.9.2）。
 
-    ``base`` 为主会话自身用量；缺省读 meta.json 的 usage。读取失败/旧日志
-    无 usage 字段时跳过。
+    ``base`` 为主会话自身用量；缺省读 meta.json 的 usage。
     """
     from core.usage import add_usage
 
@@ -587,16 +655,9 @@ def usage_total_for_session_dir(
             total = {}
     root = Path(session_dir)
     for exec_dir in sorted(root.glob("exec_*")):
-        index_file = exec_dir / "index.json"
-        if not index_file.is_file():
-            continue
-        try:
-            data = json.loads(index_file.read_text(encoding="utf-8"))
-        except (json.JSONDecodeError, OSError):
-            continue
-        meta = data.get("metadata") if isinstance(data, dict) else None
-        if not isinstance(meta, dict):
-            continue
+        meta = (read_meta(exec_dir) or {}).get("metadata")
+        if not isinstance(meta, dict) or meta.get("exec_id") != exec_dir.name:
+            continue  # 旧格式：不解析、不累加
         add_usage(total, meta.get("usage"))
     return total
 
@@ -725,6 +786,9 @@ def load_history_messages(session_dir: Path | str) -> list[dict]:
         meta = msg.get("_meta") or {}
         if meta.get("summary") or meta.get("compaction_event"):
             continue
+        # 动态上下文（baseline / diff / 收尾）是模型侧注入，不进聊天历史
+        if meta.get("dynamic_context") or meta.get("agent_wrapup"):
+            continue
         if commit:
             _merge_block_meta(msg.get("content"), commit.get("blocks"))
         messages.append(msg)
@@ -780,120 +844,61 @@ class ExecLogStore:
         """
         if not _EXEC_ID_RE.match(exec_id):
             raise ValueError(f"Invalid exec_id: {exec_id!r}")
-        log_file = self.session_dir / exec_id / "index.json"
-        if not log_file.exists():
+        # 新格式：exec 目录是一套会话，状态在 meta.json
+        exec_dir = self.session_dir / exec_id
+        if (exec_dir / META_FILE).exists():
+            md = (read_meta(exec_dir) or {}).get("metadata") or {}
+            if isinstance(md, dict) and md.get("exec_id") == exec_id:
+                return {
+                    "exec_id": exec_id,
+                    "task": md.get("task") or "",
+                    "summary": md.get("summary") or "",
+                    "metadata": md,
+                    "messages": [],
+                }
+        if not exec_dir.is_dir():
             return None
-        try:
-            with open(log_file, "r", encoding="utf-8") as f:
-                return json.load(f)
-        except Exception as e:
-            logger.error(f"Failed to load agent log {exec_id}: {e}")
-            return None
-
-    def _load_epoch_messages(self, exec_dir: Path, epoch: int,
-                             legacy: dict) -> list[dict]:
-        """某个 epoch 的消息：优先独立 JSONL，回退旧版内嵌在 JSON 的 messages。"""
-        path = exec_messages_path(exec_dir, epoch)
-        if path.exists():
-            return read_jsonl(path, tolerant=True)
-        return list(legacy.get("messages") or [])
-
-    def _run_info(self, exec_id: str) -> dict | None:
-        """run.json 兜底元数据：index.json 缺失/损坏时执行记录仍可读。"""
-        from core.agent_run import AgentRunStore
-
-        run = AgentRunStore(self.session_dir).get(exec_id)
-        if run is None:
-            return None
+        # 旧格式（run.json / epochs / 无 exec_id）不解析，按已作废返回
         return {
-            "exec_id": run.exec_id,
-            "task": run.task,
-            "summary": run.summary,
-            "metadata": {
-                "status": run.status,
-                "stats": run.stats.to_dict(),
-                "started_at": run.started_at,
-            },
+            "exec_id": exec_id,
+            "task": "",
+            "summary": "",
+            "metadata": {"status": "deprecated"},
+            "messages": [],
         }
 
     def load_execution(self, exec_id: str) -> dict | None:
-        """加载执行日志，并把所有 epoch 的消息合并为一条时间线。
+        """加载执行日志（新格式三件套：messages.jsonl + commits + meta.json）。
 
-        - 每个 epoch 的消息在 ``epochs/{n}.messages.jsonl``（逐行容错）；
-          旧版布局内嵌在 ``epochs/{n}.json`` / ``index.json`` 的 messages 里，
-          读取时自动兼容；
-        - 每条消息附 ``_meta.epoch``，供前端渲染轮次分隔；
-        - 顶层 ``stats`` 取 ``index.json.metadata.stats``。
+        旧格式（run.json / epochs / 无 exec_id 的 index.json）不迁移、不解析，
+        返回 status="deprecated"（已作废），消息与统计为空。
         """
         if not _EXEC_ID_RE.match(exec_id):
             raise ValueError(f"Invalid exec_id: {exec_id!r}")
-        log = self.load_agent_log(exec_id) or self._run_info(exec_id)
-        if not log:
-            return None
-
-        from core.agent_run import AgentRunStore
-
+        # 新格式：与主会话同构的三件套
         exec_dir = self.session_dir / exec_id
-        run = AgentRunStore(self.session_dir).get(exec_id)
-        metadata = log.get("metadata") or {}
-        messages: list[dict] = []
-        epochs: list[dict] = []
-        archived: set[int] = set()
-
-        if run is not None:
-            for epoch in run.epochs:
-                epoch_file = exec_dir / "epochs" / f"{epoch.epoch}.json"
-                epoch_data: dict = {}
-                if epoch_file.exists():
-                    try:
-                        with open(epoch_file, "r", encoding="utf-8") as f:
-                            loaded = json.load(f)
-                        epoch_data = loaded if isinstance(loaded, dict) else {}
-                        archived.add(epoch.epoch)
-                    except Exception as e:
-                        logger.warning(
-                            f"Failed to load epoch {epoch.epoch} for {exec_id}: {e}"
-                        )
-                for msg in self._load_epoch_messages(exec_dir, epoch.epoch, epoch_data):
-                    msg = copy.deepcopy(msg)
-                    meta = msg.setdefault("_meta", {})
-                    if isinstance(meta, dict):
-                        meta["epoch"] = epoch.epoch
-                    messages.append(msg)
-                epochs.append({
-                    "epoch": epoch.epoch,
-                    "status": epoch.status,
-                    "stats": epoch.stats.to_dict(),
-                    "summary": epoch.summary,
-                    "started_at": epoch.started_at,
-                    "ended_at": epoch.ended_at,
-                })
-            if run.epochs and run.epochs[-1].epoch not in archived:
-                current = run.epochs[-1]
-                for msg in self._load_epoch_messages(exec_dir, current.epoch, log):
-                    msg = copy.deepcopy(msg)
-                    meta = msg.setdefault("_meta", {})
-                    if isinstance(meta, dict):
-                        meta["epoch"] = current.epoch
-                    messages.append(msg)
-        else:
-            messages = copy.deepcopy(log.get("messages") or [])
-
-        if metadata.get("stats"):
-            stats = AgentStats.from_dict(metadata.get("stats"))
-        elif run is not None:
-            stats = run.stats
-        else:
-            stats = AgentStats()
-
+        if (exec_dir / META_FILE).exists():
+            md = (read_meta(exec_dir) or {}).get("metadata") or {}
+            if isinstance(md, dict) and md.get("exec_id") == exec_id:
+                return {
+                    "exec_id": exec_id,
+                    "task": md.get("task") or "",
+                    "summary": md.get("summary") or "",
+                    "status": md.get("status") or "",
+                    "stats": md.get("stats") or {},
+                    "epochs": [],
+                    "messages": load_history_messages(exec_dir),
+                }
+        if not exec_dir.is_dir():
+            return None
         return {
             "exec_id": exec_id,
-            "task": log.get("task") or "",
-            "summary": log.get("summary") or "",
-            "status": metadata.get("status") or "",
-            "stats": stats.to_dict(),
-            "epochs": epochs,
-            "messages": messages,
+            "task": "",
+            "summary": "",
+            "status": "deprecated",
+            "stats": {},
+            "epochs": [],
+            "messages": [],
         }
 
     def list_agent_logs(self) -> list[dict]:
@@ -906,26 +911,21 @@ class ExecLogStore:
         for exec_dir in self.session_dir.glob("exec_*"):
             if not exec_dir.is_dir():
                 continue
-            log_file = exec_dir / "index.json"
-            data = None
-            if log_file.exists():
-                try:
-                    with open(log_file, "r", encoding="utf-8") as f:
-                        data = json.load(f)
-                except Exception as e:
-                    logger.warning(f"Failed to load agent log {log_file}: {e}")
-            if not isinstance(data, dict):
-                # index.json 缺失/损坏：run.json 兜底，避免执行记录从列表消失
-                data = self._run_info(exec_dir.name)
-                if data is None:
-                    continue
-            # 只返回元数据，不返回完整消息
+            md = (read_meta(exec_dir) or {}).get("metadata") or {}
+            if isinstance(md, dict) and md.get("exec_id") == exec_dir.name:
+                logs.append({
+                    "exec_id": exec_dir.name,
+                    "task": (md.get("task") or "")[:_TASK_BRIEF_MAX],
+                    "summary": md.get("summary", ""),
+                    "metadata": md,
+                })
+                continue
+            # 旧格式不解析，列表里保留一条「已作废」记录
             logs.append({
-                "exec_id": data.get("exec_id"),
-                # task 可能为 null（旧日志），None[:n] 会抛 TypeError
-                "task": (data.get("task") or "")[:_TASK_BRIEF_MAX],  # 截断长任务描述
-                "summary": data.get("summary", ""),
-                "metadata": data.get("metadata", {}),
+                "exec_id": exec_dir.name,
+                "task": "",
+                "summary": "",
+                "metadata": {"status": "deprecated"},
             })
         # 按时间排序
         logs.sort(key=lambda x: x.get("metadata", {}).get("started_at", ""), reverse=False)
@@ -1057,6 +1057,13 @@ class SessionStore:
             msg_meta["created_at"] = now_str()
         message["_meta"] = msg_meta
 
+        # 首个真实用户输入固化为会话预览：full compact 失效首条 user 后仍可回退
+        if (role == "user" and "initial_preview" not in self.metadata
+                and is_real_user_input(message)):
+            text = real_user_text(message, join_all=True).strip()
+            if text:
+                self.metadata["initial_preview"] = text[:200]
+
         self.messages.append(message)
         self._messages_dirty = True
         self._bump_index_version()
@@ -1092,6 +1099,29 @@ class SessionStore:
             lock = _get_session_lock(self.session_dir)
             with lock:
                 self._append_pending_messages()
+
+    def backup_history(self, keep: int = 3) -> Path | None:
+        """full compact 前复制 messages.jsonl 到 ``compacted/``（只增不删，保留最近 keep 份）。"""
+        src = self.session_dir / MESSAGES_FILE
+        if not src.exists():
+            return None
+        backup_dir = self.session_dir / "compacted"
+        backup_dir.mkdir(parents=True, exist_ok=True)
+        stamp = now_str().replace(" ", "-").replace(":", "").replace("-", "", 2)
+        stamp = f"{stamp}-{secrets.token_hex(2)}"
+        dest = backup_dir / f"{stamp}.messages.jsonl"
+        try:
+            shutil.copy2(src, dest)
+        except OSError as e:
+            logger.warning(f"[session] 压缩前备份历史失败: {e}")
+            return None
+        backups = sorted(backup_dir.glob("*.messages.jsonl"), key=lambda p: p.name)
+        for old in backups[:-keep] if keep > 0 else backups:
+            try:
+                old.unlink()
+            except OSError:
+                pass
+        return dest
 
     def append_ui_event(self, content: str, event: dict[str, Any]) -> None:
         """追加一条仅 UI 可见的事件行（如 L1/L3 压缩）。
@@ -1179,6 +1209,7 @@ class SessionStore:
         lock = _get_session_lock(self.session_dir)
         with lock:
             self.messages.clear()
+            self.metadata.pop("initial_preview", None)
             self._messages_dirty = True
             self.metadata["updated_at"] = now_str()
             jsonl_path = self.session_dir / MESSAGES_FILE
@@ -1314,6 +1345,8 @@ class SessionStore:
             if not isinstance(msg, dict):
                 continue
             meta = msg.get("_meta") or {}
+            if meta.get("valid") is False:
+                continue  # 已压缩失效（含旧摘要）：jsonl 保留，不进模型视图
             if meta.get("compaction_event"):
                 continue  # 仅 UI 可见的压缩事件行，不进模型提交视图
             if meta.get("summary") and not meta.get("persist_history"):
@@ -1327,8 +1360,6 @@ class SessionStore:
                 # 已落盘而跳过 → 崩溃/重载丢消息（test_concurrent_save_no_loss_no_dup 复现）
                 continue
             max_seq = max(max_seq, seq)
-            if meta.get("valid") is False:
-                continue  # 无效消息仍写 jsonl（UI 历史保留），但不进提交视图
             commits.append(_commit_for_message(msg, seq))
 
         next_seq = max(next_seq, max_seq + 1)
@@ -1350,7 +1381,8 @@ class SessionStore:
             "session_id": self.session_id or self.session_dir.name,
             "name": self.name,
             "metadata": self.metadata,
-            "preview": preview_from_messages(self.messages),
+            "preview": preview_from_messages(
+                self.messages, fallback=self.metadata.get("initial_preview", "")),
             "message_count": self._jsonl_message_count(),
         }
 

@@ -1,0 +1,105 @@
+"""RuntimeStatusTool — 按需查询当前上下文占用与运行状态（只读）。"""
+
+from __future__ import annotations
+
+from datetime import datetime
+
+from core.context_report import build_context_report
+from core.time_utils import parse_ts
+from core.tools.base import Tool, ToolResult
+
+
+def _fmt_int(value) -> str:
+    try:
+        return f"{int(value):,}"
+    except (TypeError, ValueError):
+        return "0"
+
+
+def _fmt_elapsed(started: datetime | None) -> str:
+    if started is None:
+        return "unknown"
+    seconds = max(0, int((datetime.now() - started).total_seconds()))
+    hours, rest = divmod(seconds, 3600)
+    minutes, secs = divmod(rest, 60)
+    if hours:
+        return f"{hours}h{minutes:02d}m"
+    if minutes:
+        return f"{minutes}m{secs:02d}s"
+    return f"{secs}s"
+
+
+class RuntimeStatusTool(Tool):
+    name = "runtime_status"
+    concurrency_safe = True
+    description = (
+        "Report current context usage and run status from the last server response: "
+        "prompt/output tokens, context window ratio and remaining budget, current turn "
+        "iterations, session start time and elapsed time, and accumulated usage.\n"
+        "Call it when you are unsure how much context is left, or before starting a long "
+        "task. Values come from the last successful main request — no local re-estimation."
+    )
+    parameters = {"type": "object", "properties": {}, "required": []}
+    search_keywords = ("context", "runtime", "status", "上下文", "运行状态", "剩余上下文")
+
+    def __init__(self, *args, config=None, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.config = config
+        self._runtime_provider = None
+
+    def set_runtime_provider(self, provider) -> None:
+        """runner 回调：每次调用时取当前 runner（模型/用量随回合变化）。"""
+        self._runtime_provider = provider
+
+    def execute(self, **_kwargs) -> ToolResult:
+        provider = self._runtime_provider
+        runner = provider() if callable(provider) else None
+        if runner is None:
+            return ToolResult("runtime unavailable", error=True)
+
+        report = build_context_report(runner=runner, config=self.config)
+        last = report.get("last_request")
+        thresholds = report.get("thresholds") or {}
+        max_tokens = int(thresholds.get("max_context_tokens") or 0)
+
+        if last is None:
+            context_line = "Context (last request): no response yet"
+        else:
+            total = int(last["total_tokens"])
+            ratio = (total / max_tokens * 100) if max_tokens > 0 else 0.0
+            last_model = str(last.get("model") or "")
+            current_model = getattr(getattr(runner, "model", None), "name", "") or ""
+            model_note = (
+                f" (last response from {last_model})"
+                if last_model and current_model and last_model != current_model else ""
+            )
+            context_line = (
+                f"Context (last request): prompt {_fmt_int(last['prompt_tokens'])}"
+                f" + output {_fmt_int(last['output_tokens'])} = {_fmt_int(total)}"
+                f" / {_fmt_int(max_tokens)} ({ratio:.1f}%),"
+                f" remaining ~{_fmt_int(thresholds.get('remaining_tokens'))}{model_note}"
+            )
+
+        iterations = int(getattr(runner, "_turn_iterations", 0) or 0)
+        max_iterations = getattr(runner, "max_iterations", None)
+        turn_line = (
+            f"Turn: {iterations} / {max_iterations} used"
+            if max_iterations else f"Turn: {iterations} used"
+        )
+
+        started = getattr(runner, "_started_at", None)
+        if not isinstance(started, datetime):
+            started = parse_ts(report["session"].get("created_at"))
+        session_line = (
+            f"Session: started {report['session'].get('created_at') or 'unknown'},"
+            f" elapsed {_fmt_elapsed(started)}"
+        )
+
+        usage = report.get("usage") or {}
+        usage_line = (
+            f"Usage total: input {_fmt_int(usage.get('input_tokens'))},"
+            f" output {_fmt_int(usage.get('output_tokens'))},"
+            f" cache read {_fmt_int(usage.get('cache_read_tokens'))},"
+            f" api calls {_fmt_int(usage.get('api_calls'))}"
+        )
+        return ToolResult("\n".join([context_line, turn_line, session_line, usage_line]))

@@ -3,11 +3,13 @@
 原先内联在 ``interfaces/qq/inbound.py``；微信接入端要用同一套语义，故提到 core。
 
 规则（与 Web 的图片上传路径一致）：
-- 位图 → multimodal block；模型不支持多模态时退化为给路径（cili 有 ``read``
+- 位图 → multimodal block；模型不支持多模态时退化为路径附件（cili 有 ``read``
   工具，模型可以自己去读）
-- SVG → 不内联为图片（接口层不收 image/svg+xml），按附件路径交给模型用 ``read``
+- SVG → 不内联为图片（接口层不收 image/svg+xml），按路径附件交给模型用 ``read``
   读源码
-- 其余文件 / 语音转写 → 把路径与转写文本拼进正文
+- 语音转写 → 拼进正文
+- 文件 / 图片路径 → 由 ``build_attachment_messages`` 各成一条独立 user 附件消息，
+  不再拼进正文
 
 返回值可能是 ``str``（纯文本）或 ``list[dict]``（含图片块）——两者都是
 ``runner.run`` 接受的入参形态。
@@ -18,6 +20,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from core.attachment_context import attachment_messages
 from core.image_pipeline import (
     DEFAULT_MAX_BYTES,
     ensure_user_image_meta,
@@ -81,15 +84,17 @@ def build_user_input(
                 )
                 blocks.append(block)
                 continue
-        if item.kind == "voice" and item.transcript:
-            text_parts.append(f"[语音转写] {item.transcript}")
-        else:
-            text_parts.append(f"[附件] {item.rel_path}")
+        if item.kind == "voice":
+            if item.transcript:
+                text_parts.append(f"[语音转写] {item.transcript}")
+            else:
+                # 未转写的语音：语音不进附件消息，正文里保留文件引用，避免整轮为空
+                text_parts.append(f"[附件] {item.rel_path or item.path}")
 
     body = "\n".join(p for p in text_parts if p).strip()
     has_image = any(b.get("type") == "image" for b in blocks)
     if not has_image:
-        # 没有可用的图片块 → 退回纯文本（含附件路径）
+        # 没有可用的图片块 → 退回纯文本（文件路径由附件消息承载）
         return body
     text_block = next((b for b in blocks if b.get("type") == "text"), None)
     if body:
@@ -99,3 +104,17 @@ def build_user_input(
             # 纯图片/语音混合消息没有文本块：插到首位，不能覆盖已有图片块
             blocks.insert(0, {"type": "text", "text": body, "_valid": True})
     return blocks
+
+
+def build_attachment_messages(media_items: list[InboundMedia]) -> list[dict]:
+    """入站文件 / 图片 → 独立 user attachment 消息（语音转写留在正文）。"""
+    items = [
+        {
+            "path": item.rel_path or item.path,
+            "media_type": item.content_type,
+            "source": "upload",
+        }
+        for item in media_items
+        if item.kind != "voice" and (item.rel_path or item.path)
+    ]
+    return attachment_messages(items)

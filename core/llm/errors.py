@@ -231,6 +231,37 @@ def _looks_like_image_rejection(text: str) -> bool:
     return any(hint in lowered for hint in _IMAGE_REJECTION_HINTS)
 
 
+# 不支持中途 system 的模型：provider 400 文案（角色相关的否定表述）
+_MID_SYSTEM_HINTS = (
+    "role 'system'", 'role "system"', "role=system", "role: system",
+    "system role", "system message", "system messages",
+    "mid-conversation system", "middle system",
+)
+_MID_SYSTEM_NEGATIVE_HINTS = (
+    "not supported", "unsupported", "not allowed", "does not support",
+    "must be the first", "must be first", "must be at the beginning",
+    "only support", "invalid", "不支持", "不允许", "无效",
+)
+
+
+def _looks_like_mid_system_rejection(text: str) -> bool:
+    lowered = (text or "").lower()
+    if (
+        any(hint in lowered for hint in _MID_SYSTEM_HINTS)
+        and any(hint in lowered for hint in _MID_SYSTEM_NEGATIVE_HINTS)
+    ):
+        return True
+    # pydantic / vLLM 形状：role 枚举只接受 user/assistant，input 为 system
+    return (
+        ("'system'" in lowered or '"system"' in lowered)
+        and (
+            "'user' or 'assistant'" in lowered
+            or "'input': 'system'" in lowered
+            or '"input": "system"' in lowered
+        )
+    )
+
+
 def classify_llm_error(e: Exception, base_url: str = "") -> LLMErrorInfo:
     """把任意 LLM 调用异常分类为结构化 LLMErrorInfo（三态重试的输入）。
 
@@ -362,6 +393,17 @@ def classify_llm_error(e: Exception, base_url: str = "") -> LLMErrorInfo:
                 message=f"LLM 服务器错误 (HTTP {status}): {body_text[:200]}",
                 error_type=error_type, error_code=error_code,
                 should_retry=True,
+            )
+        elif status == 400 and _looks_like_mid_system_rejection(body_text):
+            # 已决定：直接报错，不做运行时降级（见上下文注入设计 5.10.11）
+            info = LLMErrorInfo(
+                kind=KIND_BAD_REQUEST, status_code=status,
+                message=(
+                    "该模型不支持中途 system 消息（动态环境/事件需要），"
+                    "请更换模型。"
+                    f"原始错误: {body_text[:300]}"
+                ),
+                error_type="mid_system_unsupported", error_code=error_code,
             )
         elif status == 400 and _looks_like_image_rejection(body_text):
             info = LLMErrorInfo(

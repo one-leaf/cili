@@ -322,6 +322,107 @@ class TestPreviewFromMessages:
         assert preview_from_messages(msgs) == "早先输入"
 
 
+class TestRealUserText:
+    """real_user_text：messages[0] 只取真实输入，不取注入 block。"""
+
+    def test_uses_real_input_block(self):
+        from core.text_extract import real_user_text
+        msg = {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": "<memory>记忆</memory>"},
+                {"type": "text", "text": "<project_instructions>规则</project_instructions>"},
+                {"type": "text", "text": "帮我重构登录"},
+            ],
+            "_meta": {"injected_blocks": [0, 1], "real_input_block": 2},
+        }
+        assert real_user_text(msg) == "帮我重构登录"
+
+    def test_falls_back_to_first_non_injected_block(self):
+        from core.text_extract import real_user_text
+        msg = {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": "baseline"},
+                {"type": "text", "text": "真实输入"},
+                {"type": "text", "text": "<ide_opened_file>a.py</ide_opened_file>"},
+            ],
+            "_meta": {"user_layer_blocks": [0]},
+        }
+        assert real_user_text(msg) == "真实输入"
+
+    def test_summary_message_returns_empty(self):
+        from core.text_extract import real_user_text
+        msg = {"role": "user", "content": "摘要", "_meta": {"summary": True}}
+        assert real_user_text(msg) == ""
+
+    def test_join_all_concatenates_text_blocks(self):
+        """合并队列等多段正文场景：join_all 拼接全部文本块。"""
+        from core.text_extract import real_user_text
+        msg = {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": "第一段"},
+                {"type": "text", "text": "@a.py"},
+                {"type": "text", "text": "第二段"},
+            ],
+        }
+        assert real_user_text(msg) == "第一段"
+        assert real_user_text(msg, join_all=True) == "第一段\n@a.py\n第二段"
+
+    def test_join_all_skips_injected_blocks(self):
+        from core.text_extract import real_user_text
+        msg = {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": "baseline"},
+                {"type": "text", "text": "第一段"},
+                {"type": "text", "text": "第二段"},
+            ],
+            "_meta": {"injected_blocks": [0]},
+        }
+        assert real_user_text(msg, join_all=True) == "第一段\n第二段"
+
+    def test_preview_skips_injected_blocks(self):
+        from core.session import preview_from_messages
+        msgs = [{
+            "role": "user",
+            "content": [
+                {"type": "text", "text": "记忆 baseline"},
+                {"type": "text", "text": "帮我重构登录"},
+            ],
+            "_meta": {"injected_blocks": [0], "real_input_block": 1},
+        }]
+        assert preview_from_messages(msgs) == "帮我重构登录"
+
+    def test_jsonl_line_keeps_injection_meta(self):
+        from core.session import _jsonl_line
+        msg = {
+            "role": "user",
+            "content": [{"type": "text", "text": "hi"}],
+            "_meta": {
+                "id": "m1", "injected_blocks": [0], "real_input_block": 1,
+                "attachment": {"path": "a.txt"}, "separate": True,
+            },
+        }
+        line = _jsonl_line(msg, 3)
+        assert line["meta"]["injected_blocks"] == [0]
+        assert line["meta"]["real_input_block"] == 1
+        assert line["meta"]["separate"] is True
+
+    def test_jsonl_line_keeps_zero_index(self):
+        """block 下标 0 不能被 `if value` 当成空值丢掉。"""
+        from core.session import _jsonl_line
+        msg = {
+            "role": "user",
+            "content": [{"type": "text", "text": "hi"}],
+            "_meta": {"id": "m1", "real_input_block": 0, "summary_block": 0},
+        }
+        line = _jsonl_line(msg, 1)
+        assert line["meta"]["real_input_block"] == 0
+        assert line["meta"]["summary_block"] == 0
+
+
 class TestViewRebuild:
     """index.json 提交视图缺失/损坏时从 messages.jsonl 重建"""
 
@@ -356,3 +457,20 @@ class TestViewRebuild:
         assert loaded is not None
         assert [m["role"] for m in loaded.messages] == ["user", "assistant"]
         assert any(p.name.startswith("index.json.corrupt-") for p in session_dir.iterdir())
+
+
+def test_empty_injected_blocks_survive_jsonl(tmp_path):
+    """空 injected_blocks 表示「baseline 已写过」，重载后不能被当成旧会话。"""
+    sessions_dir = tmp_path / "sessions"
+    session = SessionStore.create_new_session(sessions_dir, "S")
+    session.add_message(
+        "user", [{"type": "text", "text": "你好"}],
+        meta={"injected_blocks": [], "real_input_block": 0},
+        flush=True,
+    )
+    session.save()
+
+    loaded = SessionStore.load_session(session.session_id, sessions_dir)
+    meta = loaded.messages[0]["_meta"]
+    assert meta.get("injected_blocks") == []
+    assert meta.get("real_input_block") == 0

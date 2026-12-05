@@ -14,14 +14,17 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
 import core.session_control as session_control
+from core import dynamic_context
 from core.approval_cards import find_pending_ask_user
+from core.attachment_context import attachment_messages
 from core.compression import count_messages_tokens, count_prompt_overhead
 from core.config import (
     get_workspace_sessions_dir,
     load_config,
     sessions_dir_for_data_dir,
 )
-from core.editor_context import expand_file_mentions, format_attachment
+from core.context_report import build_context_report
+from core.editor_context import expand_file_mentions
 from core.event_bus import get_event_bus
 from core.image_pipeline import (
     DEFAULT_MAX_BYTES,
@@ -32,9 +35,9 @@ from core.image_pipeline import (
 )
 from core.session import (
     SessionStore,
+    is_real_user_input,
     read_meta,
     session_key,
-    usage_total_for_session_dir,
 )
 from core.session_owner import is_mine, owner_label
 from core.session_runner_runtime.conversation import ConversationStore
@@ -175,32 +178,9 @@ def _model_payload(config, sm: SessionStore | None) -> dict:
     return {"current_ref": current_ref, "current_name": current_name, "available": available}
 
 
-def _cache_hit_ratio(usage: dict, protocol: str) -> float:
-    """缓存比 = 缓存读取 / 全部输入 token。
-
-    - Anthropic 协议：input_tokens 不含缓存，分母 = input + cache_read + cache_creation；
-    - OpenAI 协议（含 Chat Completions / Responses）：input_tokens 含缓存命中，
-      分母 = input_tokens；
-    - 未知协议按 Anthropic 语义兜底；分母为 0 时返回 0。
-
-    与 core/cache_state.py 的日志用 ``hit_rate`` 不同：这里把 cache_creation
-    计入分母并按协议区分，面向用户的「缓存比」口径更准确。
-    """
-    read = int(usage.get("cache_read_tokens", 0) or 0)
-    inp = int(usage.get("input_tokens", 0) or 0)
-    if protocol in ("openai", "openai-compatible", "openai-responses"):
-        total = inp
-    else:
-        total = inp + read + int(usage.get("cache_creation_tokens", 0) or 0)
-    return round(read / total, 4) if total > 0 else 0.0
-
-
 def _count_user_turns(messages: list[dict]) -> int:
-    """纯文本 user 消息数（工具结果载体是 list content，不计入用户轮次）。"""
-    return sum(
-        1 for m in messages
-        if m.get("role") == "user" and isinstance(m.get("content"), str)
-    )
+    """真实用户轮数：按 is_real_user_input 判定，messages[0]（block 数组）也计一轮。"""
+    return sum(1 for m in messages if is_real_user_input(m))
 
 
 @router.get("/api/workspaces/{workspace_uuid}/sessions/{session_id}/model")
@@ -261,14 +241,12 @@ async def set_session_model(
 
 def _build_user_input(content: str, images: list[dict] | None,
                       *, uploads_dir: Path | None = None,
-                      attachments: list[dict] | None = None,
                       image_config=None) -> Any:
-    """文本 + 附件（预览选区/Ctrl+V 上传）+ 文件提及 + base64 图片 → runner 入参。"""
-    attachment_blocks: list[dict] = []
-    for att in (attachments or []):
-        block = format_attachment(att)
-        if block is not None:
-            attachment_blocks.append(block)
+    """文本 + 文件提及 + base64 图片 → 真实用户消息的 runner 入参。
+
+    附件（编辑器当前文件 / 选区 / 上传文件）不在这里拼：它们各自成一条独立的
+    user attachment 消息，见 ``_build_attachment_messages``。
+    """
     workspace_dir = uploads_dir.parent if uploads_dir is not None else None
     mention_blocks = expand_file_mentions(content, workspace_dir)
     max_dimension = int(getattr(image_config, "max_dimension", 4096) or 4096)
@@ -278,13 +256,13 @@ def _build_user_input(content: str, images: list[dict] | None,
     )
     raw_target = max(1, min(request_target, DEFAULT_MAX_BYTES))
     jpeg_quality = int(getattr(image_config, "jpeg_quality", 85) or 85)
-    if not images and not attachment_blocks and not mention_blocks:
+    if not images and not mention_blocks:
         return content
     blocks: list[dict] = []
     # 正文块在前（与 core/multimodal.py 同序）：会话列表预览取第一个文本块，
-    # 正文在前才不会被附件块抢走
-    blocks.append({"type": "text", "text": content, "_valid": True})
-    blocks.extend(attachment_blocks)
+    # 正文在前才不会被提及块抢走。空正文不写空文本块（provider 拒绝空 text block）。
+    if content:
+        blocks.append({"type": "text", "text": content, "_valid": True})
     blocks.extend(mention_blocks)
     for img in (images or []):
         media_type = img.get("media_type", "image/png")
@@ -327,6 +305,11 @@ def _build_user_input(content: str, images: list[dict] | None,
     return blocks
 
 
+def _build_attachment_messages(attachments: list[dict] | None) -> list[dict]:
+    """编辑器当前文件 / 选区 / 上传文件 → 独立 user attachment 消息。"""
+    return attachment_messages(attachments)
+
+
 def _delivery_payload(items: list[QueuedTurn]) -> dict:
     """合并批次的投递事件载荷（请求级帧与全局事件共用，避免两处漂移）。"""
     return {
@@ -360,8 +343,9 @@ def _pump_queue(key: str) -> None:
         items = turn_queue.drain_batch(key)
         if not items:
             return
-        user_input, meta = merge_queued_turns(items)
-        prepared = PreparedTurn(runner=runner, mode="run", user_input=user_input, meta=meta)
+        user_input, meta, extra_messages = merge_queued_turns(items)
+        prepared = PreparedTurn(runner=runner, mode="run", user_input=user_input,
+                                meta=meta, extra_messages=extra_messages)
         # 后台泵回合没有前台请求流：投递事件走全局事件流，界面补一条合并用户气泡
         # （getattr duck-typing：测试替身可能没有 default_sink，缺失时只跳过广播）
         sink = getattr(runner, "default_sink", None)
@@ -578,9 +562,10 @@ async def send_message(workspace_uuid: str, session_id: str, request: SendMessag
     user_input: Any = _build_user_input(
         content, getattr(request, "images", None),
         uploads_dir=uploads_dir,
-        attachments=getattr(request, "attachments", None),
         image_config=getattr(getattr(runner, "config", None), "images", None),
     )
+    extra_messages = _build_attachment_messages(
+        getattr(request, "attachments", None))
 
     # 驱动客户端类型在返回 SSE 响应**之前**取好：取值异常走普通 HTTP 500，
     # 若留到 run_runner（executor 线程）里取，异常会吞掉结束哨兵把流挂死。
@@ -600,6 +585,8 @@ async def send_message(workspace_uuid: str, session_id: str, request: SendMessag
             return StreamingResponse(sse_stream({"type": "error", "content": error_text, "session_id": session_id}), media_type="text/event-stream")
         try:
             prepared = prepare_turn(runner, content=content, user_input=user_input)
+            # 答案分流（resume）不写新 user 消息，附件随之丢弃（与旧行为一致）
+            prepared.extra_messages = extra_messages
         except Exception:
             # 认领后到 SSE 建立前的任何异常都必须释放，否则会话永久“执行中”
             _release_session_run(key)
@@ -614,6 +601,7 @@ async def send_message(workspace_uuid: str, session_id: str, request: SendMessag
                 interface=iface,
                 client_id=client_id,
                 has_images=bool(getattr(request, "images", None)),
+                extra_messages=extra_messages,
             ))
         except QueueError as e:
             return StreamingResponse(sse_stream({"type": "error", "content": str(e), "session_id": session_id}), media_type="text/event-stream")
@@ -640,9 +628,10 @@ async def send_message(workspace_uuid: str, session_id: str, request: SendMessag
                     "queue_paused": True,
                 }), media_type="text/event-stream")
 
-            merged_input, merged_meta = merge_queued_turns(items)
+            merged_input, merged_meta, merged_extra = merge_queued_turns(items)
             prepared = PreparedTurn(runner=runner, mode="run",
-                                    user_input=merged_input, meta=merged_meta)
+                                    user_input=merged_input, meta=merged_meta,
+                                    extra_messages=merged_extra)
             delivered = _delivery_payload(items)
         except Exception:
             _release_session_run(key)
@@ -885,6 +874,8 @@ async def revert_to_message(workspace_uuid: str, session_id: str, request: Rever
             deleted_count = runner.session.revert_to_message(msg_id)
         except ValueError as e:
             raise HTTPException(404, str(e))
+        # 撤销可能删掉动态 diff / baseline 之后的记忆变化：清空快照，下一回合重建
+        dynamic_context.clear_state(runner)
     # 如果 runner 不在内存中，直接从磁盘读取并迁移/重建
     else:
         sm = SessionStore(session_id, sessions_dir_for_data_dir(ws_dir))
@@ -894,6 +885,7 @@ async def revert_to_message(workspace_uuid: str, session_id: str, request: Rever
             deleted_count = sm.revert_to_message(msg_id)
         except ValueError as e:
             raise HTTPException(404, str(e))
+        dynamic_context.clear_state(session=sm)
 
     # 撤销后队列若保留旧消息，下一个边界会把它们又插回来——一并清空
     cleared_queue = turn_queue.clear(key)
@@ -926,11 +918,12 @@ async def get_session_context(
     session_id: str,
     _ws_dir: Path = Depends(require_workspace_data_dir),
 ):
-    """上下文占用报告：消息体投影 token、窗口上限、压缩阈值与会话用量。
+    """上下文占用报告：服务端实际占用 + 消息体投影明细 + 三桶累计用量。
 
-    口径与自动压缩一致：只统计消息体（不含 system prompt 与工具定义），
-    图片按真实请求投影处理。只读：有 runner 时复用其请求投影；无 runner 时从存盘
-    消息估算 —— 不创建 runner、不触发压缩、不落盘。
+    主百分比与剩余额度优先用最后一次主回合请求的实际值（``last_request``）；
+    投影口径与自动压缩一致（消息体 + system/tools 估算），图片按真实请求投影。
+    只读：有 runner 时复用其请求投影；无 runner 时从存盘消息估算 ——
+    不创建 runner、不触发压缩、不落盘。
     """
     validate_session_id(session_id)
     config = load_config()
@@ -948,13 +941,7 @@ async def get_session_context(
         )
         model = getattr(runner, "model", None)
         model_ref = getattr(runner, "model_ref", "") or ""
-        usage_getter = getattr(runner, "get_usage", None)
-        usage = dict(usage_getter() or {}) if callable(usage_getter) else {}
         sm = getattr(runner, "session", None)
-        # 会话总量 = 主会话自身 + 各子执行记录（读取时聚合，不写入）
-        session_dir = getattr(sm, "session_dir", None)
-        if session_dir is not None:
-            usage = usage_total_for_session_dir(session_dir, base=usage)
         running_checker = getattr(runner, "is_running", None)
         running = bool(running_checker()) if callable(running_checker) else False
         estimated = False
@@ -989,16 +976,23 @@ async def get_session_context(
             model = config.resolve_model(model_ref) if model_ref else None
         except Exception:
             model = None  # 无可用模型配置：max=0、ratio=0，接口仍 200
-        usage = sm.get_usage_total() if hasattr(sm, "get_usage_total") else dict(sm.get_usage() or {})
         running = False
         estimated = True
 
     max_tokens = int(getattr(model, "max_context_tokens", 0) or 0)
     protocol = getattr(model, "protocol", "") or ""
-    usage["cache_hit_ratio"] = _cache_hit_ratio(usage, protocol)
     metadata = getattr(sm, "metadata", {}) if sm is not None else {}
     if not isinstance(metadata, dict):
         metadata = {}
+
+    # 统一报告：最后一次主回合请求的服务端实际值 + 三桶累计用量。
+    # 投影字段继续保留（估算明细 / 压缩阈值用），主百分比优先用服务端实际值。
+    report = build_context_report(runner=runner, session=sm, config=config)
+    last_request = report.get("last_request")
+    usage = report["usage"]
+    subagent_message_count = int(
+        (report.get("session") or {}).get("subagent_message_count") or 0
+    )
 
     # 无 runner 或测试替身缺方法时，用上一次回合落盘的快照
     if prompt_overhead is None:
@@ -1026,6 +1020,18 @@ async def get_session_context(
         total_context_tokens if total_context_tokens is not None else context_tokens
     )
     ratio = round(effective_tokens / max_tokens, 4) if max_tokens > 0 else 0.0
+    if last_request is not None and max_tokens > 0:
+        # 主百分比用最后一次请求的服务端实际值（已含 system/tools，不再加 overhead）。
+        # 用本路由解析出的窗口重算，避免会话存的历史 model_ref 失效时报告给 0。
+        effective_tokens = last_request["total_tokens"]
+        ratio = round(effective_tokens / max_tokens, 4)
+        last_request["ratio"] = ratio
+        # 模型切换后旧请求值按新窗口重算：超 100% 时标注旧值仅参考
+        current_name = getattr(model, "name", "") or ""
+        if (current_name and last_request.get("model")
+                and last_request["model"] != current_name and ratio > 1.0):
+            last_request["model_changed"] = True
+            last_request["note"] = "模型已切换，旧值仅参考"
 
     return {
         "session_id": session_id,
@@ -1058,10 +1064,22 @@ async def get_session_context(
         "body_size": estimate_request_body_size(messages),
         "estimated": estimated,
         "running": running,
+        "last_request": last_request,
+        "stale": bool(report.get("stale")),
+        "compacted_at": report.get("compacted_at", ""),
+        "thresholds": {
+            "max_context_tokens": max_tokens,
+            "soft_context_tokens": int(max_tokens * FULL_COMPACT_TOKEN_RATIO),
+            "hard_context_tokens": max_tokens,
+            "remaining_tokens": max(0, max_tokens - effective_tokens),
+        },
         "usage": usage,
         "session": {
             "name": getattr(sm, "name", "") or "",
-            "message_count": len(messages),
+            # 主会话消息数用投影口径；子代理消息数取报告聚合（只读 exec meta）
+            "message_count": len(messages) + subagent_message_count,
+            "main_message_count": len(messages),
+            "subagent_message_count": subagent_message_count,
             "user_turn_count": _count_user_turns(messages),
             "created_at": metadata.get("created_at", ""),
             "updated_at": metadata.get("updated_at", ""),
@@ -1095,12 +1113,13 @@ async def enqueue_message(workspace_uuid: str, session_id: str, request: QueueRe
             user_input=_build_user_input(
                 content, request.images,
                 uploads_dir=ws_dir / "uploads",
-                attachments=getattr(request, "attachments", None),
                 image_config=load_config().images,
             ),
             interface=request.profile or "web",
             client_id=request.client_id,
             has_images=bool(request.images),
+            extra_messages=_build_attachment_messages(
+                getattr(request, "attachments", None)),
         ))
     except QueueError as e:
         raise HTTPException(status_code=409, detail=str(e))

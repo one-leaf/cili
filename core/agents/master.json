@@ -169,7 +169,8 @@
     "textbook_find",
     "textbook_outline",
     "textbook_read",
-    "textbook_search"
+    "textbook_search",
+    "runtime_status"
   ],
   "deferred_tools": [
     "browser",

@@ -264,3 +264,79 @@ class TestPadDanglingToolResults:
 
         runner._pad_dangling_tool_results()
         assert len(runner.messages) == 1
+
+
+class TestAttachSessionResetsServerUsage:
+    """切会话后上一次请求的服务端实际值不能跨会话沿用。"""
+
+    def test_attach_clears_last_server_usage(self, runner, test_workspace):
+        from pathlib import Path
+
+        from core.session import SessionStore
+
+        store = SessionStore.create_new_session(
+            Path(test_workspace) / "sessions-attach", "切换目标"
+        )
+        runner._last_server_usage = {"total_tokens": 123}
+        runner.attach_session(store)
+        assert runner._last_server_usage is None
+
+
+class TestAttachmentOnlyTurn:
+    """纯附件回合没有正文：不落空 user 消息（空文本块会被 provider 拒绝）。"""
+
+    def test_no_empty_user_message(self, runner, monkeypatch):
+        from core import dynamic_context
+
+        monkeypatch.setattr(
+            runner.runner, "maybe_full_compact_for_user_input", lambda text: False
+        )
+        monkeypatch.setattr(runner.loop, "run_interactive", lambda: None)
+        monkeypatch.setattr(dynamic_context, "prepare_turn_boundary", lambda r: None)
+        monkeypatch.setattr(dynamic_context, "ensure_baseline", lambda r: None)
+        monkeypatch.setattr(dynamic_context, "sync_diff", lambda r: None)
+
+        runner._run_interactive("", extra_messages=[{
+            "role": "user",
+            "content": [{"type": "text", "text": "<ide_opened_file>a.py</ide_opened_file>"}],
+            "_meta": {"attachment": {"path": "a.py"}, "separate": True},
+        }])
+
+        users = [m for m in runner.messages if m.get("role") == "user"]
+        assert len(users) == 1
+        assert users[0]["_meta"]["attachment"]["path"] == "a.py"
+
+
+class TestOldSessionCompactionOrder:
+    """旧格式会话：full compact 之前必须已建立只读 overlay，否则重建丢 baseline。"""
+
+    def test_overlay_built_before_compaction(self, runner, monkeypatch):
+        from core import dynamic_context
+
+        runner.add_message("user", "旧会话首条")
+        runner.session.save(force=True)  # 拿到 seq，走旧会话 overlay 路径
+
+        seen = {}
+
+        def fake_compact(text):
+            seen["overlay"] = runner._overlay_blocks is not None
+            return False
+
+        monkeypatch.setattr(
+            dynamic_context, "gather",
+            lambda r: {"user_blocks": ["<system-reminder>记忆</system-reminder>"],
+                       "system_blocks": ["ENV"]},
+        )
+        monkeypatch.setattr(dynamic_context, "_environment_text", lambda r: "ENV")
+        monkeypatch.setattr(
+            dynamic_context, "_injected_blocks",
+            lambda r: ([{"type": "text", "text": "<system-reminder>记忆</system-reminder>"}], []),
+        )
+        monkeypatch.setattr(runner.runner, "maybe_full_compact_for_user_input", fake_compact)
+        monkeypatch.setattr(runner.loop, "run_interactive", lambda: None)
+        monkeypatch.setattr(dynamic_context, "prepare_turn_boundary", lambda r: None)
+        monkeypatch.setattr(dynamic_context, "sync_diff", lambda r: None)
+
+        runner._run_interactive("新问题")
+
+        assert seen["overlay"] is True

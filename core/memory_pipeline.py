@@ -217,8 +217,24 @@ def _msg_id(msg: dict) -> str:
     return str(meta.get("id") or msg.get("id") or "")
 
 
-def _message_text(msg: dict, limit: int = 4000) -> str:
-    text = message_text(msg.get("content", ""))
+def _extraction_text(msg: dict, limit: int = 4000) -> str:
+    """记忆提取只取真实对话：user 用 real_user_text，assistant 取文本块。
+
+    baseline / 项目指令 / 附件 / 动态注入等合成内容不进入提取，避免记忆自污染。
+    """
+    from core.session import is_real_user_input
+    from core.text_extract import real_user_text
+
+    role = msg.get("role", "")
+    if role == "user":
+        if not is_real_user_input(msg):
+            return ""
+        text = real_user_text(msg, join_all=True)
+    elif role == "assistant":
+        text = message_text(msg.get("content", ""))
+    else:
+        return ""
+    text = text.strip()
     if len(text) > limit:
         text = text[:limit] + f"\n…(truncated, {len(text)} chars total)"
     return text
@@ -263,13 +279,10 @@ def _build_extraction_input(messages: list[dict]) -> list[Message]:
     parts.append("\n## New conversation turns")
     shown = 0
     for msg in messages:
-        role = msg.get("role", "")
-        if role not in ("user", "assistant"):
-            continue
-        text = _message_text(msg)
+        text = _extraction_text(msg)
         if not text:
             continue
-        parts.append(f"\n### {role}\n{text}")
+        parts.append(f"\n### {msg.get('role', '')}\n{text}")
         shown += 1
     if not shown:
         return []
@@ -332,7 +345,7 @@ def run_extraction(
             degraded = True
 
         if degraded:
-            raw_text = redact_secrets("\n".join(_message_text(m) for m in new_msgs))
+            raw_text = redact_secrets("\n".join(_extraction_text(m) for m in new_msgs))
             journal.append(
                 key=f"raw:{session_id}:{key_base}",
                 session_key=session_id,

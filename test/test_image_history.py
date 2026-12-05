@@ -28,6 +28,7 @@ def _make_handler(messages: list[dict], mode: str = "current_turn") -> TurnExecu
     )
     fake._get_messages_with_header = lambda: messages
     fake._invalidate_message_cache = lambda: None
+    fake._reset_usage_anchor = lambda: None
     return TurnExecutor(fake)
 
 

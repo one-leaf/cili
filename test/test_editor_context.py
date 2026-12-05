@@ -12,9 +12,16 @@ class TestFormatAttachment:
     def test_file_only(self):
         block = format_attachment({"path": "src/a.py"})
         assert block["type"] == "text"
-        assert "src/a.py" in block["text"]
+        assert block["text"] == "<ide_opened_file>src/a.py</ide_opened_file>"
         assert "selected lines" not in block["text"]
         assert block["_meta"]["attachment"]["path"] == "src/a.py"
+
+    def test_path_is_xml_escaped(self):
+        block = format_attachment({"path": "a&b/</ide_opened_file>.py"})
+        assert block["text"] == (
+            "<ide_opened_file>a&amp;b/&lt;/ide_opened_file&gt;.py</ide_opened_file>"
+        )
+        assert block["_meta"]["attachment"]["path"] == "a&b/</ide_opened_file>.py"
 
     def test_selection(self):
         block = format_attachment({
@@ -32,9 +39,10 @@ class TestFormatAttachment:
         })
         assert "(selection truncated)" in block["text"]
 
-    def test_image_hints_read(self):
+    def test_image_uses_opened_file_tag(self):
         block = format_attachment({"path": "uploads/a.png", "media_type": "image/png"})
-        assert 'read("uploads/a.png")' in block["text"]
+        assert block["text"] == "<ide_opened_file>uploads/a.png</ide_opened_file>"
+        assert block["_meta"]["attachment"]["media_type"] == "image/png"
 
     def test_svg_is_not_treated_as_image(self):
         block = format_attachment({"path": "uploads/chart.svg", "media_type": "image/svg+xml"})
@@ -62,39 +70,35 @@ class TestBuildUserInput:
         from web.routes_chat import _build_user_input
         assert _build_user_input("hi", None) == "hi"
 
-    def test_attachment_only(self):
-        from web.routes_chat import _build_user_input
-        out = _build_user_input(
-            "hi", None,
-            attachments=[{"path": "a.py", "selection": {"startLine": 1, "endLine": 1, "text": "x"}}],
-        )
-        assert isinstance(out, list)
-        assert out[0] == {"type": "text", "text": "hi", "_valid": True}
-        assert out[1]["_meta"]["attachment"]["path"] == "a.py"
+    def test_attachments_are_separate_messages(self):
+        from web.routes_chat import _build_attachment_messages
+        out = _build_attachment_messages([
+            {"path": "src/a.py", "selection": {"startLine": 2, "endLine": 3, "text": "x"}},
+            {"path": "uploads/a.png", "media_type": "image/png"},
+        ])
+        assert len(out) == 2
+        assert all(m["role"] == "user" for m in out)
+        assert all(m["_meta"]["separate"] is True for m in out)
+        assert [m["_meta"]["attachment"]["path"] for m in out] == [
+            "src/a.py", "uploads/a.png",
+        ]
+        assert out[0]["_meta"]["attachment"]["selection"] == {"startLine": 2, "endLine": 3}
+        assert out[1]["_meta"]["attachment"]["source"] == "upload"
 
-    def test_multiple_attachments(self):
-        from web.routes_chat import _build_user_input
-        out = _build_user_input(
-            "hi", None,
-            attachments=[
-                {"path": "src/a.py", "selection": {"startLine": 2, "endLine": 3, "text": "x"}},
-                {"path": "uploads/a.png", "media_type": "image/png"},
-            ],
-        )
-        assert isinstance(out, list)
-        assert len([b for b in out if b.get("_meta", {}).get("attachment")]) == 2
-        assert out[0]["text"] == "hi"
+    def test_attachments_dedup_by_path(self):
+        from web.routes_chat import _build_attachment_messages
+        out = _build_attachment_messages([{"path": "a.py"}, {"path": "a.py"}])
+        assert len(out) == 1
 
-    def test_attachments_with_images(self):
+    def test_user_input_keeps_images_and_mentions(self):
         from web.routes_chat import _build_user_input
         out = _build_user_input(
             "hi",
             [{"media_type": "image/png", "data": "abc"}],
-            attachments=[{"path": "a.py"}],
         )
-        assert any(b.get("_meta", {}).get("attachment") for b in out)
         assert any(b.get("type") == "image" for b in out)
         assert out[0]["text"] == "hi"
+        assert not any(b.get("_meta", {}).get("attachment") for b in out)
 
 
 class TestMergeQueuedTurns:
@@ -103,25 +107,26 @@ class TestMergeQueuedTurns:
         return QueuedTurn(item_id="q", content=content, user_input=content, **kw)
 
     def test_text_only(self):
-        ui, _ = merge_queued_turns([self._item("a"), self._item("b")])
+        ui, _, _ = merge_queued_turns([self._item("a"), self._item("b")])
         assert ui == "a\n\nb"
 
-    def test_attachment_blocks_preserved(self):
-        att = {"type": "text", "text": "x", "_meta": {"attachment": True}}
-        item = QueuedTurn(
-            item_id="q",
-            content="hi",
-            user_input=[{"type": "text", "text": "hi"}, att],
-        )
-        ui, _ = merge_queued_turns([item])
-        assert isinstance(ui, list)
-        assert any(b.get("_meta", {}).get("attachment") for b in ui)
-        assert ui[0].get("text") == "hi"
+    def test_extra_messages_preserved_and_deduped(self):
+        att = {"role": "user", "content": [{"type": "text", "text": "x"}],
+               "_meta": {"attachment": {"path": "a.py"}, "separate": True}}
+        att2 = {"role": "user", "content": [{"type": "text", "text": "y"}],
+                "_meta": {"attachment": {"path": "b.py"}, "separate": True}}
+        items = [
+            QueuedTurn(item_id="q1", content="a", user_input="a", extra_messages=[att, att2]),
+            QueuedTurn(item_id="q2", content="b", user_input="b", extra_messages=[att]),
+        ]
+        ui, _, extra = merge_queued_turns(items)
+        assert ui == "a\n\nb"
+        assert [m["_meta"]["attachment"]["path"] for m in extra] == ["a.py", "b.py"]
 
     def test_images_preserved(self):
         img = {"type": "image", "source": {"type": "base64", "data": "abc"}}
         item = QueuedTurn(item_id="q", content="a", user_input=[img], has_images=True)
-        ui, _ = merge_queued_turns([item])
+        ui, _, _ = merge_queued_turns([item])
         assert isinstance(ui, list)
         assert any(b.get("type") == "image" for b in ui)
 
@@ -167,6 +172,6 @@ class TestMergeQueuedTurnsMentions:
             content="see @a.py#L2-3",
             user_input=[mention, {"type": "text", "text": "see @a.py#L2-3"}],
         )
-        ui, _ = merge_queued_turns([item])
+        ui, _, _ = merge_queued_turns([item])
         assert isinstance(ui, list)
         assert any(b.get("_meta", {}).get("file_mention") for b in ui)

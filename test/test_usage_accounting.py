@@ -43,13 +43,26 @@ class TestAddUsage:
 
 
 def _write_exec(session_dir: Path, exec_id: str, usage: dict | None) -> None:
+    """新格式 exec 目录：meta.json.metadata 带 exec_id 与 usage。"""
     exec_dir = session_dir / exec_id
     exec_dir.mkdir(parents=True, exist_ok=True)
-    meta = {"status": "completed"}
+    meta = {"exec_id": exec_id, "status": "completed"}
     if usage is not None:
         meta["usage"] = usage
+    (exec_dir / "meta.json").write_text(
+        json.dumps({"metadata": meta}), encoding="utf-8",
+    )
+
+
+def _write_legacy_exec(session_dir: Path, exec_id: str, usage: dict) -> None:
+    """旧格式 exec 目录（run.json + index.json）：不解析、用量按 0。"""
+    exec_dir = session_dir / exec_id
+    exec_dir.mkdir(parents=True, exist_ok=True)
+    (exec_dir / "run.json").write_text(
+        json.dumps({"exec_id": exec_id, "epochs": [{"epoch": 1}]}), encoding="utf-8",
+    )
     (exec_dir / "index.json").write_text(
-        json.dumps({"exec_id": exec_id, "metadata": meta, "messages": []}),
+        json.dumps({"exec_id": exec_id, "metadata": {"usage": usage}, "messages": []}),
         encoding="utf-8",
     )
 
@@ -75,10 +88,10 @@ class TestSessionUsageTotal:
         session_dir = tmp_path / "sessions" / "s1"
         session_dir.mkdir(parents=True)
         _write_exec(session_dir, "exec_ok", {"input_tokens": 5})
-        _write_exec(session_dir, "exec_legacy", None)  # 旧日志无 usage
+        _write_legacy_exec(session_dir, "exec_legacy", {"input_tokens": 100})
         broken = session_dir / "exec_broken"
         broken.mkdir()
-        (broken / "index.json").write_text("{not json", encoding="utf-8")
+        (broken / "meta.json").write_text("{not json", encoding="utf-8")
 
         total = usage_total_for_session_dir(session_dir, base={})
         assert total["input_tokens"] == 5

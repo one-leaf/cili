@@ -1,4 +1,4 @@
-"""配置化 prompt 构建：system prompt 块拼装 + user 层注入 + 防连续合并。
+"""配置化 prompt 构建：system prompt 块拼装 + user 层注入。
 
 角色 JSON 的 ``system_prompt.blocks`` 声明系统提示词由哪些块拼装（按顺序）：
 - ``text``：固定文案（block.content，原模板常量迁入 JSON）
@@ -18,16 +18,14 @@
 - ``task`` / ``runtime``：autonomous 运行时写入历史（pinned 任务消息、预算/检查/
   超时提示），由 Agent 按 role_cfg 布尔开关处理，不在生成器表内
 
-注入层与消息历史在 ``assemble_context()`` 中合并；连续 user 消息自动合并成一条，
-保证角色交替（满足 OpenAI/Bedrock 约束）。
+注入层（项目指令等）与消息历史在首条 user 消息里落盘；连续同角色消息由
+LLM 适配层合并，保证角色交替（满足 OpenAI/Bedrock 约束）。
 """
 
 from __future__ import annotations
 
 import logging
 from typing import Any, Callable
-
-from core.time_utils import now_str
 
 logger = logging.getLogger(__name__)
 
@@ -120,15 +118,23 @@ def _gen_interface_caps(block: dict, runner) -> str:
 
 
 def _env_context_cache_key() -> str:
-    """环境段缓存 key：带当天日期，避免跨天会话继续沿用昨天的日期。"""
-    return f"env_context:{now_str()[:10]}"
+    """环境段缓存 key：会话内冻结（日期取会话开始日，不随天变化）。"""
+    return "env_context"
+
+
+def _session_start_date(runner) -> str:
+    """会话开始日期（YYYY-MM-DD）；无会话/无时间时由环境段回退当天。"""
+    metadata = getattr(getattr(runner, "session", None), "metadata", None)
+    if isinstance(metadata, dict):
+        return str(metadata.get("created_at") or "")[:10]
+    return ""
 
 
 def _gen_context(block: dict, runner) -> str:
-    """context 块：动态环境上下文（session 内缓存，按天失效）。
+    """context 块：动态环境上下文（session 内缓存，会话开始日期冻结）。
 
     从 runner._prompt_section_cache 读取缓存；未命中则计算并写入。
-    缓存按天失效——环境段里的日期不能跨天；工具集变化时由 runner 清掉。
+    工具集变化时由 runner 清掉；日期跨天不变（设计 5.10.12）。
     """
     cache = getattr(runner, "_prompt_section_cache", None)
     if cache is None:
@@ -140,7 +146,10 @@ def _gen_context(block: dict, runner) -> str:
         from core.prompt_sections import build_environment_context
         active = getattr(runner, "_active_tools", None) or getattr(runner, "tools", [])
         tool_names = [t.name for t in active]
-        cache[key] = build_environment_context(runner.workspace_uuid, runner.cwd, tools=tool_names)
+        cache[key] = build_environment_context(
+            runner.workspace_uuid, runner.cwd, tools=tool_names,
+            session_date=_session_start_date(runner),
+        )
     return cache[key]
 
 
@@ -214,6 +223,50 @@ def _gen_teen_mode(block: dict, runner) -> str:
 
 
 SYSTEM_BLOCK_GENERATORS["teen_mode"] = _gen_teen_mode
+
+
+def _iter_blocks(runner):
+    """角色声明 blocks + 全角色 teen_mode 块。"""
+    blocks = list(runner.role_cfg.system_prompt.get("blocks", []))
+    # 青少年模式块全角色注入（不依赖 role JSON；关闭时生成器返回空自动跳过）
+    blocks.append({"type": "teen_mode"})
+    return blocks
+
+
+def build_static_prompt(runner) -> list[str]:
+    """只拼静态 system 块：text / tools / rules / skills / interface_hint / teen_mode。
+
+    context（环境）与 memory / interface_caps 不在此返回：环境进中途 system 消息，
+    记忆/接口能力走首条 user 的 reminder，由 ``core.dynamic_context`` 写入历史。
+    """
+    parts: list[str] = []
+    for block in _iter_blocks(runner):
+        if not block.get("enabled", True):
+            continue
+        block_type = block.get("type")
+        if block_type in ("dynamic_boundary", "context", "memory", "interface_caps"):
+            continue
+        gen = SYSTEM_BLOCK_GENERATORS.get(block_type)
+        if gen is None:
+            continue
+        content = gen(block, runner)
+        if content and str(content).strip():
+            parts.append(str(content).strip())
+    return parts
+
+
+def build_dynamic_prompt(runner) -> list[str]:
+    """只拼动态 system 段（当前只有环境 context）。"""
+    parts: list[str] = []
+    for block in _iter_blocks(runner):
+        if not block.get("enabled", True):
+            continue
+        if block.get("type") != "context":
+            continue
+        content = _gen_context(block, runner)
+        if content and str(content).strip():
+            parts.append(str(content).strip())
+    return parts
 
 
 def build_system_prompt(runner) -> list[str]:
@@ -353,48 +406,3 @@ USER_LAYER_GENERATORS: dict[str, Callable[[Any], dict | None]] = {
 }
 
 
-# ─── 防连续合并 ──────────────────────────────────────────────────────
-
-
-def _merge_user_messages(a: dict, b: dict) -> dict:
-    """合并两条连续 user 消息。str content 拼接为 str；否则归一化为 block 列表拼接。
-
-    保留第一条消息的 _meta（id/pinned 等）。
-    """
-    a_content = a.get("content", "")
-    b_content = b.get("content", "")
-
-    if isinstance(a_content, str) and isinstance(b_content, str):
-        merged: dict = {"role": "user", "content": a_content + "\n\n" + b_content}
-    else:
-        def _to_blocks(content):
-            if isinstance(content, str):
-                return [{"type": "text", "text": content}]
-            if isinstance(content, list):
-                return list(content)
-            return [{"type": "text", "text": str(content)}]
-        merged = {"role": "user", "content": _to_blocks(a_content) + _to_blocks(b_content)}
-
-    meta = a.get("_meta")
-    if meta:
-        merged["_meta"] = dict(meta)
-    return merged
-
-
-def assemble_context(messages: list[dict], inject_messages: list[dict]) -> list[dict]:
-    """把注入型 user 消息与消息历史合并，并合并连续 user 消息。
-
-    注入消息恒排在最前；若历史第一条也是 user（如 pinned 任务消息），
-    二者合并为一条。返回新的消息列表，不修改入参。
-    """
-    if not inject_messages:
-        return messages
-
-    result = list(inject_messages) + list(messages)
-    merged: list[dict] = []
-    for msg in result:
-        if merged and merged[-1].get("role") == "user" and msg.get("role") == "user":
-            merged[-1] = _merge_user_messages(merged[-1], msg)
-        else:
-            merged.append(msg)
-    return merged

@@ -39,6 +39,44 @@ def make_dgx_config(protocol: str = "anthropic") -> Config:
     )
 
 
+_MID_SYSTEM_SUPPORT: dict[str, bool] = {}
+
+
+def mid_system_unsupported(protocol: str) -> bool:
+    """探测 DGX 后端是否拒绝中途 system 消息（设计 5.10.11）。
+
+    不支持时真机集成测试无法运行（环境段会 400），按风险矩阵跳过而不是
+    伪装成测试失败。结果按协议缓存，一次会话只探测一次。
+    """
+    if protocol in _MID_SYSTEM_SUPPORT:
+        return _MID_SYSTEM_SUPPORT[protocol]
+    from core.llm import Message
+    from core.llm.client import create_llm_client
+    from core.llm.errors import classify_llm_error
+
+    config = make_dgx_config(protocol)
+    model = config.resolve_model("dgx/dgx")
+    client = create_llm_client(model)
+    try:
+        client.chat(
+            messages=[
+                Message(role="user", content="ping"),
+                Message(role="system", content="probe"),
+                Message(role="user", content="ok"),
+            ],
+            system="You are a test.",
+            max_tokens=8,
+        )
+        unsupported = False
+    except Exception as e:  # noqa: BLE001 —— 探测失败按支持处理，让真实用例暴露问题
+        info = classify_llm_error(e, getattr(model, "base_url", ""))
+        unsupported = info.error_type == "mid_system_unsupported"
+    finally:
+        client.close()
+    _MID_SYSTEM_SUPPORT[protocol] = unsupported
+    return unsupported
+
+
 def read_json(path: str | Path) -> Any:
     return json.loads(Path(path).read_text(encoding="utf-8"))
 

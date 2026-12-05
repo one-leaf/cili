@@ -1,7 +1,8 @@
 """编辑器上下文格式化（接口无关）。
 
-用户发送消息时，若前端提供当前打开文件 / 选区，则把其渲染成一段文本块，随
-用户消息一起进入 LLM 上下文；**正文不预附**，由模型按需 ``read``。
+用户发送消息时，若前端提供当前打开文件 / 选区，则把其渲染成一段文本块。附件
+块由 ``core.attachment_context`` 转成独立的 user attachment 消息，**不并入真实
+用户发言**；文件正文不预附，由模型按需 ``read``。
 
 块级 ``_meta.attachment`` 仅供前端渲染时隐藏（模型仍可见文本）。
 """
@@ -21,12 +22,17 @@ def _is_image_path(path: str) -> bool:
     return Path(path).suffix.lower() in _IMAGE_EXTS
 
 
+def _xml_escape(text: str) -> str:
+    """路径写进标签前转义，避免路径里的 ``</ide_opened_file>`` 破坏结构。"""
+    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
 def format_attachment(att: dict | None) -> dict | None:
     """统一格式化附件条目（预览选区 / Ctrl+V 上传文件同一套逻辑）。
 
     att: ``{"path", "selection": {"startLine","endLine","text"} | None, "media_type"}``
     - 有选区：输出 [Editor context]（行范围 + 选中文本）
-    - 无选区：输出 [Attachment] 路径提示；图片附 read 提示
+    - 无选区：输出 ``<ide_opened_file>`` 路径标签（正文由模型按需 ``read``）
     """
     if not isinstance(att, dict):
         return None
@@ -74,14 +80,10 @@ def format_attachment(att: dict | None) -> dict | None:
                 },
             }
 
-    label = media_type or ("image" if is_image else "file")
-    lines = [f"[Attachment] `{path}` ({label})"]
-    if is_image:
-        lines.append(f'Use read("{path}") to view this image.')
     return {
         "type": "text",
         "id": f"att_{secrets.token_hex(4)}",
-        "text": "\n".join(lines),
+        "text": f"<ide_opened_file>{_xml_escape(path)}</ide_opened_file>",
         "_meta": {
             "attachment": {
                 "path": path,

@@ -199,6 +199,23 @@ class TestBaseSessionRunnerUnitTests:
         assert "tool_use" in types
         assert "tool_result_str" in types
 
+    def test_mid_system_error_includes_model_ref(self, tmp_path):
+        """不支持中途 system 的 400 错误文案带模型引用（设计 5.10.11）。"""
+        import httpx
+
+        config = make_dgx_config("anthropic")
+        runner = BaseSessionRunner(config=config, session_dir=tmp_path)
+        runner.model_ref = "dgx/qwen"
+        req = httpx.Request("POST", "http://x")
+        resp = httpx.Response(status_code=400, request=req)
+        resp._content = b'{"error": {"message": "Invalid role: system"}}'
+        err = httpx.HTTPStatusError("HTTP 400", request=req, response=resp)
+
+        msg = runner.runner._format_llm_error(err)
+
+        assert "不支持中途 system" in msg
+        assert "（模型：dgx/qwen）" in msg
+
     def test_full_compact_failure_does_not_invalidate(self, tmp_path):
         """摘要生成失败时旧消息不应被标记无效（防止历史永久丢失）。"""
         from core.base_session_runner import BaseSessionRunner
@@ -239,11 +256,39 @@ class TestBaseSessionRunnerUnitTests:
         with patch.object(runner.runner, "_summarize_messages", return_value="之前的对话摘要内容"):
             runner._perform_full_compact(keep_user_messages=1, keep_tokens=0)
 
-        # 摘要成功：旧消息被标记无效，摘要消息已插入
+        # 摘要成功：旧消息被标记无效，摘要消息置顶
         valid = runner.get_valid_messages()
         assert len(valid) < len(runner.messages)
-        assert any("摘要" in (m.get("content", "") if isinstance(m.get("content"), str) else "")
-                   for m in runner.messages)
+        summary_msg = runner.messages[0]
+        assert summary_msg["_meta"]["summary"] is True
+        assert "摘要" in summary_msg["content"][0]["text"]
+
+    def test_full_compact_carries_user_layer_blocks(self, tmp_path):
+        """重建摘要保留 baseline/项目指令前缀，user_layer_blocks 作为其子集带上。"""
+        from core.base_session_runner import BaseSessionRunner
+
+        config = make_dgx_config("anthropic")
+        runner = BaseSessionRunner(config=config, session_dir=tmp_path)
+        runner.messages = [
+            {"role": "user", "content": [
+                {"type": "text", "text": "记忆"},
+                {"type": "text", "text": "项目指令"},
+                {"type": "text", "text": "问题 1"},
+            ], "_meta": {
+                "injected_blocks": [0, 1], "user_layer_blocks": [1], "real_input_block": 2,
+            }},
+            {"role": "assistant", "content": "answer"},
+            {"role": "user", "content": "问题 2"},
+        ]
+
+        with patch.object(runner.runner, "_summarize_messages", return_value="摘"):
+            runner._perform_full_compact(keep_user_messages=1, keep_tokens=0)
+
+        summary = runner.messages[0]
+        assert [b["text"] for b in summary["content"][:2]] == ["记忆", "项目指令"]
+        assert summary["_meta"]["injected_blocks"] == [0, 1]
+        assert summary["_meta"]["user_layer_blocks"] == [1]
+        assert summary["_meta"]["summary_block"] == 2
 
     def test_full_compact_summarizes_first_user_and_sends_old_region_only(self, tmp_path):
         """首条 user 不单独保留；摘要只接收旧区间快照，不发送 tail。"""
@@ -264,8 +309,10 @@ class TestBaseSessionRunnerUnitTests:
 
         snapshot = mock.call_args.kwargs["messages_snapshot"]
         assert [m["content"] for m in snapshot] == ["最初的请求", "旧答案"]
-        assert runner.messages[0]["_meta"]["valid"] is False
-        assert runner.messages[2].get("_meta", {}).get("valid") is not False
+        assert runner.messages[0]["_meta"]["summary"] is True
+        assert runner.messages[1]["content"] == "最初的请求"
+        assert runner.messages[1]["_meta"]["valid"] is False
+        assert runner.messages[3].get("_meta", {}).get("valid") is not False
 
     def test_full_compact_preserves_pinned_messages(self, tmp_path):
         """full compact 不标记 pinned 消息失效，也不影响其后续消息的对齐。"""

@@ -335,15 +335,24 @@ function _attachmentFromLegacyText(text) {
     if (m) return { path: m[3], selection: { startLine: Number(m[1]), endLine: Number(m[2]) } };
     m = s.match(/^\[Editor context\]\nThe user has file `([^`]+)` open/);
     if (m) return { path: m[1], selection: null };
+    // 新格式：无选区附件是独立消息里的 <ide_opened_file> 标签
+    m = s.match(/^<ide_opened_file>([\s\S]*)<\/ide_opened_file>$/);
+    if (m) {
+        const decode = (v) => v.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
+        return { path: decode(m[1]), selection: null };
+    }
     return null;
 }
 
 function _renderUserAttachmentChips(container, attachments) {
     if (!container || !attachments || attachments.length === 0) return;
-    const existing = container.querySelector('.user-attachments');
-    if (existing) existing.remove();
-    const row = document.createElement('div');
-    row.className = 'user-attachments';
+    // 同一回合的附件分散在多条独立消息里，已有一行时追加而不是重建
+    let row = container.querySelector('.user-attachments');
+    if (!row) {
+        row = document.createElement('div');
+        row.className = 'user-attachments';
+        container.appendChild(row);
+    }
     attachments.forEach(att => {
         const chip = document.createElement('span');
         chip.className = 'user-attachment';
@@ -410,6 +419,8 @@ function renderMessages(messages) {
         });
     });
     const anchoredCalls = new Set();
+    // 附件消息独立成条存储：附件 chip 挂到上一条真实用户气泡上
+    let lastUserContentDiv = null;
 
     messages.forEach((msg, idx) => {
         const role = msg.role;
@@ -434,8 +445,11 @@ function renderMessages(messages) {
             const imageParts = [];
             const attachmentParts = [];
             const toolResultBlocks = [];
+            // 首条 user 里的记忆/接口 baseline、项目指令、工作流面板：不渲染
+            const injectedBlocks = new Set(msg._meta?.injected_blocks || []);
 
-            blocks.forEach(block => {
+            blocks.forEach((block, blockIdx) => {
+                if (injectedBlocks.has(blockIdx)) return;
                 if (block.kind === 'text' && block._meta && block._meta.attachment) {
                     const att = block._meta.attachment;
                     if (att && typeof att === 'object' && att.path) attachmentParts.push(att);
@@ -451,11 +465,20 @@ function renderMessages(messages) {
                 else if (block.kind === 'tool_result') toolResultBlocks.push(block);
             });
 
-            // Only create user bubble if there's actual user content
+            // 独立附件消息：chip 并入上一条真实用户气泡，不单独出气泡
             const combinedText = textParts.join('\n');
+            const isAttachmentMessage = !!(msg._meta?.attachment || msg._meta?.separate);
+            if (isAttachmentMessage && !combinedText && imageParts.length === 0) {
+                if (lastUserContentDiv && attachmentParts.length > 0) {
+                    _renderUserAttachmentChips(lastUserContentDiv, attachmentParts);
+                    return;
+                }
+            }
+            // Only create user bubble if there's actual user content
             if (combinedText || imageParts.length > 0 || attachmentParts.length > 0) {
                 const div = addMessage('user', combinedText, msgId, msg._meta?.created_at);
                 const contentDiv = div.querySelector('.message-content');
+                lastUserContentDiv = contentDiv;
                 if (imageParts.length > 0) {
                     const imgContainer = document.createElement('div');
                     imgContainer.className = 'user-images';
@@ -523,6 +546,8 @@ function renderMessages(messages) {
             return;
         }
 
+        // 非用户消息：回合已切换，附件不再并入之前的用户气泡
+        lastUserContentDiv = null;
         blocks.forEach(block => {
             // 纯空白文本块（部分 provider 在工具调用前发一个 "\n"）不渲染空气泡
             if (block.kind === 'text' && block.text && block.text.trim()) {
@@ -694,6 +719,8 @@ function prependMessages(messages) {
         });
     });
 
+    let lastUserContentDiv = null;
+
     messages.forEach((msg, idx) => {
         const role = msg.role;
         if (role === 'system') return;
@@ -709,8 +736,11 @@ function prependMessages(messages) {
             const imageParts = [];
             const attachmentParts = [];
             const toolResultBlocks = [];
+            // 首条 user 里的记忆/接口 baseline、项目指令、工作流面板：不渲染
+            const injectedBlocks = new Set(msg._meta?.injected_blocks || []);
 
-            blocks.forEach(block => {
+            blocks.forEach((block, blockIdx) => {
+                if (injectedBlocks.has(blockIdx)) return;
                 if (block.kind === 'text' && block._meta && block._meta.attachment) {
                     const att = block._meta.attachment;
                     if (att && typeof att === 'object' && att.path) attachmentParts.push(att);
@@ -727,9 +757,17 @@ function prependMessages(messages) {
             });
 
             const combinedText = textParts.join('\n');
+            const isAttachmentMessage = !!(msg._meta?.attachment || msg._meta?.separate);
+            if (isAttachmentMessage && !combinedText && imageParts.length === 0) {
+                if (lastUserContentDiv && attachmentParts.length > 0) {
+                    _renderUserAttachmentChips(lastUserContentDiv, attachmentParts);
+                    return;
+                }
+            }
             if (combinedText || imageParts.length > 0 || attachmentParts.length > 0) {
                 const div = addMessage('user', combinedText, msgId, msg._meta?.created_at, null);
                 const contentDiv = div.querySelector('.message-content');
+                lastUserContentDiv = contentDiv;
                 if (imageParts.length > 0) {
                     const imgContainer = document.createElement('div');
                     imgContainer.className = 'user-images';
@@ -794,6 +832,8 @@ function prependMessages(messages) {
             return;
         }
 
+        // 非用户消息：回合已切换，附件不再并入之前的用户气泡
+        lastUserContentDiv = null;
         blocks.forEach(block => {
             // 纯空白文本块（部分 provider 在工具调用前发一个 "\n"）不渲染空气泡
             if (block.kind === 'text' && block.text && block.text.trim()) {
@@ -1159,13 +1199,22 @@ async function sendMessage() {
     const attachments = [];
     const attachmentPaths = new Set();
     if (editorContext) {
-        attachments.push({ path: editorContext.path, selection: editorContext.selection });
+        attachments.push({
+            path: editorContext.path,
+            selection: editorContext.selection,
+            source: 'editor',
+        });
         attachmentPaths.add(editorContext.path);
     }
     for (const att of pendingAttachments) {
         if (attachmentPaths.has(att.path)) continue;
         attachmentPaths.add(att.path);
-        attachments.push({ path: att.path, selection: null, media_type: att.media_type });
+        attachments.push({
+            path: att.path,
+            selection: null,
+            media_type: att.media_type,
+            source: 'upload',
+        });
     }
     if (!message && attachments.length === 0) return;
 

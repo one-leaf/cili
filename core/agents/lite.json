@@ -79,7 +79,8 @@
     "bash",
     "python",
     "message_bus",
-    "clock"
+    "clock",
+    "runtime_status"
   ],
   "skills": [],
   "streaming": true,

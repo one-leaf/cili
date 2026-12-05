@@ -57,6 +57,31 @@ def test_compaction_summary_persisted_to_jsonl(tmp_path):
     assert event["meta"]["before_tokens"] == 1000
 
 
+def test_injected_and_attachment_messages_are_not_user_events(tmp_path):
+    """baseline/附件/动态 diff 不算用户输入；首条消息只取真实输入 block。"""
+    sm = _make_session(tmp_path)
+    sm.add_message("user", [
+        {"type": "text", "text": "<system-reminder>\n<memory>M</memory>\n</system-reminder>"},
+        {"type": "text", "text": "真实问题"},
+    ], meta={"injected_blocks": [0], "real_input_block": 1}, flush=True)
+    sm.add_message(
+        "user",
+        [{"type": "text", "text": "<ide_opened_file>a.py</ide_opened_file>"}],
+        meta={"attachment": {"path": "a.py"}, "separate": True},
+        flush=True,
+    )
+    sm.add_message(
+        "user",
+        [{"type": "text", "text": "<system-reminder>memory diff</system-reminder>"}],
+        meta={"dynamic_context": "diff", "dynamic_kind": "user_reminder"},
+        flush=True,
+    )
+    sm.save()
+
+    events = build_timeline(sm.session_dir)["events"]
+    assert [e["snippet"] for e in events if e["type"] == "user"] == ["真实问题"]
+
+
 def test_compaction_event_row_is_ui_only(tmp_path):
     sm = _make_session(tmp_path)
     sm.add_message("user", "hello", flush=True)
@@ -160,7 +185,7 @@ def test_token_budget_split_keeps_recent_messages():
     assert split >= 4  # 500 tokens 大约保留最近 5 条
 
 
-def test_compact_inserts_summary_before_kept_messages(tmp_path):
+def test_compact_summary_goes_first_and_keeps_tail(tmp_path):
     runner = BaseSessionRunner(config=make_dgx_config("anthropic"), session_dir=tmp_path)
     runner.messages = [
         {"role": "user", "content": "旧问题", "_meta": {}},
@@ -177,15 +202,16 @@ def test_compact_inserts_summary_before_kept_messages(tmp_path):
             next_steps="当前任务",
             reason="threshold",
             split_idx=2,
-            insert_before=2,
         )
 
     messages = runner.messages
-    assert messages[2]["role"] == "user"
-    assert "Previous conversation summary" in messages[2]["content"]
-    assert messages[2]["_meta"]["compaction"]["layer"] == 2
-    assert messages[0]["_meta"].get("valid") is False
+    assert messages[0]["role"] == "user"
+    assert messages[0]["_meta"]["summary"] is True
+    assert "Previous conversation summary" in messages[0]["content"][0]["text"]
+    assert messages[0]["_meta"]["compaction"]["layer"] == 2
+    # 原首条 user 失效但保留在列表里（jsonl / UI 历史）
     assert messages[1]["_meta"].get("valid") is False
+    assert messages[2]["_meta"].get("valid") is False
     assert messages[3]["content"] == "当前任务"
     assert messages[3]["_meta"].get("valid") is not False
     # 当前用户输入被传给摘要指令
@@ -203,3 +229,65 @@ def test_old_summary_commit_not_persisted(tmp_path):
     assert len(rows) == 1
     data = build_timeline(sm.session_dir)
     assert all(event["type"] != "compaction" for event in data["events"])
+
+
+def test_full_compact_persists_summary_first_and_backs_up(tmp_path):
+    """full compact：摘要追加 jsonl、commits 置顶、旧行失效、备份与初始预览。"""
+    sm = _make_session(tmp_path)
+    sm.add_message("user", "第一问：" + "背景" * 80, flush=True)
+    sm.add_message("assistant", "答一：" + "分析" * 200, flush=True)
+    sm.add_message("user", "第二问", flush=True)
+
+    runner = BaseSessionRunner(config=make_dgx_config("anthropic"), session_dir=sm.session_dir)
+    runner.session = sm
+    runner.context.set_session(sm)
+    runner.messages = sm.messages
+    with patch.object(runner.runner, "_summarize_messages", return_value="简短摘要"):
+        runner._perform_full_compact(keep_user_messages=1, keep_tokens=0)
+    sm.save()
+
+    rows = _jsonl_rows(sm)
+    assert rows[-1]["meta"]["summary"] is True
+    assert rows[-1]["meta"]["compaction"]["layer"] == 2
+    summary_seq = rows[-1]["seq"]
+    commits = read_view(sm.session_dir)["commits"]
+    assert commits[0]["seq"] == summary_seq
+    assert all(c.get("seq") != 0 for c in commits)
+    assert list((sm.session_dir / "compacted").glob("*.messages.jsonl"))
+    assert sm.metadata["initial_preview"].startswith("第一问")
+
+    loaded = SessionStore.load_session(sm.session_id, sm.session_dir.parent)
+    assert loaded.messages[0]["_meta"]["summary"] is True
+    assert "[Previous conversation summary]" in loaded.messages[0]["content"][0]["text"]
+    # 重载后模型视图只剩摘要 + 保留尾部（失效消息不在 commits 里）
+    assert loaded.messages[1]["content"] == "第二问"
+    # UI 历史保留压缩前的完整记录（摘要行本身不展示）
+    assert len(load_history_messages(sm.session_dir)) == 3
+
+
+def test_full_compact_with_overlay_keeps_newest_user(tmp_path):
+    """旧会话 overlay 多一条虚拟环境，不能让失效游标错位吞掉最后一条 user。"""
+    sm = _make_session(tmp_path)
+    sm.add_message("user", "q1 " + "背景" * 80, flush=True)
+    sm.add_message("assistant", "a1 " + "分析" * 200, flush=True)
+    sm.add_message("user", "q2 " + "背景" * 80, flush=True)
+    sm.add_message("assistant", "a2 " + "分析" * 200, flush=True)
+    sm.add_message("user", "q3", flush=True)
+
+    runner = BaseSessionRunner(config=make_dgx_config("anthropic"), session_dir=sm.session_dir)
+    runner.session = sm
+    runner.context.set_session(sm)
+    runner.messages = sm.messages
+    # 模拟旧会话只读叠加
+    runner._overlay_blocks = [{"type": "text", "text": "<system-reminder>记忆</system-reminder>"}]
+    runner._overlay_env = "ENV"
+
+    with patch.object(runner.runner, "_summarize_messages", return_value="摘要") as mock:
+        runner._perform_full_compact(keep_user_messages=1, keep_tokens=0)
+
+    snapshot = mock.call_args.kwargs["messages_snapshot"]
+    assert snapshot[0]["content"] == "q1 " + "背景" * 80
+    assert [m["content"] for m in snapshot][-1].startswith("a2")
+    valid = runner.get_valid_messages()
+    assert any(m["content"] == "q3" for m in valid)
+    assert not any(str(m["content"]).startswith("q1") for m in valid)

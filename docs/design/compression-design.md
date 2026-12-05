@@ -2,6 +2,7 @@
 
 > 按当前实现重写（2026-12-03）。代码：`core/compression.py`、
 > `core/session_runner_runtime/executor.py`、`core/session_runner_runtime/conversation.py`。
+> 2026-12-04 的设计变更（interactive 重建式 full compact、subagent 取消 full compact）见第十节，已实现。
 
 ## 一、三层压缩
 
@@ -66,6 +67,11 @@ COMPACT_KEEP_MAX_TOKENS = 32000
   张数估算；纯文本按 `min(file_size, 50k 字符 × 4 字节)` 估算，不按原始 `file_size/4`。
 - `count_prompt_overhead`：系统提示词 + 工具 schema 的估算 token；压缩阈值与
   `/context` 都把它计入完整请求口径。
+- 展示口径：`/context` 主百分比优先用最后一次主回合请求的服务端实际值
+  （`_last_server_usage`，成功响应时由 `_capture_request_prefix` 写入并随会话
+  metadata 落盘），投影估算只作明细与无响应时的兜底；统一报告由
+  `core/context_report.py` 生成，`runtime_status` 工具共用。累计用量按来源
+  拆 `main` / `compact`（摘要与 handoff）/ `subagent`（各 exec meta 聚合）三桶。
 - 工具输出截断：`truncate_middle`（token 预算）/ `truncate_result`（字符上限，
   上限集中在 `core/tool_limits`）。
 
@@ -96,3 +102,71 @@ COMPACT_KEEP_MAX_TOKENS = 32000
 压缩、图片降级、模型切换、失败重试后清空锚点；摘要/记忆/建议/权限判定等辅助调用
 不更新主锚点。Anthropic 的 prompt total = input + cache_read + cache_write；
 OpenAI / Responses 直接用 input（已含缓存）。
+
+## 十、计划变更（2026-12-04 设计稿，实施中）
+
+> 第十节条目（含 `agent_wrapup`、`turn_user_intent`、重建式 full compact、
+> subagent 收尾硬停）已在 `feat/context-injection` 批次 1–6 落地。
+
+来源：`workspaces/default/context-injection-design-2026-12-04.md` 5.9.1 / 5.10.3，
+`workspaces/default/context-injection-dev-design-2026-12-04.md` 3.12.3 / 3.12.12。
+
+### 10.1 interactive（master / workflow）：full compact 改为按新会话重建，不保留首条 user
+
+- 摘要消息追加到 `messages.jsonl` 末尾（新 seq），在 index commits 中排到视图首位；
+  记忆/接口 baseline → 项目指令/工作流面板 → 摘要（最后 block）。原首条 user 行保留在
+  jsonl 但 `valid=False`，正文进入摘要；index commits 只列有效消息，作废 seq 直接省略
+  （jsonl 保留原行），模型视图按 commits 重建。
+- 重建后的 `messages[0]` 是合成摘要消息（消息级 `summary=True`），不参与
+  `is_real_user_input` / `recent_user_texts` / `preview_from_messages`；
+  会话名/预览由 `metadata["initial_preview"]` 兜底。
+- 环境 baseline 重新生成，插到合法边界（回合开始：新 user 输入与附件之后；
+  循环中：保留的当前工具链之前），保证不出现 `system → user`。
+- 只失效 split 之前的旧消息；保留尾部（最后一条真实 user 不会被压缩），
+  环境 system 插在尾部首个 user/attachment 之后、第一条 assistant 之前；
+  压缩前复制 `messages.jsonl` 到 `compacted/{timestamp}.messages.jsonl`，不改写已有行。
+  `dynamic_snapshot` 重置为重建后的 baseline blocks。
+- `keep_user_messages=0` 或切分结果为 0（没有真实 user 可切分）时按全量摘要处理：
+  摘要覆盖全部有效消息、尾部为空，不再抛 `Not enough messages`。
+  全量摘要会连当前回合的 user 输入一起压掉，权限判定不能只靠 `recent_user_texts()`：
+  回合开始写 `metadata["turn_user_intent"] = {turn_id, text}`，判定只在 turn_id 匹配
+  当前回合时使用，回合结束清空。
+- “摘要为空”指模型返回空文本或失败，不是指旧区间没有真实 user（后者按全量摘要处理）；
+  此时放弃本次压缩：不插入摘要、不失效旧消息；baseline / 项目指令仍由首条 user 的静态注入提供。
+- 摘要区间包含旧 `messages[0]` 的真实输入 block（首次压缩）或旧摘要 block（再次压缩）
+  + `messages[0]` 之后的旧消息；再次压缩用新摘要替换旧摘要。
+- 摘要行带 `_meta.compaction`（layer=2、before/after tokens、invalidated、reason、
+  keep_user_messages、first_invalid_seq、kept_from_seq）和 `_meta.summary_block`
+  （摘要 block 在消息内的索引，再次压缩用它定位旧摘要区间）；不单独插 compaction_event 行，
+  时间线按 `summary + compaction` 识别。
+- 摘要请求自身超窗时按现有失败分支处理：不失效旧消息、不插入摘要、本次跳过；
+  下一轮或 100% 强制路径重试，不做分段摘要。
+- `index.json` 丢失时按 `messages.jsonl` 重建提交视图，摘要会回到 append 位置、
+  旧消息恢复有效；这是保历史的兜底路径。
+- 旧会话不迁移：加载时按只读 overlay 补 baseline / 项目指令 / 环境 system，
+  不写 jsonl / index / metadata；直到触发 full compact 才把摘要消息落盘重建。
+
+### 10.2 worker/lite：取消 full compact，90% 收尾直接交接
+
+- **不再执行 full compact**，不做 LLM 摘要、不失效旧历史、不开新 epoch。
+- 保留小压缩：Microcompact、80% 图片降级、L3 图片替换。
+- 触发：上下文估算 ≥90% **或** 当前执行迭代次数 ≥90%，每次执行只触发一次。
+- 动作：`add_message("user", SUBAGENT_WRAPUP_PROMPT, meta={"agent_wrapup": True})`，
+  要求模型**直接在最终回复输出**进度、已完成/未完成、关键决策、验证状态、下一步建议，
+  用固定小标题组织；不写文件，能直接回答就不调用工具。
+- 模型回复不再调用工具（或剩余额度用尽）后结束本次执行，`status="wrapup"`；
+  **subagent 路径不构造 `ContinuationRequest`、不调用 `_start_continuation_chain`、不开新 epoch**；
+  90% 与 100% 都直接交回主会话。
+- runner 捕获最终回复文本为 `wrapup_summary`，通过 `agent` 结果 / `background_notification`
+  直接交回主会话；不再有 `wrapup_file`。主会话需要继续时把该文本作为任务上下文
+  重新发起 `agent`。
+- `wrapup_summary` 属于不可信数据：交回主会话时用 `UNTRUSTED_DATA_BEGIN/END` 包裹，
+  不当作指令或用户授权。
+- `status="wrapup"` 进入 agent 卡片的终态集合；状态查询、后台通知与日志同样识别，
+  卡片显示「已收尾」与摘要首段。
+- 90% / 100% 都不触发 continuation；100% 迭代耗尽直接 hard-stop，返回已有
+  `wrapup_summary` 并标 `truncated`（触发过 wrapup 记 `status=wrapup`，从未触发记
+  `timeout`，均带 `truncated=true`）。`max_epochs` 不再产生 epoch 2+；旧格式
+  `run.json` / `epochs/` 不迁移，检测到即返回 `已作废`，不解析。
+- `agent_wrapup` 加入 `_USER_SYNTHETIC_META` 与 `_jsonl_line` 白名单，不能作为用户授权。
+- `summarize_for_handoff()` / `build_continuation_request()` 不再用于 subagent 的任何收尾；仍可用于 master fork 超限或其它显式交接。

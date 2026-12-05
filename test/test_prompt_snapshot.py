@@ -29,12 +29,12 @@ def _runner(role: str):
         cwd="/tmp",
         session=None,
     )
-    # 固定环境段，避免读取默认工作区的真实记忆（key 与生产一致，按天变化）
+    # 固定环境段，避免读取默认工作区的真实记忆（key 与生产一致）
     runner._prompt_section_cache = {
         _env_context_cache_key(): (
             "## Workspace\n\nWorkspace ID: `snapshot-test`\n\nCWD: `/tmp`\n\n"
-            "## Current Date\n\nSession date: 2026-12-04. For the exact current time, "
-            "call the `clock` tool (action='now')."
+            "## Session Date\n\nSession start date: 2026-12-04 (frozen for this session). "
+            "For the exact current time, call the `clock` tool (action='now')."
         )
     }
     return runner
@@ -47,7 +47,7 @@ def _prompt(role: str) -> str:
 def test_current_date_only_injected():
     """环境段文案进入 prompt；生成器本身的「只到日、不到时分」由 test_prompt_builder 覆盖。"""
     prompt = _prompt("master")
-    assert "Session date: 2026-12-04" in prompt
+    assert "Session start date: 2026-12-04" in prompt
     assert "`clock` tool" in prompt
 
 
@@ -60,13 +60,13 @@ def test_master_prompt_shape():
     assert "分支会话" in prompt
     assert "## Tool Rules" not in prompt  # 假工具没有 guidelines
     assert "## Asking the User" not in prompt
-    assert "## Current Date" in prompt
+    assert "## Session Date" in prompt
 
 
 def test_worker_and_lite_prompt_shape():
     """worker/lite 保持执行角色规则，不重复 master 的产品段落。"""
     worker = _prompt("worker")
-    assert "new epoch automatically" in worker
+    assert "wrap up in your remaining iterations" in worker
     assert "## Budget Awareness" in worker
     assert "## Tool Routing" in worker
     assert "## Output" in worker

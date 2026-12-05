@@ -431,10 +431,12 @@ class Message:
     - "user": human input
     - "assistant": model output
     - "tool": tool execution result (separate from user message)
+    - "system": in-conversation system event (environment baseline / warnings);
+      adapters pass it through in the messages array (providers decide support)
 
     """
 
-    role: str  # "user" | "assistant" | "tool"
+    role: str  # "user" | "assistant" | "tool" | "system"
     content: str | list[ContentBlock]
 
     # Optional metadata (assistant messages)

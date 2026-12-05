@@ -47,10 +47,11 @@ from core.llm import (
     ToolCallBlock,
     ToolResultBlock,
     classify_llm_error,
-    format_llm_error,
 )
 from core.session import INTERNAL_META_FIELDS as INTERNAL_META
-from core.session import generate_short_id
+from core.session import USER_TEXT_SKIP_META, generate_short_id
+from core.text_extract import real_user_text
+from core.time_utils import now_str
 from core.tool_limits import LARGE_OUTPUT_EXTERNALIZE_BYTES
 from core.tools.base import Tool, ToolResult
 from core.tools.permission import META_KEY as PERMISSION_META_KEY
@@ -66,6 +67,7 @@ FULL_COMPACT_TOKEN_RATIO = 0.80
 # 80% 软线：图片降级 + 用户发言压缩；100% 硬线：强制全压缩
 IMAGE_DEMOTE_RATIO = 0.80
 CONTEXT_FORCE_COMPACT_RATIO = 1.00
+SUBAGENT_WRAPUP_RATIO = 0.90
 # 完整压缩后保留的原文上限（默认读 context.keep_tokens）
 COMPACT_KEEP_MAX_TOKENS = 32000
 _LARGE_OUTPUT_THRESHOLD = LARGE_OUTPUT_EXTERNALIZE_BYTES
@@ -117,7 +119,10 @@ class TurnExecutor:
     # ========== 回合单位 ==========
 
     def run_round(self, streaming: bool = False, system_prompt: str | list[str] = "") -> LLMResponse:
-        """执行一个完整回合：先压缩，再调用 LLM。"""
+        """执行一个完整回合：先 flush 待发 system 事件、压缩，再调用 LLM。"""
+        from core.session_runner_runtime.events import flush_pending_system_events
+
+        flush_pending_system_events(self.runner)
         self._check_and_compress()
         return self._call_llm(streaming=streaming, system_prompt=system_prompt)
 
@@ -901,17 +906,6 @@ class TurnExecutor:
         except Exception as exc:  # noqa: BLE001 —— 记录失败不影响压缩主流程
             logger.warning("[上下文] 记录压缩事件失败: %s", exc)
 
-    def _all_index_for_valid_index(self, valid_index: int) -> int:
-        """有效消息下标 → all_messages 下标（用于把摘要插到保留消息之前）。"""
-        cursor = 0
-        for idx, msg in enumerate(self.runner.messages):
-            if not self.runner.context.is_message_in_context(msg):
-                continue
-            if cursor == valid_index:
-                return idx
-            cursor += 1
-        return len(self.runner.messages)
-
     def _compact_keep_tokens(self) -> int:
         cfg = getattr(getattr(self.runner, "config", None), "context", None)
         keep = int(getattr(cfg, "keep_tokens", 20000) or 20000)
@@ -975,33 +969,66 @@ class TurnExecutor:
         跳过工具结果、摘要、循环警告、后台通知等合成消息——它们是本轮中途产物，
         不是「本轮初始用户输入」。
         """
-        from core.handoff import user_input_text
-
-        skip_meta = {
-            "summary", "loop_warning", "context_warning",
-            "background_notification", "budget", "error_notice",
-        }
+        # 与 is_real_user_input 的区别：保留 pinned（任务锚点也是本轮的初始输入）。
+        attachment_idx: int | None = None
         for idx in range(len(self.runner.messages) - 1, -1, -1):
             msg = self.runner.messages[idx]
             if not self.runner.context.is_message_in_context(msg):
                 continue
-            if msg.get("role") != "user":
+            role = msg.get("role")
+            if role != "user":
+                # 已越过附件又遇到 assistant/system：说明附件后没有正文，
+                # 不回退到上一轮的任务描述
+                if attachment_idx is not None:
+                    return attachment_idx, "（用户发送了附件）"
                 continue
             meta = msg.get("_meta") or {}
-            if any(meta.get(key) for key in skip_meta):
+            if meta.get("attachment") or meta.get("separate"):
+                if attachment_idx is None:
+                    attachment_idx = idx
+                continue
+            if any(meta.get(key) for key in USER_TEXT_SKIP_META):
                 continue
             content = msg.get("content")
             if isinstance(content, list) and any(
                 isinstance(b, dict) and b.get("type") == "tool_result" for b in content
             ):
                 continue
-            text = user_input_text(content)
+            text = real_user_text(msg, join_all=True)
             if text.strip():
                 return idx, text
+            if attachment_idx is not None:
+                # 纯附件回合（正文为空）：不要回退到上一轮的任务描述
+                return attachment_idx, "（用户发送了附件）"
+        if attachment_idx is not None:
+            return attachment_idx, "（用户发送了附件）"
         return -1, ""
 
     def _last_user_input_text(self) -> str:
         return self._last_user_input_message()[1]
+
+    def _maybe_subagent_wrapup(self, ratio: float) -> bool:
+        """worker/lite 的 90% 收尾提示（token 或迭代任一达到 90%，每次执行一次）。"""
+        runner = self.runner
+        iterations = int(getattr(runner, "_turn_iterations", 0) or 0)
+        max_iter = int(getattr(runner, "max_iterations", 0) or 0)
+        iter_ratio = iterations / max_iter if max_iter > 0 else 0.0
+        if ratio < SUBAGENT_WRAPUP_RATIO and iter_ratio < SUBAGENT_WRAPUP_RATIO:
+            return False
+        if getattr(runner, "_wrapup_triggered", False):
+            return False
+        runner._wrapup_triggered = True
+        from core import dynamic_context
+        from core.session_runner_runtime.loop import SUBAGENT_WRAPUP_PROMPT
+
+        # 尾部可能刚插入 system 事件（预算 / 循环警告）：先转 pending，
+        # 下一次 run_round 会把它排在 wrapup 用户消息之后，保持 user → system → assistant。
+        dynamic_context.prepare_turn_boundary(runner)
+        runner.add_message("user", SUBAGENT_WRAPUP_PROMPT, meta={"agent_wrapup": True})
+        logger.info(
+            f"[上下文] 子代理收尾提示: tokens={ratio:.0%} iterations={iterations}/{max_iter}"
+        )
+        return True
 
     def _enforce_context_pressure(self, messages: list[dict]) -> bool:
         """回合中途的上下文压力处理；返回消息是否被修改（需要重新投影）。
@@ -1017,6 +1044,10 @@ class TurnExecutor:
         if max_tokens <= 0:
             return False
 
+        # worker/lite：不做 full compact，达到 90% token 或 90% 迭代时插入收尾提示
+        if getattr(self.runner, "_mode", "") == "autonomous":
+            return self._maybe_subagent_wrapup(ratio)
+
         if ratio < IMAGE_DEMOTE_RATIO:
             self.runner._pending_compact_notified = False
             return False
@@ -1026,10 +1057,14 @@ class TurnExecutor:
         if ratio < CONTEXT_FORCE_COMPACT_RATIO:
             if not getattr(self.runner, "_pending_compact_notified", False):
                 self.runner._pending_compact_notified = True
-                self._record_compaction_event(
-                    f"[上下文] 已达 80% 软线（{tokens:,} / {max_tokens:,}），"
-                    "下一轮用户输入前压缩",
-                    {"layer": "pending", "ratio": round(ratio, 4)},
+                from core.session_runner_runtime.events import add_system_event
+
+                add_system_event(
+                    self.runner,
+                    f"[context] 估算上下文已用 {tokens:,} / {max_tokens:,}（{ratio:.0%}）。\n"
+                    "下一轮用户输入前会压缩历史；请把关键状态写入文件，"
+                    "或先给出阶段总结，避免细节被摘要丢失。",
+                    {"context_warning": True},
                 )
             return False
 
@@ -1147,46 +1182,47 @@ class TurnExecutor:
         next_steps: str | None = None,
         reason: str = "",
         split_idx: int | None = None,
-        insert_before: int | None = None,
         keep_tokens: int | None = None,
         instruction: str | None = None,
     ) -> tuple[int, int]:
-        """Full auto compact: summarize old messages, keep recent user messages.
+        """Full auto compact：按新会话重建，摘要排最前，保留尾部。
 
-        ``split_idx`` 可显式指定切分点（相对有效消息）；``insert_before`` 可把摘要
-        插入到 all_messages 的指定位置（紧急压缩时插到当前轮之前）。默认追加到末尾。
+        不保留原首条 user：摘要消息追加进 jsonl（新 seq），在 index commits 中
+        排到最前；原消息只标记 ``valid=False``，jsonl 行保留给 UI 历史。
+        摘要内容 = 首条 user 的 baseline / 项目指令前缀 + 模型摘要文本。
 
-        摘要复用主对话的 system+tools+messages prefix，末尾追加摘要指令。
-        Anthropic cache 按 prefix 匹配，前面全部 cache_read，只有末尾指令是 cache_write。
+        ``split_idx`` 可显式指定切分点（相对有效视图）；摘要复用主对话的
+        system+tools+messages prefix，末尾追加摘要指令（cache prefix 共享）。
         """
-
         all_messages = self.runner.messages
         total_tokens = (
             self.runner._count_messages_tokens(self.build_projected_messages())
             + self._prompt_overhead_tokens()
         )
 
-        # Find split point（保留 _meta：外置结果/_图片 key 的 token 估算需要）
+        # 切分必须基于与下面「按 is_message_in_context 游标标记」一致的原消息列表：
+        # 用请求视图（overlay 多一条虚拟环境 / turn 投影少几条）会让下标错位，
+        # 误标最后一条真实 user 或漏标 tool_result 的配对 tool_use。
         valid_messages = self.runner.get_valid_messages(strip_meta=False)
         if split_idx is None:
-            # 显式 keep_tokens=0 表示「不按 token 预算」，退回 keep_user_messages 切分；
-            # 只有未传（None）时才用模型上下文比例推导预算。
-            budget = self._compact_keep_tokens() if keep_tokens is None else keep_tokens
-            if budget > 0:
-                split_idx = self.runner._find_split_by_token_budget(valid_messages, budget)
+            if keep_user_messages <= 0:
+                split_idx = len(valid_messages)
+            else:
+                # 显式 keep_tokens=0 表示「不按 token 预算」，退回 keep_user_messages
+                # 切分；只有未传（None）时才用模型上下文比例推导预算。
+                budget = self._compact_keep_tokens() if keep_tokens is None else keep_tokens
+                split_idx = 0
+                if budget > 0:
+                    split_idx = self.runner._find_split_by_token_budget(valid_messages, budget)
                 if split_idx <= 0:
-                    # 尾巴预算覆盖了全部消息（小窗口/短会话）：退回用户消息切分，
-                    # 至少把更早的轮次摘掉，避免永远抛 "Not enough messages"。
                     split_idx = self.runner._find_split_by_user_messages(
                         valid_messages, keep_user_messages
                     )
-            else:
-                split_idx = self.runner._find_split_by_user_messages(
-                    valid_messages, keep_user_messages
-                )
+                if split_idx <= 0:
+                    # 找不到真实 user：按全量摘要处理，不再抛 Not enough messages
+                    split_idx = len(valid_messages)
         split_idx = max(0, min(int(split_idx), len(valid_messages)))
-        # 连续 user 消息会被 assemble_context 合并；切在合并边界前会让摘要前缀
-        # 与主请求不一致，因此把 split 推到合并后的整条末尾。
+        # 连续 user 消息在 wire 上会合并；切在合并边界前会让摘要前缀与主请求不一致
         while (
             0 < split_idx < len(valid_messages)
             and valid_messages[split_idx - 1].get("role") == "user"
@@ -1194,17 +1230,46 @@ class TurnExecutor:
         ):
             split_idx += 1
         if split_idx <= 0:
-            raise ValueError("Not enough messages to compress")
+            return total_tokens, total_tokens
 
-        # 必须在标记旧消息失效前计算插入位置：失效后 is_message_in_context
-        # 会跳过它们，游标映射会错位到消息列表末尾。
-        if insert_before is None:
-            insert_before = self._all_index_for_valid_index(split_idx)
+        # 首条 user 的 baseline / 项目指令前缀：重建时保留，不参与摘要。
+        # 旧会话 baseline 不在消息里（只读 overlay），直接取 overlay 块。
+        prefix_blocks: list[dict] = []
+        overlay_blocks = getattr(self.runner, "_overlay_blocks", None)
+        first = valid_messages[0] if valid_messages else {}
+        first_meta = first.get("_meta") or {}
+        first_content = first.get("content")
+        injected = first_meta.get("injected_blocks") or []
+        user_layer = first_meta.get("user_layer_blocks") or []
+        if overlay_blocks is not None:
+            prefix_blocks = [copy.deepcopy(block) for block in overlay_blocks]
+            user_layer = list(getattr(self.runner, "_overlay_user_layer", None) or [])
+            injected = []
+        elif first.get("role") == "user" and isinstance(first_content, list):
+            prefix_blocks = [
+                copy.deepcopy(first_content[i])
+                for i in injected
+                if isinstance(i, int) and not isinstance(i, bool)
+                and 0 <= i < len(first_content)
+            ]
+        user_layer = [
+            i for i in user_layer
+            if isinstance(i, int) and not isinstance(i, bool) and 0 <= i < len(prefix_blocks)
+        ]
 
         # Summarize old messages FIRST — only invalidate them after the summary
         # succeeds. Invalidating before summarizing would permanently hide the
         # old history if the summary LLM call fails.
         old_messages = copy.deepcopy(valid_messages[:split_idx])
+        if old_messages and isinstance(old_messages[0].get("content"), list) and injected:
+            content = old_messages[0]["content"]
+            for i in sorted(
+                (i for i in injected if isinstance(i, int) and 0 <= i < len(content)),
+                reverse=True,
+            ):
+                del content[i]
+            if not content:
+                old_messages.pop(0)
         if not old_messages:
             # Nothing to summarize
             return total_tokens, total_tokens
@@ -1225,6 +1290,9 @@ class TurnExecutor:
         if summary.startswith("(摘要生成失败") or summary.startswith("（摘要生成失败"):
             logger.error("摘要生成失败，跳过压缩: %s", getattr(self, "_last_summary_error", ""))
             return total_tokens, total_tokens
+        if not summary.strip():
+            logger.warning("[上下文] 摘要为空，跳过压缩")
+            return total_tokens, total_tokens
 
         old_tokens = self.runner._count_messages_tokens(old_messages)
         if approx_token_count(summary) >= old_tokens:
@@ -1234,11 +1302,19 @@ class TurnExecutor:
             )
             return total_tokens, total_tokens
 
+        session = getattr(self.runner, "session", None)
+        if session is not None:
+            # 压缩前备份完整历史；旧会话在这里回填 initial_preview
+            session.backup_history()
+            if not session.metadata.get("initial_preview"):
+                from core.session import first_real_user_text
+                preview = first_real_user_text(all_messages)
+                if preview:
+                    session.metadata["initial_preview"] = preview
+
         # Mark messages before split as invalid (using _meta.valid).
-        # valid_messages 是 get_valid_messages() 的保序拷贝（非引用），
-        # 用游标在 all_messages 中按 valid_messages 索引对齐后标记；
+        # 用游标在 all_messages 中按有效视图索引对齐后标记（跳过谓词共用）；
         # pinned 消息永不标记失效（任务/检查提示等核心锚点）。
-        # 跳过条件必须与 get_valid_messages 完全一致（共用谓词），否则游标漂移。
         pinned_positions = {
             pos for pos, msg in enumerate(valid_messages[:split_idx])
             if msg.get("_meta", {}).get("pinned")
@@ -1256,17 +1332,27 @@ class TurnExecutor:
                 msg["_meta"]["valid"] = False
             cursor += 1
 
-        # 摘要作为 user 角色上下文写入，而不是伪造一个没有 thinking 块的 assistant 轮：
-        # thinking 模式要求 assistant 消息原样回传思考块，本地合成的 assistant 摘要
-        # 会触发网关 400（"content[].thinking ... must be passed back"）。
-        summary_content = "[Previous conversation summary]\n\n" + summary
-        insert_at = max(0, min(int(insert_before), len(self.runner.messages)))
+        # 摘要作为 user 角色上下文置顶（不伪造 assistant，避免 thinking 块回传 400）：
+        # baseline / 项目指令前缀保留在最前，摘要文本是最后一个 block。
+        summary_index = len(prefix_blocks)
+        summary_blocks = prefix_blocks + [
+            {"type": "text", "text": "[Previous conversation summary]\n\n" + summary},
+        ]
         self.runner.insert_message(
-            insert_at, "user", summary_content,
-            meta={"summary": True, "persist_history": True},
+            0, "user", summary_blocks,
+            meta={
+                "summary": True,
+                "persist_history": True,
+                "injected_blocks": list(range(len(prefix_blocks))),
+                "user_layer_blocks": user_layer,
+                "real_input_block": summary_index,
+                "summary_block": summary_index,
+            },
         )
-        summary_msg = self.runner.messages[insert_at]
+        summary_msg = self.runner.messages[0]
 
+        from core import dynamic_context
+        dynamic_context.refresh_after_compact(self.runner)
         self.runner._invalidate_message_cache()
         self.runner._last_usage_anchor = None
         self.runner._pending_usage_anchor = None
@@ -1282,12 +1368,21 @@ class TurnExecutor:
             "invalidated": invalidated_count,
             "reason": reason or "threshold",
             "keep_user_messages": keep_user_messages,
+            "first_invalid_seq": (valid_messages[0].get("_meta") or {}).get("seq"),
+            "kept_from_seq": (
+                (valid_messages[split_idx].get("_meta") or {}).get("seq")
+                if split_idx < len(valid_messages) else None
+            ),
         }
         try:
             if isinstance(summary_msg, dict) and (summary_msg.get("_meta") or {}).get("summary"):
                 summary_msg.setdefault("_meta", {})["compaction"] = compaction_meta
         except Exception as exc:  # noqa: BLE001
             logger.warning("[上下文] 记录完整压缩元数据失败: %s", exc)
+
+        # 报告据此判断 last_server_usage 是否早于压缩（stale）
+        if session is not None:
+            session.metadata["last_compact_at"] = now_str()
 
         logger.info(f"[Full Compact] 完成: {total_tokens:,} → {new_tokens:,} tokens")
         return total_tokens, new_tokens
@@ -1354,11 +1449,6 @@ class TurnExecutor:
         self._last_summary_error = ""
         if messages_snapshot is not None:
             snapshot = copy.deepcopy(messages_snapshot)
-            build_layers = getattr(self.runner, "_build_user_layers", None)
-            inject = build_layers() if callable(build_layers) else []
-            from core.prompt_builder import assemble_context
-
-            snapshot = assemble_context(snapshot, inject)
             state = image_state or {}
             api_messages = self._messages_to_api(
                 snapshot,
@@ -1424,6 +1514,7 @@ class TurnExecutor:
                     cache_creation_tokens=response.usage.cache_write_tokens,
                     duration=time.monotonic() - call_start,
                     model=response.model,
+                    kind="compact",
                 )
                 # 记录 cache 效率（仅日志）
                 total_input = response.usage.input_tokens or 0
@@ -1876,16 +1967,34 @@ class TurnExecutor:
                 },
             }
             if usage:
+                protocol = getattr(self.runner.model, "protocol", "")
+                prompt_tokens = usage.prompt_tokens_total(protocol)
+                output_tokens = int(usage.output_tokens or 0)
                 # assistant 消息稍后由 loop 写入；先挂 pending，add_message 落定锚点。
                 self.runner._pending_usage_anchor = {
-                    "total": usage.prompt_tokens_total(
-                        getattr(self.runner.model, "protocol", "")
-                    ) + int(usage.output_tokens or 0),
+                    "total": prompt_tokens + output_tokens,
                     "fingerprint": self._prefix_fingerprint(system_prompt),
                     "model": getattr(client, "model_name", ""),
                     "base_url": getattr(client, "base_url", "") or "",
-                    "output_tokens": int(usage.output_tokens or 0),
+                    "output_tokens": output_tokens,
                 }
+                # 最后一次主回合请求的服务端实际值（/context 与 runtime_status 共用）。
+                # 摘要/handoff 请求不经过这里，不会覆盖主会话的展示口径。
+                server_usage = {
+                    "prompt_tokens": prompt_tokens,
+                    "output_tokens": output_tokens,
+                    "total_tokens": prompt_tokens + output_tokens,
+                    "input_tokens": int(usage.input_tokens or 0),
+                    "cache_read_tokens": int(usage.cache_read_tokens or 0),
+                    "cache_write_tokens": int(usage.cache_write_tokens or 0),
+                    "model": response.model or getattr(client, "model_name", ""),
+                    "protocol": protocol,
+                    "captured_at": now_str(),
+                }
+                self.runner._last_server_usage = server_usage
+                session = getattr(self.runner, "session", None)
+                if session is not None:
+                    session.metadata["last_server_usage"] = dict(server_usage)
         except Exception:  # noqa: BLE001 —— 捕获失败不影响主流程
             logger.debug("[suggest] 捕获请求前缀失败", exc_info=True)
 
@@ -1959,13 +2068,26 @@ class TurnExecutor:
                     self._capture_request_prefix(system_prompt, response)
                     return response
                 except Exception as retry_e:
-                    err_msg = format_llm_error(retry_e, self.runner.client.base_url if self.runner.client else "")
+                    err_msg = self._format_llm_error(retry_e)
                     logger.error(f"[LLM] {err_msg}")
                     raise RuntimeError(err_msg) from retry_e
 
-            err_msg = format_llm_error(e, self.runner.client.base_url if self.runner.client else "")
+            err_msg = self._format_llm_error(e)
             logger.error(f"[LLM] {err_msg}")
             raise RuntimeError(err_msg) from e
+
+    def _format_llm_error(self, e: Exception, info=None) -> str:
+        """统一错误文案；不支持中途 system 时补上模型引用（设计 5.10.11）。"""
+        client = self.runner.client
+        base_url = client.base_url if client else ""
+        if info is None:
+            info = classify_llm_error(e, base_url)
+        if info.error_type != "mid_system_unsupported":
+            return info.message
+        ref = getattr(self.runner, "model_ref", "") or ""
+        if not ref and client is not None:
+            ref = str(getattr(client, "model_name", "") or "")
+        return f"{info.message}（模型：{ref}）" if ref else info.message
 
     def _call_llm_streaming(self, system_prompt: str | list[str]) -> LLMResponse:
         """Streaming LLM call. Think content passes through as-is."""
@@ -2034,7 +2156,7 @@ class TurnExecutor:
             except Exception as e:
                 # 最后一次重试仍失败
                 if attempt == max_retries:
-                    err_msg = format_llm_error(e, self.runner.client.base_url if self.runner.client else "")
+                    err_msg = self._format_llm_error(e)
                     logger.error(f"[LLM] {err_msg}")
                     raise RuntimeError(err_msg) from e
 
@@ -2057,8 +2179,9 @@ class TurnExecutor:
                     # bad_request）立即放弃，不消耗剩余重试次数——原来 quota 429 也会空等 3 次。
                     info = classify_llm_error(e, self.runner.client.base_url if self.runner.client else "")
                     if not info.should_retry:
-                        logger.error(f"[LLM] {info.message}")
-                        raise RuntimeError(info.message) from e
+                        err_msg = self._format_llm_error(e, info)
+                        logger.error(f"[LLM] {err_msg}")
+                        raise RuntimeError(err_msg) from e
 
                     # 瞬态错误：退避重试（尊重 Retry-After），分段 sleep 期间响应停止请求
                     delay = info.retry_after_s if info.retry_after_s is not None else retry_delays[attempt]

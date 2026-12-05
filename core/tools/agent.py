@@ -6,9 +6,8 @@ import json
 import logging
 import secrets
 import threading
-from datetime import datetime
 
-from core.agent_run import AgentRunManager, root_session_dir
+from core.agent_run import root_session_dir
 from core.agent_stats import AgentStats
 from core.output_sink import OutputSink
 from core.tools.agent_background import AgentBackgroundMixin
@@ -304,21 +303,7 @@ class AgentTool(AgentBackgroundMixin, Tool):
         if root_dir is None:
             return ToolResult("Error: no root session directory for agent run", error=True)
         root_sid = owner_session_id(self.session)
-        parent_exec_id = None if self.delegation_depth == 0 else getattr(self.session, "session_id", "")
         owner_task_id = getattr(self, "current_tool_use_id", "") or None
-        from core.role_config import load_role
-        max_epochs = max(1, int(getattr(load_role(subagent_type, self.config), "max_epochs", 1)))
-        run_mgr = AgentRunManager(root_dir)
-        run_mgr.create(
-            exec_id=exec_id,
-            root_session_id=root_sid,
-            role=subagent_type,
-            task=task,
-            parent_exec_id=parent_exec_id,
-            owner_task_id=owner_task_id,
-            max_epochs=max_epochs,
-            context_ref={"kind": "task"},
-        )
 
         # Fire callback + 全局事件流广播（before blocking on runner.run()）
         task_summary = task[:100]
@@ -344,10 +329,22 @@ class AgentTool(AgentBackgroundMixin, Tool):
             delegation_depth=self.delegation_depth + 1,
             # master session id 逐级透传：LLM 后端会话头按它聚合（含子代理）
             master_session_id=root_sid,
-            epoch=1,
-            max_epochs=max_epochs,
             parent_model_ref=self._inherit_parent_model_ref(subagent_type),
         )
+
+        # 新格式：exec 目录就是一套会话（messages.jsonl + commits + meta.json）。
+        # run.json / epochs 不再生成；owner / relation 直接写 exec metadata。
+        exec_session = getattr(runner, "session", None)
+        exec_meta = getattr(exec_session, "metadata", None)
+        if isinstance(exec_meta, dict):
+            exec_meta.update({
+                "relation": "delegate",
+                "source_exec_id": "",
+                "owner_task_id": owner_task_id or "",
+                "max_epochs": 1,
+            })
+            exec_session.mark_dirty()
+            exec_session.save()
 
         # 全局事件流：worker 逐 token 消息与工具增量 → 事件总线（实时推送，去前端轮询）。
         # 通过 OutputSink 绑定，run() 前赋值即可，无需改 runner 循环。
@@ -368,8 +365,6 @@ class AgentTool(AgentBackgroundMixin, Tool):
         except Exception as e:
             logger.warning(f"Failed to register sub-runner with AgentMailbox: {e}")
 
-        run_mgr.start(exec_id, epoch=1)
-
         # Background mode
         if run_in_background:
             return self._start_background_runner(
@@ -377,10 +372,6 @@ class AgentTool(AgentBackgroundMixin, Tool):
                 session=self.session,
                 exec_id=exec_id,
                 task_summary=task_summary,
-                on_complete=lambda result: self._handle_background_result(
-                    result, runner, run_mgr, exec_id, exec_dir,
-                    root_sid, subagent_type, max_epochs, label,
-                ),
             )
 
         # Synchronous mode: start Agent in background thread, wait for result.
@@ -388,24 +379,8 @@ class AgentTool(AgentBackgroundMixin, Tool):
         entry = {"exec_id": exec_id, "thread": None, "event": threading.Event(), "result": None}
 
         def run_session():
-            handoff = False
             try:
-                result = runner.run()
-                self._archive_epoch(run_mgr, exec_id, 1, result, runner)
-                handoff = bool(result.get("status") == "handoff" and result.get("continuation"))
-                if handoff:
-                    result["status"] = "continuation"
-                    result["epoch"] = 1
-                    result["max_epochs"] = max_epochs
-                else:
-                    run_mgr.complete(
-                        exec_id,
-                        status=self._terminal_status(result),
-                        exit_reason=result.get("exit_reason") or self._terminal_status(result),
-                        truncated=bool(result.get("truncated")),
-                        summary=result.get("summary") or result.get("message") or "",
-                    )
-                entry["result"] = result
+                entry["result"] = runner.run()
                 # 用量不在这里转发：每个 runner 把自己的累计用量写进 exec 日志
                 # metadata.usage，会话总量由读取端聚合（core.session.
                 # usage_total_for_session_dir），工具层不接触会话状态。
@@ -434,25 +409,11 @@ class AgentTool(AgentBackgroundMixin, Tool):
                     logger.warning(f"Failed to save session after sub-runner: {e}")
                 # Signal completion（必须无条件执行）
                 entry["event"].set()
-                if handoff:
-                    self._start_continuation_chain(
-                        run_mgr=run_mgr,
-                        exec_id=exec_id,
-                        exec_dir=exec_dir,
-                        root_sid=root_sid,
-                        subagent_type=subagent_type,
-                        max_epochs=max_epochs,
-                        label=label,
-                        stop_check=self.stop_check,
-                        continuation=(entry.get("result") or {}).get("continuation") or {},
-                        usage_base=(entry.get("result") or {}).get("usage") or {},
-                    )
-                else:
-                    status = self._terminal_status(entry.get("result") or {})
-                    self._notify_session_complete(
-                        exec_id, status=status,
-                        stats=self._result_stats(entry.get("result")),
-                    )
+                status = self._terminal_status(entry.get("result") or {})
+                self._notify_session_complete(
+                    exec_id, status=status,
+                    stats=self._result_stats(entry.get("result")),
+                )
 
         thread = threading.Thread(target=run_session, daemon=True)
         thread.start()
@@ -473,244 +434,19 @@ class AgentTool(AgentBackgroundMixin, Tool):
         result_json = json.dumps(result, ensure_ascii=False, indent=2)
         meta = {"exec_id": exec_id, "completed": True,
                 "stats": self._result_stats(result).to_dict(), "background": False}
-        if result.get("status") == "continuation":
-            meta["status"] = "running"
-            meta["phase"] = "handoff"
-            meta["continuation"] = True
-            meta["epoch"] = result.get("epoch", 1)
-            meta["max_epochs"] = result.get("max_epochs", 1)
-        else:
-            meta["status"] = self._terminal_status(result)
-            meta["phase"] = "done"
+        meta["status"] = self._terminal_status(result)
+        meta["phase"] = "done"
         if label:
             meta["label"] = label[:64]
         return ToolResult(result_json, completed=True, meta=meta)
-
-    def _handle_background_result(self, result: dict, runner, run_mgr,
-                                  exec_id: str, exec_dir, root_sid: str,
-                                  subagent_type: str, max_epochs: int,
-                                  label: str | None) -> bool:
-        """Archive a background worker result and start continuation if needed."""
-        self._archive_epoch(run_mgr, exec_id, 1, result, runner)
-        handoff = bool(result.get("status") == "handoff" and result.get("continuation"))
-        if handoff:
-            self._start_continuation_chain(
-                run_mgr=run_mgr,
-                exec_id=exec_id,
-                exec_dir=exec_dir,
-                root_sid=root_sid,
-                subagent_type=subagent_type,
-                max_epochs=max_epochs,
-                label=label,
-                stop_check=self.stop_check,
-                continuation=result.get("continuation") or {},
-                usage_base=result.get("usage") or {},
-            )
-            return True
-        run_mgr.complete(
-            exec_id,
-            status=self._terminal_status(result),
-            exit_reason=result.get("exit_reason") or self._terminal_status(result),
-            truncated=bool(result.get("truncated")),
-            summary=result.get("summary") or result.get("message") or "",
-        )
-        return False
 
     @staticmethod
     def _terminal_status(result: dict) -> str:
         """执行结果 → 终态。
 
-        ``handoff`` 是内部续任信号；走到终止路径说明没有可用的续任（交接文档
-        缺失或续任链不可用），此时任务并未完成，按 ``timeout`` 对外呈现。
+        ``handoff`` 是旧版续任信号；新执行不再续任（90% 收尾 / 100% hard-stop），
+        遇到它说明任务未完成，按 ``timeout`` 对外呈现。
         """
         status = (result or {}).get("status", "completed")
         return "timeout" if status == "handoff" else status
 
-    def _archive_epoch(self, run_mgr, exec_id: str, epoch: int,
-                       result: dict, runner) -> None:
-        status = result.get("status", "completed")
-        run_mgr.archive_epoch(
-            exec_id,
-            epoch=epoch,
-            status=status,
-            exit_reason=result.get("exit_reason") or ("max_iterations" if status == "handoff" else status),
-            truncated=bool(result.get("truncated")),
-            stats=self._epoch_stats_from_result(runner, result),
-            max_iterations=int(getattr(runner, "max_iterations", 0) or 0),
-            summary=result.get("summary") or result.get("message") or "",
-            messages=runner.messages,
-            context_ref={"kind": "handoff"} if status == "handoff" else {"kind": "task"},
-            started_at=(
-                runner._started_at.strftime("%Y-%m-%d %H:%M:%S")
-                if isinstance(getattr(runner, "_started_at", None), datetime) else ""
-            ),
-        )
-
-    @staticmethod
-    def _epoch_stats_from_result(runner, result: dict) -> AgentStats:
-        """把累计结果换算为当前 epoch 的原始统计。"""
-        base = getattr(runner, "_stats_base", AgentStats())
-        if not isinstance(base, AgentStats):
-            base = AgentStats()
-        total = AgentStats.from_dict((result or {}).get("stats"))
-        return AgentStats(
-            iterations=max(0, total.iterations - base.iterations),
-            message_count=max(0, total.message_count - base.message_count),
-            tool_call_count=max(0, total.tool_call_count - base.tool_call_count),
-        )
-
-    def _start_continuation_chain(self, *, run_mgr, exec_id: str, exec_dir,
-                                  root_sid: str, subagent_type: str,
-                                  max_epochs: int, label: str | None,
-                                  stop_check, continuation: dict,
-                                  usage_base: dict | None = None) -> None:
-        """Run epoch 2..N in the background, reusing the same exec_id."""
-        from core.session_runner import SessionRunner
-
-        def run_chain() -> None:
-            epoch = int(continuation.get("epoch") or 1) + 1
-            doc = str(continuation.get("document") or "")
-            # 用量随 epoch 累计：每个 epoch 的 runner 从上一 epoch 的累计值继续，
-            # 使 exec 日志里的 usage 始终是整个 AgentRun 的累计值
-            cum_usage: dict = dict(usage_base or {})
-            while epoch <= max_epochs and doc:
-                run_mgr.update(
-                    exec_id, relation="continuation", source_exec_id=exec_id,
-                    context_ref={"kind": "handoff"},
-                )
-                run_mgr.start(exec_id, epoch=epoch)
-                current_run = run_mgr.get(exec_id)
-                stats_base = current_run.stats if current_run else AgentStats()
-                self._publish("agent_epoch_started", exec_id=exec_id, epoch=epoch,
-                              max_epochs=max_epochs, stats=stats_base.to_dict())
-                # 续任 epoch 启动即恢复 running（界面上是「任务续跑中」而非已结束）
-                self._publish("session_progress", exec_id=exec_id, status="running",
-                              phase="handoff", epoch=epoch, current_tool="",
-                              stats=stats_base.to_dict())
-                runner = SessionRunner(
-                    config=self.config,
-                    role=subagent_type,
-                    task=doc,
-                    plan=None,
-                    workspace_uuid=self.workspace_uuid,
-                    cwd=self.cwd,
-                    stop_check=stop_check,
-                    session_dir=exec_dir,
-                    exec_id=exec_id,
-                    permission_store=self.permission_store,
-                    permission_rules=self.permission_rules,
-                    delegation_depth=self.delegation_depth + 1,
-                    master_session_id=root_sid,
-                    epoch=epoch,
-                    max_epochs=max_epochs,
-                    stats_base=stats_base,
-                    usage_base=cum_usage,
-                    # 每个 epoch 重取父模型引用：中途切模型后续任跟随新值
-                    parent_model_ref=self._inherit_parent_model_ref(subagent_type),
-                )
-                sink = self._make_sink(exec_id)
-                runner.sink = sink
-                runner.default_sink = sink
-                runner._event_publisher = lambda ev_type, **kw: self._publish(ev_type, exec_id=exec_id, **kw)
-                mbus = None
-                try:
-                    from core.agent_mailbox import (
-                        get_agent_mailbox,
-                        register_agent_alias,
-                    )
-                    mbus = get_agent_mailbox()
-                    register_agent_alias(exec_id, exec_id)
-                except Exception as e:
-                    logger.warning(f"continuation mailbox register failed: {e}")
-                result: dict = {"status": "error", "summary": "continuation failed", "stats": {}}
-                try:
-                    result = runner.run() or result
-                    self._archive_epoch(run_mgr, exec_id, epoch, result, runner)
-                except Exception as e:
-                    logger.error(f"continuation {exec_id} epoch {epoch} failed: {e}")
-                    result = {"status": "error", "summary": str(e), "stats": {}}
-                finally:
-                    try:
-                        runner.close()
-                    except Exception:
-                        pass
-                    if mbus is not None:
-                        try:
-                            for name in mbus.get_session_agents(exec_id):
-                                mbus.unregister_agent(name)
-                        except Exception:
-                            pass
-
-                # result.usage 已是「累计值」（本轮从 cum_usage 播种），直接替换
-                cum_usage = dict(result.get("usage") or {})
-
-                cont = result.get("continuation") if result.get("status") == "handoff" else None
-                if cont and epoch < max_epochs:
-                    doc = str(cont.get("document") or "")
-                    epoch += 1
-                    continue
-
-                final_status = self._terminal_status(result)
-                exit_reason = result.get("exit_reason") or final_status
-                truncated = bool(result.get("truncated"))
-                if cont:
-                    final_status = "completed"
-                    exit_reason = "max_epochs"
-                    truncated = True
-                summary = result.get("summary") or result.get("message") or ""
-                run_mgr.complete(
-                    exec_id,
-                    status=final_status,
-                    exit_reason=exit_reason,
-                    truncated=truncated,
-                    summary=summary,
-                    delivery_state="pending",
-                )
-                delivery_state = "pending"
-                if mbus is not None:
-                    try:
-                        delivered = mbus.send(
-                            exec_id,
-                            root_sid,
-                            f"agent_settled exec_id={exec_id}, epoch={epoch}, "
-                            f"status={final_status}, exit_reason={exit_reason}\n"
-                            f"summary: {summary[:400]}",
-                            message_type="notification",
-                        )
-                        if delivered:
-                            run_mgr.delivered(exec_id)
-                            delivery_state = "delivered"
-                    except Exception as e:
-                        logger.warning(f"continuation delivery failed: {e}")
-                final_stats = self._result_stats(result)
-                self._publish("agent_run_settled", exec_id=exec_id,
-                              epoch=epoch, status=final_status,
-                              exit_reason=exit_reason, truncated=truncated,
-                              delivery_state=delivery_state, summary=summary[:500],
-                              stats=final_stats.to_dict())
-                self._notify_session_complete(exec_id, status=final_status,
-                                              stats=final_stats)
-                self._publish("background_runner_resume", exec_id=exec_id,
-                              status=final_status, stats=final_stats.to_dict())
-                if getattr(self, "on_background_complete", None):
-                    try:
-                        self.on_background_complete(exec_id, final_status)
-                    except Exception:
-                        pass
-                if self.session and hasattr(self.session, "save"):
-                    try:
-                        self.session.save()
-                    except Exception:
-                        pass
-                # 续任链全部结束：关闭子代理邮箱队列（epoch 之间的消息由
-                # 下一 epoch 循环顶部排空；终态后不再有消费者）。
-                try:
-                    from core.agent_mailbox import unregister_session_agents
-                    unregister_session_agents(exec_id)
-                except Exception:
-                    pass
-                return
-
-        threading.Thread(
-            target=run_chain, daemon=True, name=f"continuation-{exec_id}"
-        ).start()

@@ -106,6 +106,8 @@ class BaseSessionRunner:
         # _pending 由 _capture_request_prefix 写入，assistant 消息落盘后转成 _last。
         self._last_usage_anchor: dict | None = None
         self._pending_usage_anchor: dict | None = None
+        # 最后一次主回合请求的服务端实际用量；不随 _reset_usage_anchor 清空。
+        self._last_server_usage: dict | None = None
 
         # Tools
         self.tools: list[Tool] = []
@@ -244,7 +246,7 @@ class BaseSessionRunner:
         items = turn_queue.drain_batch(key)
         if not items:
             return 0
-        user_input, meta = merge_queued_turns(items)
+        user_input, meta, extra_messages = merge_queued_turns(items)
         # 排队批次是新的用户输入：开启新回合，旧回合图片转引用。
         self.current_turn_id = generate_short_id()
         self._reset_usage_anchor()
@@ -253,7 +255,17 @@ class BaseSessionRunner:
         self._demoted_image_paths.clear()
         self._retired_image_carriers.clear()
         self._turn_image_index.clear()
+        from core import dynamic_context
+        dynamic_context.prepare_turn_boundary(self)
         self.add_message("user", user_input, meta=meta)
+        for msg in extra_messages:
+            self.add_message("user", msg.get("content"), meta=msg.get("_meta"))
+        dynamic_context.ensure_baseline(self)
+        from core.session import set_turn_user_intent
+        set_turn_user_intent(
+            getattr(self, "session", None), self.current_turn_id,
+            self.runner._last_user_input_text().strip(),
+        )
         self.context.sync_to_session()
         session = getattr(self, "session", None)
         if session is not None:
@@ -305,7 +317,6 @@ class BaseSessionRunner:
                               next_steps: str | None = None,
                               reason: str = "",
                               split_idx: int | None = None,
-                              insert_before: int | None = None,
                               keep_tokens: int | None = None) -> tuple[int, int]:
         """Full auto compact: summarize old messages (delegated to TurnExecutor)."""
         return self.runner._perform_full_compact(
@@ -313,7 +324,6 @@ class BaseSessionRunner:
             next_steps=next_steps,
             reason=reason,
             split_idx=split_idx,
-            insert_before=insert_before,
             keep_tokens=keep_tokens,
         )
 
@@ -440,6 +450,7 @@ class BaseSessionRunner:
         duration: float | None = None,
         ttft: float | None = None,
         model: str = "",
+        kind: str = "main",
     ) -> None:
         """Update usage statistics (delegated to ConversationStore)."""
         self.context.update_usage(
@@ -451,6 +462,7 @@ class BaseSessionRunner:
             duration=duration,
             ttft=ttft,
             model=model,
+            kind=kind,
         )
 
     def get_usage(self) -> dict[str, float]:

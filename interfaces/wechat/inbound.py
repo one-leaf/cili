@@ -17,7 +17,7 @@ import asyncio
 import logging
 from pathlib import Path
 
-from core.multimodal import build_user_input
+from core.multimodal import build_attachment_messages, build_user_input
 from core.outbox import drain_files, record_delivery_notice
 from core.session_registry import registry
 from core.turn_dispatch import execute_turn, prepare_turn
@@ -152,6 +152,7 @@ class InboundHandler:
                 return
 
             prepared_turn = prepare_turn(runner, content=content, user_input=user_input)
+            prepared_turn.extra_messages = build_attachment_messages(media_items)
             # 按回合门控：只有微信驱动时 send_user_file 才可见
             runner.set_turn_interface("wechat")
 

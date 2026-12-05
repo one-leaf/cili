@@ -378,18 +378,24 @@ class TestSendFilePromptFollowsEnabledFlag:
         assert svc.start_qq_interface() is False
         assert svc.qq_interface_running() is False
 
+    @staticmethod
+    def _caps_text(runner):
+        from core.dynamic_context import gather
+
+        return "\n".join(gather(runner)["user_blocks"])
+
     def test_undeclared_turn_has_no_qq_tools_or_caps(self, runner):
         """未声明接口的回合：既没有 send_user_file，也没有 QQ 能力段。"""
         assert "send_user_file" not in {s["name"] for s in runner.tool_schemas}
-        assert "QQ private chat" not in "\n".join(runner._build_system_prompt())
+        assert "QQ private chat" not in self._caps_text(runner)
 
     def test_qq_turn_has_both(self, runner):
         runner.set_turn_interface("qq")
         assert "send_user_file" in {s["name"] for s in runner.tool_schemas}
-        assert "QQ private chat" in "\n".join(runner._build_system_prompt())
+        assert "QQ private chat" in self._caps_text(runner)
 
     def test_clearing_interface_removes_both(self, runner):
         runner.set_turn_interface("qq")
         runner.set_turn_interface(None)
         assert "send_user_file" not in {s["name"] for s in runner.tool_schemas}
-        assert "QQ private chat" not in "\n".join(runner._build_system_prompt())
+        assert "QQ private chat" not in self._caps_text(runner)

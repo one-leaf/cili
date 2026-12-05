@@ -7,6 +7,7 @@ autonomous 不消费、sink.on_user_message 载荷。
 from types import SimpleNamespace
 
 from core.output_sink import OutputSink
+from core.text_extract import real_user_text
 from core.turn_queue import QueuedTurn, turn_queue
 
 
@@ -51,8 +52,11 @@ class TestQueueDeliveryBoundaries:
         finally:
             turn_queue.remove_session(key)
 
-        user_msgs = [m for m in runner.messages if m["role"] == "user"]
-        assert [m["content"] for m in user_msgs] == ["开始", "排队一\n\n排队二"]
+        user_msgs = [
+            m for m in runner.messages
+            if m["role"] == "user" and not (m.get("_meta") or {}).get("attachment")
+        ]
+        assert [real_user_text(m) for m in user_msgs] == ["开始", "排队一\n\n排队二"]
         merged = user_msgs[-1]
         assert merged["_meta"]["merged_count"] == 2
         assert len(merged["_meta"]["queued_ids"]) == 2
@@ -76,7 +80,10 @@ class TestQueueDeliveryBoundaries:
         finally:
             turn_queue.remove_session(key)
 
-        roles_contents = [(m["role"], m["content"]) for m in runner.messages]
+        roles_contents = [
+            (m["role"], real_user_text(m) if m["role"] == "user" else m["content"])
+            for m in runner.messages if m["role"] != "system"
+        ]
         assert roles_contents == [
             ("user", "开始"),
             ("assistant", [{"type": "text", "text": "第一轮"}]),
@@ -95,7 +102,7 @@ class TestQueueDeliveryBoundaries:
         finally:
             turn_queue.remove_session(key)
 
-        assert [m["role"] for m in runner.messages] == ["user", "assistant"]
+        assert [m["role"] for m in runner.messages if m["role"] != "system"] == ["user", "assistant"]
 
     def test_on_user_message_sink_gets_batch_payload(self, runner):
         key = _key(runner)

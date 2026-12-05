@@ -33,6 +33,7 @@ from core.tools.pwsh import PwshTool
 from core.tools.python import PythonTool
 from core.tools.read import ReadTool
 from core.tools.read_tool_result import ReadToolResultTool
+from core.tools.runtime_status import RuntimeStatusTool
 from core.tools.send_notification import SendNotificationTool
 from core.tools.send_user_file import SendUserFileTool
 from core.tools.session_search import SessionSearchTool
@@ -95,7 +96,7 @@ TOOL_CLASSES: tuple[type[Tool], ...] = (
     DeepSeekReadUrlTool, DeepSeekWebSearchTool, EditTool, GlobTool, GrepTool,
     LatexTool, MailTool, MemoryTool, MessageBusTool, Office2PDFTool,
     PDF2MarkdownTool, PwshTool, PythonTool, ReadTool,
-    ReadToolResultTool, SendNotificationTool, SendUserFileTool, SessionSearchTool,
+    ReadToolResultTool, RuntimeStatusTool, SendNotificationTool, SendUserFileTool, SessionSearchTool,
     SkillTool, TempTool,
     TextbookFindTool, TextbookOutlineTool, TextbookReadTool,
     TextbookSearchTool, TodoWriteTool, ToolSearchTool, WebSearchTool, WorkflowTool,
@@ -131,6 +132,7 @@ TOOL_REGISTRY: dict[str, Factory] = {
     "cron": _factory(CronTool),
     "clock": _factory(ClockTool),
     "read_tool_result": _factory(ReadToolResultTool),
+    "runtime_status": _factory(RuntimeStatusTool, needs_config=True),
     "session_search": _factory(SessionSearchTool),
     "temp": _factory(TempTool),
     # 收发邮件：无可用账号时在 create_tools 里整体裁掉（见下方门控）

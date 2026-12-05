@@ -126,3 +126,41 @@ class TestSearchTools:
 
         result = grep_tool.execute(pattern="needle", path="ignored")
         assert "hidden.txt" in result.output
+
+
+class TestSessionSearch:
+    """session_search 只索引真实用户文本。"""
+
+    def test_skips_injected_blocks(self, tmp_path, monkeypatch):
+        from core.session import SessionStore
+        from core.tools.session_search import SessionSearchTool
+
+        sessions_dir = tmp_path / "sessions"
+        sessions_dir.mkdir()
+        session = SessionStore.create_new_session(sessions_dir, "S")
+        session.add_message("user", [
+            {"type": "text", "text": "记忆 baseline：秘密A"},
+            {"type": "text", "text": "<project_instructions>秘密B</project_instructions>"},
+            {"type": "text", "text": "帮我重构登录模块"},
+        ], meta={"injected_blocks": [0, 1], "real_input_block": 2})
+        session.add_message("user", [
+            {"type": "text", "text": "第一段"},
+            {"type": "text", "text": "第二段：把登录按钮改成蓝色"},
+        ])
+        session.add_message("user", [
+            {"type": "text", "text": "记忆 baseline：秘密C"},
+        ], meta={"injected_blocks": [0], "real_input_block": 0})
+        session.add_message("assistant", "好的")
+        session.save(force=True)
+
+        monkeypatch.setattr(
+            "core.tools.session_search.get_workspace_sessions_dir",
+            lambda _uuid: sessions_dir,
+        )
+        tool = SessionSearchTool(workspace_uuid="test-ws")
+        assert "No historical messages matched" in tool.execute("秘密A").output
+        assert "No historical messages matched" in tool.execute("秘密B").output
+        assert "No historical messages matched" in tool.execute("秘密C").output
+        assert "重构登录" in tool.execute("重构登录").output
+        # 多段正文：第二段也要能搜到
+        assert "登录按钮" in tool.execute("登录按钮").output

@@ -88,6 +88,27 @@ class TestClassifyHTTP:
             info = classify_llm_error(_http_error(status))
             assert info.kind == "server" and info.should_retry is True, status
 
+    @pytest.mark.parametrize("body", [
+        '{"error": {"message": "Invalid role: system"}}',
+        '{"error": {"message": "system role is not supported"}}',
+        '{"error": {"message": "System messages are not allowed"}}',
+        '{"error": {"message": "System message must be at the beginning."}}',
+        # vLLM / pydantic 枚举校验形状（DGX 后端实测）
+        '{"error": {"message": "1 validation error: Input should be \'user\' or '
+        '\'assistant\', input: \'system\'"}}',
+    ])
+    def test_400_mid_system_unsupported(self, body):
+        """不支持中途 system 的模型：明确报错、不重试（设计 5.10.11）。"""
+        info = classify_llm_error(_http_error(400, body))
+        assert info.kind == "bad_request"
+        assert info.should_retry is False
+        assert info.error_type == "mid_system_unsupported"
+        assert "不支持中途 system" in info.message
+
+    def test_400_system_mention_without_rejection_stays_generic(self):
+        info = classify_llm_error(_http_error(400, '{"error": {"message": "bad system prompt"}}'))
+        assert info.error_type != "mid_system_unsupported"
+
     def test_400_bad_request(self):
         info = classify_llm_error(_http_error(400, "bad body"))
         assert info.kind == "bad_request" and info.should_retry is False

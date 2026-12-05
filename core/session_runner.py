@@ -21,7 +21,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable
 
-from core.agent_run import ContinuationRequest
+from core import dynamic_context
 from core.agent_stats import AgentStats
 from core.approval_cards import ABORT_LABEL, APPROVE_LABEL, REJECT_LABEL, REMEMBER_LABEL
 from core.base_session_runner import BaseSessionRunner
@@ -39,8 +39,7 @@ from core.output_sink import OutputSink, layer_sink
 from core.permission_settings import get_permission_config
 from core.prompt_builder import (
     USER_LAYER_GENERATORS,
-    assemble_context,
-    build_system_prompt,
+    build_static_prompt,
 )
 from core.role_config import load_role
 from core.security.permission_state import append_permission_audit
@@ -49,15 +48,16 @@ from core.session import (
     SessionIdentity,
     SessionStore,
     build_exec_log_data,
+    clear_turn_user_intent,
     default_branch_name,
     generate_short_id,
+    set_turn_user_intent,
 )
 from core.session_runner_runtime.loop import (
     BUDGET_FINAL_PROMPT,
     BUDGET_FINAL_RATIO,
     BUDGET_WARN_PROMPT,
     BUDGET_WARN_RATIO,
-    TIMEOUT_WRAPUP_PROMPT,
     Loop,
     LoopPolicy,
 )
@@ -130,6 +130,16 @@ def _copy_referenced_tool_outputs(parent_dir: Path, fork_dir: Path,
             shutil.copy2(src, dst)
             copied += 1
     return copied
+
+
+def _strip_system_reminder(text: str) -> str:
+    """去掉生成器产生的 ``<system-reminder>`` 外壳（项目指令/面板改为普通 block）。"""
+    stripped = text.strip()
+    opening = "<system-reminder>"
+    closing = "</system-reminder>"
+    if stripped.startswith(opening) and stripped.endswith(closing):
+        return stripped[len(opening):-len(closing)].strip()
+    return stripped
 
 
 class SessionRunner(BaseSessionRunner):
@@ -240,6 +250,10 @@ class SessionRunner(BaseSessionRunner):
             stop_check=stop_check,
             max_iterations=self.role_cfg.max_iterations,
         )
+        # autonomous：把消息/用量挂到 exec SessionStore（interactive 由 _init_interactive 处理）
+        if self._mode != "interactive" and getattr(self, "session", None) is not None:
+            self.messages = self.session.messages
+            self._usage = self.session.get_usage()
         if self._usage_base:
             # epoch 续任播种：本 runner 的用量从上一 epoch 累计值继续，
             # 使 exec 日志里的 usage 始终是整个 AgentRun 的累计值
@@ -305,6 +319,7 @@ class SessionRunner(BaseSessionRunner):
             )
             self._budget_warn_triggered = False
             self._budget_final_triggered = False
+            self._wrapup_triggered = False
             self._started_at: datetime | None = None
 
         # 统一裁决器与 lite 判定器：interactive 与 autonomous 都具备判定能力；
@@ -392,6 +407,21 @@ class SessionRunner(BaseSessionRunner):
         # 创建 session 引用，供工具获取 session_id 和 session_dir
         self._session_ref = SessionIdentity(exec_id, session_dir,
                                         master_session_id=master_session_id)
+        # 新格式：exec 目录就是 SessionStore 的 session_dir（messages.jsonl +
+        # index.json commits + meta.json），与主会话同构；旧 run.json / epochs/
+        # 不再读取/迁移。
+        if session_dir is not None:
+            exec_dir = Path(session_dir)
+            session = SessionStore(exec_id, exec_dir.parent)
+            session.name = f"{self.role} {exec_id}"
+            session.metadata.update({
+                "exec_id": exec_id,
+                "task": task,
+                "role": self.role,
+                "parent_session_id": master_session_id,
+            })
+            session.save(force=True)
+            self.session = session
         logger.debug(f"[SessionRunner:{self.role}] Session ID set to: {exec_id}")
 
     def _create_default_session(self) -> None:
@@ -524,6 +554,9 @@ class SessionRunner(BaseSessionRunner):
             set_missing = getattr(tool, "set_capability_missing_handler", None)
             if callable(set_missing):
                 set_missing(self._apply_tool_visibility)
+            set_runtime_provider = getattr(tool, "set_runtime_provider", None)
+            if callable(set_runtime_provider):
+                set_runtime_provider(lambda: self)
 
         # 基础 deferred 集合：角色声明的 + MCP 动态工具（后者默认 deferred，
         # 由 tool_search 按需激活）。接口专属工具的过滤在 _apply_tool_visibility 里做。
@@ -690,25 +723,31 @@ class SessionRunner(BaseSessionRunner):
     # ─── system prompt / 上下文 ─────────────────────────────────────
 
     def _build_system_prompt(self) -> list[str]:
-        """按角色 JSON 的 blocks 拼装 system prompt，返回字符串列表。
-
-        列表含 DYNAMIC_BOUNDARY 分隔标记，adapter 层按此分割设置 cache_control。
-        """
+        """有会话（interactive / 已绑定 exec 的 autonomous）只返回静态块；
+        无会话的兼容路径仍走完整 prompt（环境/记忆随 prompt 构建）。"""
+        if getattr(self, "session", None) is not None:
+            return build_static_prompt(self)
+        from core.prompt_builder import build_system_prompt
         return build_system_prompt(self)
 
     def _get_messages_with_header(self) -> list[dict]:
-        """BaseSessionRunner 版 + 注入型 user 层（project_instructions）+ 防连续合并。
+        """有效消息 + 旧会话运行时叠加。
 
-        注入层每次从磁盘动态生成（project_instructions），不持久化到 self.messages（会话文件保持干净）。
-        context 已迁移至 system prompt 的动态区（session 内缓存），不再在此注入。
-        合并后连续 user 消息自动合成一条，保证角色交替（OpenAI/Bedrock 约束）。
+        项目指令/工作流面板已在 ``messages[0]`` 内（新会话落盘、旧会话 overlay），
+        不再在请求期拼接 user 层注入。
         """
-        messages = self.context.get_messages_with_header()
-        return assemble_context(messages, self._build_user_layers())
+        if getattr(self, "_overlay_blocks", None) is not None:
+            return dynamic_context.overlay_messages(self)
+        return self.context.get_messages_with_header()
 
-    def _build_user_layers(self) -> list[dict]:
-        """生成注入型 user 层（project_instructions 等）；摘要快照复用同一份。"""
-        inject: list[dict] = []
+    def _add_attachment_messages(self, extra_messages: list[dict] | None) -> None:
+        """附件消息各自独立落盘（带 ``_meta.attachment`` / ``separate``）。"""
+        for msg in extra_messages or []:
+            self.add_message("user", msg.get("content"), meta=msg.get("_meta"))
+
+    def _build_user_layer_blocks(self) -> list[dict]:
+        """项目指令/工作流面板 → 普通 text block（不包 ``<system-reminder>``）。"""
+        blocks: list[dict] = []
         for layer in self.role_cfg.user_layers:
             if not layer.get("enabled", True):
                 continue
@@ -716,9 +755,20 @@ class SessionRunner(BaseSessionRunner):
             if gen is None:
                 continue  # task/runtime 层运行时写入历史，不在此注入
             msg = gen(self)
-            if msg:
-                inject.append(msg)
-        return inject
+            if not msg:
+                continue
+            content = msg.get("content", "")
+            if isinstance(content, list):
+                for block in content:
+                    if isinstance(block, dict) and block.get("type") == "text":
+                        text = _strip_system_reminder(str(block.get("text") or ""))
+                        if text:
+                            blocks.append({"type": "text", "text": text})
+            else:
+                text = _strip_system_reminder(str(content or ""))
+                if text:
+                    blocks.append({"type": "text", "text": text})
+        return blocks
 
     # ─── interactive（master）：会话管理 ────────────────────────────
 
@@ -813,6 +863,7 @@ class SessionRunner(BaseSessionRunner):
         self._reset_usage_anchor()
         self._pending_compact_notified = False
         self._force_compact_failed = False
+        self._wrapup_triggered = False
         self._demoted_image_paths.clear()
         self._retired_image_carriers.clear()
         self._turn_image_index.clear()
@@ -832,11 +883,13 @@ class SessionRunner(BaseSessionRunner):
         sink: OutputSink | None = None,
         streaming: bool = True,
         meta: dict | None = None,
+        extra_messages: list[dict] | None = None,
     ) -> None:
         """Run one turn of the interactive session loop.
 
         ``meta`` 随 user 消息写入（队列合并批次带 ``queued_ids`` /
-        ``merged_count``，供审计与前端整批清空队列条）。
+        ``merged_count``，供审计与前端整批清空队列条）。``extra_messages`` 是
+        紧随真实用户消息的附件消息（各自独立 user 消息，位于环境 system 之前）。
         """
         self._stopped = False
         self._running = True
@@ -845,6 +898,7 @@ class SessionRunner(BaseSessionRunner):
         self._force_compact_failed = False
         # 新用户回合：上一回合图片转引用，当前回合图片重新嵌入。
         self.current_turn_id = generate_short_id()
+        clear_turn_user_intent(self.session)  # 新回合才清；resume 同一回合需保留
         self._reset_usage_anchor()
         self._demoted_image_paths.clear()
         self._retired_image_carriers.clear()
@@ -854,15 +908,36 @@ class SessionRunner(BaseSessionRunner):
         self._turn_has_custom_sink = sink is not None and sink is not self.default_sink
 
         try:
+            # 旧格式会话（首条 user 无 injected_blocks）重启/切换后 overlay 尚未建立：
+            # 压缩前先建只读 overlay，否则 full compact 取不到 baseline/项目指令前缀。
+            first_user = next(
+                (m for m in getattr(self.session, "messages", [])
+                 if m.get("role") == "user"), None,
+            )
+            if (first_user is not None
+                    and (first_user.get("_meta") or {}).get("injected_blocks") is None):
+                dynamic_context.ensure_baseline(self)
             # 用户输入到达时先检查全压缩：把本次输入作为「下一阶段任务」
             user_text = user_input_text(user_input)
             if user_text:
                 self.runner.maybe_full_compact_for_user_input(user_text)
 
-            # Add user message（loop.run_interactive 在回合前做 checkpoint save）
-            self.add_message("user", user_input, meta=meta)
+            # 新 user 落盘前把仅当前请求合法的尾部 system 转 pending，避免 system → user
+            dynamic_context.prepare_turn_boundary(self)
+            # Add user message（loop.run_interactive 在回合前做 checkpoint save）。
+            # 纯附件回合正文为空：不写空 user 消息（空文本块会被 provider 拒绝），
+            # 附件消息自身就是本回合的 user 边界。
+            if user_input:
+                self.add_message("user", user_input, meta=meta)
+            self._add_attachment_messages(extra_messages)
+            # 首次 flush 前把记忆/接口 baseline、项目指令与环境写进消息（旧会话只读叠加）
+            dynamic_context.ensure_baseline(self)
+            # 权限判定用的回合意图：全量摘要后 recent_user_texts 可能已看不到本次输入
+            intent = user_text.strip() or self.runner._last_user_input_text().strip()
+            set_turn_user_intent(self.session, self.current_turn_id, intent)
 
             self.loop.run_interactive()
+            dynamic_context.sync_diff(self)
         finally:
             self._running = False
             # 异常兜底 checkpoint：脏数据落盘（正常路径已存过，此处短路）
@@ -872,55 +947,6 @@ class SessionRunner(BaseSessionRunner):
                 self.session.save()
             # 落盘之后再通知，接入端重拉时才能拿到完整状态
             self.sink.on_turn_complete()
-
-    # ─── AgentRun continuation ───────────────────────────────────
-
-    _CONTINUATION_NEXT_STEPS = (
-        "继续完成原任务。原 worker 的迭代额度已耗尽；请先核对工作区当前状态，"
-        "再依据交接文档中的进度、已完成项、未完成项与决策继续执行。"
-    )
-
-    def build_continuation_request(self, iterations: int) -> dict | None:
-        """Build a same-AgentRun continuation request for a depth-1 worker."""
-        if self.role != "worker" or self.delegation_depth != 1:
-            return None
-        if self.epoch >= self.max_epochs:
-            return None
-        if self.stop_check and self.stop_check():
-            return None
-        if not self.get_valid_messages():
-            return None
-        next_steps = self._CONTINUATION_NEXT_STEPS
-        try:
-            doc = self.runner.summarize_for_handoff(
-                next_steps, "worker iteration limit reached", ""
-            )
-        except Exception as e:
-            logger.warning(f"[SessionRunner:{self.role}] continuation summary failed: {e}")
-            return None
-        if not doc or doc.startswith(("（摘要生成失败", "(摘要生成失败")):
-            return None
-        self._finalize("handoff", "迭代额度耗尽，已生成续任交接文档", iterations)
-        request = ContinuationRequest(
-            exec_id=getattr(self, "_exec_id", "") or self._session_id,
-            epoch=self.epoch,
-            exit_reason="max_iterations",
-            truncated=True,
-            document=doc,
-            next_steps=next_steps,
-            summary="迭代额度耗尽，已生成续任交接文档",
-            max_iterations=self.max_iterations,
-            stats=self.stats(iterations),
-        )
-        result = self.loop.autonomous_result("handoff", request.summary, iterations)
-        result.update(
-            epoch=self.epoch,
-            max_epochs=self.max_epochs,
-            continuation=request.to_dict(),
-            exit_reason="max_iterations",
-            truncated=True,
-        )
-        return result
 
     # ─── master session fork ─────────────────────────────────────
 
@@ -949,6 +975,11 @@ class SessionRunner(BaseSessionRunner):
             metadata={"forked_from": self.current_session_id or self._session_id},
         )
         store.image_history_mode = self._image_history_mode()
+        # 动态上下文快照随历史一起复制：否则 fork 会话没有对比基准，
+        # sync_diff 永不触发，分支后 memory 变化不会通知模型。
+        snapshot_meta = self.session.metadata.get(dynamic_context.DYNAMIC_SNAPSHOT_KEY)
+        if isinstance(snapshot_meta, dict):
+            store.metadata[dynamic_context.DYNAMIC_SNAPSHOT_KEY] = copy.deepcopy(snapshot_meta)
         # todo 按 session_id 存文件；fork 出新 session 时同步复制，分支后待办不丢
         try:
             from core.todo_store import copy_todos
@@ -1298,6 +1329,9 @@ class SessionRunner(BaseSessionRunner):
             self.sink = layer_sink(self.default_sink, sink)
             self._turn_has_custom_sink = sink is not None and sink is not self.default_sink
             try:
+                # 恢复路径（ask_user / 审批唤醒 / 重启后续跑）不经过 _run_interactive：
+                # attach_session 已清 overlay，旧会话要在这里补 baseline/环境。
+                dynamic_context.ensure_baseline(self)
                 # loop.run_interactive 在回合前做 checkpoint save
                 self.loop.run_interactive()
             finally:
@@ -1412,7 +1446,13 @@ class SessionRunner(BaseSessionRunner):
         session_store.image_history_mode = self._image_history_mode()
         self.current_turn_id = ""
         self._reset_usage_anchor()
+        # 上一次请求的服务端实际值属于旧会话，清掉后由新会话 metadata / 下一次请求重建
+        self._last_server_usage = None
         self._last_request_prefix = None
+        # 切会话后旧的只读 overlay 不再适用；下一次请求按新会话重建
+        self._overlay_blocks = None
+        self._overlay_user_layer = []
+        self._overlay_env = ""
         self._demoted_image_paths.clear()
         self._retired_image_carriers.clear()
         self._turn_image_index.clear()
@@ -1485,25 +1525,22 @@ class SessionRunner(BaseSessionRunner):
         return "\n".join(lines)
 
     def _inject_budget_notice(self, i: int) -> None:
-        """迭代额度临近耗尽时注入预警消息（final 优先，各只触发一次）。
+        """迭代额度临近耗尽时注入预警 system 事件（final 优先，各只触发一次）。"""
+        from core.session_runner_runtime.events import add_system_event
 
-        用 list content 注入：_find_split_by_user_messages 只统计 string user
-        消息（KEEP_USER_MESSAGES=3），string 消息会把计数推过阈值，导致 full
-        compact 挤掉 pinned 任务消息。
-        """
         if not self._budget_final_triggered and i >= int(self.max_iterations * BUDGET_FINAL_RATIO):
             self._budget_final_triggered = True
-            self.add_message(
-                "user",
-                [{"type": "text", "text": BUDGET_FINAL_PROMPT.format(used=i, total=self.max_iterations)}],
-                meta={"budget": "final"},
+            add_system_event(
+                self,
+                BUDGET_FINAL_PROMPT.format(used=i, total=self.max_iterations),
+                {"budget": "final", "scope": "turn"},
             )
         elif not self._budget_warn_triggered and i >= int(self.max_iterations * BUDGET_WARN_RATIO):
             self._budget_warn_triggered = True
-            self.add_message(
-                "user",
-                [{"type": "text", "text": BUDGET_WARN_PROMPT.format(used=i, total=self.max_iterations)}],
-                meta={"budget": "warn"},
+            add_system_event(
+                self,
+                BUDGET_WARN_PROMPT.format(used=i, total=self.max_iterations),
+                {"budget": "warn", "scope": "turn"},
             )
 
     @staticmethod
@@ -1517,37 +1554,6 @@ class SessionRunner(BaseSessionRunner):
             result["_meta"].pop("ask_user_completed", None)
             # executor 已抑制该占位的 on_tool_result，批循环据此补发最终结果
             result["_meta"]["permission_resolved"] = True
-
-    def _wrapup_timeout_summary(self) -> str:
-        """额度耗尽时兜底生成一次执行总结。
-
-        直接调 client.chat 且不传 tools，杜绝兜底调用再次触发工具循环。
-        """
-        self._pad_dangling_tool_results()
-        self.add_message("user", [{"type": "text", "text": TIMEOUT_WRAPUP_PROMPT}], meta={"budget": "wrapup"})
-
-        # 消息预处理与 _call_llm_non_streaming 一致（此处已 pad，复用共享管道）
-        message_objects = self._prepare_messages_for_llm(pad_dangling=False)
-
-        # interactive 不在构造时预建 system prompt，兜底总结时按需构建
-        system_prompt = self._system_prompt or self._build_system_prompt()
-        response = self.client.chat(
-            messages=message_objects,
-            system=system_prompt,
-            session_id=self.master_session_id,
-        )
-        if response.usage:
-            self._update_usage(
-                input_tokens=response.usage.input_tokens,
-                output_tokens=response.usage.output_tokens,
-                api_calls=1,
-                cache_read_tokens=response.usage.cache_read_tokens,
-                cache_creation_tokens=response.usage.cache_write_tokens,
-                model=response.model,
-            )
-        text = response.get_text().strip()
-        self.add_message("assistant", text)
-        return text
 
     def _elapsed_seconds(self) -> float:
         """Calculate elapsed seconds since start."""
@@ -1576,7 +1582,7 @@ class SessionRunner(BaseSessionRunner):
         （initializing/running/check/handoff/finalizing），仅供展示。
         """
         metadata = {
-            "parent_session_id": "",
+            "parent_session_id": getattr(self, "master_session_id", ""),
             "session_id": self._session_id,
             "started_at": self._started_at.strftime("%Y-%m-%d %H:%M:%S") if self._started_at else "",
             "ended_at": now_str() if final else None,
@@ -1633,10 +1639,18 @@ class SessionRunner(BaseSessionRunner):
         )
 
         try:
-            log_file = self.session_dir / "index.json"
-            log_data.pop("messages", None)
-            self._persist_exec_messages()
-            atomic_write_json(log_file, log_data)
+            if getattr(self, "session", None) is not None:
+                # 新格式：状态写 exec 会话 metadata，三件套随 session.save() 落盘
+                self.session.metadata.update(log_data.get("metadata") or {})
+                self.session.metadata["task"] = self.task or ""
+                # metadata 是就地修改，必须标脏否则 save() 版本比对短路
+                self.session.mark_dirty()
+                self.session.save()
+            else:
+                log_file = self.session_dir / "index.json"
+                log_data.pop("messages", None)
+                self._persist_exec_messages()
+                atomic_write_json(log_file, log_data)
         except Exception as e:
             logger.warning(f"[SessionRunner:{self.role}] Failed to save progress: {e}")
 
@@ -1679,21 +1693,27 @@ class SessionRunner(BaseSessionRunner):
         )
         try:
             self.session_dir.mkdir(parents=True, exist_ok=True)
-            log_file = self.session_dir / "index.json"
-            log_data.pop("messages", None)
-            self._persist_exec_messages()
-            atomic_write_json(log_file, log_data)
+            if getattr(self, "session", None) is not None:
+                self.session.metadata.update(log_data.get("metadata") or {})
+                self.session.metadata["task"] = self.task or ""
+                self.session.metadata["summary"] = summary
+                # 同上：就地改 metadata 后标脏，保证终态/摘要一定落盘
+                self.session.mark_dirty()
+                self.session.save()
+            else:
+                log_file = self.session_dir / "index.json"
+                log_data.pop("messages", None)
+                self._persist_exec_messages()
+                atomic_write_json(log_file, log_data)
         except Exception as e:
             logger.warning(f"[SessionRunner:{self.role}] Failed to finalize: {e}")
 
     def _persist_exec_messages(self) -> None:
-        """执行日志消息写入 ``epochs/{epoch}.messages.jsonl``（增量追加）。
-
-        index.json 只留元数据——消息不再随每次进度整份塞进一个 JSON。
-        """
+        """旧格式执行消息写入 ``epochs/{epoch}.messages.jsonl``（新格式走 session.save）。"""
         from core.session import append_exec_messages, exec_messages_path
 
-        if not self.session_dir or not getattr(self, "_exec_id", None):
+        if (not self.session_dir or not getattr(self, "_exec_id", None)
+                or getattr(self, "session", None) is not None):
             return
         append_exec_messages(
             exec_messages_path(self.session_dir, self.epoch),

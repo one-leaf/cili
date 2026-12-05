@@ -74,7 +74,7 @@ class TestLiteConstruction:
         runner = _make_runner(task="t")
         assert runner.role_cfg.tools == [
             "read", "write", "edit", "bash",
-            "python", "message_bus", "clock",
+            "python", "message_bus", "clock", "runtime_status",
         ]
 
     def test_tools_instantiated(self):
@@ -186,5 +186,5 @@ class TestLiteRunFlow:
         names = {t.name for t in runner.tools}
         assert names == {
             "read", "write", "edit", "bash",
-            "python", "message_bus", "clock",
+            "python", "message_bus", "clock", "runtime_status",
         }

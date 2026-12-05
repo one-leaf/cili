@@ -3,26 +3,13 @@
 import json
 from types import SimpleNamespace
 
-from core.agent_run import AgentRunManager, AgentRunStore
+from core.agent_run import AgentRunStore
 from core.agent_stats import AgentStats
 from core.session import ExecLogStore
 
 
 def _exec_store(tmp_path):
     return ExecLogStore(SimpleNamespace(session_dir=tmp_path, session_id="s1"))
-
-
-def _write_index(tmp_path, messages, stats, status="running"):
-    exec_dir = tmp_path / "exec_x"
-    exec_dir.mkdir(exist_ok=True)
-    (exec_dir / "index.json").write_text(json.dumps({
-        "exec_id": "exec_x",
-        "session_id": "s1",
-        "task": "task",
-        "summary": "",
-        "metadata": {"status": status, "stats": stats.to_dict()},
-        "messages": messages,
-    }), encoding="utf-8")
 
 
 def test_agent_stats_add_and_roundtrip():
@@ -36,104 +23,57 @@ def test_agent_stats_add_and_roundtrip():
     assert AgentStats.from_dict(None) == AgentStats()
 
 
-def test_load_execution_merges_running_epoch(tmp_path):
-    mgr = AgentRunManager(tmp_path)
-    mgr.create(exec_id="exec_x", root_session_id="s1", role="worker", task="t", max_epochs=2)
-    mgr.start("exec_x", epoch=1)
-    mgr.archive_epoch(
-        "exec_x", epoch=1, status="handoff", exit_reason="max_iterations",
-        truncated=True, max_iterations=10, summary="h",
-        stats=AgentStats(iterations=2, message_count=1, tool_call_count=3),
-        messages=[{"role": "assistant", "content": "a1"}],
+def _write_new_exec(tmp_path, exec_id="exec_x", status="completed", stats=None):
+    exec_dir = tmp_path / exec_id
+    exec_dir.mkdir(exist_ok=True)
+    (exec_dir / "meta.json").write_text(json.dumps({"metadata": {
+        "exec_id": exec_id,
+        "task": "task",
+        "summary": "done",
+        "status": status,
+        "stats": stats or {},
+    }}), encoding="utf-8")
+    (exec_dir / "messages.jsonl").write_text(
+        json.dumps({"role": "assistant", "content": "a1"}) + "\n", encoding="utf-8",
     )
-    mgr.start("exec_x", epoch=2)
-    _write_index(
-        tmp_path,
-        [{"role": "assistant", "content": "a2"}],
-        AgentStats(iterations=3, message_count=2, tool_call_count=4),
-    )
+    return exec_dir
+
+
+def test_load_execution_new_format(tmp_path):
+    """新格式：meta.json 状态/统计 + messages.jsonl 历史。"""
+    _write_new_exec(tmp_path, stats={"iterations": 3, "message_count": 1, "tool_call_count": 4})
 
     payload = _exec_store(tmp_path).load_execution("exec_x")
 
-    assert [m["_meta"]["epoch"] for m in payload["messages"]] == [1, 2]
-    assert payload["stats"] == {
-        "iterations": 3,
-        "message_count": 2,
-        "tool_call_count": 4,
-    }
-    assert [e["epoch"] for e in payload["epochs"]] == [1, 2]
-
-
-def test_load_execution_does_not_duplicate_archived_epoch(tmp_path):
-    mgr = AgentRunManager(tmp_path)
-    mgr.create(exec_id="exec_x", root_session_id="s1", role="worker", task="t")
-    mgr.start("exec_x", epoch=1)
-    mgr.archive_epoch(
-        "exec_x", epoch=1, status="completed", exit_reason="completed",
-        truncated=False, max_iterations=10, summary="done",
-        stats=AgentStats(iterations=2, message_count=1, tool_call_count=3),
-        messages=[{"role": "assistant", "content": "a1"}],
-    )
-    _write_index(
-        tmp_path,
-        [{"role": "assistant", "content": "a1"}],
-        AgentStats(iterations=2, message_count=1, tool_call_count=3),
-        status="completed",
-    )
-
-    payload = _exec_store(tmp_path).load_execution("exec_x")
-
-    assert len(payload["messages"]) == 1
-    assert payload["messages"][0]["_meta"]["epoch"] == 1
     assert payload["status"] == "completed"
+    assert payload["summary"] == "done"
+    assert payload["stats"]["iterations"] == 3
+    assert [m["content"] for m in payload["messages"]] == ["a1"]
 
 
-def test_archive_epoch_writes_messages_jsonl(tmp_path):
-    """epoch 消息写独立 JSONL，epoch JSON 只留元数据"""
-    mgr = AgentRunManager(tmp_path)
-    mgr.create(exec_id="exec_x", root_session_id="s1", role="worker", task="t")
-    mgr.start("exec_x", epoch=1)
-    mgr.archive_epoch(
-        "exec_x", epoch=1, status="completed", exit_reason="completed",
-        truncated=False, max_iterations=10, summary="done",
-        stats=AgentStats(iterations=1, message_count=2, tool_call_count=0),
-        messages=[
-            {"role": "assistant", "content": "a1"},
-            {"role": "user", "content": "a2"},
-        ],
-    )
+def test_legacy_exec_is_deprecated(tmp_path):
+    """旧格式（run.json / epochs / 无 exec_id）不解析，按已作废返回。"""
     exec_dir = tmp_path / "exec_x"
-    epoch_json = json.loads((exec_dir / "epochs" / "1.json").read_text(encoding="utf-8"))
-    assert "messages" not in epoch_json
-    lines = (exec_dir / "epochs" / "1.messages.jsonl").read_text(
-        encoding="utf-8").splitlines()
-    assert len(lines) == 2
-
-    payload = _exec_store(tmp_path).load_execution("exec_x")
-    assert [m["content"] for m in payload["messages"]] == ["a1", "a2"]
-
-
-def test_load_execution_skips_corrupt_epoch_message_line(tmp_path):
-    """epoch 消息 JSONL 单行损坏：跳过该行，其余消息照常返回"""
-    mgr = AgentRunManager(tmp_path)
-    mgr.create(exec_id="exec_x", root_session_id="s1", role="worker", task="t")
-    mgr.start("exec_x", epoch=1)
-    mgr.archive_epoch(
-        "exec_x", epoch=1, status="completed", exit_reason="completed",
-        truncated=False, max_iterations=10, summary="done",
-        stats=AgentStats(iterations=1, message_count=2, tool_call_count=0),
-        messages=[
-            {"role": "assistant", "content": "a1"},
-            {"role": "assistant", "content": "a2"},
-        ],
+    (exec_dir / "epochs").mkdir(parents=True)
+    (exec_dir / "run.json").write_text(
+        json.dumps({"exec_id": "exec_x", "epochs": [{"epoch": 1}]}), encoding="utf-8",
     )
-    path = tmp_path / "exec_x" / "epochs" / "1.messages.jsonl"
-    lines = path.read_text(encoding="utf-8").split("\n")
-    lines.insert(1, "{broken json")
-    path.write_text("\n".join(lines), encoding="utf-8")
+    (exec_dir / "index.json").write_text(json.dumps({
+        "exec_id": "exec_x", "task": "t",
+        "metadata": {"status": "running", "stats": {"iterations": 2}},
+        "messages": [{"role": "assistant", "content": "a1"}],
+    }), encoding="utf-8")
 
     payload = _exec_store(tmp_path).load_execution("exec_x")
-    assert [m["content"] for m in payload["messages"]] == ["a1", "a2"]
+    assert payload["status"] == "deprecated"
+    assert payload["messages"] == []
+    assert payload["stats"] == {}
+    assert _exec_store(tmp_path).load_agent_log("exec_x")["metadata"]["status"] == "deprecated"
+
+
+def test_missing_exec_dir_returns_none(tmp_path):
+    assert _exec_store(tmp_path).load_execution("exec_missing") is None
+    assert _exec_store(tmp_path).load_agent_log("exec_missing") is None
 
 
 def test_append_exec_messages_appends_and_rewrites_on_insert(tmp_path):
@@ -156,17 +96,26 @@ def test_append_exec_messages_appends_and_rewrites_on_insert(tmp_path):
     assert json.loads(lines[-1])["content"] == "2"
 
 
-def test_list_agent_logs_falls_back_to_run_json(tmp_path):
-    """index.json 缺失时列表用 run.json 兜底，执行记录不消失"""
-    mgr = AgentRunManager(tmp_path)
-    mgr.create(exec_id="exec_x", root_session_id="s1", role="worker", task="写代码")
-    mgr.start("exec_x", epoch=1)
+def test_list_agent_logs_marks_legacy_deprecated(tmp_path):
+    """旧格式不解析，列表里保留「已作废」条目。"""
+    exec_dir = tmp_path / "exec_x"
+    exec_dir.mkdir()
+    (exec_dir / "index.json").write_text(
+        json.dumps({"exec_id": "exec_x", "task": "写代码"}), encoding="utf-8",
+    )
 
     logs = _exec_store(tmp_path).list_agent_logs()
-    assert len(logs) == 1
-    assert logs[0]["exec_id"] == "exec_x"
-    assert logs[0]["task"] == "写代码"
-    assert logs[0]["metadata"]["status"] == "running"
+    assert logs == [{
+        "exec_id": "exec_x", "task": "", "summary": "",
+        "metadata": {"status": "deprecated"},
+    }]
+
+
+def test_list_agent_logs_new_format(tmp_path):
+    _write_new_exec(tmp_path)
+    logs = _exec_store(tmp_path).list_agent_logs()
+    assert logs[0]["task"] == "task"
+    assert logs[0]["metadata"]["status"] == "completed"
 
 
 def test_agent_run_store_ignores_unreadable_run_json(tmp_path):

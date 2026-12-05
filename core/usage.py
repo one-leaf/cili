@@ -1,6 +1,6 @@
 """用量统计的纯 dict 累加工具。
 
-单一职责：把一份 usage 快照并入另一份（计数器 + per-model 分桶）。
+单一职责：把一份 usage 快照并入另一份（计数器 + per-model 分桶 + 来源分桶）。
 速度滚动平均（prefill_speed / generation_speed 及权重）与本次累加无关，
 不参与合并 —— 子执行的速度不能代表父级调用速度。
 
@@ -29,6 +29,23 @@ def _int(value: Any) -> int:
         return 0
 
 
+def cache_hit_ratio(usage: dict[str, Any], protocol: str) -> float:
+    """缓存比 = 缓存读取 / 全部输入 token。
+
+    - Anthropic 协议：input_tokens 不含缓存，分母 = input + cache_read + cache_creation；
+    - OpenAI 协议（含 Chat Completions / Responses）：input_tokens 含缓存命中，
+      分母 = input_tokens；
+    - 未知协议按 Anthropic 语义兜底；分母为 0 时返回 0。
+    """
+    read = _int(usage.get("cache_read_tokens"))
+    inp = _int(usage.get("input_tokens"))
+    if protocol in ("openai", "openai-compatible", "openai-responses"):
+        total = inp
+    else:
+        total = inp + read + _int(usage.get("cache_creation_tokens"))
+    return round(read / total, 4) if total > 0 else 0.0
+
+
 def add_usage(target: dict[str, Any], extra: dict[str, Any] | None) -> dict[str, Any]:
     """把 ``extra`` 并入 ``target``（原地），返回 target。"""
     if not isinstance(extra, dict):
@@ -42,6 +59,16 @@ def add_usage(target: dict[str, Any], extra: dict[str, Any] | None) -> dict[str,
             if not isinstance(bucket, dict):
                 continue
             entry = target_models.setdefault(str(name), {key: 0 for key in COUNTER_KEYS})
+            for key in COUNTER_KEYS:
+                entry[key] = _int(entry.get(key)) + _int(bucket.get(key))
+    # 来源分桶（main / compact / subagent）：两级累加，口径与总数一致
+    kinds = extra.get("kinds")
+    if isinstance(kinds, dict):
+        target_kinds = target.setdefault("kinds", {})
+        for kind, bucket in kinds.items():
+            if not isinstance(bucket, dict):
+                continue
+            entry = target_kinds.setdefault(str(kind), {key: 0 for key in COUNTER_KEYS})
             for key in COUNTER_KEYS:
                 entry[key] = _int(entry.get(key)) + _int(bucket.get(key))
     return target

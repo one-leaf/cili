@@ -103,11 +103,13 @@ def _build_skills_section(role: str, interface: str | None = None,
 # ─── 动态环境上下文（context 层）──────────────────────────────────────
 
 def build_environment_context(workspace_uuid: str = "", cwd: str = "", *,
-                              tools: list[str] | None = None) -> str:
+                              tools: list[str] | None = None,
+                              session_date: str = "") -> str:
     """构建动态环境变量，作为独立 user 消息段注入。
 
-    环境事实在会话内缓存；只注入日期，不注入时分秒；精确时间由模型调用 clock。
-    包含：Workspace、OS、Shell、Python、Temporary Files、Current Date。
+    ``session_date`` 是会话开始日期（YYYY-MM-DD），冻结后跨天不变；
+    缺省取当天。只注入日期，不注入时分秒；精确时间由模型调用 clock。
+    包含：Workspace、OS、Shell、Python、Temporary Files、Session Date。
     记忆不在这里：它由独立的 memory block 生成，便于单独失效与更新。
     """
     import platform
@@ -192,12 +194,14 @@ def build_environment_context(workspace_uuid: str = "", cwd: str = "", *,
             "are redirected to the workspace temp directory, so `tempfile.gettempdir()` "
             "resolves inside the workspace."
         )
-    # 只注入日期（不含时分秒）；精确当前时间由模型调用 clock
+    # 会话开始日期冻结（设计 5.10.12）；精确当前时间由模型调用 clock
+    date = (session_date or now_str())[:10]
     parts.extend([
         "",
-        "## Current Date",
+        "## Session Date",
         "",
-        f"Session date: {now_str()[:10]}. For the exact current time, call the `clock` tool (action='now').",
+        f"Session start date: {date} (frozen for this session). "
+        "For the exact current time, call the `clock` tool (action='now').",
     ])
 
     return "\n".join(parts)

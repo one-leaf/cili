@@ -24,7 +24,7 @@ from core.permission_settings import PermissionConfig, get_permission_config
 from core.security.permission_judge import JudgeDecision
 from core.security.permission_rules import build_granted_rule, implied_path_rules
 from core.security.permission_state import append_permission_audit
-from core.session import recent_user_texts
+from core.session import get_turn_user_intent, recent_user_texts
 from core.session_runner_runtime.tool_batch import execute_tool_calls
 from core.tools.permission import (
     META_KEY,
@@ -58,13 +58,15 @@ BUDGET_FINAL_PROMPT = (
     "3. 供父代理继续的后续建议"
 )
 
-TIMEOUT_WRAPUP_PROMPT = (
-    "迭代额度已耗尽，任务循环被强制终止。请基于上方全部历史，"
-    "输出最终执行总结报告：\n"
+SUBAGENT_WRAPUP_PROMPT = (
+    "## 收尾交接\n\n"
+    "本次执行的额度即将用尽。**不要再发起新的工具调用**，直接在最终回复里输出"
+    "交接总结，用固定小标题组织：\n"
     "1. 已完成的工作与产出位置\n"
     "2. 未完成/未验证的部分及原因\n"
-    "3. 后续建议\n\n"
-    "不要调用任何工具。"
+    "3. 关键决策与注意事项\n"
+    "4. 验证状态（已运行/未运行的检查）\n"
+    "5. 下一步建议"
 )
 
 # Check phase prompt (injected after main execution completes)
@@ -293,9 +295,14 @@ class Loop:
         runner._budget_final_triggered = False
         # 构建 pinned 任务消息（任务+计划，压缩免疫）
         runner.add_message("user", runner._build_task_message(), meta={"pinned": True})
+        from core import dynamic_context
+        # pinned 任务落盘后写记忆/接口 baseline 与环境 system（与 interactive 同形）
+        dynamic_context.ensure_baseline(runner)
         try:
             return self._run_loop(autonomous=True) or {}
         finally:
+            # 循环结束后按块对比追加记忆/接口 diff
+            dynamic_context.sync_diff(runner)
             runner._running = False
 
     # ─── 统一骨架 ───────────────────────────────────────────────────
@@ -358,8 +365,7 @@ class Loop:
                 runner._inject_budget_notice(n)
 
             n += 1
-            if not autonomous:
-                runner._turn_iterations = n  # 同步计数，resume 保留累计
+            runner._turn_iterations = n  # 同步计数（resume 保留累计；子代理收尾比例要用）
 
             # ── 循环重复检测（在 LLM 调用前注入警告，使 LLM 可见）──
             self._check_loop_repetition(state)
@@ -511,27 +517,16 @@ class Loop:
             )
             return None
 
-        continuation = getattr(runner, "build_continuation_request", None)
-        if continuation is not None:
-            result = continuation(max_iterations)
-            if result is not None:
-                return result
-
-        status = "timeout"
-        summary = f"Exceeded max iterations ({max_iterations})"
-        wrapped_up = False
-        if not (runner.stop_check and runner.stop_check()):
-            try:
-                wrapup = runner._wrapup_timeout_summary()
-                if wrapup:
-                    summary = wrapup
-                    wrapped_up = True
-            except Exception as e:
-                logger.warning(f"[SessionRunner:{runner.role}] 兜底总结失败: {e}")
+        # 子代理不再续任 / 不再额外调用 LLM 兜底：直接 hard-stop 交回主会话。
+        # 触发过 90% 收尾记 wrapup，否则 timeout；两者都标 truncated。
+        wrapped_up = bool(getattr(runner, "_wrapup_triggered", False))
+        status = "wrapup" if wrapped_up else "timeout"
+        summary = self._last_assistant_text() or f"Exceeded max iterations ({max_iterations})"
         runner._finalize(status, summary, max_iterations)
-        result = self.autonomous_result(status, summary, max_iterations)
-        if wrapped_up:
-            result["wrapped_up"] = True
+        result = self.autonomous_result(
+            status, summary, max_iterations, truncated=True,
+            wrapup_summary=summary if wrapped_up else "",
+        )
         return result
 
     # ─── 工具批执行（差异点②） ─────────────────────────────────────
@@ -668,7 +663,11 @@ class Loop:
 
             # verdict == "ai"（或旧占位未带 verdict）
             if judge is not None and cfg.judge.intent_context:
-                permission["user_intent"] = recent_user_texts(
+                intent = get_turn_user_intent(
+                    getattr(runner, "session", None),
+                    getattr(runner, "current_turn_id", ""),
+                )
+                permission["user_intent"] = intent or recent_user_texts(
                     getattr(runner, "messages", []))
             if judge is None:
                 decision = JudgeDecision(decision="deny", summary="", reason="判定器缺失",
@@ -902,7 +901,9 @@ class Loop:
             )
         else:
             warning = LOOP_REPEAT_WARNING.format(count=count, detail=detail)
-        self.runner.add_message("user", warning, meta={"loop_warning": True})
+        from core.session_runner_runtime.events import add_system_event
+
+        add_system_event(self.runner, warning, {"loop_warning": True, "scope": "turn"})
         logger.warning(
             f"[SessionRunner:{self.runner.role}] 循环重复检测: 连续 {count} 次相同操作 "
             f"({detail}, exec={getattr(self.runner, '_exec_id', '?')})"
@@ -953,6 +954,18 @@ class Loop:
             # message_bus 不可用时跳过；但不可静默——失败要留痕
             # （曾因参数名写错而整条路径失效）
             logger.warning(f"[Loop] 后台通知注入失败: {e}")
+
+    def _last_assistant_text(self) -> str:
+        """最近一条非空 assistant 纯文本（收尾交接的兜底摘要）。"""
+        from core.text_extract import message_text
+
+        for msg in reversed(self.runner.messages):
+            if msg.get("role") != "assistant":
+                continue
+            text = message_text(msg.get("content"), image_placeholder="").strip()
+            if text:
+                return text
+        return ""
 
     def autonomous_result(self, status: str, summary: str, iterations: int, **extra: Any) -> dict[str, Any]:
         """组装 autonomous 结果 dict（stats 与 usage 都取当前快照）。"""

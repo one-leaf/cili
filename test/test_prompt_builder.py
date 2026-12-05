@@ -2,7 +2,6 @@
 
 import os
 import re
-from datetime import datetime
 
 from core.skills_catalog import SKILLS_DIR
 
@@ -24,20 +23,21 @@ class TestPrompts:
     # -- build_environment_context (context 层) --
 
     def test_environment_context_basic(self):
-        """context 层包含 workspace/cwd 与日期；只到日、不到时分，精确时间走 clock。"""
+        """context 层包含 workspace/cwd 与会话开始日期；精确时间走 clock。"""
         from core.prompt_sections import build_environment_context
-        today = datetime.now().strftime("%Y-%m-%d")
-        ctx = build_environment_context("test-uuid-123", "/test/workspace")
+        ctx = build_environment_context(
+            "test-uuid-123", "/test/workspace", session_date="2026-12-04",
+        )
         assert "test-uuid-123" in ctx
         assert "/test/workspace" in ctx
         assert "clock" in ctx
-        assert f"Session date: {today}" in ctx
+        assert "Session start date: 2026-12-04" in ctx
         assert re.search(r"\d{2}:\d{2}", ctx) is None
 
-    def test_env_context_cache_key_includes_date(self):
-        """环境段缓存 key 带当天日期，避免跨天会话沿用旧日期。"""
+    def test_env_context_cache_key_is_stable(self):
+        """日期冻结在会话开始日，缓存 key 不按天变化（设计 5.10.12）。"""
         from core.prompt_builder import _env_context_cache_key
-        assert datetime.now().strftime("%Y-%m-%d") in _env_context_cache_key()
+        assert _env_context_cache_key() == _env_context_cache_key() == "env_context"
 
     def test_environment_context_excludes_memory_section(self):
         """记忆已拆成独立 block，不再跟环境段一起缓存。"""
@@ -254,58 +254,6 @@ class TestPrompts:
         assert "{workspace_uuid}" not in prompt
         assert "{cwd}" not in prompt
         assert "{memory_dir}" not in prompt
-
-    # -- assemble_context (user 层合并 + 防连续) --
-
-    def test_assemble_no_inject_returns_original(self):
-        """无注入消息时返回原列表（不修改入参）。"""
-        from core.prompt_builder import assemble_context
-        messages = [{"role": "user", "content": "hi"}, {"role": "assistant", "content": "yo"}]
-        assert assemble_context(messages, []) == messages
-
-    def test_assemble_inject_at_front(self):
-        """注入消息排在最前（与首条 user 合并，注入内容在前）。"""
-        from core.prompt_builder import assemble_context
-        inject = [{"role": "user", "content": "INJECT"}]
-        history = [{"role": "user", "content": "history"}]
-        result = assemble_context(history, inject)
-        assert result[0]["content"].startswith("INJECT")
-        assert result[0]["content"] == "INJECT\n\nhistory"
-
-    def test_assemble_merges_consecutive_user(self):
-        """连续 user 消息合并成一条，保持角色交替。"""
-        from core.prompt_builder import assemble_context
-        inject = [{"role": "user", "content": "A"}]
-        history = [
-            {"role": "user", "content": "B"},
-            {"role": "assistant", "content": "X"},
-            {"role": "user", "content": "C"},
-        ]
-        result = assemble_context(history, inject)
-        assert result[0]["role"] == "user"
-        assert result[0]["content"] == "A\n\nB"
-        assert result[1]["role"] == "assistant"
-        assert result[2]["role"] == "user"
-        assert result[2]["content"] == "C"
-        assert len(result) == 3
-
-    def test_assemble_preserves_meta(self):
-        """合并保留第一条消息的 _meta。"""
-        from core.prompt_builder import assemble_context
-        inject = [{"role": "user", "content": "A", "_meta": {"id": "x"}}]
-        history = [{"role": "user", "content": "B"}]
-        result = assemble_context(history, inject)
-        assert result[0]["_meta"] == {"id": "x"}
-
-    def test_assemble_does_not_mutate_input(self):
-        """合并不修改入参列表与消息。"""
-        from core.prompt_builder import assemble_context
-        inject = [{"role": "user", "content": "A"}]
-        history = [{"role": "user", "content": "B"}]
-        assemble_context(history, inject)
-        assert history == [{"role": "user", "content": "B"}]
-        assert inject == [{"role": "user", "content": "A"}]
-
 
 # ─── shared SkillTool tests ──────────────────────────────────────────────────
 
@@ -625,7 +573,9 @@ class TestRolePromptDelegation:
         assert "`agent`" in prompt
         assert "分支会话" in prompt
 
-    def test_worker_uses_automatic_epoch_continuation(self):
+    def test_worker_wraps_up_instead_of_new_epoch(self):
+        """worker 不再声明自动开新 epoch：额度不足时收尾交回父代理（设计 5.9.1）。"""
         prompt = self._prompt("worker")
-        assert "new epoch automatically" in prompt
+        assert "wrap up in your remaining iterations" in prompt
+        assert "new epoch automatically" not in prompt
         assert "`handoff`" not in prompt
