@@ -543,12 +543,38 @@ Use web_search for simple lookups; use browser when results are insufficient or 
             save_path = kwargs.get("save_path")
             if not ref and not dl_url:
                 return ToolResult("Error: download requires 'ref' (trigger) or 'url'", error=True)
+            # 下载 URL 与 navigate 同一套 SSRF 策略：硬拒绝项没有批准通道，
+            # 非公网地址走审批卡；ref 触发时 URL 未知，由 service 在下载事件
+            # 落地后按「已批准 origin」复核。
+            approved_non_public = False
             if dl_url:
-                from core.browser_url_policy import check_navigate_url
-
+                hard_deny = hard_deny_reason(dl_url)
+                if hard_deny:
+                    return ToolResult(f"Error: 下载被拒绝 — {hard_deny}", error=True)
                 block = check_navigate_url(dl_url)
                 if block:
-                    return ToolResult(f"Error: download URL blocked: {block}", error=True)
+                    did = permission_decision_id(dl_url)
+                    verdict = self._permission_policy().url_verdict(
+                        dl_url, decision_id=did, tool=self.name,
+                    )
+                    if verdict.action == "allow":
+                        approved_non_public = True
+                    else:
+                        approval = self._pending_permission(
+                            dl_url, did, [], [],
+                            kind="browser:navigate", reason=block,
+                            mode=verdict.action, rule=verdict.rule,
+                        )
+                        if not self._permission_has_channel():
+                            if verdict.action == "deny":
+                                return ToolResult(
+                                    denied_rule_text(approval, verdict.rule), error=True)
+                            return ToolResult(no_channel_text(approval), error=True)
+                        return ToolResult(
+                            permission_placeholder_text(approval),
+                            completed=False,
+                            meta={META_KEY: approval},
+                        )
             if save_path:
                 escape = self._relative_escape_guard(save_path)
                 if escape is not None:
@@ -577,8 +603,11 @@ Use web_search for simple lookups; use browser when results are insufficient or 
                 except OSError as e:
                     return ToolResult(f"Error: cannot create download directory: {e}", error=True)
                 return service.download(ref=ref, url=dl_url, save_path=None,
-                                        save_dir=default_dir, tab_index=tab_index)
-            return service.download(ref=ref, url=dl_url, save_path=save_path, tab_index=tab_index)
+                                        save_dir=default_dir, tab_index=tab_index,
+                                        approved_non_public=approved_non_public)
+            return service.download(ref=ref, url=dl_url, save_path=save_path,
+                                    tab_index=tab_index,
+                                    approved_non_public=approved_non_public)
 
         elif action == "dialogs":
             return service.dialogs(clear=bool(kwargs.get("clear")), tab_index=tab_index)
@@ -698,7 +727,8 @@ Use web_search for simple lookups; use browser when results are insufficient or 
 
         elif action == "evidence_start":
             name = re.sub(r"[^A-Za-z0-9._-]+", "_", str(kwargs.get("name") or ""))
-            return service.evidence_start(self.cwd, name=name.strip("._-"))
+            return service.evidence_start(
+                self.cwd, name=name.strip("._-"), tab_index=tab_index)
 
         elif action == "evidence_stop":
             return service.evidence_stop(tab_index=tab_index)
@@ -743,7 +773,7 @@ Use web_search for simple lookups; use browser when results are insufficient or 
                             resolved=os.path.realpath(path))])
             if gate is not None:
                 return gate
-            return service.context_export_storage(path)
+            return service.context_export_storage(path, tab_index=tab_index)
 
         elif action == "screenshot":
             if screenshot_path:
@@ -796,8 +826,11 @@ Use web_search for simple lookups; use browser when results are insufficient or 
 
         elif action == "get_text":
             # selector 可选：给了就只返回该元素文本，不再静默忽略参数返回整页。
+            raw_limit = kwargs.get("limit")
+            limit = None if raw_limit is None else int(raw_limit)
             return service.get_text(tab_index=tab_index,
-                                    selector=str(kwargs.get("selector") or ""))
+                                    selector=str(kwargs.get("selector") or ""),
+                                    limit=limit)
 
         elif action == "get_links":
             raw_limit = kwargs.get("limit")
@@ -824,7 +857,8 @@ Use web_search for simple lookups; use browser when results are insufficient or 
             return service.close_tab(tab_index)
 
         elif action == "reset":
-            return service.reset("browser tool action")
+            return service.reset("browser tool action",
+                                 force=bool(kwargs.get("force")))
 
         else:
             return ToolResult(f"Error: unknown action '{action}'", error=True)

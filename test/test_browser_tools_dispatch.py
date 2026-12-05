@@ -16,6 +16,7 @@ from core.tools.browser.tools import (
     BrowserHistoryTool,
     BrowserNavigateTool,
     BrowserObserveTool,
+    BrowserResetTool,
     BrowserRouteTool,
     BrowserSnapshotTool,
     BrowserStorageTool,
@@ -117,7 +118,12 @@ class TestWrapperMapping:
         tool = _tool(BrowserExtractTool)
         tool.execute(kind="text", selector="#x")
         tool._actions.execute.assert_called_once_with(
-            action="get_text", selector="#x", tab_index=None,
+            action="get_text", selector="#x", limit=None, tab_index=None,
+        )
+        tool._actions.reset_mock()
+        tool.execute(kind="text", limit=500)
+        tool._actions.execute.assert_called_once_with(
+            action="get_text", selector="", limit=500, tab_index=None,
         )
         tool._actions.reset_mock()
         tool.execute(kind="links")
@@ -231,7 +237,12 @@ class TestWrapperMapping:
         tool = _tool(BrowserEvidenceTool)
         tool.execute(action="start", name="run")
         tool._actions.execute.assert_called_once_with(
-            action="evidence_start", name="run",
+            action="evidence_start", name="run", tab_index=None,
+        )
+        tool._actions.reset_mock()
+        tool.execute(action="start", name="run", tab_index=2)
+        tool._actions.execute.assert_called_once_with(
+            action="evidence_start", name="run", tab_index=2,
         )
         tool._actions.reset_mock()
         tool.execute(action="stop")
@@ -247,6 +258,19 @@ class TestWrapperMapping:
         ctx._actions.execute.assert_called_once_with(
             action="context_new", name="c2", storage_state="state.json",
         )
+        ctx._actions.reset_mock()
+        ctx.execute(action="export", path="state.json", tab_index=3)
+        ctx._actions.execute.assert_called_once_with(
+            action="context_export", path="state.json", tab_index=3,
+        )
+
+    def test_reset_mapping(self):
+        tool = _tool(BrowserResetTool)
+        tool.execute()
+        tool._actions.execute.assert_called_once_with(action="reset", force=False)
+        tool._actions.reset_mock()
+        tool.execute(force=True)
+        tool._actions.execute.assert_called_once_with(action="reset", force=True)
 
     def test_emulate_mapping_and_locale_error(self):
         tool = _tool(BrowserEmulateTool)

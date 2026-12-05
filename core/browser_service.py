@@ -303,8 +303,13 @@ def _har_headers(headers) -> list[dict]:
 
 def _write_evidence_files(path: str, *, tab: int, requests: list[dict],
                           console: list, page_errors: list[dict],
-                          ws: list[dict], page) -> None:
-    """把当前缓冲写成证据文件；失败不抛出（证据缺失不应让工具失败）。"""
+                          ws: list[dict], page, has_trace: bool = False) -> list[str]:
+    """把当前缓冲写成证据文件；失败不抛出（证据缺失不应让工具失败）。
+
+    返回未能写出的文件列表，供 report.md 与工具回执如实标注。
+    """
+    written: set[str] = set()
+    missing: list[str] = []
     try:
         entries = []
         for r in requests:
@@ -337,8 +342,9 @@ def _write_evidence_files(path: str, *, tab: int, requests: list[dict],
             with open(os.path.join(bodies_dir, f"{i}.txt"), "w",
                       encoding="utf-8") as f:
                 f.write(str(r["body_text"]))
-    except Exception:
-        pass
+        written.add("network.har")
+    except Exception as exc:  # noqa: BLE001 —— 失败要写进报告，不能静默
+        missing.append(f"network.har（{type(exc).__name__}: {exc}）")
     try:
         lines = []
         for item in console:
@@ -348,28 +354,32 @@ def _write_evidence_files(path: str, *, tab: int, requests: list[dict],
             lines.append(f"{stamp} [{t}] {m}")
         with open(os.path.join(path, "console.log"), "w", encoding="utf-8") as f:
             f.write("\n".join(lines))
-    except Exception:
-        pass
+        written.add("console.log")
+    except Exception as exc:  # noqa: BLE001
+        missing.append(f"console.log（{type(exc).__name__}: {exc}）")
     try:
         with open(os.path.join(path, "page-errors.log"), "w", encoding="utf-8") as f:
             for err in page_errors:
                 f.write(f"{err.get('name')}: {err.get('message')}\n")
                 f.write(f"{err.get('stack') or ''}\n\n")
-    except Exception:
-        pass
+        written.add("page-errors.log")
+    except Exception as exc:  # noqa: BLE001
+        missing.append(f"page-errors.log（{type(exc).__name__}: {exc}）")
     try:
         snap_dir = os.path.join(path, "snapshots")
         os.makedirs(snap_dir, exist_ok=True)
         with open(os.path.join(snap_dir, f"tab-{tab}.txt"), "w", encoding="utf-8") as f:
             f.write(page.aria_snapshot(mode="ai"))
-    except Exception:
-        pass
+        written.add("snapshots/")
+    except Exception as exc:  # noqa: BLE001 —— 失败要写进报告，不能静默
+        missing.append(f"snapshots（{type(exc).__name__}: {exc}）")
     try:
         shot_dir = os.path.join(path, "screenshots")
         os.makedirs(shot_dir, exist_ok=True)
         page.screenshot(path=os.path.join(shot_dir, f"tab-{tab}.png"), full_page=True)
-    except Exception:
-        pass
+        written.add("screenshots/")
+    except Exception as exc:  # noqa: BLE001 —— 后台标签页截图可能失败，需可见
+        missing.append(f"screenshots（{type(exc).__name__}: {exc}）")
     try:
         with open(os.path.join(path, "report.md"), "w", encoding="utf-8") as f:
             f.write("# 浏览器证据\n\n")
@@ -382,12 +392,24 @@ def _write_evidence_files(path: str, *, tab: int, requests: list[dict],
             f.write(f"- PageError：{len(page_errors)} 条\n")
             f.write(f"- WebSocket 帧：{len(ws)} 条\n")
             f.write("\n## 文件\n\n")
-            f.write("- `trace.zip`：Playwright trace\n")
-            f.write("- `network.har`：网络请求（HAR 结构）\n")
-            f.write("- `console.log` / `page-errors.log`\n")
-            f.write("- `snapshots/` / `screenshots/`\n")
-    except Exception:
-        pass
+            if has_trace:
+                f.write("- `trace.zip`：Playwright trace\n")
+            if "network.har" in written:
+                f.write("- `network.har`：网络请求（HAR 结构）\n")
+            if "console.log" in written:
+                f.write("- `console.log`：Console 输出\n")
+            if "page-errors.log" in written:
+                f.write("- `page-errors.log`：页面异常\n")
+            for name in ("snapshots/", "screenshots/"):
+                if name in written:
+                    f.write(f"- `{name}`\n")
+            if missing:
+                f.write("\n## 缺失\n\n")
+                for item in missing:
+                    f.write(f"- {item}\n")
+    except Exception as exc:  # noqa: BLE001
+        missing.append(f"report.md（{type(exc).__name__}: {exc}）")
+    return missing
 
 
 def _capture_failure_evidence(service, page, tab: int, base_dir: str) -> str:
@@ -829,6 +851,7 @@ class BrowserService:
                 return
             self._recovering_sessions.add(key)
             self._last_recovery_by_session[key] = now
+            self._last_recovery_ts = now
             self._recovering = True
         threading.Thread(
             target=self._recover,
@@ -906,20 +929,31 @@ class BrowserService:
         for sess in sessions:
             self._clear_session_state(sess)
 
-    def reset(self, reason: str = "manual") -> ToolResult:
+    def reset(self, reason: str = "manual", force: bool = False) -> ToolResult:
         """强制恢复浏览器：杀 Chrome、作废连接；卡死的工作线程会被换代重建。
 
         刻意不走工作线程——卡死时工作线程已不可用。供 ``browser(action="reset")``
         在页面被原生弹窗/渲染器阻塞、操作持续超时时手动恢复。
+
+        ``force=True`` 时抢占进行中的自动恢复：自动恢复是超时触发的，反复超时
+        会让它一直处于 "in progress"，手动入口不能被它锁死。
         """
         with self._recovery_lock:
-            if self._recovering:
+            if self._recovering and not force:
+                elapsed = max(0.0, time.time() - self._last_recovery_ts)
                 return ToolResult(
-                    "Browser reset already in progress; retry shortly.", error=True
+                    f"Browser recovery is still in progress ({elapsed:.0f}s); "
+                    "retry shortly, or call browser_reset with force=true to "
+                    "stop Chrome now.",
+                    error=True,
                 )
+            preempted = self._recovering
             self._recovering = True
             self._last_recovery_ts = time.time()
-        logger.warning(f"[BrowserService] 手动重置浏览器（{reason}）")
+        logger.warning(
+            f"[BrowserService] 手动重置浏览器（{reason}）"
+            + ("，抢占进行中的自动恢复" if preempted else "")
+        )
         try:
             self._kill_chrome_internal()
             self._restart_worker()
@@ -989,6 +1023,7 @@ class BrowserService:
                 if self._active_ops:
                     return
             self._recovering = True
+            self._last_recovery_ts = time.time()
         try:
             killed = self._kill_chrome_internal()
             if killed:
@@ -1653,7 +1688,14 @@ class BrowserService:
         self._doc_generation[tab_index] = 0
 
         self._touch_page(tab_index, new_page)
+        self._add_evidence_tab(tab_index, new_page)
         return tab_index
+
+    def _add_evidence_tab(self, tab_index: int, page) -> None:
+        """录制期间新开的 tab 纳入证据范围（仅限同一 context）。"""
+        sess = self._read_session()
+        if sess.evidence_since and sess.evidence_context is page.context:
+            sess.evidence_tabs.add(tab_index)
 
     # ==================== 隔离 context ====================
 
@@ -1717,14 +1759,29 @@ class BrowserService:
 
         return self._execute_operation("context_list", _do_list, tab_index=None)
 
-    def context_export_storage(self, path: str) -> ToolResult:
-        """导出当前 context 的 storage state 到文件。"""
+    def context_export_storage(self, path: str,
+                               tab_index: int | None = None) -> ToolResult:
+        """导出指定标签页所属 context 的 storage state 到文件。"""
         def _do_export(page):
+            context_id = "default"
+            for ctx_id, ctx in self._extra_contexts.items():
+                if ctx is page.context:
+                    context_id = ctx_id
+                    break
             os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
-            page.context.storage_state(path=path)
-            return ToolResult(f"Storage state exported: {path}")
+            state = page.context.storage_state(path=path) or {}
+            cookies = len(state.get("cookies") or [])
+            origins = len(state.get("origins") or [])
+            return ToolResult(
+                f"Storage state exported: {path}\n"
+                f"Context: {context_id} (active tab {self._find_tab_index(page)})\n"
+                f"Cookies: {cookies} | Origins with storage: {origins}\n"
+                "Warning: the file contains live login credentials; keep it private.",
+                meta={"path": path, "context_id": context_id,
+                      "cookies": cookies, "origins": origins},
+            )
 
-        return self._execute_operation("context_export", _do_export, tab_index=None)
+        return self._execute_operation("context_export", _do_export, tab_index=tab_index)
 
     def _ensure_listeners(self, page, tab_index: int) -> None:
         """为 page 挂上 console / response / dialog 监听器（幂等）。
@@ -2436,14 +2493,17 @@ class BrowserService:
             timeout=effective_ms / 1000 + 15,
         )
 
-    def get_text(self, tab_index: int | None = None, selector: str | None = None) -> ToolResult:
+    def get_text(self, tab_index: int | None = None, selector: str | None = None,
+                 limit: int | None = None) -> ToolResult:
         """获取页面文本。
 
         Args:
             tab_index: 指定 tab 编号，None 表示使用活跃 tab
             selector: CSS 选择器；给出时只返回该元素的文本，元素不存在即报错
+            limit: 最多返回多少字符；None 表示默认上限
         """
         sel = str(selector or "").strip()
+        max_chars = _TRUNCATE_SNAPSHOT_CHARS if limit is None else max(1, int(limit))
 
         def _do_get_text(page):
             if sel:
@@ -2456,9 +2516,8 @@ class BrowserService:
                 text = page.inner_text("body")
                 label = "Page text"
             original_len = len(text)
-            truncated = original_len > _TRUNCATE_SNAPSHOT_CHARS
-            if truncated:
-                text = text[:_TRUNCATE_SNAPSHOT_CHARS] + \
+            if original_len > max_chars:
+                text = text[:max_chars] + \
                     f"\n... (truncated from {original_len} chars)"
             return ToolResult(f"{label} ({original_len} chars):\n{text}")
 
@@ -2778,7 +2837,8 @@ class BrowserService:
             loc = self._locator_for(base, entry)
             loc.set_input_files(path, timeout=_ACTION_TIMEOUT_MS)
             return ToolResult(
-                f"Uploaded file to [{ref}] ({entry['role']} \"{entry['name']}\"): {path}",
+                f"Uploaded file to [{ref}] ({entry['role']} \"{entry['name']}\"): "
+                f"{os.path.normpath(path)}",
                 meta={"tab_index": actual_tab},
             )
 
@@ -2925,7 +2985,8 @@ class BrowserService:
         return text.splitlines()[0][:300] if text else type(exc).__name__
 
     def download(self, ref: str | None = None, url: str | None = None, save_path: str | None = None,
-                 save_dir: str | None = None, tab_index: int | None = None) -> ToolResult:
+                 save_dir: str | None = None, tab_index: int | None = None,
+                 approved_non_public: bool = False) -> ToolResult:
         """下载文件：点击 ref 触发，或直接导航到下载 URL。
 
         Args:
@@ -2934,11 +2995,17 @@ class BrowserService:
             save_path: 保存路径（绝对路径，由工具层解析）；缺省用 suggested_filename
             save_dir: 未给 save_path 时的保存目录（工具层默认工作区 downloads/）
             tab_index: 指定 tab 编号，None 表示使用活跃 tab
+            approved_non_public: 非公网下载 URL 已获批准（由工具层审批后传入）
         """
         def _do_download(page):
             actual_tab = self._find_tab_index(page) or 0
             if not url and not ref:
                 return ToolResult("Error: download requires 'ref' (trigger) or 'url'", error=True)
+            # 审批通过的 origin 同时放行 document 导航（路由监听）与下载 URL 复核。
+            if url and approved_non_public:
+                origin = _url_origin(url)
+                if origin:
+                    self._approved_origins.add(origin)
             before_url = page.url
             try:
                 with page.expect_download(timeout=_DOWNLOAD_TIMEOUT_MS) as dl_info:
@@ -2979,9 +3046,20 @@ class BrowserService:
             # 下载 URL 可能由 ref 点击后重定向得到，落盘前再校验一次。
             download_url = getattr(download, "url", "")
             if isinstance(download_url, str) and download_url:
-                block = check_navigate_url(download_url)
+                # ref 触发时点击前不知道下载 URL：只要该 origin 已经由导航审批
+                # 放行（本次直接批准或早先 navigate 批准），就同样允许下载。
+                # 只按 origin 放行：重定向到别的私网 origin 仍需另一份批准，
+                # 不能因为本次请求已被批准就整体豁免非公网检查。
+                origin = _url_origin(download_url)
+                allow = origin in self._approved_origins
+                block = check_navigate_url(download_url, allow_non_public=allow)
                 if block:
-                    return ToolResult(f"Error: download URL blocked: {block}", error=True)
+                    return ToolResult(
+                        f"Error: download URL blocked: {block}\n"
+                        "如需下载该地址，先用 browser_navigate 打开它并通过审批"
+                        "（同一 origin 的下载随之放行），或把下载 URL 直接传给 download 走审批。",
+                        error=True,
+                    )
             suggested = download.suggested_filename
             if save_path:
                 abs_path = save_path if os.path.isabs(save_path) else os.path.join(self._project_root, save_path)
@@ -3317,7 +3395,8 @@ class BrowserService:
 
         return self._execute_operation("emulate", _do_emulate, tab_index=tab_index)
 
-    def evidence_start(self, base_dir: str, name: str = "") -> ToolResult:
+    def evidence_start(self, base_dir: str, name: str = "",
+                       tab_index: int | None = None) -> ToolResult:
         """开始 tracing，创建证据目录。"""
         def _do_start(page):
             stamp = time.strftime("%Y%m%d-%H%M%S")
@@ -3328,12 +3407,17 @@ class BrowserService:
             page.context.tracing.start(screenshots=True, snapshots=True, sources=True)
             self._evidence_dir = path
             sess = self._read_session()
-            sess.evidence_tab = self._find_tab_index(page)
+            recorded_tab = self._find_tab_index(page)
+            sess.evidence_tab = recorded_tab
+            sess.evidence_tabs = {recorded_tab} if recorded_tab is not None else set()
             sess.evidence_since = time.time()
             sess.evidence_context = page.context
-            return ToolResult(f"Evidence started: {path}", meta={"path": path})
+            return ToolResult(
+                f"Evidence started: {path} (tab {recorded_tab})",
+                meta={"path": path, "tab_index": recorded_tab},
+            )
 
-        return self._execute_operation("evidence_start", _do_start, tab_index=None)
+        return self._execute_operation("evidence_start", _do_start, tab_index=tab_index)
 
     def evidence_stop(self, tab_index: int | None = None) -> ToolResult:
         """停止 tracing 并导出 trace/网络/console/pageerror/report。"""
@@ -3347,48 +3431,63 @@ class BrowserService:
             evidence_ctx = sess.evidence_context or page.context
             evidence_ctx.tracing.stop(path=trace_path)
             since = sess.evidence_since
-            tab = sess.evidence_tab
-            if tab is None:
-                tab = self._find_tab_index(page) or 0
+            active_tab = self._find_tab_index(page)
+            # 缓冲覆盖开始时的 tab 与录制期间同一 context 新开的 tab；
+            # start 时页面未能定位（如 mock/已关闭）则退回活跃 tab。
+            recorded_tabs = set(sess.evidence_tabs)
+            if not recorded_tabs:
+                fallback_tab = (sess.evidence_tab if sess.evidence_tab is not None
+                                else active_tab)
+                recorded_tabs = {fallback_tab if fallback_tab is not None else 0}
+            # 报告页：显式 stop(tab_index) 优先；否则用仍在录制范围内的活跃 tab
+            # （start → navigate 新开 tab 是常见流程），最后退回开始录制时的 tab。
+            report_tab = tab_index
+            if report_tab is None:
+                report_tab = (active_tab if active_tab in recorded_tabs
+                              else sess.evidence_tab)
+            if report_tab is None:
+                report_tab = active_tab or 0
 
+            # 只取录制范围内的 tab 缓冲：别的标签页流量不能混入证据包。
             def _since_dicts(buffers):
-                out = []
-                for buf in buffers.values():
-                    for item in list(buf):
-                        if float(item.get("ts") or 0) >= since:
-                            out.append(item)
-                return sorted(out, key=lambda x: float(x.get("ts") or 0))
+                return sorted(
+                    (item for t in recorded_tabs
+                     for item in list(buffers.get(t) or ())
+                     if float(item.get("ts") or 0) >= since),
+                    key=lambda x: float(x.get("ts") or 0),
+                )
 
             def _since_console(buffers):
-                out = []
-                for buf in buffers.values():
-                    for item in list(buf):
-                        ts = item[2] if len(item) > 2 else 0.0
-                        if ts >= since:
-                            out.append(item)
-                return out
+                return [
+                    item for t in recorded_tabs
+                    for item in list(buffers.get(t) or ())
+                    if (item[2] if len(item) > 2 else 0.0) >= since
+                ]
 
-            recorded_page = self._get_page(tab)
+            recorded_page = self._get_page(report_tab)
             if recorded_page is not None and recorded_page.is_closed():
                 recorded_page = None
-            _write_evidence_files(
+            missing = _write_evidence_files(
                 path,
-                tab=tab,
+                tab=report_tab,
                 requests=_since_dicts(self._request_buffers),
                 console=_since_console(self._console_buffers),
                 page_errors=_since_dicts(self._page_error_buffers),
                 ws=_since_dicts(self._ws_buffers),
                 page=recorded_page or page,
+                has_trace=True,
             )
             self._evidence_dir = None
             sess.evidence_tab = None
+            sess.evidence_tabs = set()
             sess.evidence_since = 0.0
             sess.evidence_context = None
+            missing_note = (f"\nMissing: {', '.join(missing)}" if missing else "")
             return ToolResult(
                 f"Evidence saved to {path}\n"
                 f"Files: trace.zip, network.har, console.log, page-errors.log, "
-                f"report.md, snapshots/, screenshots/",
-                meta={"path": path},
+                f"report.md, snapshots/, screenshots/{missing_note}",
+                meta={"path": path, "missing": missing},
             )
 
         return self._execute_operation("evidence_stop", _do_stop, tab_index=tab_index)

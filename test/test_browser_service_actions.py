@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -973,3 +974,198 @@ class TestEnhancedActions:
 
         blank = self._run(service, "get_text", page, selector="   ")
         assert blank.output == "Page text (10 chars):\nWHOLE PAGE"
+
+    def test_get_text_limit_truncates_chars(self):
+        """text 提取的 limit 是字符上限，而不是被忽略。"""
+        service = self._service()
+        page = MagicMock()
+        page.inner_text.return_value = "x" * 300
+        result = self._run(service, "get_text", page, limit=100)
+        assert not result.error
+        assert result.output == (
+            "Page text (300 chars):\n" + "x" * 100
+            + "\n... (truncated from 300 chars)")
+
+    def test_upload_receipt_normalizes_path(self):
+        """上传回执用规范路径（/ 与重复分隔符归一），实际传给 Playwright 的仍是原值。"""
+        from core.browser_service import _ACTION_TIMEOUT_MS
+        service = self._service()
+        page = MagicMock()
+        service._snapshot_refs[(0, 0)] = {"r1": self._ref()}
+        result = self._run(service, "upload", page, ref="r1", path="C:/f//a.txt")
+        assert not result.error
+        assert result.output.endswith(": " + os.path.normpath("C:/f//a.txt"))
+        page.locator.return_value.set_input_files.assert_called_once_with(
+            "C:/f//a.txt", timeout=_ACTION_TIMEOUT_MS
+        )
+
+    def test_evidence_report_omits_trace_without_tracing(self, tmp_path):
+        """失败留证没有 tracing，report.md 不应声称存在 trace.zip。"""
+        from core.browser_service import _write_evidence_files
+        page = MagicMock()
+        page.url = "https://example.com"
+        page.title.return_value = "Example"
+        _write_evidence_files(str(tmp_path), tab=0, requests=[], console=[],
+                              page_errors=[], ws=[], page=page)
+        report = (tmp_path / "report.md").read_text(encoding="utf-8")
+        assert "trace.zip" not in report
+        assert "network.har" in report
+
+    def test_evidence_report_lists_trace_when_tracing(self, tmp_path):
+        """evidence_stop 导出了 trace.zip，report.md 才列出它。"""
+        from core.browser_service import _write_evidence_files
+        page = MagicMock()
+        page.url = "https://example.com"
+        page.title.return_value = "Example"
+        _write_evidence_files(str(tmp_path), tab=0, requests=[], console=[],
+                              page_errors=[], ws=[], page=page, has_trace=True)
+        report = (tmp_path / "report.md").read_text(encoding="utf-8")
+        assert "trace.zip" in report
+
+    def test_evidence_stop_filters_other_tab_buffers(self, tmp_path):
+        """证据包只包含被录标签页的请求与 console，不能混入其他 tab。"""
+        import json
+        service = self._service()
+        service._evidence_dir = str(tmp_path)
+        sess = service._read_session()
+        sess.evidence_tab = 1
+        sess.evidence_since = 0.0
+        service._request_buffers = {
+            0: [{"ts": 1.0, "url": "http://x/tab0", "method": "GET"}],
+            1: [{"ts": 2.0, "url": "http://x/tab1", "method": "GET"}],
+        }
+        service._console_buffers = {
+            0: [("log", "from-tab0", 1.0)],
+            1: [("log", "from-tab1", 2.0)],
+        }
+        page = MagicMock()
+        page.aria_snapshot.return_value = "tree"
+        result = self._run(service, "evidence_stop", page, tab_index=1)
+        assert not result.error
+        har = json.loads((tmp_path / "network.har").read_text(encoding="utf-8"))
+        assert [e["request"]["url"] for e in har["log"]["entries"]] == ["http://x/tab1"]
+        console = (tmp_path / "console.log").read_text(encoding="utf-8")
+        assert "from-tab1" in console
+        assert "from-tab0" not in console
+
+    def test_evidence_report_reports_missing_screenshot(self, tmp_path):
+        """截图失败必须写进报告，不能静默留一个空目录。"""
+        from core.browser_service import _write_evidence_files
+        page = MagicMock()
+        page.url = "https://example.com"
+        page.title.return_value = "Example"
+        page.aria_snapshot.return_value = "tree"
+        page.screenshot.side_effect = RuntimeError("background tab")
+        _write_evidence_files(str(tmp_path), tab=0, requests=[], console=[],
+                              page_errors=[], ws=[], page=page)
+        report = (tmp_path / "report.md").read_text(encoding="utf-8")
+        assert "## 缺失" in report
+        assert "screenshots（RuntimeError: background tab）" in report
+        assert "- `screenshots/`" not in report
+        assert "- `snapshots/`" in report
+
+    def test_context_export_receipt_reports_context_and_counts(self, tmp_path):
+        """导出回执要写明 context、cookie/origin 数量，并提示凭证风险。"""
+        service = self._service()
+        page = MagicMock()
+        page.context.storage_state.return_value = {
+            "cookies": [{}, {}], "origins": [{"origin": "https://x"}]}
+        path = str(tmp_path / "state.json")
+        result = self._run(service, "context_export_storage", page,
+                           path=path, tab_index=0)
+        assert not result.error
+        assert "Context: default" in result.output
+        assert "Cookies: 2" in result.output
+        assert "Origins with storage: 1" in result.output
+        assert "login credentials" in result.output
+        assert result.meta["cookies"] == 2
+        page.context.storage_state.assert_called_once_with(path=path)
+
+    def test_context_export_names_extra_context(self, tmp_path):
+        service = self._service()
+        page = MagicMock()
+        page.context.storage_state.return_value = {"cookies": [], "origins": []}
+        service._extra_contexts["ctx1"] = page.context
+        result = self._run(service, "context_export_storage", page,
+                           path=str(tmp_path / "s.json"), tab_index=0)
+        assert "Context: ctx1" in result.output
+
+    def test_download_private_url_blocked_without_approval(self, tmp_path):
+        service = self._service(tmp_path)
+        page = MagicMock()
+        cm, dl = self._download_cm()
+        dl.url = "http://127.0.0.1:8765/f.txt"
+        page.expect_download.return_value = cm
+        result = self._run(service, "download", page,
+                           url="http://127.0.0.1:8765/f.txt",
+                           save_path=str(tmp_path / "f.txt"))
+        assert result.error
+        assert "download URL blocked" in result.output
+        dl.save_as.assert_not_called()
+
+    def test_download_private_url_allowed_when_origin_approved(self, tmp_path):
+        """navigate 已批准过同一 origin 时，ref/URL 下载不再被硬拒。"""
+        service = self._service(tmp_path)
+        service._approved_origins.add("http://127.0.0.1:8765")
+        page = MagicMock()
+        cm, dl = self._download_cm()
+        dl.url = "http://127.0.0.1:8765/f.txt"
+        page.expect_download.return_value = cm
+        result = self._run(service, "download", page,
+                           url="http://127.0.0.1:8765/f.txt",
+                           save_path=str(tmp_path / "f.txt"))
+        assert not result.error
+        dl.save_as.assert_called_once()
+
+    def test_download_private_url_approved_non_public(self, tmp_path):
+        service = self._service(tmp_path)
+        page = MagicMock()
+        cm, dl = self._download_cm()
+        dl.url = "http://127.0.0.1:8765/f.txt"
+        page.expect_download.return_value = cm
+        result = self._run(service, "download", page,
+                           url="http://127.0.0.1:8765/f.txt",
+                           save_path=str(tmp_path / "f.txt"),
+                           approved_non_public=True)
+        assert not result.error
+        assert "http://127.0.0.1:8765" in service._approved_origins
+
+    def test_reset_refuses_while_recovering_and_force_preempts(self):
+        import threading
+        import time
+        service = self._service()
+        service._recovery_lock = threading.Lock()
+        service._recovering = True
+        service._last_recovery_ts = time.time() - 3
+        kill = MagicMock()
+        with patch.object(service, "_kill_chrome_internal", kill), \
+                patch.object(service, "_restart_worker", MagicMock()):
+            refused = service.reset()
+            assert refused.error
+            assert "force=true" in refused.output
+            kill.assert_not_called()
+            forced = service.reset(force=True)
+        assert not forced.error
+        kill.assert_called_once()
+        assert service._recovering is False
+
+    def test_evidence_records_new_tabs_in_same_context(self):
+        """录制期间同一 context 新开的 tab 纳入证据范围，其他 context 不纳入。"""
+        service = self._service()
+        sess = service._read_session()
+        ctx = MagicMock()
+        sess.evidence_context = ctx
+        sess.evidence_since = 1.0
+        sess.evidence_tabs = {0}
+        page = MagicMock()
+        page.context = ctx
+        service._add_evidence_tab(1, page)
+        assert sess.evidence_tabs == {0, 1}
+
+        other = MagicMock()  # 别的 context（隔离 context）不纳入
+        service._add_evidence_tab(2, other)
+        assert 2 not in sess.evidence_tabs
+
+        sess.evidence_since = 0.0  # 未在录制中也就不纳入
+        service._add_evidence_tab(3, page)
+        assert 3 not in sess.evidence_tabs

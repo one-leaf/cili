@@ -40,8 +40,10 @@ class BrowserSession:
         self.tab_contexts: dict = {}
         self.extra_contexts: dict = {}
         self.evidence_dir: str | None = None
-        # 录制起点：停止时按时间筛全部 tab 缓冲，报告覆盖整段录制而非仅当前 tab
+        # 录制范围：开始时的 tab + 录制期间同一 context 新开的 tab。
+        # 停止时只按时间筛这些 tab 的缓冲，别的标签页流量不混入证据包。
         self.evidence_tab: int | None = None
+        self.evidence_tabs: set[int] = set()
         self.evidence_since: float = 0.0
         self.evidence_context = None
         # 用户显式批准过的非公网 origin：重定向/子文档请求放行同一 origin

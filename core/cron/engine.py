@@ -208,7 +208,7 @@ class CronEngine:
             except Exception:  # noqa: BLE001
                 base = None
             next_dt = self._next_run(job, base, state)
-            state.next_run = next_dt.isoformat() if next_dt is not None else None
+            state.next_run = next_dt.isoformat(timespec="seconds") if next_dt is not None else None
             changed = True
         return changed
 
@@ -306,7 +306,7 @@ class CronEngine:
             with self._lock:
                 state.missed_count += 1
                 next_dt = self._next_run(job, schedule.ts_to_now_for(job), state)
-                state.next_run = next_dt.isoformat() if next_dt is not None else None
+                state.next_run = next_dt.isoformat(timespec="seconds") if next_dt is not None else None
                 loaded.next_ts = next_dt.timestamp() if next_dt is not None else None
                 store.save_state(job.workspace_uuid, job.id, state)
             logger.info(
@@ -328,7 +328,7 @@ class CronEngine:
                     int(job.execution.get("max_runs_kept", 20)),
                 )
                 next_dt = self._next_run(job, schedule.ts_to_now_for(job), state)
-                state.next_run = next_dt.isoformat() if next_dt is not None else None
+                state.next_run = next_dt.isoformat(timespec="seconds") if next_dt is not None else None
                 loaded.next_ts = next_dt.timestamp() if next_dt is not None else None
                 store.save_state(job.workspace_uuid, job.id, state)
             return
@@ -359,7 +359,7 @@ class CronEngine:
                 loaded.next_ts = None
             else:
                 next_dt = self._next_run(job, scheduled_dt, state)
-                state.next_run = next_dt.isoformat() if next_dt is not None else None
+                state.next_run = next_dt.isoformat(timespec="seconds") if next_dt is not None else None
                 loaded.next_ts = next_dt.timestamp() if next_dt is not None else None
             store.save_state(job.workspace_uuid, job.id, state)
             return _Dispatch(

@@ -188,7 +188,12 @@ class MessageBusTool(Tool):
             return ToolResult("\n".join(lines))
 
         elif action == "clear":
+            # 队列里含已注入（已读）但尚未 clear 的消息，count 是全部清除数；
+            # 同时报未读数，避免与 receive/check 的「无待读」口径冲突。
+            unread = bus.unread_count(current_session_id)
             count = bus.clear(current_session_id)
+            if unread:
+                return ToolResult(f"Cleared {count} message(s) ({unread} unread)")
             return ToolResult(f"Cleared {count} message(s)")
 
         else:

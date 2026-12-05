@@ -506,6 +506,21 @@ class TestEngine:
         store.save_state(ws, job.id, state)
         return job
 
+    def test_next_run_has_no_microseconds(self, cron_env):
+        """cron list 直接展示 next_run：精确到秒，不带微秒。"""
+        ws = cron_env["workspace_uuid"]
+        job = service.create_job({
+            "name": "fmt", "workspace_uuid": ws,
+            "schedule": {"type": "interval", "minutes": 10},
+            "content": {"task": "x"},
+        })
+        state = store.load_state(ws, job.id)
+        state.next_run = None
+        store.save_state(ws, job.id, state)
+        engine_mod.CronEngine()._load_all()
+        next_run = store.load_state(ws, job.id).next_run
+        assert next_run and "." not in next_run
+
     def test_due_job_runs_and_records_history(self, cron_env, monkeypatch):
         ws = cron_env["workspace_uuid"]
         job = self._due_job(ws)

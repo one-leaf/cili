@@ -489,7 +489,8 @@ class TestContextAndEvidence:
         page.context.tracing.start.assert_called_once()
         assert "Evidence started" in result.output
 
-    def test_evidence_stop_aggregatesBuffers_since_start(self, tmp_path):
+    def test_evidence_stop_filters_since_start_and_scope(self, tmp_path):
+        """证据只含录制范围内的 tab，且只保留录制开始后的条目。"""
         from collections import deque
 
         service = _service(str(tmp_path))
@@ -500,13 +501,20 @@ class TestContextAndEvidence:
 
         old_ts = service._sessions["default"].evidence_since - 100
         new_ts = service._sessions["default"].evidence_since + 1
+        # 被录 tab（活跃页 0）：开始前的旧请求应剔除，开始后的保留
         service._request_buffers[0] = deque([
             {"url": "https://x/old", "status": 200, "ts": old_ts},
-        ])
-        service._request_buffers[1] = deque([
             {"url": "https://x/new", "status": 500, "ts": new_ts},
         ])
-        service._console_buffers[1] = deque([("error", "boom", new_ts)])
+        service._console_buffers[0] = deque([
+            ("log", "old", old_ts),
+            ("error", "boom", new_ts),
+        ])
+        # 录制范围外的 tab：即便在开始之后也不得混入
+        service._request_buffers[1] = deque([
+            {"url": "https://x/other-tab", "status": 200, "ts": new_ts},
+        ])
+        service._console_buffers[1] = deque([("error", "other-tab", new_ts)])
 
         result = _run(service, "evidence_stop", page)
         assert not result.error
@@ -514,3 +522,7 @@ class TestContextAndEvidence:
             "*/report.md").__next__().read_text(encoding="utf-8")
         assert "网络请求：1" in report
         assert "Console：1 条" in report
+        har = (tmp_path / ".cili" / "browser" / "evidence").glob(
+            "*/network.har").__next__().read_text(encoding="utf-8")
+        assert "https://x/new" in har
+        assert "other-tab" not in har

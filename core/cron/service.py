@@ -143,7 +143,7 @@ def create_job(
             raise CronError(f"task '{job.id}' already exists")
         state = JobState(remaining=int(job.execution.get("max_executions", 9999)))
         next_dt = schedule.compute_next_run(job, None)
-        state.next_run = next_dt.isoformat()
+        state.next_run = next_dt.isoformat(timespec="seconds")
         store.save_job(job)
         store.save_state(workspace_uuid, job.id, state)
     _engine().reload()
@@ -189,7 +189,7 @@ def update_job(workspace_uuid: str, job_id: str, updates: dict[str, Any]) -> Job
         store.save_job(job)
         if schedule_changed:
             state = store.load_state(workspace_uuid, job_id)
-            state.next_run = schedule.compute_next_run(job, None).isoformat()
+            state.next_run = schedule.compute_next_run(job, None).isoformat(timespec="seconds")
             store.save_state(workspace_uuid, job_id, state)
     _engine().reload()
     return job
@@ -251,7 +251,7 @@ def set_enabled(workspace_uuid: str, job_id: str, enabled: bool) -> Job:
         state = store.load_state(workspace_uuid, job_id)
         if enabled:
             state.remaining = int(job.execution.get("max_executions", 9999))
-            state.next_run = schedule.compute_next_run(job, None).isoformat()
+            state.next_run = schedule.compute_next_run(job, None).isoformat(timespec="seconds")
         store.save_state(workspace_uuid, job_id, state)
     _engine().reload()
     return job

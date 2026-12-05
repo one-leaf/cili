@@ -315,6 +315,8 @@ class TestMessageBusTool:
         result = tool.execute(action="clear")
         assert not result.error
         assert "cleared" in result.output.lower() or "0" in result.output
+        # 计数是「队列里全部消息」；未读数单独报出，避免与 receive/check 口径冲突
+        assert "1 unread" in result.output
 
     def test_list_sessions_empty(self):
         tool = self._make_tool()

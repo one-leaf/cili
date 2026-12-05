@@ -428,8 +428,10 @@ class BackgroundMixin:
 
         # Check process status
         if task.process.poll() is not None:
-            # Process completed
-            task.status = "completed"
+            # 进程已退出：被 kill 的任务不能报 completed，否则读回执会误导
+            killed = task.status == "killed"
+            if not killed:
+                task.status = "completed"
             task.exit_code = task.process.returncode
 
             # Drain any remaining output
@@ -446,14 +448,13 @@ class BackgroundMixin:
             # 这样第二次 read 仍能拿到完整输出。
             self._append_output_log(task, output_parts)
             output = "".join(task.output_log).strip()
+            head = (f"Task {task_id} terminated"
+                    if killed else
+                    f"Task {task_id} completed")
             if output:
-                return ToolResult(
-                    f"[Task {task_id} completed with exit code {task.exit_code}]\n{output}"
-                )
+                return ToolResult(f"[{head} (exit code {task.exit_code})]\n{output}")
             else:
-                return ToolResult(
-                    f"Task {task_id} completed with exit code {task.exit_code}"
-                )
+                return ToolResult(f"{head} (exit code {task.exit_code})")
 
         # Still running
         self._append_output_log(task, output_parts)

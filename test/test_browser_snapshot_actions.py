@@ -342,6 +342,33 @@ class TestEnhancedDispatch:
         assert svc.download.call_args.kwargs["url"] is None
         assert svc.download.call_args.kwargs["save_path"].endswith("dl.bin")
         assert svc.download.call_args.kwargs["tab_index"] is None
+        assert svc.download.call_args.kwargs["approved_non_public"] is False
+
+    def test_download_private_url_placeholder(self):
+        """非公网下载 URL 与 navigate 一致：走审批而不是硬拒。"""
+        from core.tools.browser_actions import BrowserTool
+        from core.tools.permission import META_KEY, PermissionStore
+        url = "http://127.0.0.1:8885/f.bin"
+        svc = self._service()
+        with patch("core.browser_service.get_service", return_value=svc):
+            result = BrowserTool(permission_store=PermissionStore()).execute(
+                action="download", url=url)
+        assert result.completed is False
+        assert not result.error
+        assert result.meta[META_KEY]["kind"] == "browser:navigate"
+        svc.download.assert_not_called()
+
+    def test_download_private_url_approved_bypasses(self):
+        from core.tools.browser_actions import BrowserTool
+        from core.tools.permission import PermissionStore, permission_decision_id
+        url = "http://127.0.0.1:8885/f.bin"
+        store = PermissionStore()
+        store.approve(permission_decision_id(url), url, kind="browser:navigate")
+        svc = self._service()
+        with patch("core.browser_service.get_service", return_value=svc):
+            BrowserTool(permission_store=store).execute(action="download", url=url)
+        assert svc.download.call_args.kwargs["approved_non_public"] is True
+        assert svc.download.call_args.kwargs["url"] == url
 
     def test_dialogs(self):
         svc = self._service()

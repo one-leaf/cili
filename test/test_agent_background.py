@@ -249,3 +249,36 @@ class TestBackgroundMailboxLifecycle:
         # 终态：名字注销 + 队列关闭，按 exec_id 的 send 不再假成功
         assert mbus._agent_registry.get(task_id) is None
         assert mbus.send("root", "exec_bg1", "late") is False
+
+
+class TestBackgroundStatusReportsStopping:
+    """stop 已请求、线程尚未收尾时，status 必须报告 stopping 而不是 still running。"""
+
+    def test_status_reports_stopping(self, agent_tool):
+        from core.tools.background import (
+            BackgroundTask,
+            BackgroundTaskManager,
+            owner_session_id,
+        )
+
+        runner = MagicMock()
+        runner.messages = [{"role": "user"}, {"role": "assistant"},
+                           {"role": "user"}, {"role": "assistant"}]
+        runner._current_tool = None
+        task = BackgroundTask(
+            task_id="agent-stopping-test", kind="agent", runner=runner,
+            session_id=owner_session_id(agent_tool.session),
+        )
+        task.status = "stopping"
+        task.stop_requested = True
+        BackgroundTaskManager.register(task)
+        try:
+            result = agent_tool._read_background_runner("agent-stopping-test")
+        finally:
+            BackgroundTaskManager.remove("agent-stopping-test")
+
+        assert not result.error
+        assert result.output.startswith("Runner agent-stopping-test stopping (stop requested).")
+        assert "Current tool: none" in result.output
+        assert result.meta["status"] == "stopping"
+        assert result.meta["background_running"] is False

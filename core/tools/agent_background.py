@@ -335,14 +335,18 @@ class AgentBackgroundMixin:
                     meta=meta,
                 )
         else:
-            # Still running
+            # 仍在运行，或已请求停止但线程尚未收尾
+            stopping = task.status == "stopping" or task.stop_requested
             iterations = len(runner.messages) // 2  # Rough estimate
+            meta = {"exec_id": task.exec_id, "completed": True,
+                    "background": True, "background_running": not stopping}
+            if stopping:
+                meta["status"] = "stopping"
             return ToolResult(
-                f"Runner {task_id} still running.\n"
+                f"Runner {task_id} {'stopping (stop requested)' if stopping else 'still running'}.\n"
                 f"Estimated iterations: {iterations}\n"
-                f"Current tool: {getattr(runner, '_current_tool', 'none')}",
-                meta={"exec_id": task.exec_id, "completed": True,
-                      "background": True, "background_running": True},
+                f"Current tool: {getattr(runner, '_current_tool', None) or 'none'}",
+                meta=meta,
             )
 
     def _kill_background_runner(self, task_id: str) -> ToolResult:

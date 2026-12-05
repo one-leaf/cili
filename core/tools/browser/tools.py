@@ -311,27 +311,29 @@ class BrowserExtractTool(BrowserActionTool):
         "kind": {"type": "string", "enum": ["text", "links", "selector", "table"]},
         "selector": {"type": "string", "description": "CSS selector for kind=selector."},
         "attribute": {"type": "string", "description": "Attribute for kind=selector (default text)."},
-        "limit": {"type": "integer", "description": "Max elements (default 50)."},
+        "limit": {"type": "integer", "description": "Max elements for links/selector (default 50); max characters for text (default 20000)."},
         "index": {"type": "integer", "description": "Table index for kind=table (default 0)."},
         "tab_index": TAB,
         "frame": FRAME,
     }, ("kind",))
 
     def execute(self, kind: str, selector: str | None = None, attribute: str = "text",
-                limit: int = 50, index: int = 0, tab_index: int | None = None,
+                limit: int | None = None, index: int = 0, tab_index: int | None = None,
                 frame: int | None = None):
         if kind == "text":
             return self._actions.execute(action="get_text", selector=selector or "",
-                                         tab_index=tab_index)
+                                         limit=limit, tab_index=tab_index)
         if kind == "links":
-            return self._actions.execute(action="get_links", limit=limit,
-                                         tab_index=tab_index)
+            return self._actions.execute(
+                action="get_links", limit=50 if limit is None else limit,
+                tab_index=tab_index)
         if kind == "selector":
             if not selector:
                 return ToolResult("Error: selector is required for kind=selector", error=True)
-            return self._actions.execute(action="extract", selector=selector,
-                                         attribute=attribute, limit=limit,
-                                         tab_index=tab_index, frame=frame)
+            return self._actions.execute(
+                action="extract", selector=selector, attribute=attribute,
+                limit=50 if limit is None else limit,
+                tab_index=tab_index, frame=frame)
         if kind == "table":
             return self._actions.execute(action="extract_table", index=index,
                                          tab_index=tab_index, frame=frame)
@@ -561,7 +563,8 @@ class BrowserEvidenceTool(BrowserActionTool):
 
     def execute(self, action: str, name: str = "", tab_index: int | None = None):
         if action == "start":
-            return self._actions.execute(action="evidence_start", name=name)
+            return self._actions.execute(action="evidence_start", name=name,
+                                         tab_index=tab_index)
         if action == "stop":
             return self._actions.execute(action="evidence_stop", tab_index=tab_index)
         return ToolResult(
@@ -599,7 +602,8 @@ class BrowserContextTool(BrowserActionTool):
                 return ToolResult(
                     f"Error: path is required for context {action}", error=True)
             if action == "export":
-                return self._actions.execute(action="context_export", path=path)
+                return self._actions.execute(action="context_export", path=path,
+                                             tab_index=tab_index)
             return self._actions.execute(
                 action="context_new", name=name or "imported", storage_state=path)
         return ToolResult(
@@ -754,11 +758,17 @@ class BrowserFillFormTool(BrowserActionTool):
 class BrowserResetTool(BrowserActionTool):
     name = "browser_reset"
     action = "reset"
-    description = "Restart Chrome when a page is blocked by a native dialog or frozen renderer."
-    parameters = schema({})
+    description = (
+        "Restart Chrome when a page is blocked by a native dialog or frozen renderer. "
+        "Use force=true if an automatic recovery keeps reporting 'in progress'."
+    )
+    parameters = schema({
+        "force": {"type": "boolean",
+                  "description": "Preempt an in-progress automatic recovery."},
+    })
 
-    def execute(self):
-        return self._run()
+    def execute(self, force: bool = False):
+        return self._run(force=bool(force))
 
 
 BROWSER_TOOL_CLASSES = (

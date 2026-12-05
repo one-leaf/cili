@@ -137,3 +137,30 @@ def test_background_tasks_scoped_by_owner_session():
     finally:
         BackgroundTaskManager._tasks.clear()
         BackgroundTaskManager._tasks.update(saved)
+
+
+def test_killed_background_task_reports_terminated(tools):
+    """kill 后的 read 回执必须是 terminated，而不是 completed。"""
+    from unittest.mock import MagicMock
+
+    from core.tools import get_tool_by_name
+    from core.tools.background import BackgroundTask, BackgroundTaskManager
+
+    proc = MagicMock()
+    proc.poll.return_value = 1
+    proc.returncode = 1
+    task = BackgroundTask(task_id="bg-killed-test", command="x", kind="shell",
+                          process=proc, status="killed")
+    task.output_queue.put("partial line\n")
+    task.output_queue.put(None)
+    BackgroundTaskManager.register(task)
+    try:
+        result = get_tool_by_name(tools, "bash")._read_background_task("bg-killed-test")
+    finally:
+        BackgroundTaskManager.remove("bg-killed-test")
+
+    assert not result.error
+    assert "terminated" in result.output
+    assert "completed" not in result.output
+    assert "exit code 1" in result.output
+    assert task.status == "killed"
