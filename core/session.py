@@ -768,11 +768,25 @@ def ensure_new_format(session_dir: Path | str) -> bool:
     return migrate_session_to_new_layout(session_dir)
 
 
+def is_ui_history_message(msg: dict) -> bool:
+    """该消息是否进入聊天界面历史（磁盘视图与运行中内存视图共用同一规则）。
+
+    压缩摘要 / 压缩事件由「关于会话」时间线展示；动态上下文（baseline / diff /
+    收尾）是模型侧注入 —— 都不进聊天历史。
+    """
+    meta = msg.get("_meta") or {}
+    if meta.get("summary") or meta.get("compaction_event"):
+        return False
+    if meta.get("dynamic_context") or meta.get("agent_wrapup"):
+        return False
+    return True
+
+
 def load_history_messages(session_dir: Path | str) -> list[dict]:
     """聊天界面历史：所有 jsonl 行 + 从 commits 合并 _meta。
 
-    压缩摘要与 compaction_event 行不进入聊天界面（由「关于会话」时间线展示），
-    保持与旧行为一致。不解析外部工具输出文件。
+    过滤规则见 ``is_ui_history_message``（压缩摘要/事件与动态上下文不显示）。
+    不解析外部工具输出文件。
     """
     ensure_new_format(session_dir)
     session_dir = Path(session_dir)
@@ -783,11 +797,7 @@ def load_history_messages(session_dir: Path | str) -> list[dict]:
         seq = line.get("seq")
         commit = by_seq.get(seq)
         msg = message_from_line(line, commit.get("msg_meta") if commit else None, seq)
-        meta = msg.get("_meta") or {}
-        if meta.get("summary") or meta.get("compaction_event"):
-            continue
-        # 动态上下文（baseline / diff / 收尾）是模型侧注入，不进聊天历史
-        if meta.get("dynamic_context") or meta.get("agent_wrapup"):
+        if not is_ui_history_message(msg):
             continue
         if commit:
             _merge_block_meta(msg.get("content"), commit.get("blocks"))

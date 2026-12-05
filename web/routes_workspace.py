@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import copy
+import json
 import logging
 import os
 import re
@@ -30,12 +32,14 @@ from core.config import (
     workspaces_root,
 )
 from core.fs_utils import atomic_write_json, load_json_or_backup
+from core.image_pipeline import sanitize_images_for_persistence
 from core.project_instructions import PROJECT_INSTRUCTION_FILES
 from core.session import (
     MESSAGES_FILE,
     META_FILE,
     SessionStore,
     is_real_user_input,
+    is_ui_history_message,
     load_history_messages,
     load_history_meta,
     preview_from_messages,
@@ -568,9 +572,20 @@ async def get_session(
         raise HTTPException(status_code=404, detail="Session not found")
 
     try:
-        # UI 直接读 messages.jsonl 完整历史（含压缩前所有消息），合并 _meta
+        # UI 读完整历史（含压缩前所有消息）。会话有 runner 时直接取内存状态：
+        # 回合进行中 commits 只在 checkpoint 同步，磁盘视图会缺块级 _meta
+        # （工具名/耗时/外置输出路径），切会话或刷新就显示成「路径缺失」。
         meta = load_history_meta(session_dir)
-        messages = load_history_messages(session_dir)
+        runner = registry.get(session_key(workspace_uuid, session_id))
+        messages = None
+        if runner is not None:
+            try:
+                messages = await asyncio.to_thread(_ui_history_from_runner, runner)
+            except Exception:  # noqa: BLE001 —— 快照撞上并发改写时退回磁盘视图
+                logger.exception("[session] 运行中会话消息快照失败，回退磁盘历史")
+                messages = None
+        if messages is None:
+            messages = load_history_messages(session_dir)
 
         total_count = len(messages)
 
@@ -586,7 +601,8 @@ async def get_session(
 
         # 从外部文件按需注入工具结果内容（前端渲染需要）；
         # 同步读多文件，放线程池避免阻塞事件循环（审查 P2）
-        await asyncio.to_thread(_resolve_tool_results_for_session, messages, session_dir)
+        await asyncio.to_thread(
+            _resolve_tool_results_for_session, messages, session_dir, workspace_uuid)
 
         # 任务清单存放在独立的 todo 文件里（不随会话 metadata 落盘）：
         # 切换会话/刷新页面后前端要从这里恢复，不能只靠 metadata.todos（旧格式）
@@ -619,7 +635,8 @@ async def export_session(workspace_uuid: str, session_id: str,
     try:
         meta = await asyncio.to_thread(load_history_meta, session_dir)
         messages = await asyncio.to_thread(load_history_messages, session_dir)
-        await asyncio.to_thread(_resolve_tool_results_for_session, messages, session_dir)
+        await asyncio.to_thread(
+            _resolve_tool_results_for_session, messages, session_dir, workspace_uuid)
     except Exception as e:
         logger.error(f"Failed to export session {session_id}: {e}")
         raise HTTPException(status_code=500, detail="导出会话失败")
@@ -731,13 +748,73 @@ def _step_session_execution(exec_id: str, sessions_dir: Path) -> dict | None:
     }
 
 
-def _resolve_tool_results_for_session(messages: list[dict], session_dir: Path) -> None:
+def _multimodal_result_text(file_content: str) -> str | None:
+    """多模态工具输出 .json → 前端可显示的纯文本（文本块拼接）。
+
+    图片块不内联给前端（base64 太大），正文里的 ``[Image: path (mime)]``
+    文本块已足够定位缩略图。返回 None 表示不是多模态格式。
+    """
+    try:
+        data = json.loads(file_content)
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(data, dict) or data.get("type") != "multimodal":
+        return None
+    parts = []
+    image_count = 0
+    for block in data.get("blocks") or []:
+        if not isinstance(block, dict):
+            continue
+        if block.get("type") == "text":
+            parts.append(str(block.get("text") or ""))
+        elif block.get("type") == "image":
+            image_count += 1
+    text = "\n".join(p for p in parts if p.strip()).strip()
+    if text:
+        return text
+    if image_count:
+        return f"[{image_count} 张图片]"
+    return None
+
+
+def _ui_history_from_runner(runner) -> list[dict] | None:
+    """运行中会话的内存消息 → UI 历史视图；无 runner 返回 None。
+
+    切到正在运行的会话时直接对接内存状态，不再等 checkpoint 把 commits
+    写进 index.json（回合中工具批只 flush jsonl，块级 _meta 会滞后）。
+    过滤规则与 ``load_history_messages`` 对齐：摘要 / 压缩事件 / 动态上下文 /
+    收尾消息不进聊天界面；按 image_history_mode 把内联图片替换为引用文本，
+    与 jsonl 落盘口径一致，避免把整段 base64 发给前端。
+
+    深拷贝：回填工具结果会就地改写 content，绝不能落到 live 消息上。
+    """
+    session = getattr(runner, "session", None)
+    messages = getattr(session, "messages", None)
+    if not isinstance(messages, list) or not messages:
+        # 空列表视同不可用：会话加载失败时磁盘历史更可信
+        return None
+    image_mode = getattr(session, "image_history_mode", "current_turn")
+    view: list[dict] = []
+    for msg in list(messages):
+        if not isinstance(msg, dict) or not is_ui_history_message(msg):
+            continue
+        copied = copy.deepcopy(msg)
+        if image_mode != "full":
+            copied["content"] = sanitize_images_for_persistence(copied.get("content"))
+        view.append(copied)
+    return view
+
+
+def _resolve_tool_results_for_session(messages: list[dict], session_dir: Path,
+                                      workspace_uuid: str = "") -> None:
     """从外部文件按需读取工具结果内容，注入到消息中。
 
     用于前端渲染历史会话。Session 中只存元信息，内容保存在外部文件。
     此函数从文件读取内容并注入到消息中，供前端渲染。
     同时给已回答的 ask_user tool_use 块添加 _meta.answered 标记。
     """
+    from core.tool_output import find_tool_output_file
+
     # 第一遍：收集已回答的 ask_user tool_use_id
     answered_ask_user_ids = set()
     for msg in messages:
@@ -786,35 +863,61 @@ def _resolve_tool_results_for_session(messages: list[dict], session_dir: Path) -
                     continue
                 file_size = block_meta.get("file_size", 0)
 
-                # 从外部文件读取
+                # 从外部文件读取。commits 只在 checkpoint 重写：回合进行中
+                # （或进程异常退出）刷新页面时，新结果的 output_path 还不在
+                # 提交视图里。工具输出按 {tool_use_id}.txt/.json 命名，按约定兜底。
                 if not output_path:
-                    block["content"] = "[工具输出文件路径缺失]"
-                    continue
-
-                file_path = (session_dir / output_path).resolve()
-                # W10: output_path 来自会话文件 _meta，篡改可能穿越 session 目录 → 拒绝
-                if not file_path.is_relative_to(session_dir.resolve()):
-                    block["content"] = f"[非法 output_path: {output_path}]"
-                    continue
-                if not file_path.exists():
-                    # 尝试在子代理执行目录中查找（exec_* 位于 session 目录内）
-                    exec_dirs = list(session_dir.glob("exec_*"))
-                    found = False
-                    for exec_dir in exec_dirs:
-                        candidate = (exec_dir / output_path).resolve()
-                        if candidate.is_relative_to(exec_dir.resolve()) and candidate.exists():
-                            file_path = candidate
-                            found = True
+                    tool_use_id = block.get("tool_use_id") or block.get("tool_call_id") or ""
+                    for name in (f"{tool_use_id}.json", f"{tool_use_id}.txt"):
+                        found_path = find_tool_output_file(
+                            session_dir, name,
+                            workspace_uuid=workspace_uuid, key=session_dir.name,
+                        )
+                        if found_path is not None:
+                            output_path, file_path = name, found_path
                             break
-                    if not found:
-                        block["content"] = f"[工具输出文件不存在: {output_path}]"
+                    else:
+                        block["content"] = "[工具输出文件路径缺失]"
                         continue
+                else:
+                    file_path = (session_dir / output_path).resolve()
+                    # W10: output_path 来自会话文件 _meta，篡改可能穿越 session 目录 → 拒绝
+                    if not file_path.is_relative_to(session_dir.resolve()):
+                        block["content"] = f"[非法 output_path: {output_path}]"
+                        continue
+                    if not file_path.exists():
+                        # 尝试在子代理执行目录中查找（exec_* 位于 session 目录内）
+                        exec_dirs = list(session_dir.glob("exec_*"))
+                        found = False
+                        for exec_dir in exec_dirs:
+                            candidate = (exec_dir / output_path).resolve()
+                            if candidate.is_relative_to(exec_dir.resolve()) and candidate.exists():
+                                file_path = candidate
+                                found = True
+                                break
+                        if not found:
+                            # 新布局：输出文件在 cache/tool_output/{session}/ 下
+                            found_path = find_tool_output_file(
+                                session_dir, output_path,
+                                workspace_uuid=workspace_uuid, key=session_dir.name,
+                            )
+                            if found_path is None:
+                                block["content"] = f"[工具输出文件不存在: {output_path}]"
+                                continue
+                            file_path = found_path
 
                 try:
                     file_content = file_path.read_text(encoding='utf-8', errors='replace')
                 except Exception as e:
                     block["content"] = f"[读取工具输出失败: {e}]"
                     continue
+
+                # 多模态结果（图片）：只取文本部分，不把 base64 塞给前端
+                if file_path.suffix.lower() == ".json":
+                    multimodal_text = _multimodal_result_text(file_content)
+                    if multimodal_text is not None:
+                        block["content"] = truncate_result(multimodal_text, 100_000)
+                        continue
 
                 # 截断显示（前端不需要完整内容）
                 if truncated:
@@ -1058,7 +1161,7 @@ async def get_execution(workspace_uuid: str, session_id: str, exec_id: str, ws_d
         if step_dir.is_dir():
             exec_dir = step_dir
     await asyncio.to_thread(
-        _resolve_tool_results_for_session, payload["messages"], exec_dir
+        _resolve_tool_results_for_session, payload["messages"], exec_dir, workspace_uuid
     )
 
     return payload

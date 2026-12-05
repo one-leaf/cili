@@ -1735,6 +1735,23 @@ pre.tool-streaming-output:empty::after {
     cursor: pointer;
 }
 
+/* 工具结果图片缩略图（read 读图 / PDF 渲染页），点击看原图 */
+.message.tool .tool-images {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin: 10px 0;
+}
+
+.message.tool .tool-images img {
+    display: block;
+    max-width: 260px;
+    max-height: 260px;
+    border-radius: 6px;
+    border: 1px solid var(--border-color);
+    cursor: zoom-in;
+}
+
 /* PDF 内嵌预览 */
 .message .message-content .pdf-preview, .preview-md .pdf-preview {
     margin: 12px 0;

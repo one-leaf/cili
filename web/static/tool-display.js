@@ -487,6 +487,67 @@
         return card;
     }
 
+    // 工作区相对路径 → 文件接口 URL；工作区外的绝对路径返回空（接口不提供）
+    function workspaceFileUrl(path) {
+        const ws = typeof currentWorkspace !== 'undefined' ? currentWorkspace : null;
+        const uuid = ws && ws.uuid;
+        if (!path || !uuid) return '';
+        let rel = String(path).replace(/\\/g, '/');
+        const dir = ws.directory ? String(ws.directory).replace(/\\/g, '/').replace(/\/+$/, '') : '';
+        if (dir && rel.toLowerCase().indexOf(dir.toLowerCase() + '/') === 0) {
+            rel = rel.slice(dir.length + 1);
+        } else if (/^[a-zA-Z]:\//.test(rel) || rel.charAt(0) === '/') {
+            return '';
+        }
+        const encoded = rel.split('/').map(encodeURIComponent).join('/');
+        return `/api/workspaces/${encodeURIComponent(uuid)}/files/${encoded}`;
+    }
+
+    // 工具结果里的图片 URL：优先 _meta.image_refs（历史消息每张图都有 sidecar
+    // 副本，工作区外也能显示）；实时事件没有 refs，退回解析正文里的
+    // [Image: path (image/png)]（read 读图 / PDF 渲染页）。
+    const IMAGE_RESULT_RE = /\[Image: (.+?)(?: \(page \d+\))? \((image\/[\w+.-]+)\)\]/gi;
+    const IMAGE_EXT_RE = /\.(png|jpe?g|gif|webp|bmp)$/i;
+
+    function resultImageUrls(name, content, meta) {
+        const urls = [];
+        const refs = meta && Array.isArray(meta.image_refs) ? meta.image_refs : [];
+        refs.forEach(ref => {
+            const url = workspaceFileUrl(ref && ref.path);
+            if (url) urls.push(url);
+        });
+        if (!urls.length && (name === 'read' || name === 'read_image') && typeof content === 'string') {
+            let match;
+            IMAGE_RESULT_RE.lastIndex = 0;
+            while ((match = IMAGE_RESULT_RE.exec(content))) {
+                // PDF 渲染页的 path 指向 .pdf，img 标签渲染不了，只取真图片文件
+                if (!IMAGE_EXT_RE.test(match[1])) continue;
+                const url = workspaceFileUrl(match[1]);
+                if (url) urls.push(url);
+            }
+        }
+        return urls;
+    }
+
+    function renderImageThumbs(contentDiv, urls) {
+        const wrap = document.createElement('div');
+        wrap.className = 'tool-images';
+        urls.forEach(url => {
+            const link = document.createElement('a');
+            link.href = url;
+            link.target = '_blank';
+            link.rel = 'noopener';
+            const img = document.createElement('img');
+            img.src = url;
+            img.alt = '图片';
+            img.loading = 'lazy';
+            img.addEventListener('error', () => link.remove());
+            link.appendChild(img);
+            wrap.appendChild(link);
+        });
+        contentDiv.appendChild(wrap);
+    }
+
     // 结果卡：摘要标题行 + 原有正文
     function renderResult(contentDiv, name, content, meta, isError) {
         contentDiv.appendChild(titleEl(result(name, content, meta, isError)));
@@ -497,6 +558,11 @@
             if (todos.length) {
                 contentDiv.appendChild(renderTodoCard(todos, meta.counts || {}));
             }
+            return;
+        }
+        const urls = isError ? [] : resultImageUrls(name, content, meta);
+        if (urls.length) {
+            renderImageThumbs(contentDiv, urls);
             return;
         }
         const pre = document.createElement('pre');

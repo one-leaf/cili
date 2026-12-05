@@ -537,3 +537,33 @@ class TestGetSessionTodos:
             routes_workspace.get_session("ws-uuid", "abc12345", None, 0, ws_dir=tmp_path)
         )
         assert result["todos"] == []
+
+    def test_get_session_prefers_live_runner(self, tmp_path, monkeypatch):
+        """会话在 runner 池里时直接读内存：回合中磁盘视图落后于内存。"""
+        import asyncio
+        from types import SimpleNamespace
+
+        from web import routes_workspace
+
+        (tmp_path / "sessions" / "abc12345").mkdir(parents=True)
+        (tmp_path / "sessions" / "abc12345" / "index.json").write_text("{}", encoding="utf-8")
+
+        monkeypatch.setattr(
+            routes_workspace, "load_history_meta",
+            lambda d: {"session_id": "abc12345", "name": "n", "metadata": {}},
+        )
+        monkeypatch.setattr(
+            routes_workspace, "load_history_messages",
+            lambda d: [{"role": "user", "content": "磁盘旧视图", "_meta": {}}],
+        )
+        live = [{"role": "user", "content": "内存最新", "_meta": {"id": "m1"}}]
+        runner = SimpleNamespace(
+            session=SimpleNamespace(messages=live, image_history_mode="current_turn"))
+        # 只替换本模块引用的池，避免在全局 registry 实例上留下桩
+        monkeypatch.setattr(
+            routes_workspace, "registry", SimpleNamespace(get=lambda key: runner))
+
+        result = asyncio.run(
+            routes_workspace.get_session("ws-uuid", "abc12345", None, 0, ws_dir=tmp_path)
+        )
+        assert [m["content"] for m in result["messages"]] == ["内存最新"]
