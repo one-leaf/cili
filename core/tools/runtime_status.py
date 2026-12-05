@@ -7,6 +7,7 @@ from datetime import datetime
 from core.context_report import build_context_report
 from core.time_utils import parse_ts
 from core.tools.base import Tool, ToolResult
+from core.usage import COUNTER_KEYS
 
 
 def _fmt_int(value) -> str:
@@ -14,6 +15,19 @@ def _fmt_int(value) -> str:
         return f"{int(value):,}"
     except (TypeError, ValueError):
         return "0"
+
+
+def _usage_line(label: str, usage: dict) -> str:
+    return (
+        f"{label}: input {_fmt_int(usage.get('input_tokens'))},"
+        f" output {_fmt_int(usage.get('output_tokens'))},"
+        f" cache read {_fmt_int(usage.get('cache_read_tokens'))},"
+        f" api calls {_fmt_int(usage.get('api_calls'))}"
+    )
+
+
+def _has_usage(usage: dict) -> bool:
+    return any(int(usage.get(key) or 0) > 0 for key in COUNTER_KEYS)
 
 
 def _fmt_elapsed(started: datetime | None) -> str:
@@ -34,8 +48,9 @@ class RuntimeStatusTool(Tool):
     concurrency_safe = True
     description = (
         "Report current context usage and run status from the last server response: "
-        "prompt/output tokens, context window ratio and remaining budget, current turn "
-        "iterations, session start time and elapsed time, and accumulated usage.\n"
+        "prompt/output tokens, context window ratio and remaining budget, iterations "
+        "used this turn, session start time and elapsed time, and accumulated usage of "
+        "the current agent (main/compact; visible subagent usage is listed separately).\n"
         "Call it when you are unsure how much context is left, or before starting a long "
         "task. Values come from the last successful main request — no local re-estimation."
     )
@@ -83,8 +98,8 @@ class RuntimeStatusTool(Tool):
         iterations = int(getattr(runner, "_turn_iterations", 0) or 0)
         max_iterations = getattr(runner, "max_iterations", None)
         turn_line = (
-            f"Turn: {iterations} / {max_iterations} used"
-            if max_iterations else f"Turn: {iterations} used"
+            f"Iterations this turn: {iterations} / {max_iterations} used"
+            if max_iterations else f"Iterations this turn: {iterations} used"
         )
 
         started = getattr(runner, "_started_at", None)
@@ -96,10 +111,27 @@ class RuntimeStatusTool(Tool):
         )
 
         usage = report.get("usage") or {}
-        usage_line = (
-            f"Usage total: input {_fmt_int(usage.get('input_tokens'))},"
-            f" output {_fmt_int(usage.get('output_tokens'))},"
-            f" cache read {_fmt_int(usage.get('cache_read_tokens'))},"
-            f" api calls {_fmt_int(usage.get('api_calls'))}"
+        # usage 顶层是 main + compact + subagent 合计；这里按来源分行，
+        # 「自身」只取当前 runner 的 main / compact 两桶（设计 3.9）。
+        main_usage = usage.get("main") or {}
+        compact_usage = usage.get("compact") or {}
+        subagent_usage = usage.get("subagent") or {}
+
+        lines: list[str] = []
+        role = str(getattr(runner, "role", "") or "")
+        session_id = str(
+            getattr(runner, "_session_id", "")
+            or getattr(getattr(runner, "session", None), "session_id", "")
+            or ""
         )
-        return ToolResult("\n".join([context_line, turn_line, session_line, usage_line]))
+        if role:
+            lines.append(
+                f"Agent: {role}" + (f" (session {session_id})" if session_id else "")
+            )
+        lines.extend([context_line, turn_line, session_line])
+        lines.append(_usage_line("Usage main", main_usage))
+        if _has_usage(compact_usage):
+            lines.append(_usage_line("Usage compact", compact_usage))
+        if _has_usage(subagent_usage):
+            lines.append(_usage_line("Usage subagents", subagent_usage))
+        return ToolResult("\n".join(lines))
