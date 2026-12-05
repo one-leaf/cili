@@ -138,7 +138,7 @@ class TestOffice2PDFValidation:
         (tmp_path / "a.docx").write_bytes(b"fake")
         (tmp_path / "a.pdf").write_bytes(b"%PDF-1.7\nexisting")
         tool = Office2PDFTool(cwd=str(tmp_path))
-        result = tool.execute(file_path="a.docx", overwrite=False)
+        result = tool.execute(file_path="a.docx", output_path="a.pdf", overwrite=False)
         assert result.is_error
         assert "already exists" in result.output
 
@@ -192,17 +192,59 @@ class TestOffice2PDFConversion:
         assert (src_dir / "a.pdf").exists()
         assert not (tmp_path / "a.pdf").exists()
 
-    def test_overwrite_existing_pdf_reports_replaced_size(self, tmp_path, cache_dir, fake_worker):
-        """覆盖既有同名 PDF 时回执要说明原文件大小，避免被当成新增一份。"""
+    def test_explicit_output_overwrites_and_reports_replaced_size(self, tmp_path, cache_dir, fake_worker):
+        """显式 output_path 覆盖既有 PDF 时回执要说明原文件大小，避免被当成新增一份。"""
         (tmp_path / "a.docx").write_bytes(b"fake docx")
-        (tmp_path / "a.pdf").write_bytes(b"x" * 100)
+        (tmp_path / "out.pdf").write_bytes(b"x" * 100)
+        tool = Office2PDFTool(cwd=str(tmp_path))
+
+        result = tool.execute(file_path="a.docx", output_path="out.pdf")
+
+        assert not result.is_error
+        assert "覆盖了已存在的同名文件" in result.output
+        assert "原 100 字节" in result.output
+
+    def test_default_output_does_not_clobber_unrelated_pdf(self, tmp_path, cache_dir, fake_worker):
+        """默认路径上的同名 PDF 不是本工具生成的（如同名 latex 输出）→ 改写 .converted.pdf。"""
+        (tmp_path / "a.docx").write_bytes(b"fake docx")
+        (tmp_path / "a.pdf").write_bytes(b"%PDF-1.7 latex output")
         tool = Office2PDFTool(cwd=str(tmp_path))
 
         result = tool.execute(file_path="a.docx")
 
         assert not result.is_error
-        assert "覆盖了已存在的同名文件" in result.output
-        assert "原 100 字节" in result.output
+        assert (tmp_path / "a.converted.pdf").exists()
+        assert (tmp_path / "a.pdf").read_bytes() == b"%PDF-1.7 latex output"
+
+    def test_converted_name_is_reused_without_registry(self, tmp_path, cache_dir, fake_worker):
+        """登记表不可用（无 workspace_uuid）时重复转换只复用一个 .converted.pdf，不堆 -2/-3。"""
+        (tmp_path / "a.docx").write_bytes(b"fake docx")
+        (tmp_path / "a.pdf").write_bytes(b"%PDF-1.7 latex output")
+        tool = Office2PDFTool(cwd=str(tmp_path))
+
+        for _ in range(3):
+            result = tool.execute(file_path="a.docx")
+            assert not result.is_error
+
+        assert (tmp_path / "a.pdf").read_bytes() == b"%PDF-1.7 latex output"
+        assert (tmp_path / "a.converted.pdf").exists()
+        assert not (tmp_path / "a.converted-2.pdf").exists()
+
+    def test_default_output_replaces_own_previous_pdf(self, tmp_path, cache_dir, fake_worker):
+        """自己生成的默认输出在源文件更新后仍写回原路径，不堆 .converted 副本。"""
+        src = tmp_path / "a.docx"
+        src.write_bytes(b"fake docx")
+        tool = Office2PDFTool(cwd=str(tmp_path), workspace_uuid="test")
+        tool.execute(file_path="a.docx")
+        assert (tmp_path / "a.pdf").exists()
+
+        src.write_bytes(b"fake docx v2")
+        os.utime(src, (src.stat().st_atime, src.stat().st_mtime + 5))
+        result = tool.execute(file_path="a.docx")
+
+        assert not result.is_error
+        assert (tmp_path / "a.pdf").exists()
+        assert not (tmp_path / "a.converted.pdf").exists()
 
     def test_fresh_output_has_no_overwrite_note(self, tmp_path, cache_dir, fake_worker):
         """首轮生成（目标原本不存在）不应出现覆盖提示。"""

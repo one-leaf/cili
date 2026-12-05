@@ -453,6 +453,7 @@ class CronEngine:
             state.push_history(
                 {
                     "slot": dispatch.slot,
+                    "session_id": result.session_id,
                     "started_at": (dispatch.state.running or {}).get("started_at"),
                     "duration_ms": result.duration_ms,
                     "status": result.status,
@@ -539,8 +540,10 @@ class CronEngine:
 
     # ─── public API ─────────────────────────────────────────────
 
-    def run_now(self, workspace_uuid: str, job_id: str) -> bool:
+    def run_now(self, workspace_uuid: str, job_id: str) -> str:
         """手动触发：extra fire，不消耗 remaining、不影响 next_run。
+
+        返回本次触发的 slot（为空表示没触发），可用它在 history 里定位这一轮。
 
         非 owner 的任务不会进入定时调度表（避免多机重复执行），但用户显式
         手动运行时允许任意节点执行，因此这里按需从 store 加载。
@@ -551,14 +554,14 @@ class CronEngine:
             if loaded is None:
                 job = store.load_job(workspace_uuid, job_id)
                 if job is None:
-                    return False
+                    return ""
                 loaded = LoadedJob(
                     job=job,
                     state=store.load_state(workspace_uuid, job_id),
                     next_ts=None,
                 )
             if loaded.state.running:
-                return False
+                return ""
             state = loaded.state
             state.running = {
                 "slot": f"{job_id}@manual-{now_str()}",
@@ -574,7 +577,7 @@ class CronEngine:
                 extra=True,
             )
         self._submit(dispatch)
-        return True
+        return str(dispatch.slot)
 
     def history(self, workspace_uuid: str, job_id: str, limit: int = 20) -> list[dict[str, Any]]:
         state = store.load_state(workspace_uuid, job_id)

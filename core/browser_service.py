@@ -76,7 +76,8 @@ _HISTORY_TIMEOUT_MS = 30000
 _ACTION_TIMEOUT_MS = 10000
 
 # 可输入/可选择的 ARIA 角色：fill/type 只接受表单类元素，避免把 text 节点
-# 当成输入框后等 10 秒超时。
+# 当成输入框后等 10 秒超时。role 缺失但元素本身 contenteditable 时由
+# ensure_editable 放行。
 _EDITABLE_ROLES = frozenset({"textbox", "searchbox", "combobox", "spinbutton"})
 _SELECTABLE_ROLES = frozenset({"combobox", "listbox"})
 # 输出文本截断上限（字符）：工具输出 / snapshot 展示
@@ -120,6 +121,29 @@ def ensure_actionable(entry: dict, ref: str, allowed: frozenset[str], action: st
             f"ref '{ref}' points to a {kind}, which cannot be used for {action}. "
             "Run 'snapshot' again and pick a textbox/combobox ref."
         )
+
+
+def ensure_editable(loc, entry: dict, ref: str, action: str) -> None:
+    """输入类动作的门：role 不在白名单时，再按元素自身是否可编辑放行。
+
+    aria snapshot 会把不带 role 的 div[contenteditable] 渲染成普通 text 行，
+    仅凭 role 判断会把这类富文本编辑器一起挡掉；这里拿到元素后用
+    isContentEditable 兜底。
+    """
+    try:
+        ensure_actionable(entry, ref, _EDITABLE_ROLES, action)
+        return
+    except RefNotActionable:
+        pass
+    try:
+        # 短超时：ref 过期/元素不存在时最多等 1s，不能退回默认 30s——
+        # 浏览器动作跑在单线程 worker 上，等满会拖住整队调用。
+        editable = loc.evaluate("el => el.isContentEditable", timeout=1000)
+    except Exception:  # noqa: BLE001
+        editable = False
+    if editable:
+        return
+    ensure_actionable(entry, ref, _EDITABLE_ROLES, action)
 
 # Try to import stealth
 try:
@@ -1285,6 +1309,10 @@ class BrowserService:
                 return func(page)
             except RefNotActionable as e:
                 return ToolResult(f"Browser {operation_name} failed: {e}", error=True)
+            except ValueError as e:
+                # 参数类错误（未知 ref / frame 越界）：消息本身已给出下一步，
+                # 不要再附带「关标签页/重启浏览器」这类无关诊断。
+                return ToolResult(f"Browser {operation_name} failed: {e}", error=True)
             except Exception as e:
                 error_type = type(e).__name__
                 error_msg = str(e)
@@ -1591,8 +1619,8 @@ class BrowserService:
             return ToolResult(
                 f"Accessibility snapshot (tab {actual_tab}{fdesc}, {len(ref_map)} refs):\n"
                 f"---\n{body}\n---\n"
-                f"Use ref to interact: click(ref=\"r1\"), fill(ref=\"r2\", text=\"...\"), "
-                f"type(ref=\"r2\", text=\"...\"), press(ref=\"r3\", key=\"Enter\"). "
+                "Use a ref from this snapshot to interact: click / fill / type / press. "
+                "fill and type need a textbox/combobox ref or a contenteditable element. "
                 "Refs are regenerated for this snapshot; refs from earlier snapshots may be invalid.",
                 meta={"refs": ref_map},
             )
@@ -1672,9 +1700,9 @@ class BrowserService:
         def _do_fill(page):
             actual_tab = self._find_tab_index(page) or 0
             entry = self._resolve_ref(actual_tab, ref, frame)
-            ensure_actionable(entry, ref, _EDITABLE_ROLES, "fill")
             base = self._resolve_frame(page, frame)
             loc = self._locator_for(base, entry)
+            ensure_editable(loc, entry, ref, "fill")
             loc.fill(text, timeout=_ACTION_TIMEOUT_MS)
             return ToolResult(
                 f"Filled [{ref}] ({entry['role']} \"{entry['name']}\") with {len(text)} chars",
@@ -1689,9 +1717,9 @@ class BrowserService:
         def _do_type(page):
             actual_tab = self._find_tab_index(page) or 0
             entry = self._resolve_ref(actual_tab, ref, frame)
-            ensure_actionable(entry, ref, _EDITABLE_ROLES, "type")
             base = self._resolve_frame(page, frame)
             loc = self._locator_for(base, entry)
+            ensure_editable(loc, entry, ref, "type")
             loc.press_sequentially(text, delay=_TYPE_DELAY_MS)
             return ToolResult(
                 f"Typed {len(text)} chars into [{ref}] ({entry['role']} \"{entry['name']}\")",
@@ -1870,8 +1898,8 @@ class BrowserService:
                     results.append(f"  [{ref}]: skipped (missing ref/value)")
                     continue
                 entry = self._resolve_ref(actual_tab, ref, frame)
-                ensure_actionable(entry, ref, _EDITABLE_ROLES, "fill_form")
                 loc = self._locator_for(base, entry)
+                ensure_editable(loc, entry, ref, "fill_form")
                 loc.fill(str(value), timeout=_ACTION_TIMEOUT_MS)
                 results.append(
                     f"  Filled [{ref}] ({entry['role']} \"{entry['name']}\") with {len(str(value))} chars"

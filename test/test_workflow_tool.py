@@ -117,6 +117,43 @@ def test_status_reports_steps():
     assert payload["items"][1]["status"] == "pending"
 
 
+def test_get_and_status_compact_omit_long_text():
+    """compact 只回状态与产物路径，不展开 requirement/summary。"""
+    from core.workflows.model import StepState
+    workflow = store.create_workflow(WS, {
+        "name": "长工作流",
+        "steps": [
+            {"name": "一", "requirement": "需" * 500, "sources": []},
+            {"name": "二", "requirement": "求" * 500, "sources": [0]},
+        ],
+    })
+    state = store.load_state(WS, workflow.id)
+    state.items[workflow.steps[0].id] = StepState(status="done", summary="总" * 3000)
+    store.save_state(WS, workflow.id, state)
+    tool = make_tool(FakeSession({}, session_id="chat1"))
+
+    full = json.loads(tool.execute(action="get", workflow_id=workflow.id).output)
+    assert "requirement" in full["workflow"]["steps"][0]
+    assert full["state"]["items"][workflow.steps[0].id]["summary"] == "总" * 3000
+
+    compact = json.loads(tool.execute(
+        action="get", workflow_id=workflow.id, compact=True).output)
+    assert "requirement" not in compact["workflow"]["steps"][0]
+    assert compact["workflow"]["steps"][0]["name"] == "一"
+    assert "summary" not in compact["state"]["items"][workflow.steps[0].id]
+    assert compact["state"]["items"][workflow.steps[0].id]["status"] == "done"
+
+    status = json.loads(tool.execute(
+        action="status", workflow_id=workflow.id, compact=True).output)
+    assert "summary" not in status["items"][0]
+    assert status["items"][0]["status"] == "done"
+
+    # 字符串布尔按语义解析："false" 不能当成 compact
+    coerced = json.loads(tool.execute(
+        action="get", workflow_id=workflow.id, compact="false").output)
+    assert "requirement" in coerced["workflow"]["steps"][0]
+
+
 def test_normal_chat_list_and_missing_inputs_are_structured():
     workflow = store.create_workflow(WS, {
         "name": "聊天运行",

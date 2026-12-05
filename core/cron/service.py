@@ -257,12 +257,15 @@ def set_enabled(workspace_uuid: str, job_id: str, enabled: bool) -> Job:
     return job
 
 
-def run_now(workspace_uuid: str, job_id: str) -> None:
+def run_now(workspace_uuid: str, job_id: str) -> str:
+    """手动触发一次；返回本次 slot（可在 history 里定位）。"""
     job = get_job(workspace_uuid, job_id)
     _ensure_not_managed(job)
     _ensure_owner(job)
-    if not _engine().run_now(workspace_uuid, job_id):
+    slot = _engine().run_now(workspace_uuid, job_id)
+    if not slot:
         raise CronError("任务正在运行或调度器未就绪，无法立即执行")
+    return slot
 
 
 def history(workspace_uuid: str, job_id: str, limit: int = 20) -> list[dict[str, Any]]:

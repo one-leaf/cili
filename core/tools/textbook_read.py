@@ -23,8 +23,10 @@ class TextbookReadTool(TextbookToolBase):
                      "description": "教材 id（8 位前缀即可）或书名关键词"},
             "chapter": {"type": "string",
                         "description": "章节序号（如 3）或章节标题关键词（如 勾股）"},
-            "max_chars": {"type": "integer",
-                          "description": "正文最大字符数，默认 8000（避免超过 1 万字符被落盘）；"
+            "max_chars": {"type": "integer", "minimum": 1000, "maximum": 60000,
+                          "default": 8000,
+                          "description": "正文最大字符数（1000–60000，默认 8000，超出按上限钳制；"
+                                         "避免超过 1 万字符被落盘）；"
                                          "整章较长时建议先用 textbook_outline(chapter=...) "
                                          "定位小节，或用 textbook_search 取精确段落"},
         },

@@ -216,8 +216,10 @@ class CronTool(Tool):
                 if not name:
                     return ToolResult("Error: 'name' is required for run", error=True)
                 workspace, job = self._resolve(name, workspace_uuid)
-                service.run_now(workspace, job.id)
-                return ToolResult(f"Task '{job.name}' triggered (extra run).")
+                slot = service.run_now(workspace, job.id)
+                return ToolResult(
+                    f"Task '{job.name}' triggered (extra run).\n"
+                    f"Slot: {slot} — find this run in action='history'.")
             if action == "delete":
                 if not name:
                     return ToolResult("Error: 'name' is required for delete", error=True)

@@ -153,6 +153,48 @@ class TestEnhancedActions:
         assert "Fill form (2 fields)" in result.output
         assert page.get_by_role.return_value.nth.return_value.fill.call_count == 2
 
+    def test_type_into_contenteditable_text_node(self):
+        """AX 树里表现为 text 的 div[contenteditable] 也要能输入。"""
+        service = self._service()
+        page = MagicMock()
+        service._snapshot_refs[(0, 0)] = {
+            "r9": {"role": "text", "name": "BBB", "index": 0, "mode": "text"}}
+        loc = page.get_by_text.return_value.nth.return_value
+        loc.evaluate.return_value = True
+        result = self._run(service, "type", page, ref="r9", text="hello")
+        assert not result.error
+        loc.press_sequentially.assert_called_once()
+
+    def test_value_error_reports_without_browser_diagnostics(self):
+        """未知 ref 等参数错误只回错误本身，不附带「关标签页/重启浏览器」诊断。"""
+        service = self._service()
+        page = MagicMock()
+        page.url = "about:blank"
+        service._ensure_connected = lambda: None
+        service._ensure_page = lambda tab_index=None: 0
+        service._get_page = lambda tab_index=None: page
+        service._apply_stealth = lambda: None
+        service._run_in_worker = lambda func, timeout=None: func()
+
+        def raise_unknown(_page):
+            raise ValueError(
+                "Unknown ref 'r99' for tab 0. Run the 'snapshot' action first to get fresh refs.")
+
+        result = service._execute_operation("click", raise_unknown)
+        assert result.error
+        assert "Unknown ref 'r99'" in result.output
+        assert "Close unnecessary tabs" not in result.output
+
+    def test_type_non_editable_text_node_rejected(self):
+        from core.browser_service import RefNotActionable
+        service = self._service()
+        page = MagicMock()
+        service._snapshot_refs[(0, 0)] = {
+            "r9": {"role": "text", "name": "BBB", "index": 0, "mode": "text"}}
+        page.get_by_text.return_value.nth.return_value.evaluate.return_value = False
+        with pytest.raises(RefNotActionable, match="text node"):
+            self._run(service, "type", page, ref="r9", text="hello")
+
     def test_fill_form_skips_missing_value(self):
         service = self._service()
         page = MagicMock()

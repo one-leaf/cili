@@ -22,6 +22,19 @@ from core.tools.base import Tool, ToolResult
 _TECTONIC_DIR = str(PROJECT_ROOT / "data" / "deps" / "tectonic")
 
 
+def _uses_cjk_packages(tex_path: str) -> bool:
+    """导言区是否用到 xelatex 系中文宏包（ctex / xeCJK）。
+
+    经典 `CJK`/`CJKutf8` 宏包面向 pdfTeX，不能据此切 xelatex，故不纳入。
+    """
+    try:
+        with open(tex_path, encoding="utf-8", errors="ignore") as f:
+            preamble = f.read().split("\\begin{document}", 1)[0]
+    except OSError:
+        return False
+    return "ctex" in preamble or "xeCJK" in preamble
+
+
 class LatexTool(Tool):
     """Compile LaTeX files to PDF.
 
@@ -56,7 +69,7 @@ class LatexTool(Tool):
         "## Notes:\n"
         "- Tectonic is automatically downloaded to data/deps/tectonic/ if not found\n"
         "- Auxiliary files (.aux, .log, .out, etc.) are cleaned up by default\n"
-        "- For Chinese documents, use xelatex compiler\n"
+        "- Documents using ctex/xeCJK automatically compile with xelatex when available\n"
     )
     parameters = {
         "type": "object",
@@ -231,6 +244,11 @@ class LatexTool(Tool):
                     "Please install Tectonic or a LaTeX distribution.",
                     error=True
                 )
+            if compiler == "pdflatex" and _uses_cjk_packages(tex_path) \
+                    and self._find_compiler("xelatex"):
+                # ctex/xeCJK 文档在 pdflatex 下也能出 PDF，但字体处理是绕行方案；
+                # 有 xelatex 时优先它。
+                compiler = "xelatex"
             compiler_path = self._find_compiler(compiler)
 
         # Compile

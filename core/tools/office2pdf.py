@@ -6,12 +6,16 @@ COM worker（convert.py）。本文件只保留 Tool 门面与公开重导出。
 
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 import os
 import sys
 from pathlib import Path
 from typing import Any
 
+from core.config import get_workspace_tools_dir
+from core.fs_utils import atomic_write_json
 from core.office_pdf import convert as office_convert
 from core.office_pdf.cache import (
     _DEFAULT_TIMEOUT,
@@ -21,6 +25,7 @@ from core.office_pdf.cache import (
     workspace_cache_dir,
 )
 from core.office_pdf.sync import sync_workspace_pdf_cache
+from core.paths import to_storage_path
 from core.security.path_target import OP_WRITE, PathTarget
 from core.tools.base import Tool, ToolResult
 
@@ -39,6 +44,79 @@ logger = logging.getLogger(__name__)
 _MIN_TIMEOUT = 10
 _MAX_TIMEOUT = 600
 
+
+def _sha256_file(path: str) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _storage_key(path: str) -> str:
+    """登记键：项目内相对、项目外绝对（cili 目录整体搬动后登记仍可命中）。"""
+    real = os.path.realpath(path)
+    try:
+        return to_storage_path(real)
+    except ValueError:
+        return real
+
+
+def _generated_registry_path(workspace_uuid: str) -> Path | None:
+    """记录「默认输出路径是本工具为哪份源文件生成的」：{workspace}/.cili/tools/office2pdf/。"""
+    if not workspace_uuid:
+        return None
+    return get_workspace_tools_dir(workspace_uuid) / "office2pdf" / "generated.json"
+
+
+def _load_generated(path: Path | None) -> dict[str, dict[str, str]]:
+    if path is None:
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return {str(k): v for k, v in data.items() if isinstance(v, dict)}
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def _record_generated(path: Path | None, output_path: str, source_path: str) -> None:
+    if path is None:
+        return
+    try:
+        data = _load_generated(path)
+        data[_storage_key(output_path)] = {
+            "source": _storage_key(source_path),
+            "sha256": _sha256_file(output_path),
+        }
+        atomic_write_json(path, data, fsync=False)
+    except Exception as e:  # noqa: BLE001
+        logger.debug("[office2pdf] 记录生成清单失败: %s", e)
+
+
+def _owns_output(generated: dict, output_path: str, source_path: str) -> bool:
+    """现有文件是否仍是本工具为这份源文件生成的那份（源一致且内容未被替换）。"""
+    entry = generated.get(_storage_key(output_path))
+    if not entry or entry.get("source") != _storage_key(source_path):
+        return False
+    try:
+        return entry.get("sha256") == _sha256_file(output_path)
+    except OSError:
+        return False
+
+
+def _default_output_path(source_abs: str, generated: dict) -> str:
+    """默认输出：<stem>.pdf；同名文件不是本工具为这份源文件生成的，改用 .converted 系列名。
+
+    避免把别处（如同名 latex 输出）的 PDF 静默覆盖掉。`.converted.pdf` 也只占一个
+    固定名字：登记表丢失时最多覆盖上一次的 .converted 副本，不会无限堆 -2/-3。
+    """
+    stem = os.path.splitext(source_abs)[0]
+    primary = f"{stem}.pdf"
+    if not os.path.exists(primary) or _owns_output(generated, primary, source_abs):
+        return primary
+    return f"{stem}.converted.pdf"
+
+
 class Office2PDFTool(Tool):
     """Convert Word/Excel/PowerPoint documents to PDF via Office/WPS COM."""
 
@@ -49,7 +127,7 @@ class Office2PDFTool(Tool):
 
 Supported: .doc/.docx/.docm/.rtf, .xls/.xlsx/.xlsm/.xlsb, .ppt/.pptx/.pptm/.ppsx/.ppsm/.potx.
 The source opens read-only (macros and external links disabled); conversion runs in an isolated worker with a timeout. Results are cached by path + mtime + size.
-Default output is <filename>.pdf next to the source file; use output_path/overwrite to change that.
+Default output is <filename>.pdf next to the source file; if that name is taken by a file this tool did not generate, the output goes to <filename>.converted.pdf instead. Use output_path/overwrite to change that.
 
 action="sync" batch-syncs workspace documents into {workspace}/.cili/cache/pdf/ and removes stale cached PDFs (used by the office-pdf-sync cron; never touches user files).
 action="diagnose" reports registered Office/WPS COM ProgIDs; use it for "invalid class string" / "class not registered" failures.
@@ -81,7 +159,9 @@ Use this instead of ad-hoc COM scripts.
             },
             "output_path": {
                 "type": "string",
-                "description": "Optional output PDF path. Defaults to <filename>.pdf next to the source file.",
+                "description": "Optional output PDF path. Defaults to <filename>.pdf next to the "
+                               "source file; if a different file already has that name, the "
+                               "default output becomes <filename>.converted.pdf instead.",
             },
             "overwrite": {
                 "type": "boolean",
@@ -132,6 +212,10 @@ Use this instead of ad-hoc COM scripts.
         if gate:
             return gate
 
+        ws_uuid = str(getattr(self, "workspace_uuid", "") or "")
+        generated_path = _generated_registry_path(ws_uuid)
+        generated = _load_generated(generated_path)
+
         output_arg = str(kwargs.get("output_path") or "").strip()
         if output_arg:
             escape = self._relative_escape_guard(output_arg)
@@ -140,7 +224,7 @@ Use this instead of ad-hoc COM scripts.
             output_path = self._resolve_path(output_arg)
         else:
             # 默认与源文件同目录，避免批量转换把同名 PDF 堆到工作区根。
-            output_path = os.path.join(os.path.dirname(abs_path), f"{Path(abs_path).stem}.pdf")
+            output_path = _default_output_path(abs_path, generated)
 
         gate = self._path_gate([PathTarget(OP_WRITE, output_path, "output", resolved=output_path)])
         if gate:
@@ -163,10 +247,11 @@ Use this instead of ad-hoc COM scripts.
         timeout = max(_MIN_TIMEOUT, min(timeout, _MAX_TIMEOUT))
 
         try:
-            ws_uuid = str(getattr(self, "workspace_uuid", "") or "")
             cache_dir = workspace_cache_dir(ws_uuid) if ws_uuid else None
             pdf_path, engine, cached = ensure_pdf(abs_path, cache_dir=cache_dir, timeout=timeout)
             copy_pdf(pdf_path, output_path)
+            if not output_arg:
+                _record_generated(generated_path, output_path, abs_path)
         except TimeoutError as e:
             return ToolResult(f"Error: {e}", error=True)
         except Exception as e:

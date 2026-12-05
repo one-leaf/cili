@@ -277,6 +277,67 @@ class TestCompileFlow:
         assert result.meta["compiler"] is not None
         assert result.meta["size"] == len("%PDF-fake")
 
+    def test_cjk_document_prefers_xelatex(self, tool, monkeypatch, tmp_path):
+        """ctex/xeCJK 文档：默认编译器是 pdflatex 时改用 xelatex。"""
+        tex = tmp_path / "doc.tex"
+        tex.write_text(
+            "\\documentclass{ctexart}\n\\begin{document}中文\\end{document}",
+            encoding="utf-8")
+        (tmp_path / "doc.pdf").write_text("%PDF-fake", encoding="utf-8")
+        used = {}
+
+        monkeypatch.setattr(tool, "_get_best_compiler", lambda: "pdflatex")
+        monkeypatch.setattr(tool, "_find_compiler", lambda name: f"/fake/{name}")
+
+        def fake_run(compiler, path, tex_file, pdf_path, clean):
+            used["compiler"] = compiler
+            return ToolResult("OK")
+
+        monkeypatch.setattr(tool, "_run_compiler", fake_run)
+        result = tool.execute(action="compile", tex_file=str(tex))
+        assert not result.error
+        assert used["compiler"] == "xelatex"
+
+    def test_cjk_document_without_xelatex_keeps_pdflatex(self, tool, monkeypatch, tmp_path):
+        """xelatex 不可用时保持 pdflatex，不因中文宏包改成不存在的编译器。"""
+        tex = tmp_path / "doc.tex"
+        tex.write_text("\\documentclass{ctexart}\n\\begin{document}中文\\end{document}",
+                       encoding="utf-8")
+        (tmp_path / "doc.pdf").write_text("%PDF-fake", encoding="utf-8")
+        used = {}
+
+        monkeypatch.setattr(tool, "_get_best_compiler", lambda: "pdflatex")
+        monkeypatch.setattr(
+            tool, "_find_compiler",
+            lambda name: None if name == "xelatex" else f"/fake/{name}")
+
+        def fake_run(compiler, path, tex_file, pdf_path, clean):
+            used["compiler"] = compiler
+            return ToolResult("OK")
+
+        monkeypatch.setattr(tool, "_run_compiler", fake_run)
+        result = tool.execute(action="compile", tex_file=str(tex))
+        assert not result.error
+        assert used["compiler"] == "pdflatex"
+
+    def test_plain_document_keeps_pdflatex(self, tool, monkeypatch, tmp_path):
+        tex = tmp_path / "doc.tex"
+        tex.write_text("\\documentclass{article}", encoding="utf-8")
+        (tmp_path / "doc.pdf").write_text("%PDF-fake", encoding="utf-8")
+        used = {}
+
+        monkeypatch.setattr(tool, "_get_best_compiler", lambda: "pdflatex")
+        monkeypatch.setattr(tool, "_find_compiler", lambda name: f"/fake/{name}")
+
+        def fake_run(compiler, path, tex_file, pdf_path, clean):
+            used["compiler"] = compiler
+            return ToolResult("OK")
+
+        monkeypatch.setattr(tool, "_run_compiler", fake_run)
+        result = tool.execute(action="compile", tex_file=str(tex))
+        assert not result.is_error
+        assert used["compiler"] == "pdflatex"
+
     def test_compile_no_compiler_available(self, tool, monkeypatch, tmp_path):
         tex = tmp_path / "doc.tex"
         tex.write_text("x", encoding="utf-8")

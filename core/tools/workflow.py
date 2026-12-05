@@ -32,6 +32,13 @@ def _svc():
     return service, store
 
 
+def _compact_item(item: dict[str, Any]) -> dict[str, Any]:
+    """compact 输出：去掉整段 summary，只留定位与状态字段。"""
+    return {k: item[k] for k in
+            ("status", "artifact", "duration_ms", "error", "session_id", "truncated")
+            if k in item}
+
+
 class WorkflowTool(Tool):
     name = "workflow"
     description = (
@@ -46,6 +53,7 @@ class WorkflowTool(Tool):
         "downstream steps and summary are NOT re-run.\n"
         "- fork: copy the workflow to your own account; use it when you are not the creator.\n"
         "- send_to_user: send the run summary (summary.md) to the current chat.\n"
+        "- get/status: pass compact=true to omit step requirements and summaries.\n"
         "Only the creator can update/update_inputs/delete; others can fork a copy.\n\n"
         "input_schema: JSON Schema form (type=\"object\", properties + required). "
         "Field types: string (format \"textarea\" | \"date\" | \"date-time\", or enum for a dropdown), "
@@ -83,6 +91,13 @@ class WorkflowTool(Tool):
                 "step": {
                     "type": ["integer", "string"],
                     "description": "run_step: 0-based step index or the step name.",
+                },
+                "compact": {
+                    "type": "boolean",
+                    "description": "get/status: omit step requirements and summaries "
+                                   "(keeps status/artifact/duration/error). Use for a "
+                                   "quick check of a long workflow.",
+                    "default": False,
                 },
                 "workflow_id": {
                     "type": "string",
@@ -148,10 +163,13 @@ class WorkflowTool(Tool):
                 inputs: Any = None,
                 input_schema: dict[str, Any] | None = None,
                 step: Any = None,
+                compact: bool = False,
                 **kwargs) -> ToolResult:
         action = str(action or "").strip()
         if not action:
             return ToolResult("Error: action is required", error=True)
+        if isinstance(compact, str):
+            compact = compact.strip().lower() not in ("false", "0", "no", "off")
         panel = self._panel_meta()
         results = self._results_meta()
         service, _store = _svc()
@@ -164,7 +182,7 @@ class WorkflowTool(Tool):
             if not workflow_id:
                 return ToolResult("Error: 需要 workflow_id；可先用 workflow.list 查看", error=True)
             if action == "get":
-                return self._get(workflow_id)
+                return self._get(workflow_id, compact=bool(compact))
             if action == "update":
                 if panel is None:
                     return ToolResult("Error: update 仅在工作流面板会话可用", error=True)
@@ -182,7 +200,7 @@ class WorkflowTool(Tool):
             if action == "stop":
                 return self._stop(workflow_id)
             if action == "status":
-                return self._status(workflow_id)
+                return self._status(workflow_id, compact=bool(compact))
             if action == "send_to_user":
                 return self._send_to_user(workflow_id)
             if action == "fork":
@@ -228,12 +246,24 @@ class WorkflowTool(Tool):
         return ToolResult(json.dumps({"workflows": out}, ensure_ascii=False),
                           completed=True)
 
-    def _get(self, workflow_id: str) -> ToolResult:
+    def _get(self, workflow_id: str, compact: bool = False) -> ToolResult:
         service, store = _svc()
         workflow = service.get_workflow(self.workspace_uuid, workflow_id)
         state = store.load_state(self.workspace_uuid, workflow_id)
+        if compact:
+            definition = service.public_dict(workflow)
+            definition["steps"] = [
+                {"id": s.id, "index": i, "name": s.name,
+                 "executor": s.executor, "outputs": list(s.outputs)}
+                for i, s in enumerate(workflow.steps)
+            ]
+            items = {sid: _compact_item(st.to_dict())
+                     for sid, st in state.items.items()}
+        else:
+            definition = service.public_dict(workflow)
+            items = {sid: st.to_dict() for sid, st in state.items.items()}
         return ToolResult(json.dumps({
-            "workflow": service.public_dict(workflow),
+            "workflow": definition,
             "index": {s.id: i for i, s in enumerate(workflow.steps)},
             "state": {
                 "status": state.status,
@@ -241,11 +271,10 @@ class WorkflowTool(Tool):
                 "finished_at": state.finished_at,
                 "current_index": state.current_index,
                 "panel_session_id": state.panel_session_id,
-                "conversation_session_id": state.panel_session_id,
                 "origin_session_id": state.origin_session_id,
                 "results_dir": state.results_dir,
                 "run_inputs": dict(state.run_inputs),
-                "items": {sid: st.to_dict() for sid, st in state.items.items()},
+                "items": items,
             },
         }, ensure_ascii=False), completed=True)
 
@@ -313,14 +342,14 @@ class WorkflowTool(Tool):
         return ToolResult(json.dumps({"ok": True, "stopped": stopped}, ensure_ascii=False),
                           completed=True)
 
-    def _status(self, workflow_id: str) -> ToolResult:
+    def _status(self, workflow_id: str, compact: bool = False) -> ToolResult:
         service, store = _svc()
         workflow = service.get_workflow(self.workspace_uuid, workflow_id)
         state = store.load_state(self.workspace_uuid, workflow_id)
         items = []
         for index, step_def in enumerate(workflow.steps):
             state_step = state.items.get(step_def.id)
-            items.append({
+            item = {
                 "index": index,
                 "name": step_def.name,
                 "executor": step_def.executor,
@@ -329,7 +358,10 @@ class WorkflowTool(Tool):
                 "duration_ms": state_step.duration_ms if state_step else 0,
                 "summary": (state_step.summary[:500] if state_step else ""),
                 "error": (state_step.error[:500] if state_step else ""),
-            })
+            }
+            if compact:
+                item.pop("summary")
+            items.append(item)
         return ToolResult(json.dumps({
             "status": state.status,
             "started_at": state.started_at,

@@ -617,14 +617,15 @@ class TestEngine:
         )
         engine = engine_mod.CronEngine()
         engine._load_all()
-        assert engine.run_now(ws, job.id)
+        slot = engine.run_now(ws, job.id)
+        assert slot
         deadline = time.time() + 5
         while engine._queue_depth.get(ws, 0) and time.time() < deadline:
             time.sleep(0.02)
         state = store.load_state(ws, job.id)
         assert state.next_run == before
         assert state.remaining == 9999
-        assert any(item.get("extra") for item in state.history)
+        assert any(item.get("extra") and item.get("slot") == slot for item in state.history)
         listed = next(i for i in service.list_jobs([ws]) if i["id"] == job.id)
         assert listed["state"]["manual_count"] == 1
         engine.stop()
