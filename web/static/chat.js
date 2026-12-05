@@ -377,6 +377,17 @@ function _renderUserAttachmentChips(container, attachments) {
 // （回合落盘/撤销后刷新），应保留用户阅读位置；不同则是切换会话，回到最新。
 let _renderedChatSessionKey = null;
 
+// agent 工具结果是否属于 spawn（渲染成子代理卡）。
+// 优先看工具调用参数；分页边界上 tool_use 可能不在本页，此时用结果 meta
+// 兜底：后台 spawn 带 task_id，前台 spawn 带 phase='done'，status/stop/list
+// 都没有这两个字段。
+function _isSpawnAgentResult(block, callActions) {
+    const action = callActions.get(block.tool_use_id);
+    if (action !== undefined) return action === 'spawn';
+    const meta = block._meta || {};
+    return !!meta.task_id || meta.phase === 'done';
+}
+
 function renderMessages(messages) {
     const sessionKey = currentSession
         ? sessionKeyOf(currentWorkspace ? currentWorkspace.uuid : '', currentSession.session_id)
@@ -407,11 +418,15 @@ function renderMessages(messages) {
     // 同时记录 tool_use_id → 工具名，旧会话的 tool_result 没有 tool_name 时兜底。
     const callMeta = new Map();
     const callNames = new Map();
+    const callActions = new Map();
     messages.forEach((msg) => {
         const bs = normalizeContent(msg.content);
         bs.forEach((b) => {
             if (b.kind === 'tool_call' && b.id) {
                 callNames.set(b.id, b.name);
+                if (b.name === 'agent') {
+                    callActions.set(b.id, (b.input || {}).action || 'spawn');
+                }
             }
             if (b.kind === 'tool_result' && b.tool_use_id && b._meta && b._meta.exec_id) {
                 callMeta.set(b.tool_use_id, b._meta);
@@ -497,8 +512,11 @@ function renderMessages(messages) {
 
             // Render tool results as separate tool bubbles
             toolResultBlocks.forEach(block => {
-                // 子代理结果：渲染为可折叠的卡片
-                if (block._meta && block._meta.exec_id) {
+                // 子代理结果：渲染为可折叠的卡片。status/stop/list 的回执也带
+                // exec_id，但它们是普通文本结果，不能吞成卡片（实时 SSE 是文字，
+                // 刷新后若走卡片就会“消失”）。
+                const isSpawnResult = _isSpawnAgentResult(block, callActions);
+                if (block._meta && block._meta.exec_id && isSpawnResult) {
                     // 已依附在 tool_use 位置的卡片：不再在 tool_result 位置重复
                     if (anchoredCalls.has(block.tool_use_id)) return;
                     const execId = block._meta.exec_id;
@@ -713,9 +731,15 @@ function prependMessages(messages) {
 
     // tool_use_id → 工具名：本批里没有 tool_use 时靠 tool_result 的 _meta 兜底
     const callNames = new Map();
+    const callActions = new Map();
     messages.forEach((msg) => {
         normalizeContent(msg.content).forEach((b) => {
-            if (b.kind === 'tool_call' && b.id) callNames.set(b.id, b.name);
+            if (b.kind === 'tool_call' && b.id) {
+                callNames.set(b.id, b.name);
+                if (b.name === 'agent') {
+                    callActions.set(b.id, (b.input || {}).action || 'spawn');
+                }
+            }
         });
     });
 
@@ -786,7 +810,9 @@ function prependMessages(messages) {
             }
 
             toolResultBlocks.forEach(block => {
-                if (block._meta && block._meta.exec_id) {
+                // 只有 spawn 的结果是子代理卡；status/stop/list 回执走普通文本。
+                const isSpawnResult = _isSpawnAgentResult(block, callActions);
+                if (block._meta && block._meta.exec_id && isSpawnResult) {
                     // 历史分页里 tool_use 一律渲染成普通工具气泡、不挂依附卡，
                     // 所以这里要照常渲染子代理卡片（renderMessages 的
                     // anchoredCalls 去重只属于整段重渲染路径）。

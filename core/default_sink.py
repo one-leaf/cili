@@ -37,6 +37,20 @@ if TYPE_CHECKING:  # 避免运行时循环导入
     from core.session_runner import SessionRunner
 
 
+def _agent_action(runner, tool_use_id: str) -> str:
+    """查 agent 调用的 action；找不到时按 spawn 处理（由子代理卡展示）。"""
+    for msg in reversed(getattr(runner, "messages", None) or []):
+        content = msg.get("content")
+        if not isinstance(content, list):
+            continue
+        for block in content:
+            if (isinstance(block, dict)
+                    and block.get("type") == "tool_use"
+                    and block.get("id") == tool_use_id):
+                return (block.get("input") or {}).get("action") or "spawn"
+    return "spawn"
+
+
 def bind_default_sink(runner: "SessionRunner", workspace_uuid: str, session_id: str) -> None:
     """把 runner 的持久输出接收端绑到全局事件总线。
 
@@ -82,7 +96,11 @@ def bind_default_sink(runner: "SessionRunner", workspace_uuid: str, session_id: 
         })
 
     def _default_on_tool_result(tool_name: str, output: str, is_error: bool, tool_use_id: str) -> None:
-        if tool_name in ("ask_user", "agent"):
+        # ask_user 由提问/审批卡代表；agent 只有 spawn 由子代理卡代表，
+        # status/stop/list 是普通回执，后台恢复回合同样需要进全局流。
+        if tool_name == "ask_user":
+            return
+        if tool_name == "agent" and _agent_action(runner, tool_use_id) == "spawn":
             return
         bus.publish({
             "type": "tool_result",

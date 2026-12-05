@@ -33,6 +33,48 @@ class _FakeRunner:
         self.current_session_id = session_id
 
 
+class _AgentCallRunner(_FakeRunner):
+    """带一条 agent tool_use 的 runner 替身，用于判定 action。"""
+
+    def __init__(self, action: str, base):
+        super().__init__(base)
+        self.messages = [{
+            "role": "assistant",
+            "content": [{
+                "type": "tool_use", "id": "t1", "name": "agent",
+                "input": {"action": action, "agent_id": "agent-3"},
+            }],
+        }]
+
+
+class TestAgentToolResult:
+    """agent 工具：spawn 由子代理卡展示，status/stop/list 是普通回执。"""
+
+    def test_status_result_is_sent(self):
+        received = []
+        q = queue.Queue()
+        sink = make_sse_callbacks(
+            q, _AgentCallRunner("status", OutputSink(on_tool_result=lambda *a: received.append(a))),
+        )
+
+        sink.on_tool_result("agent", "Runner agent-3 still running.", False, "t1")
+
+        assert received == [("agent", "Runner agent-3 still running.", False, "t1")]
+        assert len(_drain(q)) == 1
+
+    def test_spawn_result_is_suppressed(self):
+        received = []
+        q = queue.Queue()
+        sink = make_sse_callbacks(
+            q, _AgentCallRunner("spawn", OutputSink(on_tool_result=lambda *a: received.append(a))),
+        )
+
+        sink.on_tool_result("agent", '{"exec_id": "exec_1"}', False, "t1")
+
+        assert received == []
+        assert _drain(q) == []
+
+
 class TestRunResponseTermination:
     def test_stream_ends_when_runner_finishes_without_sentinel(self):
         """runner 线程结束且队列为空时必须收尾，不能永久空转。"""

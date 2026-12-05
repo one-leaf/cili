@@ -250,6 +250,19 @@
             // 与 chat.js 渲染逻辑对齐：每个气泡对应一个消息 _meta.id，
             // 包括用户文本、助手文本、工具调用、工具结果、thinking 等
             const display = [];
+            // 只有 spawn 的结果是子代理引用；status/stop/list 回执也带 exec_id，
+            // 但它们是普通文本，分享页同样要显示。
+            const spawnCalls = new Set();
+            for (const msg of messages) {
+                if (!Array.isArray(msg.content)) continue;
+                for (const b of msg.content) {
+                    if ((b.type === 'tool_use' || b.type === 'tool_call')
+                        && b.name === 'agent'
+                        && ((b.input || {}).action || 'spawn') === 'spawn') {
+                        spawnCalls.add(b.id);
+                    }
+                }
+            }
             for (const msg of messages) {
                 if (msg.role === 'system') continue;
                 const msgId = msg._meta?.id;  // 消息唯一 ID，用于分享过滤
@@ -274,7 +287,7 @@
                         // 每个 tool_result → 一个气泡（与 chat.js 对齐）
                         for (const block of toolResults) {
                             const meta = block._meta || {};
-                            if (meta.exec_id) continue;  // agent 引用，单独渲染
+                            if (meta.exec_id && spawnCalls.has(block.tool_use_id)) continue;  // spawn 结果由子代理卡代表
                             const pendingPlaceholder = meta.ask_user_completed !== undefined
                                 ? meta.ask_user_completed === false
                                 : meta.completed === false;
