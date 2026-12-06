@@ -389,8 +389,13 @@ def _write_evidence_files(path: str, *, tab: int, requests: list[dict],
     try:
         shot_dir = os.path.join(path, "screenshots")
         os.makedirs(shot_dir, exist_ok=True)
-        page.screenshot(path=os.path.join(shot_dir, f"tab-{tab}.png"),
-                        full_page=True, timeout=_EVIDENCE_SHOT_TIMEOUT_MS)
+        shot_path = os.path.join(shot_dir, f"tab-{tab}.png")
+        try:
+            page.screenshot(path=shot_path, full_page=True,
+                            timeout=_EVIDENCE_SHOT_TIMEOUT_MS)
+        except Exception:  # noqa: BLE001 —— 后台页/长页无合成帧时回退可视区域
+            page.screenshot(path=shot_path, full_page=False,
+                            timeout=_EVIDENCE_SHOT_TIMEOUT_MS)
         written.add("screenshots/")
     except Exception as exc:  # noqa: BLE001 —— 后台标签页截图可能失败，需可见
         missing.append(f"screenshots（{type(exc).__name__}: {exc}）")
@@ -3087,7 +3092,28 @@ class BrowserService:
                 abs_path = os.path.join(save_dir, suggested)
             else:
                 abs_path = os.path.join(self._project_root, suggested)
-            download.save_as(abs_path)
+            # 下载可能被浏览器/服务端取消；failure() 会等下载结束并返回原因，
+            # 先查一次，避免把「下载失败」误报成 save_as 的 ENOENT。
+            try:
+                failure = download.failure()
+            except Exception:  # noqa: BLE001 —— 连接异常时仍尝试落盘
+                failure = None
+            if failure:
+                return ToolResult(
+                    f"Browser download failed before saving: {failure}\n"
+                    "The file was not saved; check the URL/server and retry.",
+                    error=True,
+                )
+            try:
+                download.save_as(abs_path)
+            except Exception as exc:  # noqa: BLE001 —— 附上下载失败原因，便于定位
+                return ToolResult(
+                    f"Browser download failed while saving: {self._short_error(exc)}\n"
+                    f"Failure reason: {failure or 'none reported'}. "
+                    "The downloaded temp file may have been cancelled or cleaned up; "
+                    "retry the download.",
+                    error=True,
+                )
             return ToolResult(
                 f"Downloaded '{suggested}' -> {abs_path} (tab {actual_tab})",
                 meta={"tab_index": actual_tab, "file": abs_path, "filename": suggested},

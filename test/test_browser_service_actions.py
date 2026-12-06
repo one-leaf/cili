@@ -387,9 +387,37 @@ class TestEnhancedActions:
     def _download_cm(self, filename="file.bin"):
         dl = MagicMock()
         dl.suggested_filename = filename
+        dl.failure.return_value = None
         cm = MagicMock()
         cm.__enter__.return_value.value = dl
         return cm, dl
+
+    def test_download_reports_failure_without_saving(self, tmp_path):
+        """浏览器取消/失败下载：直接给出 failure 原因，不再落到 save_as ENOENT。"""
+        service = self._service(tmp_path)
+        page = MagicMock()
+        cm, dl = self._download_cm("x.zip")
+        dl.failure.return_value = "net::ERR_ABORTED"
+        page.expect_download.return_value = cm
+        result = self._run(service, "download", page, url="https://x/y.zip",
+                           save_path="dl")
+        assert result.error
+        assert "net::ERR_ABORTED" in result.output
+        dl.save_as.assert_not_called()
+
+    def test_download_save_as_error_includes_failure_reason(self, tmp_path):
+        """save_as ENOENT 时把 failure 信息一并回执，便于区分取消与临时文件丢失。"""
+        service = self._service(tmp_path)
+        page = MagicMock()
+        cm, dl = self._download_cm("x.zip")
+        dl.save_as.side_effect = OSError(
+            "ENOENT: no such file or directory, copyfile 'tmp/uuid' -> 'out'")
+        page.expect_download.return_value = cm
+        result = self._run(service, "download", page, url="https://x/y.zip",
+                           save_path="dl")
+        assert result.error
+        assert "ENOENT" in result.output
+        assert "none reported" in result.output
 
     def test_download_by_ref(self, tmp_path):
         service = self._service(tmp_path)
@@ -1063,6 +1091,31 @@ class TestEnhancedActions:
         assert "screenshots（RuntimeError: background tab）" in report
         assert "- `screenshots/`" not in report
         assert "- `snapshots/`" in report
+
+    def test_evidence_screenshot_falls_back_to_viewport(self, tmp_path):
+        """整页截图卡住时回退可视区域，仍应产出截图而不是记缺失。"""
+        from pathlib import Path
+
+        from core.browser_service import _write_evidence_files
+        page = MagicMock()
+        page.url = "https://example.com"
+        page.title.return_value = "Example"
+        page.aria_snapshot.return_value = "tree"
+        calls = []
+
+        def _shot(path=None, **kw):
+            calls.append(kw.get("full_page"))
+            if kw.get("full_page"):
+                raise TimeoutError("Page.screenshot: Timeout 10000ms exceeded")
+            Path(path).write_bytes(b"png")
+
+        page.screenshot.side_effect = _shot
+        written, missing = _write_evidence_files(
+            str(tmp_path), tab=0, requests=[], console=[], page_errors=[],
+            ws=[], page=page)
+        assert calls == [True, False]
+        assert "screenshots/" in written
+        assert not any("screenshots" in item for item in missing)
 
     def test_evidence_stop_files_receipt_lists_only_written(self, tmp_path):
         """回执 Files 只列实际产物；缺失的截图不能同时出现在 Files 里。"""
