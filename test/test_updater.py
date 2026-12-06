@@ -1300,7 +1300,9 @@ class TestAutoUpgradeSchedule:
             while len(calls) < 3 and time.time() < deadline:
                 time.sleep(0.01)
             assert len(calls) >= 3
-            assert calls[0] - started >= 0.14
+            # 启动延迟 0.15s；阈值留 50ms 余量。Event.wait 在 CI 上实测会
+            # 提前约 10ms 返回，0.14 的断言会偶发失败。
+            assert calls[0] - started >= 0.10
         finally:
             stop.set()
             thread.join(timeout=2)
