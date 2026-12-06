@@ -23,8 +23,8 @@ The algorithm matches ``references/export.md``. No third-party deps.
 from __future__ import annotations
 
 import argparse
-import math
 import html as html_entities
+import math
 import re
 import sys
 import xml.etree.ElementTree as ET
