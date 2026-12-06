@@ -29,7 +29,7 @@ def mini_pack(tmp_path, monkeypatch):
                    "---\r\n书名: 数学\r\n---\r\n# 有理数\r\n"
                    "## 正数与负数\r\n有理数的定义与勾股定理无关的示例内容。\r\n")
         z.writestr("aaaa1111-0000-0000/chapters/002.md",
-                   "---\n书名: 数学\n---\n整式的加减内容。\n")
+                   "---\n书名: 数学\n---\n# 第2章\n整式的加减内容。\n")
         z.writestr("bbbb2222-0000-0000/index.md",
                    "# 语文\n- [chapters/001.md](chapters/001.md) 春（10 字）\n")
         z.writestr("bbbb2222-0000-0000/chapters/001.md",
@@ -81,8 +81,18 @@ def test_outline_and_read(mini_pack):
     assert title == "整式" and "整式的加减" in body
     title, body = store.read_chapter("aaaa1111-0000-0000", "有理数")
     assert "勾股定理" in body
+    # outline 回显正文标题后，模型原样回传「第1章 有理数」也要能定位
+    title, body = store.read_chapter("aaaa1111-0000-0000", "第1章 有理数")
+    assert title == "有理数" and "勾股定理" in body
     with pytest.raises(ValueError):
         store.read_chapter("aaaa1111-0000-0000", "不存在")
+
+
+def test_chapter_headings_keeps_index_title_when_heading_has_no_name(mini_pack):
+    """正文只有「第2章」没有章名时，不能用它覆盖索引标题「整式」。"""
+    store = pack_store.PackStore()
+    title, _headings = store.chapter_headings("aaaa1111-0000-0000", "2")
+    assert title == "整式"
 
 
 def test_search_fts_and_like(mini_pack):

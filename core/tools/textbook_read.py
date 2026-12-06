@@ -45,12 +45,27 @@ class TextbookReadTool(TextbookToolBase):
             meta = "·".join(x for x in (found.get("stage"), found.get("subject"),
                                         found.get("edition"), found.get("grade"),
                                         found.get("volume")) if x)
-            # 章节标题本身可能已带「第3章」；关键词输入也不应拼成「第勾股定理章」。
+            # 展示正文里的真实章标题；索引标题可能不带章号，不能用文件序号
+            # 伪造「第N章」（文件 003.md 的正文可能是「第 11 章」）。
+            heading = ""
+            for line in body.splitlines():
+                if line.startswith("# "):
+                    heading = line[2:].strip()
+                    break
             chapter_text = str(chapter or "").strip()
-            label = f"第{chapter_text}章" if chapter_text.isdigit() else ""
-            prefix = f"{label} · " if label and not title.startswith(label) else ""
+            looks_like_chapter = bool(
+                heading
+                and (title in heading
+                     or (heading.startswith("第") and "章" in heading[:10]))
+            )
+            if looks_like_chapter:
+                display = heading
+            elif chapter_text.isdigit():
+                display = f"章节 {chapter_text} · {title}"
+            else:
+                display = title
             return ToolResult(
-                f"【{found['title']}】({meta}) {prefix}{title}\n\n{body}")
+                f"【{found['title']}】({meta}) {display}\n\n{body}")
         except pack_store.PackUnavailable as e:
             return ToolResult(str(e), error=True)
         except ValueError as e:

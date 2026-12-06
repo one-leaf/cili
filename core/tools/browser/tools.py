@@ -167,7 +167,8 @@ class BrowserTabsTool(BrowserActionTool):
     parameters = schema({
         "action": {"type": "string", "enum": ["list", "new", "switch", "close"]},
         "tab_id": {"type": "integer", "description": "Tab index for switch/close."},
-        "url": {"type": "string", "description": "URL for new."},
+        "url": {"type": "string",
+                "description": "URL for new (required when action=new)."},
     }, ("action",))
 
     def execute(self, action: str, tab_id: int | None = None, url: str | None = None):

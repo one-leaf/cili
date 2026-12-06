@@ -139,6 +139,29 @@ def test_background_tasks_scoped_by_owner_session():
         BackgroundTaskManager._tasks.update(saved)
 
 
+def test_background_list_labels_python_tasks(tools):
+    """python 后台任务在共享列表里显示 [python]，不再一律标成 [shell]。"""
+    from unittest.mock import MagicMock
+
+    from core.tools import get_tool_by_name
+    from core.tools.background import BackgroundTask, BackgroundTaskManager
+
+    saved = dict(BackgroundTaskManager._tasks)
+    BackgroundTaskManager._tasks.clear()
+    try:
+        for tid, kind in (("bg-sh", "shell"), ("bg-py", "python")):
+            proc = MagicMock()
+            proc.poll.return_value = None
+            BackgroundTaskManager.register(BackgroundTask(
+                task_id=tid, command=f"echo {tid}", kind=kind, process=proc))
+        result = get_tool_by_name(tools, "bash")._list_background_tasks()
+        assert "[shell]" in result.output
+        assert "[python]" in result.output
+    finally:
+        BackgroundTaskManager._tasks.clear()
+        BackgroundTaskManager._tasks.update(saved)
+
+
 def test_killed_background_task_reports_terminated(tools):
     """kill 后的 read 回执必须是 terminated，而不是 completed。"""
     from unittest.mock import MagicMock

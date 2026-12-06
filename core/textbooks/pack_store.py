@@ -278,8 +278,13 @@ class PackStore:
             if ref.isdigit():
                 idx = int(ref)
             else:
+                # 除「标题关键词」外，也接受完整正文标题（如「第 11 章 能源与
+                # 持续发展」）：outline 回显的正是这个标题，模型原样回传时
+                # 不能报找不到章节。
+                ref_core = _chapter_core(ref)
                 for k, (title, _) in mapping.items():
-                    if ref in title:
+                    if (ref in title
+                            or (ref_core and (ref_core in title or title in ref))):
                         idx = k
                         break
             if idx is None or idx not in mapping:
@@ -319,6 +324,12 @@ class PackStore:
                 if not seen_chapter_heading:
                     seen_chapter_heading = True
                     if _same_chapter_heading(title, text):
+                        # 索引标题可能不带章号（如「能源与可持续发展」），正文
+                        # 一级标题才是「第 11 章 …」；用正文标题回报，避免
+                        # 调用方把文件序号（第 3 个文件）当成教材章号。
+                        # 正文只有「第1章」这类空章名时不覆盖，保留索引标题。
+                        if _chapter_core(text):
+                            title = text
                         continue
                 break
             if compact and _is_noise_heading(text):

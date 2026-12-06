@@ -363,7 +363,8 @@ class TestReadUrlTool:
         result = tool.execute(url="https://example.com")
 
         assert result.error
-        assert "did not invoke the server-side fetcher" in result.output
+        assert "instead of starting the server-side fetch" in result.output
+        assert "does not prove the page is unreachable" in result.output
 
     def test_invoked_without_fetch_result_is_error(self, install_client):
         install_client(LLMResponse(content=[
@@ -375,7 +376,7 @@ class TestReadUrlTool:
         result = tool.execute(url="https://example.com")
 
         assert result.error
-        assert "started the fetch but no structured result" in result.output
+        assert "fetch was started but the endpoint returned no structured" in result.output
 
     def test_error_code_gets_hint(self, install_client):
         install_client(LLMResponse(content=[

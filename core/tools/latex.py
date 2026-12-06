@@ -146,6 +146,13 @@ class LatexTool(Tool):
 
         best = self._get_best_compiler()
         lines.append(f"\nBest available: {best}")
+        if best == "pdflatex" and "xelatex" in compilers:
+            # compile 遇到 ctex/xeCJK 会改用 xelatex；check 只说 pdflatex
+            # 会让用户以为最终也用 pdflatex。
+            lines.append(
+                "Note: documents using ctex/xeCJK are compiled with xelatex "
+                "automatically when available."
+            )
 
         return ToolResult("\n".join(lines))
 

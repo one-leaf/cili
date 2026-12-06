@@ -61,6 +61,8 @@ class TestCompilerDiscovery:
         assert "pdflatex" in result.output
         assert "xelatex" in result.output
         assert "Best available: pdflatex" in result.output
+        # check 不能只报 pdflatex：ctex/xeCJK 文档 compile 会切到 xelatex
+        assert "compiled with xelatex" in result.output
 
     def test_priority_tectonic_over_pdflatex(self, tool, monkeypatch):
         monkeypatch.setattr(

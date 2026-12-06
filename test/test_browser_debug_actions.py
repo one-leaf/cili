@@ -302,6 +302,15 @@ class TestStorageActions:
         assert "theme = dark" in result.output
         assert "auth_token = ***" in result.output
 
+    def test_sensitive_key_rules_consistent_across_kinds(self):
+        """同一键名在 localStorage 与 cookie 下应得到相同判定（tt_sess 曾相反）。"""
+        from core.browser_service import _cookie_sensitive, _storage_sensitive
+        for name in ("tt_sess", "tt_session", "tt_csrf", "tt_login"):
+            assert _storage_sensitive(name) is True
+            assert _cookie_sensitive(name, http_only=False) is True
+        assert _storage_sensitive("tt_local") is False
+        assert _cookie_sensitive("theme", http_only=False) is False
+
     def test_storage_get_does_not_mask_plain_key_names(self):
         service = _service()
         page = MagicMock()
@@ -354,11 +363,25 @@ class TestApiRouteEmulate:
         service = _service()
         page = MagicMock()
         _run(service, "route", page, action="delay", pattern="**/api/*",
-             delay_ms=0)
+             delay_ms=50)
         handler = page.route.call_args.args[1]
         route = MagicMock()
         handler(route)
+        # 延迟必须走 wait_for_timeout（不阻塞驱动线程），不能 time.sleep
+        page.wait_for_timeout.assert_called_once_with(50)
         route.continue_.assert_called_once_with()
+
+    def test_route_delay_ignores_closed_page(self):
+        """延迟期间页面被关闭：不再 continue，也不抛异常。"""
+        service = _service()
+        page = MagicMock()
+        page.wait_for_timeout.side_effect = RuntimeError("closed")
+        _run(service, "route", page, action="delay", pattern="**/api/*",
+             delay_ms=50)
+        handler = page.route.call_args.args[1]
+        route = MagicMock()
+        handler(route)
+        route.continue_.assert_not_called()
 
     def test_emulate_viewport_and_color(self):
         service = _service()

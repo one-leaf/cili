@@ -376,16 +376,19 @@ class DeepSeekReadUrlTool(_ServerToolBase):
             suffix = f" ({hint})" if hint else ""
             return ToolResult(f"Error: DeepSeek read URL failed: {error}{suffix}", error=True)
         if "web_fetch_tool_result" not in seen_blocks:
-            # 自述“工具不可用/我读不到”不是抓取结果；区分没调用与调用后无结果
-            reason = (
-                "the assistant started the fetch but no structured result came back"
-                if "deepseek_read_url" in invoked
-                else "the assistant did not invoke the server-side fetcher"
-            )
+            # 自述“工具不可用/我读不到”不是抓取结果；区分“没发起抓取”与
+            # “发起了但没拿到结构化结果”。前者不能推断页面不可达，旧文案把它
+            # 写成抓取失败会误导排查方向。
+            if "deepseek_read_url" in invoked:
+                reason = ("the fetch was started but the endpoint returned no "
+                          "structured fetch result (it may have answered in plain text)")
+            else:
+                reason = ("the model answered in text instead of starting the "
+                          "server-side fetch, so there is no fetch result; this "
+                          "does not prove the page is unreachable")
             return ToolResult(
-                f"Error: DeepSeek could not read the URL ({reason}). "
-                "The page may be blocked, JS-rendered, or unreachable from the "
-                "fetcher's network; retry or use browser.",
+                f"Error: DeepSeek read URL failed: {reason}. "
+                "Retry, or use browser for JS-rendered or blocked pages.",
                 error=True,
             )
 

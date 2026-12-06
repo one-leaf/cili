@@ -265,10 +265,18 @@ def _status_matches(status: int, expr: str) -> bool:
         return False
 
 
+# 存储键与 cookie 名共用的敏感词：同一名字在不同 kind 下应得到同一判定
+# （此前 storage 认 "session"、cookie 认 "sess"，tt_sess 在 localStorage 明文、
+# 在 cookie 里却被掩码）。
+_SENSITIVE_NAME_TOKENS = (
+    "token", "auth", "jwt", "session", "sess", "secret", "password",
+    "passwd", "csrf", "xsrf", "sso", "login",
+)
+
+
 def _storage_sensitive(key: str) -> bool:
     lowered = key.lower()
-    if any(token in lowered for token in
-           ("token", "auth", "jwt", "session", "secret", "password")):
+    if any(token in lowered for token in _SENSITIVE_NAME_TOKENS):
         return True
     # "key" 只在它是完整词（api_key / access-key / key）时才视为凭证；
     # 否则 fxkey、monkey 之类普通键也会被误掩码。
@@ -618,9 +626,10 @@ def _cookie_sensitive(name: str, http_only: bool) -> bool:
         return True
     if http_only:
         return True
+    if any(token in lname for token in _SENSITIVE_NAME_TOKENS):
+        return True
     return bool(re.search(
-        r"(auth|token|session|sess|jwt|csrf|xsrf|sso|login|passwd|password|secret|api[_-]?key|"
-        r"^__secure-|^__host-|connect\.sid|jsessionid)",
+        r"(api[_-]?key|^__secure-|^__host-|connect\.sid|jsessionid)",
         lname,
     ))
 
@@ -1374,9 +1383,30 @@ class BrowserService:
                 time.sleep(_CHROME_POLL_INTERVAL_S)
                 ticks += 1
 
-                # 先检查进程是否还活着
+                # 先检查进程是否还活着。launcher 退出不代表启动失败：Windows 上
+                # Edge/Chrome 可能把请求交给另一个实例后自己退出（code 0），真正的
+                # 浏览器进程稍后才监听 CDP；给一个宽限窗口继续等 CDP。
                 if self._chrome_process.poll() is not None:
-                    return False, f"Chrome exited immediately with code {self._chrome_process.returncode}"
+                    code = self._chrome_process.returncode
+                    logger.debug(
+                        f"[BrowserService] Chrome launcher exited (code {code}), "
+                        "waiting for the browser process"
+                    )
+                    # 用外层启动总预算继续等，不设独立短宽限：冷启动可能比固定
+                    # 宽限慢，提前判失败会把本可成功的启动报成错误。
+                    while time.monotonic() - start < _CHROME_START_TIMEOUT_S:
+                        if self._try_cdp_connect():
+                            self._chrome_process = self._find_chrome_process_by_profile()
+                            logger.debug(
+                                "[BrowserService] CDP ready via the browser process "
+                                "started by the launcher"
+                            )
+                            return True, ""
+                        time.sleep(_CHROME_POLL_INTERVAL_S)
+                    return False, (
+                        f"Chrome launcher exited with code {code} and CDP did not "
+                        f"become ready within {_CHROME_START_TIMEOUT_S:.0f}s"
+                    )
 
                 # 尝试 CDP 连接
                 if self._try_cdp_connect():
@@ -1598,8 +1628,10 @@ class BrowserService:
                 )
                 self._cdp_port = self._pick_free_port()
 
-            # 尝试连接到现有的 Chrome
-            if self._connect_browser():
+            # 尝试连接到现有的 Chrome。端口没监听时直接跳过：
+            # connect_over_cdp 对 ECONNREFUSED 会重试约 2.5s 才返回失败，
+            # reset 后每次首连都白等。
+            if self._is_port_listening(self._cdp_port) and self._connect_browser():
                 return None  # 已连接
 
             # 连接失败 - 检查 Chrome 是否已在运行
@@ -3447,10 +3479,18 @@ class BrowserService:
                 return ToolResult(f"Route aborted: {pattern}")
             if action == "delay":
                 def _delayed(route):
-                    # route 回调本身在 Playwright 调度线程；这里阻塞该回调即可
-                    # 延后本次请求，随后必须显式 continue，否则请求会悬空。
-                    time.sleep(max(0, delay_ms) / 1000.0)
-                    route.continue_()
+                    # 不能用 time.sleep：route 回调跑在 Playwright 调度线程上，
+                    # 睡死会连带卡住同页其它请求的事件派发。wait_for_timeout 走
+                    # 协议等待，期间驱动仍能处理其它事件。
+                    try:
+                        page.wait_for_timeout(max(0, delay_ms))
+                    except Exception:  # noqa: BLE001
+                        # 延迟期间页面被关闭（reset / 关 tab）：请求随之作废。
+                        return
+                    try:
+                        route.continue_()
+                    except Exception:  # noqa: BLE001
+                        pass
                 page.route(pattern, _delayed)
                 return ToolResult(f"Route delayed {delay_ms}ms: {pattern}")
             return ToolResult(f"Error: unknown route action '{action}'", error=True)

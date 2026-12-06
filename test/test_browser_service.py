@@ -492,6 +492,31 @@ class TestCdpPortFallback:
         assert service._chrome_process is not None
         assert service._chrome_process.pid == 4321
 
+    def test_start_chrome_launcher_exit_waits_for_browser(self, tmp_path):
+        """launcher 以 code 0 退出后继续等 CDP：reset 后首次启动的偶发失败。"""
+        from core.browser_service import BrowserService
+        service = BrowserService()
+        service._chrome_process = None
+        service._cdp_port = 9222
+        service._project_root = str(tmp_path)
+
+        mock_proc = MagicMock()
+        mock_proc.poll.return_value = 0
+        mock_proc.returncode = 0
+        browser_ref = MagicMock()
+
+        with patch.object(service, "_is_port_listening", return_value=False), \
+             patch.object(service, "_try_cdp_connect", return_value=True), \
+             patch.object(service, "_find_chrome_process_by_profile",
+                          return_value=browser_ref), \
+             patch.object(service, "_find_browser", return_value="C:\\fake\\chrome.exe"), \
+             patch("core.browser_service.subprocess.Popen", return_value=mock_proc), \
+             patch("core.browser_service.time.sleep"):
+            success, msg = service._start_chrome(9222)
+
+        assert success is True, msg
+        assert service._chrome_process is browser_ref
+
     def test_start_chrome_foreign_process_not_killed_switches_port(self):
         """W11: 端口被非本项目进程占用且 CDP 连不上时，不误杀，改用随机端口。"""
         from core.browser_service import BrowserService

@@ -318,6 +318,16 @@ class TestMessageBusTool:
         # 计数是「队列里全部消息」；未读数单独报出，避免与 receive/check 口径冲突
         assert "1 unread" in result.output
 
+    def test_clear_action_reports_zero_unread(self):
+        """已注入（已读）消息被 clear 时明确写 0 unread，避免看起来像 check 漏报。"""
+        self.bus.register_session("test-session")
+        self.bus.send("other", "test-session", "msg")
+        self.bus.receive("test-session")  # mark_read
+        tool = self._make_tool()
+        result = tool.execute(action="clear")
+        assert not result.error
+        assert "Cleared 1 message(s) (0 unread)" in result.output
+
     def test_list_sessions_empty(self):
         tool = self._make_tool()
         result = tool.execute(action="list_sessions")
@@ -360,6 +370,16 @@ class TestMessageBusTool:
         assert "2" in result.output
         assert "master" in result.output
         assert "worker-1" in result.output
+
+    def test_list_agents_groups_aliases_of_same_session(self):
+        """exec_id 与 label 同属一个会话时只列一行，不重复成多个 agent。"""
+        self.bus.register_agent("agent-1", "sess-1")
+        self.bus.register_agent("translate-doc", "sess-1")
+        tool = self._make_tool()
+        result = tool.execute(action="list_agents")
+        assert not result.error
+        assert result.output.count("session: sess-1") == 1
+        assert "agent-1" in result.output and "translate-doc" in result.output
 
     def test_list_agents_empty(self):
         tool = self._make_tool()

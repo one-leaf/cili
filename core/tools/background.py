@@ -37,12 +37,17 @@ def owner_session_id(session: Any) -> str:
     )
 
 
+# 用 subprocess 跑的任务类型：bash/pwsh 命令与 python 脚本。
+# 两者共享 process 状态轮询逻辑，只在列表展示的 kind 上区分。
+_PROCESS_KINDS = ("shell", "python")
+
+
 @dataclass
 class BackgroundTask:
     """A background task (shell command or SessionRunner).
 
     Supports two task types:
-    - "shell": subprocess.Popen (command execution)
+    - "shell"/"python": subprocess.Popen (command execution)
     - "session": SessionRunner instance (autonomous runner loop)
     """
     task_id: str
@@ -58,7 +63,7 @@ class BackgroundTask:
     # 会话归属（/status 聚合与后台停止按 workspace+session 过滤）
     workspace_uuid: str = ""
     session_id: str = ""  # root master session id
-    kind: str = ""  # "agent" | "shell"
+    kind: str = ""  # "agent" | "shell" | "python"
     label: str = ""
 
     # 停止意图：UI 停后台后置位；run_runner 收尾时据此抑制自动恢复
@@ -105,7 +110,7 @@ class BackgroundTaskManager:
         """任务是否已结束（不依赖 list_tasks 的轮询刷新）。"""
         if task.status in ("completed", "killed", "stopped", "error"):
             return True
-        if task.kind == "shell" and task.process is not None:
+        if task.kind in _PROCESS_KINDS and task.process is not None:
             return task.process.poll() is not None
         if task.kind == "agent":
             return task.result is not None
@@ -119,7 +124,7 @@ class BackgroundTaskManager:
         """
         if task.status in ("completed", "killed", "stopped", "error"):
             return False
-        if task.kind == "shell" and task.process is not None:
+        if task.kind in _PROCESS_KINDS and task.process is not None:
             return task.process.poll() is None
         if task.kind == "agent":
             return task.result is None
@@ -168,10 +173,13 @@ class BackgroundTaskManager:
             for task in sorted(tasks, key=lambda t: t.created_at)
         ]
         agents = sum(1 for task in tasks if task.kind == "agent")
-        shells = len(tasks) - agents
+        # 未标 kind 的旧任务按 shell 计，避免从 active 总数里消失。
+        shells = sum(1 for task in tasks if task.kind in ("", "shell"))
+        pythons = sum(1 for task in tasks if task.kind == "python")
         return {
             "agents": agents,
             "shells": shells,
+            "pythons": pythons,
             "active": len(tasks),
             "items": items,
         }
@@ -209,7 +217,7 @@ class BackgroundTaskManager:
                 if session_id and task.session_id and task.session_id != session_id:
                     continue
                 # Check status
-                if task.kind == "shell" and task.process:
+                if task.kind in _PROCESS_KINDS and task.process:
                     if task.process.poll() is not None and task.status not in ("killed", "stopped"):
                         task.status = "completed"
                         task.exit_code = task.process.returncode
@@ -275,12 +283,14 @@ class BackgroundMixin:
         command: str,
         *,
         shell: str = "bash",
+        kind: str = "shell",
     ) -> ToolResult:
         """Start a command in background and return task_id.
 
         Args:
             command: Shell command to execute.
             shell: "bash"（默认）或 "pwsh"，决定命令前缀与 Popen argv。
+        kind: 任务类型标签（"shell" / "python"），仅用于列表展示。
         """
         task_id = BackgroundTaskManager.allocate_task_id()
 
@@ -370,7 +380,7 @@ class BackgroundMixin:
                 output_queue=output_queue,
                 workspace_uuid=getattr(self, "workspace_uuid", ""),
                 session_id=owner_session_id(getattr(self, "session", None)),
-                kind="shell",
+                kind=kind,
                 label=command[:100],
             )
 

@@ -51,7 +51,11 @@ class TextbookOutlineTool(TextbookToolBase):
                 return error
             if chapter and chapter.lower() in ("all", "全部", "每章"):
                 outline = store.outline(found["cid"])
-                lines = [f"【{found['title']}】全部章节目录（小节已过滤活动标题）", ""]
+                lines = [
+                    f"【{found['title']}】全部章节目录（小节已过滤活动标题；"
+                    f"方括号内序号可直接传给 textbook_read）",
+                    "",
+                ]
                 for line in outline.splitlines():
                     m = _INDEX_LINE.match(line)
                     if not m:
@@ -61,9 +65,9 @@ class TextbookOutlineTool(TextbookToolBase):
                         ch_title, headings = store.chapter_headings(
                             found["cid"], idx, compact=compact)
                     except Exception as e:  # noqa: BLE001 —— 单章失败不阻断
-                        lines.append(f"## 第{int(idx)}章 {title}（读取失败: {e}）")
+                        lines.append(f"## [{int(idx)}] {title}（读取失败: {e}）")
                         continue
-                    lines.append(f"## 第{int(idx)}章 {ch_title}")
+                    lines.append(f"## [{int(idx)}] {ch_title}")
                     body = [h for h in headings if h != ch_title]
                     lines += [f"- {h}" for h in body] or ["- （本章无可列举的小节标题）"]
                     lines.append("")
@@ -75,7 +79,9 @@ class TextbookOutlineTool(TextbookToolBase):
                     return ToolResult(
                         f"「{title}」内没有可识别的篇目标题"
                         f"（可能是活动单元或纯文本章节，可直接用 textbook_read 阅读全文）。")
-                lines = [f"【{found['title']}】第{chapter}章 · {title}"
+                # chapter 参数是索引序号/关键词，未必等于教材章号（正文标题
+                # 才带「第 11 章」）；这里用中性写法，避免把序号当章号。
+                lines = [f"【{found['title']}】章节 {chapter} · {title}"
                          f"（共 {len(headings)} 个标题）", ""]
                 lines += [f"- {h}" for h in headings]
                 return ToolResult("\n".join(lines))

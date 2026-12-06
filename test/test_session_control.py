@@ -71,14 +71,16 @@ def test_owner_session_id_prefers_master():
 def test_snapshot_filters_workspace_and_session():
     _task("agent-1", ws="ws-1", sid="sess-1", kind="agent")
     _task("bg-1", ws="ws-1", sid="sess-1", kind="shell")
+    _task("py-1", ws="ws-1", sid="sess-1", kind="python")
     _task("agent-2", ws="ws-2", sid="sess-1", kind="agent")
     _task("agent-3", ws="ws-1", sid="sess-2", kind="agent")
 
     snap = BackgroundTaskManager.session_snapshot("ws-1", "sess-1")
     assert snap["agents"] == 1
     assert snap["shells"] == 1
-    assert snap["active"] == 2
-    assert {item["task_id"] for item in snap["items"]} == {"agent-1", "bg-1"}
+    assert snap["pythons"] == 1
+    assert snap["active"] == 3
+    assert {item["task_id"] for item in snap["items"]} == {"agent-1", "bg-1", "py-1"}
 
 
 def test_snapshot_excludes_finished_tasks():

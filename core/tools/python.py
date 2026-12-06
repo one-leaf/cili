@@ -295,7 +295,7 @@ class PythonTool(Tool):
             cmd += " " + " ".join(shlex.quote(a) for a in args.split())
 
         if run_in_background:
-            return self._start_background_task(cmd)
+            return self._start_background_task(cmd, kind="python")
         return self._run_bash(cmd, timeout=300)
 
     @staticmethod
@@ -345,7 +345,7 @@ class PythonTool(Tool):
                 f.write(code)
                 temp_path = f.name
             cmd = f'MPLCONFIGDIR="{mpl_config_dir}" PYTHONIOENCODING=utf-8 "{python_exe}" "{temp_path}"'
-            return self._start_background_task(cmd)
+            return self._start_background_task(cmd, kind="python")
 
         return self._run_bash(f'MPLCONFIGDIR="{mpl_config_dir}" PYTHONIOENCODING=utf-8 "{python_exe}" -', timeout=300, stdin=code)
 

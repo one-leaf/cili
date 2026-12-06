@@ -330,9 +330,10 @@ def _cmd_status(
         ctx.chat.workspace_uuid, sid, running=runner_running
     )
     bg = activity["background"]
-    lines.append(
-        f"- 后台任务：{bg['active']}（agent {bg['agents']} / shell {bg['shells']}）"
-    )
+    counts = f"agent {bg['agents']} / shell {bg['shells']}"
+    if bg.get("pythons"):
+        counts += f" / python {bg['pythons']}"
+    lines.append(f"- 后台任务：{bg['active']}（{counts}）")
 
     if footer_lines:
         lines.extend(footer_lines(ctx))

@@ -178,23 +178,29 @@ class MessageBusTool(Tool):
             agents = bus.list_agents()
             if not agents:
                 return ToolResult("No registered agents")
-            lines = [f"Registered agents ({len(agents)}):"]
+            # 同一会话通常注册多个名字（exec_id + 任务 label），逐条列会重复
+            # 成多行、看起来像多个 agent；按会话合并成一行。
+            grouped: dict[str, list[dict]] = {}
             for a in agents:
-                name = a["agent_name"]
-                sid = a["session_id"]
-                unread = a["unread_count"]
+                grouped.setdefault(a["session_id"], []).append(a)
+            lines = [
+                f"Registered agents ({len(grouped)} session(s), "
+                f"{len(agents)} name(s)):"
+            ]
+            for sid, rows in grouped.items():
+                names = ", ".join(r["agent_name"] for r in rows)
+                unread = rows[0]["unread_count"]
                 marker = f" [{unread} unread]" if unread > 0 else ""
-                lines.append(f"  - {name} (session: {sid}){marker}")
+                lines.append(f"  - {names} (session: {sid}){marker}")
             return ToolResult("\n".join(lines))
 
         elif action == "clear":
             # 队列里含已注入（已读）但尚未 clear 的消息，count 是全部清除数；
-            # 同时报未读数，避免与 receive/check 的「无待读」口径冲突。
+            # 未读数始终一并报出，避免与 check 的「无待读」看起来矛盾
+            # （0 unread 时旧输出只说 Cleared 3，像是 check 漏了消息）。
             unread = bus.unread_count(current_session_id)
             count = bus.clear(current_session_id)
-            if unread:
-                return ToolResult(f"Cleared {count} message(s) ({unread} unread)")
-            return ToolResult(f"Cleared {count} message(s)")
+            return ToolResult(f"Cleared {count} message(s) ({unread} unread)")
 
         else:
             return ToolResult(f"Error: unknown action '{action}'", error=True)
