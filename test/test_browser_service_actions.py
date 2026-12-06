@@ -1064,6 +1064,59 @@ class TestEnhancedActions:
         assert "- `screenshots/`" not in report
         assert "- `snapshots/`" in report
 
+    def test_evidence_stop_files_receipt_lists_only_written(self, tmp_path):
+        """回执 Files 只列实际产物；缺失的截图不能同时出现在 Files 里。"""
+        service = self._service()
+        service._evidence_dir = str(tmp_path)
+        sess = service._read_session()
+        sess.evidence_tab = 1
+        sess.evidence_since = 0.0
+        page = MagicMock()
+        page.aria_snapshot.return_value = "tree"
+        page.screenshot.side_effect = TimeoutError(
+            "Page.screenshot: Timeout 10000ms exceeded")
+        result = self._run(service, "evidence_stop", page, tab_index=1)
+        assert not result.error
+        files_line = next(ln for ln in result.output.splitlines()
+                          if ln.startswith("Files:"))
+        assert "screenshots/" not in files_line
+        assert "network.har" in files_line
+        assert "Missing: screenshots" in result.output
+
+    def test_evidence_har_skips_extension_requests(self, tmp_path):
+        """证据包 HAR 与请求计数不含 chrome-extension:// 流量。"""
+        import json
+        service = self._service()
+        service._evidence_dir = str(tmp_path)
+        sess = service._read_session()
+        sess.evidence_tab = 1
+        sess.evidence_since = 0.0
+        service._request_buffers = {1: [
+            {"ts": 1.0, "url": "http://x/page", "method": "GET"},
+            {"ts": 2.0, "url": "chrome-extension://abc/background.js",
+             "method": "GET"},
+        ]}
+        page = MagicMock()
+        page.aria_snapshot.return_value = "tree"
+        result = self._run(service, "evidence_stop", page, tab_index=1)
+        assert not result.error
+        har = json.loads((tmp_path / "network.har").read_text(encoding="utf-8"))
+        assert [e["request"]["url"] for e in har["log"]["entries"]] == ["http://x/page"]
+        report = (tmp_path / "report.md").read_text(encoding="utf-8")
+        assert "网络请求：1" in report
+        assert "已隐藏扩展请求 1" in report
+
+    def test_context_export_receipt_wording(self, tmp_path):
+        """回执写「导出所用 tab」，不给模型造成 tab 是活跃页的误解。"""
+        service = self._service()
+        page = MagicMock()
+        page.context.storage_state.return_value = {"cookies": [], "origins": []}
+        result = self._run(service, "context_export_storage", page,
+                           path=str(tmp_path / "state.json"), tab_index=0)
+        assert not result.error
+        assert "exported from tab" in result.output
+        assert "active tab" not in result.output
+
     def test_context_export_receipt_reports_context_and_counts(self, tmp_path):
         """导出回执要写明 context、cookie/origin 数量，并提示凭证风险。"""
         service = self._service()

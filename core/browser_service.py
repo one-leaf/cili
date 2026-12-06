@@ -102,6 +102,11 @@ _DOWNLOAD_TIMEOUT_MS = 15000
 IDLE_CLOSE_SECONDS = 30 * 60
 _IDLE_CHECK_INTERVAL_S = 60
 _SCREENSHOT_TIMEOUT_MS = 20000
+# 证据截图超时（ms）：后台标签页偶发卡在渲染，不能沿用 30s 默认值白等
+_EVIDENCE_SHOT_TIMEOUT_MS = 10000
+# 证据包文件回执的固定顺序（只列实际写出的文件）
+_EVIDENCE_FILE_ORDER = ("trace.zip", "network.har", "bodies/", "console.log",
+                        "page-errors.log", "report.md", "snapshots/", "screenshots/")
 
 # 改变页面状态的动作：结果末尾追加 Page 状态，模型不必自己再查一次
 _STATEFUL_OPS = frozenset({
@@ -303,13 +308,19 @@ def _har_headers(headers) -> list[dict]:
 
 def _write_evidence_files(path: str, *, tab: int, requests: list[dict],
                           console: list, page_errors: list[dict],
-                          ws: list[dict], page, has_trace: bool = False) -> list[str]:
+                          ws: list[dict], page, has_trace: bool = False,
+                          ) -> tuple[set[str], list[str]]:
     """把当前缓冲写成证据文件；失败不抛出（证据缺失不应让工具失败）。
 
-    返回未能写出的文件列表，供 report.md 与工具回执如实标注。
+    返回 (已写出的文件, 未能写出的文件)，供 report.md 与工具回执如实标注。
     """
-    written: set[str] = set()
+    written: set[str] = {"trace.zip"} if has_trace else set()
     missing: list[str] = []
+    # chrome-extension:// 是浏览器扩展自身流量，不属于被测页面；数量在报告里注明
+    raw_requests = requests
+    requests = [r for r in raw_requests
+                if not str(r.get("url", "")).startswith("chrome-extension://")]
+    hidden_ext = len(raw_requests) - len(requests)
     try:
         entries = []
         for r in requests:
@@ -342,6 +353,7 @@ def _write_evidence_files(path: str, *, tab: int, requests: list[dict],
             with open(os.path.join(bodies_dir, f"{i}.txt"), "w",
                       encoding="utf-8") as f:
                 f.write(str(r["body_text"]))
+        written.add("bodies/")
         written.add("network.har")
     except Exception as exc:  # noqa: BLE001 —— 失败要写进报告，不能静默
         missing.append(f"network.har（{type(exc).__name__}: {exc}）")
@@ -369,14 +381,16 @@ def _write_evidence_files(path: str, *, tab: int, requests: list[dict],
         snap_dir = os.path.join(path, "snapshots")
         os.makedirs(snap_dir, exist_ok=True)
         with open(os.path.join(snap_dir, f"tab-{tab}.txt"), "w", encoding="utf-8") as f:
-            f.write(page.aria_snapshot(mode="ai"))
+            f.write(page.aria_snapshot(mode="ai",
+                                       timeout=_EVIDENCE_SHOT_TIMEOUT_MS))
         written.add("snapshots/")
     except Exception as exc:  # noqa: BLE001 —— 失败要写进报告，不能静默
         missing.append(f"snapshots（{type(exc).__name__}: {exc}）")
     try:
         shot_dir = os.path.join(path, "screenshots")
         os.makedirs(shot_dir, exist_ok=True)
-        page.screenshot(path=os.path.join(shot_dir, f"tab-{tab}.png"), full_page=True)
+        page.screenshot(path=os.path.join(shot_dir, f"tab-{tab}.png"),
+                        full_page=True, timeout=_EVIDENCE_SHOT_TIMEOUT_MS)
         written.add("screenshots/")
     except Exception as exc:  # noqa: BLE001 —— 后台标签页截图可能失败，需可见
         missing.append(f"screenshots（{type(exc).__name__}: {exc}）")
@@ -386,8 +400,10 @@ def _write_evidence_files(path: str, *, tab: int, requests: list[dict],
             f.write(f"- 时间：{time.strftime('%Y-%m-%d %H:%M:%S')}\n")
             f.write(f"- URL：{page.url}\n")
             f.write(f"- 标题：{page.title()}\n")
-            f.write(f"- 网络请求：{len(requests)}（failed: "
-                    f"{sum(1 for r in requests if r.get('failure') or r.get('status') == 0)}）\n")
+            failed = sum(1 for r in requests
+                         if r.get("failure") or r.get("status") == 0)
+            hidden_note = f"；已隐藏扩展请求 {hidden_ext}" if hidden_ext else ""
+            f.write(f"- 网络请求：{len(requests)}（failed: {failed}{hidden_note}）\n")
             f.write(f"- Console：{len(console)} 条\n")
             f.write(f"- PageError：{len(page_errors)} 条\n")
             f.write(f"- WebSocket 帧：{len(ws)} 条\n")
@@ -396,6 +412,8 @@ def _write_evidence_files(path: str, *, tab: int, requests: list[dict],
                 f.write("- `trace.zip`：Playwright trace\n")
             if "network.har" in written:
                 f.write("- `network.har`：网络请求（HAR 结构）\n")
+            if "bodies/" in written:
+                f.write("- `bodies/`：响应正文（按 HAR 条目序号命名）\n")
             if "console.log" in written:
                 f.write("- `console.log`：Console 输出\n")
             if "page-errors.log" in written:
@@ -407,9 +425,10 @@ def _write_evidence_files(path: str, *, tab: int, requests: list[dict],
                 f.write("\n## 缺失\n\n")
                 for item in missing:
                     f.write(f"- {item}\n")
+        written.add("report.md")
     except Exception as exc:  # noqa: BLE001
         missing.append(f"report.md（{type(exc).__name__}: {exc}）")
-    return missing
+    return written, missing
 
 
 def _capture_failure_evidence(service, page, tab: int, base_dir: str) -> str:
@@ -1774,7 +1793,7 @@ class BrowserService:
             origins = len(state.get("origins") or [])
             return ToolResult(
                 f"Storage state exported: {path}\n"
-                f"Context: {context_id} (active tab {self._find_tab_index(page)})\n"
+                f"Context: {context_id} (exported from tab {self._find_tab_index(page)})\n"
                 f"Cookies: {cookies} | Origins with storage: {origins}\n"
                 "Warning: the file contains live login credentials; keep it private.",
                 meta={"path": path, "context_id": context_id,
@@ -3467,7 +3486,7 @@ class BrowserService:
             recorded_page = self._get_page(report_tab)
             if recorded_page is not None and recorded_page.is_closed():
                 recorded_page = None
-            missing = _write_evidence_files(
+            written, missing = _write_evidence_files(
                 path,
                 tab=report_tab,
                 requests=_since_dicts(self._request_buffers),
@@ -3482,11 +3501,12 @@ class BrowserService:
             sess.evidence_tabs = set()
             sess.evidence_since = 0.0
             sess.evidence_context = None
+            files = [name for name in _EVIDENCE_FILE_ORDER if name in written]
+            files_note = ", ".join(files) if files else "(none)"
             missing_note = (f"\nMissing: {', '.join(missing)}" if missing else "")
             return ToolResult(
                 f"Evidence saved to {path}\n"
-                f"Files: trace.zip, network.har, console.log, page-errors.log, "
-                f"report.md, snapshots/, screenshots/{missing_note}",
+                f"Files: {files_note}{missing_note}",
                 meta={"path": path, "missing": missing},
             )
 
