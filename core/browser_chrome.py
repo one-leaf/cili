@@ -232,6 +232,13 @@ def build_chrome_command(chrome_path: str, port: int, user_data_dir: str) -> lis
         "--no-default-browser-check",
         "--disable-gpu",  # 禁用 GPU 加速，减少问题
         "--disable-dev-shm-usage",  # 避免 /dev/shm 空间不足
+        # 关闭 Edge 的 HTTPS-First 自动升级：http:// 被强制升级到 https:// 后，
+        # 证书异常的站点会直接报 ERR_BLOCKED_BY_CLIENT，按原 scheme 访问。
+        # msEdgeSyncConsent：隐式登录后的「同步浏览数据」确认框由自动化托管，
+        # 不需要同步；关掉以免每次启动都弹窗挡住页面。
+        "--disable-features=HttpsFirstBalancedModeAutoEnable,msEdgeSyncConsent",
+        # 同步引擎一并关闭，避免同步确认框和后台数据同步。
+        "--disable-sync",
     ]
 
 

@@ -222,7 +222,6 @@ class TestEnhancedActions:
         service._ensure_connected = lambda: None
         service._ensure_page = lambda tab_index=None: 0
         service._get_page = lambda tab_index=None: page
-        service._apply_stealth = lambda: None
         service._run_in_worker = lambda func, timeout=None: func()
 
         def raise_unknown(_page):
@@ -565,6 +564,42 @@ class TestEnhancedActions:
         assert result.meta["url"] == "about:blank"
 
     # ─── console / requests filters ──────────────────────────────
+
+    def test_response_capture_appends_before_body_read(self):
+        """resp.body() 阻塞/失败也不能让请求条目丢失（先入缓冲再读 body）。"""
+        from collections import deque
+        service = self._service()
+        buf = deque()
+        resp = MagicMock()
+        resp.url = "http://x/api"
+        resp.status = 200
+        resp.headers = {"content-type": "application/json",
+                        "content-length": "17"}
+        resp.request.method = "GET"
+        resp.request.resource_type = "fetch"
+        resp.request.headers = {}
+        resp.request.post_data = None
+        resp.request.timing = {}
+        resp.body.side_effect = RuntimeError("No resource with given identifier")
+        service._capture_response(buf, resp)
+        assert len(buf) == 1
+        assert buf[0]["url"] == "http://x/api"
+        assert buf[0]["status"] == 200
+
+    def test_execute_operation_pumps_pending_events(self):
+        """每次操作执行前统一泵一次事件队列，读缓冲不会看到空闲期的旧数据。"""
+        from core.tools.base import ToolResult
+        service = self._service()
+        page = MagicMock()
+        service._ensure_connected = lambda: None
+        service._ensure_page = lambda tab_index=None: 0
+        service._get_page = lambda tab_index=None: page
+        with patch.object(service, "_pump_events") as pump, \
+                patch.object(service, "_run_in_worker",
+                             side_effect=lambda fn, timeout=None: fn()):
+            result = service._execute_operation("requests", lambda p: ToolResult("ok"))
+        assert result.output == "ok"
+        pump.assert_called_once_with(page)
 
     def test_console_limit_and_type_filter(self):
         from collections import deque
@@ -1110,12 +1145,46 @@ class TestEnhancedActions:
             Path(path).write_bytes(b"png")
 
         page.screenshot.side_effect = _shot
+        notes = []
         written, missing = _write_evidence_files(
             str(tmp_path), tab=0, requests=[], console=[], page_errors=[],
-            ws=[], page=page)
-        assert calls == [True, False]
+            ws=[], page=page, notes=notes)
+        # 整页 → 整页重试 → 可视区兜底
+        assert calls == [True, True, False]
         assert "screenshots/" in written
         assert not any("screenshots" in item for item in missing)
+        assert notes and notes[0].startswith("screenshots/（可视区回退")
+        report = (tmp_path / "report.md").read_text(encoding="utf-8")
+        assert "可视区回退" in report
+
+    def test_evidence_screenshot_retries_full_page_in_foreground(self, tmp_path):
+        """后台页连续整页超时后切前台重试，成功后把原页面切回来。"""
+        from pathlib import Path
+
+        from core.browser_service import _write_evidence_files
+        page = MagicMock()
+        page.url = "https://example.com"
+        page.title.return_value = "Example"
+        page.aria_snapshot.return_value = "tree"
+        restore = MagicMock()
+        calls = []
+
+        def _shot(path=None, **kw):
+            calls.append(kw.get("full_page"))
+            if kw.get("full_page") and calls.count(True) < 3:
+                raise TimeoutError("Page.screenshot: Timeout 10000ms exceeded")
+            Path(path).write_bytes(b"png")
+
+        page.screenshot.side_effect = _shot
+        written, missing = _write_evidence_files(
+            str(tmp_path), tab=0, requests=[], console=[], page_errors=[],
+            ws=[], page=page, focus_restore_page=restore)
+        assert calls == [True, True, True]
+        page.bring_to_front.assert_called_once()
+        restore.bring_to_front.assert_called_once()
+        assert "screenshots/" in written
+        assert not missing
+        assert "可视区回退" not in (tmp_path / "report.md").read_text(encoding="utf-8")
 
     def test_evidence_stop_files_receipt_lists_only_written(self, tmp_path):
         """回执 Files 只列实际产物；缺失的截图不能同时出现在 Files 里。"""

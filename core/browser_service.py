@@ -12,6 +12,7 @@ import json
 import logging
 import os
 import re
+import struct
 import subprocess
 import threading
 import time
@@ -306,16 +307,34 @@ def _har_headers(headers) -> list[dict]:
             for k, v in _redact_headers(headers).items()]
 
 
+def _png_size(path: str) -> tuple[int, int] | None:
+    """读 PNG 的 IHDR 得到像素尺寸；文件不存在或非 PNG 返回 None。"""
+    try:
+        with open(path, "rb") as f:
+            head = f.read(24)
+        if head[:8] == b"\x89PNG\r\n\x1a\n":
+            return struct.unpack(">II", head[16:24])
+    except Exception:  # noqa: BLE001 —— 只用于报告标注，读不到就不写尺寸
+        pass
+    return None
+
+
 def _write_evidence_files(path: str, *, tab: int, requests: list[dict],
                           console: list, page_errors: list[dict],
                           ws: list[dict], page, has_trace: bool = False,
+                          focus_restore_page=None,
+                          notes: list[str] | None = None,
                           ) -> tuple[set[str], list[str]]:
     """把当前缓冲写成证据文件；失败不抛出（证据缺失不应让工具失败）。
 
+    focus_restore_page：整页截图连续超时后，临时把证据页切到前台重试，
+    成功后切回该页（后台标签页没有合成帧，切前台是唯一稳定的整页截图方式）。
+    notes：回退/截断等需要写进工具回执的说明。
     返回 (已写出的文件, 未能写出的文件)，供 report.md 与工具回执如实标注。
     """
     written: set[str] = {"trace.zip"} if has_trace else set()
     missing: list[str] = []
+    shot_note = ""
     # chrome-extension:// 是浏览器扩展自身流量，不属于被测页面；数量在报告里注明
     raw_requests = requests
     requests = [r for r in raw_requests
@@ -390,12 +409,54 @@ def _write_evidence_files(path: str, *, tab: int, requests: list[dict],
         shot_dir = os.path.join(path, "screenshots")
         os.makedirs(shot_dir, exist_ok=True)
         shot_path = os.path.join(shot_dir, f"tab-{tab}.png")
+
+        def _shoot(full_page: bool) -> None:
+            page.screenshot(path=shot_path, full_page=full_page,
+                            timeout=_EVIDENCE_SHOT_TIMEOUT_MS)
+
+        def _shoot_full_with_focus() -> bool:
+            """后台页整页截图无合成帧；临时切前台再截，成功后把原页面切回来。"""
+            if focus_restore_page is None:
+                return False
+            try:
+                page.bring_to_front()
+            except Exception:  # noqa: BLE001
+                return False
+            try:
+                _shoot(True)
+                return True
+            except Exception:  # noqa: BLE001
+                return False
+            finally:
+                if focus_restore_page is not page:
+                    try:
+                        focus_restore_page.bring_to_front()
+                    except Exception:  # noqa: BLE001 —— 切不回前台不影响证据
+                        pass
+
         try:
-            page.screenshot(path=shot_path, full_page=True,
-                            timeout=_EVIDENCE_SHOT_TIMEOUT_MS)
-        except Exception:  # noqa: BLE001 —— 后台页/长页无合成帧时回退可视区域
-            page.screenshot(path=shot_path, full_page=False,
-                            timeout=_EVIDENCE_SHOT_TIMEOUT_MS)
+            _shoot(True)
+        except Exception:  # noqa: BLE001 —— 后台页首轮偶发超时，再试一次
+            try:
+                _shoot(True)
+            except Exception:  # noqa: BLE001
+                if not _shoot_full_with_focus():
+                    # 最终兜底：可视区截图；长页会截断，必须写进报告与回执。
+                    _shoot(False)
+                    size = _png_size(shot_path)
+                    dims = f" {size[0]}×{size[1]}" if size else ""
+                    scroll_height = 0
+                    try:
+                        scroll_height = int(page.evaluate(
+                            "document.documentElement.scrollHeight") or 0)
+                    except Exception:  # noqa: BLE001
+                        pass
+                    shot_note = f"screenshots/（可视区回退{dims}"
+                    if size and scroll_height > size[1]:
+                        shot_note += f"，页面高 {scroll_height}，长页可能截断"
+                    shot_note += "）"
+                    if notes is not None:
+                        notes.append(shot_note)
         written.add("screenshots/")
     except Exception as exc:  # noqa: BLE001 —— 后台标签页截图可能失败，需可见
         missing.append(f"screenshots（{type(exc).__name__}: {exc}）")
@@ -423,9 +484,10 @@ def _write_evidence_files(path: str, *, tab: int, requests: list[dict],
                 f.write("- `console.log`：Console 输出\n")
             if "page-errors.log" in written:
                 f.write("- `page-errors.log`：页面异常\n")
-            for name in ("snapshots/", "screenshots/"):
-                if name in written:
-                    f.write(f"- `{name}`\n")
+            if "snapshots/" in written:
+                f.write("- `snapshots/`\n")
+            if "screenshots/" in written:
+                f.write(f"- `{shot_note or 'screenshots/'}`\n")
             if missing:
                 f.write("\n## 缺失\n\n")
                 for item in missing:
@@ -547,26 +609,6 @@ def ensure_editable(loc, entry: dict, ref: str, action: str) -> None:
     if _is_editable_element(loc):
         return
     ensure_actionable(entry, ref, _EDITABLE_ROLES, action)
-
-# Try to import stealth
-# playwright-stealth 2.x 删除了函数式 stealth_sync，改成 Stealth 实例方法；
-# 1.x 仍只有 stealth_sync。这里做双版本兼容，避免「装了但静默失效」。
-try:
-    from playwright_stealth import Stealth as _StealthClass
-
-    _STEALTH_INSTANCE = _StealthClass()
-
-    def stealth_sync(page):
-        """兼容层：把 2.x 的 Stealth.apply_stealth_sync 适配成旧函数式调用。"""
-        return _STEALTH_INSTANCE.apply_stealth_sync(page)
-
-    STEALTH_AVAILABLE = True
-except Exception:  # noqa: BLE001 —— 2.x 不可用时回退到 1.x
-    try:
-        from playwright_stealth import stealth_sync  # type: ignore[no-redef]
-        STEALTH_AVAILABLE = True
-    except Exception:  # noqa: BLE001
-        STEALTH_AVAILABLE = False
 
 
 def _cookie_sensitive(name: str, http_only: bool) -> bool:
@@ -1947,6 +1989,10 @@ class BrowserService:
                 entry["redirect_chain"] = _redirect_chain(req)
             except Exception:
                 pass
+            entry.setdefault("size", _int_or_zero(resp.headers.get("content-length")))
+            # 先入缓冲再读 body：resp.body() 在事件回调里可能阻塞一轮协议往返，
+            # 后 append 会让 requests() 在泵完事件后仍看不到刚完成的请求。
+            buf.append(entry)
             try:
                 ct = (resp.headers.get("content-type") or "").lower()
                 cl = resp.headers.get("content-length")
@@ -1959,8 +2005,6 @@ class BrowserService:
                         entry["size"] = len(body)
             except Exception:
                 pass
-            entry.setdefault("size", _int_or_zero(resp.headers.get("content-length")))
-            buf.append(entry)
         except Exception:
             pass
 
@@ -2122,24 +2166,6 @@ class BrowserService:
         except Exception as e:
             logger.debug(f"[BrowserService] Error closing page: {e}")
 
-    def _apply_stealth(self) -> None:
-        """应用反检测补丁，避免被网站识别为机器人。"""
-        if not STEALTH_AVAILABLE:
-            return
-        page = self._get_page()
-        if not page:
-            return
-        # init script 在页面生命周期内一直生效，每个 page 只需注入一次；
-        # 本方法每次操作都会调用，playwright-stealth 2.x 对重复注入会告警。
-        if getattr(page, "_cili_stealth_applied", False):
-            return
-        try:
-            stealth_sync(page)
-            setattr(page, "_cili_stealth_applied", True)
-        except Exception:
-            # Stealth 失败，继续
-            pass
-
     # ==================== 公共操作方法（线程安全）====================
 
     def _execute_operation(self, operation_name: str, func, tab_index: int | None = None,
@@ -2163,7 +2189,9 @@ class BrowserService:
             if not page:
                 return ToolResult(f"Browser {operation_name} failed: no valid page", error=True)
 
-            self._apply_stealth()
+            # 同步 API 的事件回调只在协议调用在飞时派发；进操作前先泵一次，
+            # 读缓冲的操作才能看到空闲期到达的网络/console/dialog 事件。
+            self._pump_events(page)
 
             try:
                 gen_before = self._doc_generation.get(actual_tab_index, 0)
@@ -2265,6 +2293,20 @@ class BrowserService:
         except Exception as e:
             self._log_browser_action(key, operation_name, started, "exception")
             return ToolResult(f"Browser {operation_name} failed with worker error: {e}", error=True)
+
+    @staticmethod
+    def _pump_events(page) -> None:
+        """派发空闲期积压的 Playwright 事件（网络/console/pageerror/dialog 回调）。
+
+        同步 API 的事件回调只在有协议调用在飞时派发；worker 空闲期间到达的
+        事件会排队，直接读缓冲会漏掉刚发生的请求与日志。读缓冲前先泵一次。
+        """
+        try:
+            # 0ms 只发一次空协议调用；给驱动 20ms 把刚到达的 response/console
+            # 事件派发完，避免「请求刚完成就调 requests()」仍读不到。
+            page.wait_for_timeout(20)
+        except Exception:  # noqa: BLE001 —— 泵失败不阻断读取
+            pass
 
     def _log_browser_action(self, session_key: str, action: str, started: float,
                             outcome: str, result=None) -> None:
@@ -2388,7 +2430,6 @@ class BrowserService:
             page = self._get_page(actual_tab_index)
             if not page:
                 return ToolResult("Browser navigate failed: could not open tab", error=True)
-            self._apply_stealth()
             try:
                 return _do_navigate(page, actual_tab_index)
             except Exception:
@@ -3512,6 +3553,14 @@ class BrowserService:
             recorded_page = self._get_page(report_tab)
             if recorded_page is not None and recorded_page.is_closed():
                 recorded_page = None
+            report_page = recorded_page or page
+            # 报告页不是当前活跃页时，整页截图重试需要临时切前台，截完切回来。
+            active_page = self._get_page()
+            if active_page is not None and active_page.is_closed():
+                active_page = None
+            focus_restore = (active_page if active_page is not None
+                             and active_page is not report_page else None)
+            notes: list[str] = []
             written, missing = _write_evidence_files(
                 path,
                 tab=report_tab,
@@ -3519,15 +3568,21 @@ class BrowserService:
                 console=_since_console(self._console_buffers),
                 page_errors=_since_dicts(self._page_error_buffers),
                 ws=_since_dicts(self._ws_buffers),
-                page=recorded_page or page,
+                page=report_page,
                 has_trace=True,
+                focus_restore_page=focus_restore,
+                notes=notes,
             )
             self._evidence_dir = None
             sess.evidence_tab = None
             sess.evidence_tabs = set()
             sess.evidence_since = 0.0
             sess.evidence_context = None
-            files = [name for name in _EVIDENCE_FILE_ORDER if name in written]
+            shot_note = next((n for n in notes if n.startswith("screenshots/")), None)
+            files = [
+                shot_note if name == "screenshots/" and shot_note else name
+                for name in _EVIDENCE_FILE_ORDER if name in written
+            ]
             files_note = ", ".join(files) if files else "(none)"
             missing_note = (f"\nMissing: {', '.join(missing)}" if missing else "")
             return ToolResult(

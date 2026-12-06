@@ -122,14 +122,6 @@ class TestDisconnectInternal:
         assert service._browser is None
 
 
-class TestStealthAvailable:
-    """STEALTH_AVAILABLE flag."""
-
-    def test_is_bool(self):
-        from core.browser_service import STEALTH_AVAILABLE
-        assert isinstance(STEALTH_AVAILABLE, bool)
-
-
 class TestDefaultCdpPort:
     """DEFAULT_CDP_PORT constant."""
 
@@ -839,3 +831,20 @@ class TestSessionIsolation:
         assert service._run_in_worker(lambda: "ok", timeout=5,
                                       session_key="session-b") == "ok"
         block.set()
+
+
+class TestChromeCommand:
+    """浏览器启动参数：HTTPS-First 与同步弹窗关闭。"""
+
+    def test_disables_https_first_upgrade(self):
+        from core.browser_chrome import build_chrome_command
+        cmd = build_chrome_command("msedge.exe", 9222, "C:/profile")
+        features = next(a for a in cmd if a.startswith("--disable-features="))
+        assert "HttpsFirstBalancedModeAutoEnable" in features
+
+    def test_disables_sync_and_sync_consent(self):
+        from core.browser_chrome import build_chrome_command
+        cmd = build_chrome_command("msedge.exe", 9222, "C:/profile")
+        features = next(a for a in cmd if a.startswith("--disable-features="))
+        assert "msEdgeSyncConsent" in features
+        assert "--disable-sync" in cmd
