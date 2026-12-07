@@ -76,14 +76,21 @@ async def check_access_control(request, call_next, load_config):
         header_token = request.headers.get("X-Access-Token") or ""
         query_token = request.query_params.get("token") or ""
         cookie_token = request.cookies.get(ACCESS_TOKEN_COOKIE) or ""
-        provided = header_token or query_token or cookie_token
-        if provided and hmac.compare_digest(
-                provided.encode("utf-8"), access_token.encode("utf-8")):
+        # 三个来源逐个校验、任一匹配即放行：单纯给 cookie/query 排优先级会
+        # 留反向坑（cookie 过期但 URL 带新 token 时仍然 403）
+        expected = access_token.encode("utf-8")
+
+        def _match(token: str) -> bool:
+            return bool(token) and hmac.compare_digest(token.encode("utf-8"), expected)
+
+        header_ok, query_ok, cookie_ok = (
+            _match(header_token), _match(query_token), _match(cookie_token)
+        )
+        if header_ok or query_ok or cookie_ok:
             response = await call_next(request)
             # ?token= 首次鉴权成功即下发 HttpOnly cookie，页面刷新/静态资源
             # 不再依赖 URL 携带令牌，收敛 Referer/浏览器历史泄露面
-            if query_token and hmac.compare_digest(
-                    query_token.encode("utf-8"), access_token.encode("utf-8")):
+            if query_ok:
                 response.set_cookie(
                     ACCESS_TOKEN_COOKIE,
                     access_token,

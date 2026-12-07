@@ -109,6 +109,31 @@ class TestEventBus:
         bus.publish({"type": "text", "workspace_uuid": "ws1", "session_id": "s1"})
         assert q.qsize() == 2
 
+    def test_control_event_evicts_streaming_delta(self):
+        """队列满时控制事件挤掉最老的流式增量，保证 turn_complete 不被静默丢弃。"""
+        bus = EventBus()
+        q = queue.Queue(maxsize=3)
+        bus.subscribe(q, "ws1", "s1")
+        for _ in range(3):
+            bus.publish({"type": "text", "workspace_uuid": "ws1", "session_id": "s1"})
+
+        bus.publish({"type": "turn_complete", "workspace_uuid": "ws1", "session_id": "s1"})
+
+        types = [q.get_nowait()["type"] for _ in range(q.qsize())]
+        assert types == ["text", "text", "turn_complete"]
+
+    def test_control_event_not_evicted(self):
+        """只淘汰流式增量：全是控制事件时仍按原行为丢弃新事件。"""
+        bus = EventBus()
+        q = queue.Queue(maxsize=2)
+        bus.subscribe(q, "ws1", "s1")
+        bus.publish({"type": "queue_update", "workspace_uuid": "ws1", "session_id": "s1"})
+        bus.publish({"type": "queue_update", "workspace_uuid": "ws1", "session_id": "s1"})
+
+        bus.publish({"type": "turn_complete", "workspace_uuid": "ws1", "session_id": "s1"})
+
+        assert q.qsize() == 2
+
     def test_get_event_bus_singleton(self):
         """模块级单例"""
         assert get_event_bus() is get_event_bus()

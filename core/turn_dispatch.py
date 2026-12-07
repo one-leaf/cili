@@ -18,7 +18,7 @@
 - 忙碌时的提示文案、ask_user 卡片关闭通知、错误展示
 
 ``execute_turn`` 是**同步**的（内部调阻塞的 ``runner.run``），调用方需自行放进
-executor——Web 走 ``sse_run_response``，QQ 走 ``loop.run_in_executor``。
+executor——Web 走 ``web.turn_runner.start_turn``，QQ 走 ``loop.run_in_executor``。
 """
 
 from __future__ import annotations

@@ -9,7 +9,7 @@ import queue
 from pathlib import Path
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
@@ -48,8 +48,9 @@ from core.session_runner_runtime.executor import (
 from core.stream_executor import get_stream_executor
 from core.teen_mode import TeenModeDenied, get_teen_mode
 from core.tool_output import resolve_tool_results_for_context
-from core.turn_dispatch import PreparedTurn, execute_turn, prepare_turn
+from core.turn_dispatch import PreparedTurn, prepare_turn
 from core.turn_queue import QueuedTurn, QueueError, merge_queued_turns, turn_queue
+from web import presence
 from web.deps import (
     _SAFE_ID_RE,
     _claim_session_run,
@@ -62,13 +63,7 @@ from web.deps import (
     validate_session_id,
     validate_workspace_uuid,
 )
-from web.sse import (
-    drain_outbox_events,
-    make_sse_callbacks,
-    put_event,
-    sse_run_response,
-    sse_stream,
-)
+from web.turn_runner import _delivery_payload, _start_pump, start_turn
 
 router = APIRouter()
 
@@ -98,9 +93,6 @@ class SendMessageRequest(BaseModel):
     images: list[dict] | None = None  # [{ "data": "base64...", "media_type": "image/png" }]
     # 附件列表：[{path, selection:{startLine,endLine,text}|null, media_type}]（预览选区与 Ctrl+V 上传统一）
     attachments: list[dict] | None = None
-    # 驱动客户端类型（当前仅 web；CLI 已移除）：run_runner 按它 set_turn_interface，
-    # 能力档案（Response Surface）与接口专属工具随回合切换。缺省视为 web。
-    profile: str | None = None
     # 前端幂等键：同 client_id 重复提交返回原排队项（网络重试不重复排队）
     client_id: str | None = None
 
@@ -109,7 +101,6 @@ class QueueRequest(BaseModel):
     content: str = ""
     images: list[dict] | None = None
     attachments: list[dict] | None = None
-    profile: str | None = None
     client_id: str | None = None
 
 
@@ -310,80 +301,6 @@ def _build_attachment_messages(attachments: list[dict] | None) -> list[dict]:
     return attachment_messages(attachments)
 
 
-def _delivery_payload(items: list[QueuedTurn]) -> dict:
-    """合并批次的投递事件载荷（请求级帧与全局事件共用，避免两处漂移）。"""
-    return {
-        "item_ids": [it.item_id for it in items],
-        "merged_count": len(items),
-        "content": "\n\n".join(it.content for it in items if it.content),
-        "interfaces": [it.interface for it in items],
-        "has_images": any(it.has_images for it in items),
-        "created_at": items[0].created_at,
-    }
-
-
-def _pump_queue(key: str) -> None:
-    """上一回合结束后的后台泵：空闲、未暂停、无待答 ask_user 时启动下一批。
-
-    与前台流的区别只在渲染路径：后台回合走 ``runner.default_sink``（全局事件
-    总线），前端 ``sse-client.js`` 的 master-resume 渲染器负责显示。``claim()``
-    是原子闸门——拿不到执行权说明本回合正被前台流/另一个泵驱动，直接退出，
-    由该回合在安全边界自行投递。
-    """
-    if turn_queue.is_paused(key) or not turn_queue.has_items(key):
-        return
-    runner = registry.get(key)
-    if runner is None:
-        return
-    if find_pending_ask_user(runner.session):
-        return
-    if not _claim_session_run(key):
-        return
-    try:
-        items = turn_queue.drain_batch(key)
-        if not items:
-            return
-        user_input, meta, extra_messages = merge_queued_turns(items)
-        prepared = PreparedTurn(runner=runner, mode="run", user_input=user_input,
-                                meta=meta, extra_messages=extra_messages)
-        # 后台泵回合没有前台请求流：投递事件走全局事件流，界面补一条合并用户气泡
-        # （getattr duck-typing：测试替身可能没有 default_sink，缺失时只跳过广播）
-        sink = getattr(runner, "default_sink", None)
-        if sink is not None:
-            sink.on_user_message(_delivery_payload(items))
-        set_iface = getattr(runner, "set_turn_interface", None)
-        try:
-            if set_iface is not None:
-                set_iface("web")
-            execute_turn(
-                prepared, runner.default_sink,
-                on_error=lambda _msg: turn_queue.pause(key, "error"),
-            )
-        finally:
-            if set_iface is not None:
-                set_iface(None)
-    except Exception:
-        logger.exception("[queue] 后台泵执行失败")
-        turn_queue.pause(key, "error")
-    finally:
-        _release_session_run(key)
-    # 最后一轮边界之后才到达的消息：本轮结束后再泵一次
-    _pump_queue(key)
-
-
-def _start_pump(key: str) -> None:
-    """在专用线程池里启动后台泵（不阻塞路由协程）。
-
-    任务引用必须持有（asyncio 只持弱引用，无人引用会被 GC 中断）。
-    """
-    async def _run() -> None:
-        await asyncio.get_running_loop().run_in_executor(get_stream_executor(), _pump_queue, key)
-
-    task = asyncio.create_task(_run())
-    _resume_tasks.add(task)
-    task.add_done_callback(_resume_tasks.discard)
-
-
 # ----- Tool Output Streaming -----
 
 _MAX_STREAM_CHUNK = 256 * 1024
@@ -452,40 +369,51 @@ async def stream_tool_output(
 # ----- Global Event Stream -----
 
 @router.get("/api/events")
-async def stream_global_events(workspace_uuid: str = "", session_id: str = "",
-                               types: str = ""):
-    """全局 SSE 事件流：实时推送 worker 子代理消息与工具输出增量。
+async def stream_global_events(workspace_uuid: str = "", request: Request = None):
+    """全局 SSE 事件流：一个页面一条连接，收全工作区事件。
 
-    与现有 POST SSE（request-scoped，只能推 master 同步事件）互补——事件总线
-    广播后台线程产生的异步事件（worker 逐 token 消息、工具实时输出），
-    前端通过 EventSource 订阅。EventSource 只支持 GET，鉴权走 ?token= 查询参数
+    订阅只按 ``workspace_uuid`` 过滤，不再按当前会话过滤；前端按事件里的
+    ``session_id`` 路由到虚拟表。EventSource 只支持 GET，鉴权走 ?token= 查询参数
     （check_access_control 中间件支持）。
 
-    可选 workspace_uuid/session_id 过滤；不传则接收所有事件。
-    ``types``（逗号分隔）里的事件类型不受 session_id 过滤（工作流/会话/文件
-    等跨会话变更需要广播到当前页面）。
+    流首帧是 ``hello``（boot_id/version）与 ``retry: 3000``；连接期间同时维护
+    本机 presence（服务器重启时据此判断已有页面、避免新开标签页）。
     """
-    if session_id:
-        validate_session_id(session_id)
     if workspace_uuid:
         validate_workspace_uuid(workspace_uuid)
 
-    # 青少年模式：不指定工作区时强制按白名单过滤（受限工作区事件不下发）
+    # 青少年模式：指定工作区时同样要过工作区守卫；未指定时按白名单过滤。
     teen = get_teen_mode()
+    if workspace_uuid:
+        teen.guard_workspace(workspace_uuid, source="web_sse")
     teen_filter: set[str] | None = None
     if teen.is_enabled() and not workspace_uuid:
         from web.deps import _list_all_workspaces
         teen_filter = {ws["uuid"] for ws in _list_all_workspaces()
                        if teen.workspace_access(ws["uuid"]) == "allow"}
 
+    client_host = ""
+    if request is not None and getattr(request, "client", None):
+        client_host = request.client.host or ""
+
     event_queue: queue.Queue[dict] = queue.Queue(maxsize=512)
     bus = get_event_bus()
-    extra_types = {t.strip() for t in types.split(",") if t.strip()}
-    bus.subscribe(event_queue, workspace_uuid or None, session_id or None,
-                  allow_types=extra_types)
+    bus.subscribe(event_queue, workspace_uuid or None)
 
     async def generate():
+        # 在生成器启动时才登记 presence：与 finally 里的注销形成原子的一对。
+        # 若登记放在路由里，连接在 body 迭代开始前被丢弃时会永久多一个计数
+        # （has_local_client 一直为真）。
+        presence.register(client_host)
         try:
+            # retry 字段：连接被服务端拒绝/断开后，浏览器按此间隔自动重连
+            yield "retry: 3000\n\n"
+            yield "data: " + json.dumps({
+                "type": "hello",
+                "boot_id": presence.BOOT_ID,
+                "version": presence.app_version(),
+            }, ensure_ascii=False) + "\n\n"
+            presence.touch()
             while True:
                 try:
                     # 走专用池：长驻的 SSE 流不得占用默认 executor，否则请求期
@@ -503,9 +431,12 @@ async def stream_global_events(workspace_uuid: str = "", session_id: str = "",
                         continue
                     yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
                 except queue.Empty:
-                    # 心跳（SSE 注释行，客户端忽略），防中间代理空闲断连
+                    # 心跳（SSE 注释行，客户端忽略），防中间代理空闲断连；
+                    # 顺带刷新 presence，服务器重启时据此快速判定已有页面
+                    presence.touch()
                     yield ": keepalive\n\n"
         finally:
+            presence.unregister(client_host)
             bus.unsubscribe(event_queue)
 
     return StreamingResponse(
@@ -519,10 +450,12 @@ async def stream_global_events(workspace_uuid: str = "", session_id: str = "",
 
 @router.post("/api/workspaces/{workspace_uuid}/sessions/{session_id}/messages")
 async def send_message(workspace_uuid: str, session_id: str, request: SendMessageRequest):
-    """Send a message and get a streaming SSE response."""
+    """投递一条消息：入队/认领后立即返回 ack，回合在后台执行。"""
     content = request.content.strip()
+    if not content and not getattr(request, "images", None) and not getattr(request, "attachments", None):
+        raise HTTPException(status_code=400, detail="消息不能为空")
 
-    # Handle special commands
+    # 信息类命令不产生回合，直接落盘并返回 ack。
     if content == "/help":
         help_text = """**特殊命令：**
 
@@ -531,21 +464,21 @@ async def send_message(workspace_uuid: str, session_id: str, request: SendMessag
 **工具使用：**
 直接描述你要完成的任务即可，AI 会自动选择合适的工具。
 """
-        # Save to session via SessionStore
         sm = _get_session(workspace_uuid, session_id)
         _persist_command_exchange(sm, session_key(workspace_uuid, session_id), content, help_text)
-        return StreamingResponse(sse_stream({"type": "text", "content": help_text, "session_id": session_id}), media_type="text/event-stream")
+        return {
+            "accepted": True,
+            "kind": "help",
+            "session_id": session_id,
+            "text": help_text,
+        }
 
-    # Normal message - send to runner
     # 青少年模式：时长用尽 / 时段外禁止发送新消息（进行中的回合跑到结束）。
-    # 返回 SSE error 帧而非 403——前端聊天流按事件渲染，文案直接可见。
     try:
         get_teen_mode().check_send_allowed()
     except TeenModeDenied as e:
-        return StreamingResponse(
-            sse_stream({"type": "error", "content": str(e), "session_id": session_id}),
-            media_type="text/event-stream",
-        )
+        raise HTTPException(status_code=403, detail=str(e)) from e
+
     runner = await _get_or_create_runner(workspace_uuid, session_id)
     key = session_key(workspace_uuid, session_id)
     if is_mine(getattr(runner.session, "metadata", {}) or {}) is False:
@@ -566,133 +499,78 @@ async def send_message(workspace_uuid: str, session_id: str, request: SendMessag
     )
     extra_messages = _build_attachment_messages(
         getattr(request, "attachments", None))
-
-    # 驱动客户端类型在返回 SSE 响应**之前**取好：取值异常走普通 HTTP 500，
-    # 若留到 run_runner（executor 线程）里取，异常会吞掉结束哨兵把流挂死。
-    # getattr duck-typing：web 路由测试广泛用 SimpleNamespace 伪造 request，
-    # 缺属性时按缺省处理（与下方 set_iface 的 duck-typing 同一约定）。
-    iface = getattr(request, "profile", None) or "web"
     client_id = getattr(request, "client_id", None)
 
     # 待答 ask_user：本次输入是「答案」，不排队（设计 §3.5：避免排队消息
     # 被误当成问题答案；输入框文本仍走 prepare_turn 的答案分流）
     pending_ask = find_pending_ask_user(runner.session) if content else None
 
-    delivered: dict | None = None
     if pending_ask:
         if not _claim_session_run(key):
-            error_text = "当前会话正在执行中，请等待完成后再发送消息"
-            return StreamingResponse(sse_stream({"type": "error", "content": error_text, "session_id": session_id}), media_type="text/event-stream")
+            raise HTTPException(
+                status_code=409,
+                detail={"code": "busy", "message": "当前会话正在执行中，请等待完成后再发送消息"},
+            )
         try:
             prepared = prepare_turn(runner, content=content, user_input=user_input)
             # 答案分流（resume）不写新 user 消息，附件随之丢弃（与旧行为一致）
             prepared.extra_messages = extra_messages
+            start_turn(runner, prepared, key)
         except Exception:
-            # 认领后到 SSE 建立前的任何异常都必须释放，否则会话永久“执行中”
             _release_session_run(key)
             raise
-    else:
-        # 普通消息：先入队再尝试启动——运行中不再报错，「接收」与「执行」解耦
-        try:
-            item = turn_queue.enqueue(key, QueuedTurn(
-                item_id="",
-                content=content,
-                user_input=user_input,
-                interface=iface,
-                client_id=client_id,
-                has_images=bool(getattr(request, "images", None)),
-                extra_messages=extra_messages,
-            ))
-        except QueueError as e:
-            return StreamingResponse(sse_stream({"type": "error", "content": str(e), "session_id": session_id}), media_type="text/event-stream")
+        return {"accepted": True, "queued": False, "mode": "resume"}
 
-        if not _claim_session_run(key):
-            # 其他客户端 / 目标循环持有执行权：消息留在队列，由持权回合在
-            # 安全边界投递，或回合结束后由后台泵启动
-            return StreamingResponse(sse_stream({
-                "type": "queued",
-                "session_id": session_id,
+    # 普通消息：先入队再尝试启动——运行中不报错，「接收」与「执行」解耦。
+    try:
+        item = turn_queue.enqueue(key, QueuedTurn(
+            item_id="",
+            content=content,
+            user_input=user_input,
+            interface="web",
+            client_id=client_id,
+            has_images=bool(getattr(request, "images", None)),
+            extra_messages=extra_messages,
+        ))
+    except QueueError as e:
+        raise HTTPException(status_code=409, detail=str(e)) from e
+
+    if not _claim_session_run(key):
+        # 其他客户端 / 目标循环持有执行权：消息留在队列，由持权回合在
+        # 安全边界投递，或回合结束后由后台泵启动。
+        _start_pump(key)
+        return {
+            "accepted": True,
+            "queued": True,
+            "item": item.preview(),
+            "queue_paused": turn_queue.is_paused(key),
+        }
+
+    try:
+        items = turn_queue.drain_batch(key)
+        if not items:
+            # 暂停态（并发的 /stop）：不启动，释放认领，消息留在队列
+            _release_session_run(key)
+            return {
+                "accepted": True,
+                "queued": True,
                 "item": item.preview(),
-                "queue_paused": turn_queue.is_paused(key),
-            }), media_type="text/event-stream")
+                "queue_paused": True,
+            }
 
-        try:
-            items = turn_queue.drain_batch(key)
-            if not items:
-                # 暂停态（并发的 /stop）：不启动，释放认领，消息留在队列
-                _release_session_run(key)
-                return StreamingResponse(sse_stream({
-                    "type": "queued",
-                    "session_id": session_id,
-                    "item": item.preview(),
-                    "queue_paused": True,
-                }), media_type="text/event-stream")
-
-            merged_input, merged_meta, merged_extra = merge_queued_turns(items)
-            prepared = PreparedTurn(runner=runner, mode="run",
-                                    user_input=merged_input, meta=merged_meta,
-                                    extra_messages=merged_extra)
-            delivered = _delivery_payload(items)
-        except Exception:
-            _release_session_run(key)
-            raise
-
-    # Use a queue to bridge sync runner callbacks → async SSE generator
-    event_queue: queue.Queue[str | None] = queue.Queue(maxsize=512)
-    cb = make_sse_callbacks(event_queue, runner)
-
-    if delivered is not None:
-        # 请求级流即时校正前端乐观气泡；全局流让其他标签页也能看到这条合并消息
-        put_event(event_queue, "data: " + json.dumps(
-            {"type": "user_message", "session_id": session_id, **delivered},
-            ensure_ascii=False,
-        ) + "\n\n")
+        merged_input, merged_meta, merged_extra = merge_queued_turns(items)
+        prepared = PreparedTurn(runner=runner, mode="run",
+                                user_input=merged_input, meta=merged_meta,
+                                extra_messages=merged_extra)
         default_sink = getattr(runner, "default_sink", None)
         if default_sink is not None:
-            default_sink.on_user_message(delivered)
+            default_sink.on_user_message(_delivery_payload(items))
+        start_turn(runner, prepared, key)
+    except Exception:
+        _release_session_run(key)
+        raise
 
-    def _on_ask_user_answered(tool_use_id: str, answer: str) -> None:
-        # 先推送"已应答"事件，让前端把问题卡片标记为已提交（立即关闭），再恢复循环
-        close_event = json.dumps({
-            "type": "tool_result",
-            "session_id": session_id,
-            "tool": "ask_user",
-            "content": answer,
-            "is_error": False,
-            "tool_use_id": tool_use_id,
-        }, ensure_ascii=False)
-        put_event(event_queue, f"data: {close_event}\n\n")
-
-    def _on_error(msg: str) -> None:
-        err_event = json.dumps({"type": "error", "session_id": session_id, "content": msg}, ensure_ascii=False)
-        put_event(event_queue, f"data: {err_event}\n\n")
-
-    def run_runner():
-        # 按回合声明驱动接口：能力档案（Response Surface）与专属工具随它切换。
-        # duck-typing：测试替身/极简 runner 可能没有该方法，跳过即可——
-        # 真正的不变量是 finally 里「复位 → 释放认领 → 结束哨兵」必须全部执行，
-        # 任何一步异常都会让 SSE 流永久挂起（无哨兵）。
-        set_iface = getattr(runner, "set_turn_interface", None)
-        try:
-            if set_iface is not None:
-                set_iface(iface)
-            execute_turn(
-                prepared, cb,
-                on_ask_user_answered=_on_ask_user_answered,
-                on_error=_on_error,
-            )
-        finally:
-            if set_iface is not None:
-                set_iface(None)
-            _release_session_run(key)
-            drain_outbox_events(runner, event_queue)
-            put_event(event_queue, None)  # sentinel: done（满队列时丢弃，由 task.done 收尾）
-            # 本回合结束：仍有排队项（最后一个边界之后才到达的）→ 启动后台泵。
-            # 若用户又发起了新的前台回合并抢先认领，泵会自动退出。
-            _pump_queue(key)
-
-    # 客户端断开时 runner 继续后台执行，仅 /stop 能中断
-    return sse_run_response(run_runner, event_queue)
+    return {"accepted": True, "queued": False, "item": item.preview()}
 
 
 @router.post("/api/workspaces/{workspace_uuid}/sessions/{session_id}/stop")
@@ -1094,15 +972,25 @@ async def enqueue_message(workspace_uuid: str, session_id: str, request: QueueRe
                           ws_dir: Path = Depends(require_workspace_data_dir)):
     """仅入队（运行中/空闲都可调用）；队列变更经全局事件流广播。"""
     validate_session_id(session_id)
-    if not (sessions_dir_for_data_dir(ws_dir) / session_id).exists():
+    session_dir = sessions_dir_for_data_dir(ws_dir) / session_id
+    if not session_dir.exists():
         raise HTTPException(status_code=404, detail="Session not found")
+    # 与 send_message 同一套归属校验：入队等于给该会话追加输入
+    meta = read_meta(session_dir).get("metadata", {}) or {}
+    if is_mine(meta) is False:
+        owner = owner_label(meta) or "其他节点"
+        raise HTTPException(
+            status_code=403,
+            detail=f"这是 {owner} 的会话；请先创建副本再发送",
+        )
     try:
         get_teen_mode().check_send_allowed()
     except TeenModeDenied as e:
         raise HTTPException(status_code=403, detail=str(e))
 
     content = (request.content or "").strip()
-    if not content and not request.images:
+    # 与 send_message 同口径：附件-only（编辑器选区/上传文件）也是合法消息
+    if not content and not getattr(request, "images", None) and not getattr(request, "attachments", None):
         raise HTTPException(status_code=400, detail="消息不能为空")
 
     key = session_key(workspace_uuid, session_id)
@@ -1115,7 +1003,7 @@ async def enqueue_message(workspace_uuid: str, session_id: str, request: QueueRe
                 uploads_dir=ws_dir / "uploads",
                 image_config=load_config().images,
             ),
-            interface=request.profile or "web",
+            interface="web",
             client_id=request.client_id,
             has_images=bool(request.images),
             extra_messages=_build_attachment_messages(

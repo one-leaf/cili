@@ -443,7 +443,7 @@ class TestSessionNotificationInjection:
 class TestTurnCompleteSignal:
     """interactive 回合结束（run / resume）必须发出 on_turn_complete。
 
-    回归：此前没有任何「回合结束」信号，页面刷新后请求级流已断，
+    回归：此前没有任何「回合结束」信号，页面刷新后 HTTP 请求已结束，
     界面无从知道该重拉会话，答案落盘了也不显示。
     """
 

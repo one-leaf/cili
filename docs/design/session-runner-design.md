@@ -84,10 +84,11 @@ core/compression.py              消息压缩工具（microcompact/token 计数�
 ## 六、输出与事件
 
 `OutputSink`（9 回调）：`on_text / on_thinking / on_tool_call / on_tool_output / on_tool_result /
-on_session_start / on_session_progress / on_session_complete / on_turn_complete`。
+on_session_start / on_session_complete / on_turn_complete / on_user_message`。
 
-- 请求级 sink：Web SSE（`web/sse`）、QQ 单流（`interfaces/qq/sink`）、微信、邮件。
-- 全局 sink：`core/default_sink`（事件总线；后台回合、文件交付、`turn_complete`）。
+- 回合 sink：Web 由 `web.turn_runner` 直接使用 `runner.default_sink`；QQ 单流
+  （`interfaces/qq/sink`）、微信、邮件各自实现。
+- 全局 sink：`core/default_sink`（事件总线；文件交付、`turn_complete`）。
 - `layer_sink(base, override)`：按已设置字段覆盖；接入端手动扇出到 base。
 
 ## 七、会话持久化

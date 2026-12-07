@@ -11,6 +11,38 @@ import queue
 import threading
 from typing import Any
 
+# 控制类事件：丢了会让界面停在错误状态（一直「运行中」/ 队列条不消失）。
+# 订阅队列满时优先挤掉一条旧的流式事件给它们腾位置。
+CONTROL_EVENT_TYPES = frozenset({
+    "turn_complete", "queue_update", "user_message", "retry_clear",
+    "file", "error", "session_start", "session_complete", "agent_run_settled",
+    "files_changed", "inbox_changed", "session_changed", "workflow_changed",
+})
+
+# 流式增量：可以安全丢弃（前端按 offset 补拉 / 回合结束重拉）
+_STREAMING_EVENT_TYPES = frozenset({
+    "text", "thinking", "tool_output", "tool_use", "tool_result", "session_progress",
+})
+
+
+def _evict_one_streaming(q: queue.Queue) -> bool:
+    """队列满时删除一条最早的流式事件，为控制事件腾位；返回是否腾出空位。
+
+    持 ``q.mutex``（put/get 用的同一把锁）直接操作内部 deque：不会与消费
+    线程的取出交错，也不会打乱剩余事件的顺序。只淘汰流式增量——控制事件
+    同样宝贵，丢任何一条都可能让界面停在错误状态。
+    """
+    mutex = getattr(q, "mutex", None)
+    inner = getattr(q, "queue", None)
+    if mutex is None or inner is None:
+        return False
+    with mutex:
+        for idx, item in enumerate(inner):
+            if isinstance(item, dict) and item.get("type") in _STREAMING_EVENT_TYPES:
+                del inner[idx]
+                return True
+    return False
+
 
 class EventBus:
     def __init__(self) -> None:
@@ -57,7 +89,13 @@ class EventBus:
             try:
                 q.put_nowait(event)
             except queue.Full:
-                pass  # 订阅者积压，静默丢弃
+                # 订阅者积压：控制事件先淘汰一条最老的流式增量再试一次；
+                # 流式增量本身可丢（前端按 offset 补拉 / 回合结束重拉）
+                if (etype in CONTROL_EVENT_TYPES and _evict_one_streaming(q)):
+                    try:
+                        q.put_nowait(event)
+                    except queue.Full:
+                        pass
 
 
 _event_bus = EventBus()

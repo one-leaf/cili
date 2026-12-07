@@ -377,6 +377,13 @@ class TestMultimodalDGX:
         yield client, request.param
         client.close()
 
+    @staticmethod
+    def _skip_if_no_vision(protocol):
+        from test.support import image_input_unsupported
+
+        if image_input_unsupported(protocol):
+            pytest.skip(f"DGX {protocol} 网关不接受图片输入")
+
     def test_connection(self, dgx_client):
         """DGX 端点可达。"""
         client, protocol = dgx_client
@@ -392,6 +399,7 @@ class TestMultimodalDGX:
         client, protocol = dgx_client
 
         # 生成测试图片：白底 + 红矩形
+        self._skip_if_no_vision(protocol)
         img_path = str(tmp_path / "red_rect.png")
         _make_test_image(img_path, width=300, height=200)
         with open(img_path, "rb") as f:
@@ -437,6 +445,7 @@ class TestMultimodalDGX:
         client, protocol = dgx_client
 
         # 生成测试图片
+        self._skip_if_no_vision(protocol)
         img_path = str(tmp_path / "test_rect.png")
         _make_test_image(img_path, width=200, height=150)
         with open(img_path, "rb") as f:

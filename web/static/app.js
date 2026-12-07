@@ -282,8 +282,9 @@ let _pageAppVersion = '';
 
 async function reloadIfUpgraded() {
     if (!_pageAppVersion || document.hidden) return;
-    // 回合进行中不刷新：会让前台流式渲染中断（服务端会话不受影响）
+    // 回合进行中不刷新：会让流式渲染中断（服务端会话不受影响，落盘后可重拉）
     if (typeof isSending !== 'undefined' && isSending) return;
+    if (typeof sessionRunning !== 'undefined' && sessionRunning) return;
     // 输入区有草稿/附件时不刷新：避免丢失未发送内容，下次检查再试
     if (typeof hasDraft === 'function' && hasDraft()) return;
     try {
@@ -773,6 +774,7 @@ async function handleWorkspaceChange() {
     if (window.AgentCardStore) {
         AgentCardStore.clear();
     }
+    if (window.SessionViewRegistry) SessionViewRegistry.dropWorkspace();
     _renderedSessionKey = null;
     isMultiSelectMode = false;
     showHiddenSessions = false;
@@ -802,6 +804,8 @@ async function handleWorkspaceChange() {
 
     updateWorkspacePath();
     if (window.FileTree) FileTree.setWorkspace(currentWorkspace);
+    // 事件流按工作区订阅（与当前打开哪个会话无关）：选定工作区即建立
+    connectEventSource();
     await loadSessions();
 
     // 自动加载最近的会话（如果有）

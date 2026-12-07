@@ -11,9 +11,9 @@
 **为什么整段清洗而不是逐块清洗**：成对标签可能被切在两次流式回调之间，逐块清洗会
 漏掉（``core/text_sanitize`` 的正则要求成对出现）。
 
-**扇出 base**：``layer_sink`` 的覆盖语义是替换而非叠加，所以这里像 ``web/sse.py``
-与 QQ 一样**手动扇出到 base**——否则微信驱动的回合在 Web 的 ``/api/events`` 全局流里
-就看不见了。
+**扇出 base**：``layer_sink`` 的覆盖语义是替换而非叠加，所以这里像 Web 的
+``default_sink`` 与 QQ 一样**手动扇出到 base**——否则微信驱动的回合在 Web 的
+``/api/events`` 全局流里就看不见了。
 """
 
 from __future__ import annotations

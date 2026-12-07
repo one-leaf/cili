@@ -114,68 +114,54 @@ class TestEvictIdleAgent:
 class TestGlobalEvents:
     """GET /api/events 全局 SSE 事件流测试（直接调端点函数，迭代 body_iterator）。
 
-    不用 TestClient：TestClient + asyncio.to_thread 组合会死锁挂起，且
-    TestClient 的 client IP "testclient" 不在 LOCALHOST_IPS 会 403。
+    订阅只按 workspace_uuid 过滤；同工作区的所有会话事件都下发，前端按
+    session_id 路由。不用 TestClient：TestClient + asyncio.to_thread 组合会
+    死锁挂起，且 TestClient 的 client IP "testclient" 不在 LOCALHOST_IPS 会 403。
     """
 
-    def test_event_delivery_and_session_filter(self):
-        """事件按 session_id 过滤投递；不匹配的事件被过滤"""
+    @staticmethod
+    async def _skip_preamble(agen):
+        """跳过每个事件流固定先发的 retry 字段行与 hello 帧。"""
+        for _ in range(2):
+            chunk = await agen.__anext__()
+            text = chunk if isinstance(chunk, str) else chunk.decode()
+            assert text.startswith("retry:") or '"hello"' in text
+
+    def test_event_delivery_keeps_all_sessions_in_workspace(self):
+        """只按工作区过滤：同工作区的其他会话事件也投递，前端自己按 session 路由。"""
         import asyncio
 
         from core.event_bus import get_event_bus
         from web.routes_chat import stream_global_events
 
         async def run():
-            resp = await stream_global_events(session_id="sess-a")
+            resp = await stream_global_events(workspace_uuid="ws-x")
             assert resp.status_code == 200
             assert resp.media_type == "text/event-stream"
             agen = resp.body_iterator
+            await self._skip_preamble(agen)
 
-            # 先发布不匹配的事件（应被过滤，收不到）
             get_event_bus().publish({
-                "type": "text", "workspace_uuid": "ws-x", "session_id": "sess-other",
-                "content": "should-not-arrive",
+                "type": "text", "workspace_uuid": "ws-other", "session_id": "sess-other",
+                "content": "other-workspace",
             })
-            # 再发布匹配的事件
             get_event_bus().publish({
                 "type": "text", "workspace_uuid": "ws-x", "session_id": "sess-a",
                 "content": "hello", "exec_id": "exec-1",
             })
+            get_event_bus().publish({
+                "type": "text", "workspace_uuid": "ws-x", "session_id": "sess-b",
+                "content": "same-workspace-other-session",
+            })
 
-            chunk = await agen.__anext__()
-            text = chunk if isinstance(chunk, str) else chunk.decode()
+            first = await agen.__anext__()
+            second = await agen.__anext__()
+            text = (first if isinstance(first, str) else first.decode()) + (
+                second if isinstance(second, str) else second.decode()
+            )
             assert "hello" in text
-            assert "should-not-arrive" not in text
-            await agen.aclose()
-            return True
-
-        assert asyncio.run(run())
-
-    def test_types_bypass_session_filter(self):
-        """types 里的事件类型不受 session_id 过滤（跨会话的工作区级变更）"""
-        import asyncio
-
-        from core.event_bus import get_event_bus
-        from web.routes_chat import stream_global_events
-
-        async def run():
-            resp = await stream_global_events(
-                session_id="sess-a", types="workflow_changed,files_changed")
-            agen = resp.body_iterator
-
-            get_event_bus().publish({
-                "type": "text", "workspace_uuid": "ws-x", "session_id": "sess-other",
-                "content": "should-not-arrive",
-            })
-            get_event_bus().publish({
-                "type": "workflow_changed", "workspace_uuid": "ws-x",
-                "workflow_id": "wf1", "action": "created",
-            })
-
-            chunk = await agen.__anext__()
-            text = chunk if isinstance(chunk, str) else chunk.decode()
-            assert "workflow_changed" in text
-            assert "should-not-arrive" not in text
+            assert "same-workspace-other-session" in text
+            assert "other-workspace" not in text
             await agen.aclose()
             return True
 
@@ -189,8 +175,9 @@ class TestGlobalEvents:
         from web.routes_chat import stream_global_events
 
         async def run():
-            resp = await stream_global_events(session_id="sess-b")
+            resp = await stream_global_events(workspace_uuid="ws-x")
             agen = resp.body_iterator
+            await self._skip_preamble(agen)
             get_event_bus().publish({
                 "type": "text", "workspace_uuid": "ws-x", "session_id": "sess-b", "content": "first",
             })
@@ -199,9 +186,10 @@ class TestGlobalEvents:
             assert "first" in text
             await agen.aclose()
 
-            # 关闭后再发布，同 session 的新订阅应正常收到
-            resp2 = await stream_global_events(session_id="sess-b")
+            # 关闭后再发布，新订阅应正常收到
+            resp2 = await stream_global_events(workspace_uuid="ws-x")
             agen2 = resp2.body_iterator
+            await self._skip_preamble(agen2)
             get_event_bus().publish({
                 "type": "text", "workspace_uuid": "ws-x", "session_id": "sess-b", "content": "second",
             })
@@ -213,8 +201,8 @@ class TestGlobalEvents:
 
         assert asyncio.run(run())
 
-    def test_invalid_session_id_raises_400(self):
-        """非法 session_id 返回 400（防注入）"""
+    def test_invalid_workspace_uuid_raises_400(self):
+        """非法 workspace_uuid 返回 400（防注入）"""
         import asyncio
 
         import pytest
@@ -223,7 +211,7 @@ class TestGlobalEvents:
         from web.routes_chat import stream_global_events
 
         with pytest.raises(HTTPException) as exc_info:
-            asyncio.run(stream_global_events(session_id="bad/id"))
+            asyncio.run(stream_global_events(workspace_uuid="bad/id"))
         assert exc_info.value.status_code == 400
 
     def test_master_on_tool_output_publishes_to_event_bus(self, monkeypatch, tmp_path, config):
@@ -447,11 +435,15 @@ class TestAskUserDirectInput:
 
     def test_send_message_resumes_ask_user_with_other_answer(self, monkeypatch, tmp_path):
         """send_message 检测到待回答 ask_user 时：注入输入为"其他"答案并 resume，
-        不调用 agent.run、不追加新 user message，首事件 tool_result(ask_user) 关闭卡片。"""
+        不调用 agent.run、不追加新 user message；关闭卡片事件走 EventBus。"""
         import asyncio
-        import json
+        import queue
 
+        from core.event_bus import get_event_bus
+        from core.output_sink import OutputSink
         from web import routes_chat as web_api
+        from web.deps import _bind_default_sink
+        from web.turn_runner import _run_turn_sync
 
         sm, tool_use_id = self._placeholder_session(tmp_path)
         agent = SimpleNamespace(
@@ -460,7 +452,9 @@ class TestAskUserDirectInput:
             permission_rules=None,
             workspace_uuid="ws-ask",
             current_session_id="sess-ask",
+            default_sink=OutputSink(),
         )
+        _bind_default_sink(agent, "ws-ask", "sess-ask")
         agent.is_running = lambda: False
         agent.resumed = []
         agent.resume_after_ask_user = lambda **kw: agent.resumed.append(kw)
@@ -471,23 +465,29 @@ class TestAskUserDirectInput:
 
         monkeypatch.setattr(web_api, "_get_or_create_runner", fake_get_agent)
         monkeypatch.setattr("core.memory_service.memory_enabled", lambda *a: False)
+        monkeypatch.setattr(
+            web_api, "start_turn",
+            lambda runner, prepared, key: _run_turn_sync(runner, prepared, key),
+        )
 
-        request = SimpleNamespace(content="我选 Python", images=None)
-
-        async def run():
-            resp = await web_api.send_message("ws-ask", "sess-ask", request)
-            text = ""
-            agen = resp.body_iterator
+        bus = get_event_bus()
+        q: queue.Queue = queue.Queue()
+        bus.subscribe(q, "ws-ask", "sess-ask")
+        try:
+            resp = asyncio.run(web_api.send_message(
+                "ws-ask", "sess-ask",
+                SimpleNamespace(content="我选 Python", images=None),
+            ))
+            events = []
             while True:
                 try:
-                    chunk = await agen.__anext__()
-                except StopAsyncIteration:
+                    events.append(q.get_nowait())
+                except queue.Empty:
                     break
-                text += chunk if isinstance(chunk, str) else chunk.decode()
-            return text
+        finally:
+            bus.unsubscribe(q)
 
-        text = asyncio.run(run())
-
+        assert resp["accepted"] is True
         # resume 被调用，run 未被调用
         assert agent.resumed, "resume_after_ask_user 应被调用"
         # 占位符已注入答案（每个问题都以输入作为"其他"回复）
@@ -495,94 +495,58 @@ class TestAskUserDirectInput:
         assert placeholder["content"] == "你喜欢哪种语言？ 我选 Python\n多久反馈一次？ 我选 Python"
         # 未追加新 user message（末条仍是占位符所在消息）
         assert sm.messages[-1]["_meta"]["id"] == "m3"
-        # 首事件关闭卡片，末事件 done
-        events = [json.loads(line[6:]) for line in text.split("\n") if line.startswith("data: ")]
-        assert events[0]["type"] == "tool_result"
-        assert events[0]["tool"] == "ask_user"
-        assert events[0]["tool_use_id"] == tool_use_id
-        assert events[-1]["type"] == "done"
+        close = [e for e in events
+                 if e.get("type") == "tool_result" and e.get("tool") == "ask_user"]
+        assert close and close[0]["tool_use_id"] == tool_use_id
 
 
-class TestSendMessageInterface:
-    """interface 字段：run_runner 按 request.interface 调 set_turn_interface（Web 回合接入点）。"""
+class TestSendMessageAck:
+    """POST /messages：返回 ack，回合在后台按 web 接口执行。"""
 
-    def test_interface_passed_to_set_turn_interface(self, monkeypatch):
+    @staticmethod
+    def _sync_start(monkeypatch, module):
+        """把 start_turn 换成同步执行，测试里无需等待后台任务。"""
+        from web.turn_runner import _run_turn_sync
+
+        def fake_start(runner, prepared, key):
+            _run_turn_sync(runner, prepared, key)
+
+        monkeypatch.setattr(module, "start_turn", fake_start)
+
+    def test_ack_and_web_interface(self, monkeypatch):
         import asyncio
 
+        from core.output_sink import OutputSink
         from web import routes_chat as web_api
 
         calls = []
         agent = SimpleNamespace(
-            session=SimpleNamespace(messages=[]),
+            session=SimpleNamespace(messages=[], metadata={}),
             permission_store=None,
             permission_rules=None,
             workspace_uuid="ws-if",
             current_session_id="sess-if",
+            default_sink=OutputSink(),
         )
         agent.is_running = lambda: False
         agent.set_turn_interface = lambda name: calls.append(name)
-        agent.run = lambda **kw: None
+        agent.run = lambda **kw: calls.append("run")
 
         async def fake_get_agent(ws, sid):
             return agent
 
         monkeypatch.setattr(web_api, "_get_or_create_runner", fake_get_agent)
         monkeypatch.setattr("core.memory_service.memory_enabled", lambda *a: False)
+        self._sync_start(monkeypatch, web_api)
 
-        request = SimpleNamespace(content="hi", images=None, profile="qq")
+        request = SimpleNamespace(content="hi", images=None)
 
-        async def run():
-            resp = await web_api.send_message("ws-if", "sess-if", request)
-            text = ""
-            agen = resp.body_iterator
-            while True:
-                try:
-                    chunk = await agen.__anext__()
-                except StopAsyncIteration:
-                    break
-                text += chunk if isinstance(chunk, str) else chunk.decode()
-            return text
+        resp = asyncio.run(web_api.send_message("ws-if", "sess-if", request))
 
-        text = asyncio.run(run())
-
-        # 回合内置为 qq，finally 复位为 None
-        assert calls == ["qq", None]
-        assert '"done"' in text
-
-    def test_interface_defaults_to_web(self, monkeypatch):
-        """缺省 interface（旧前端不带该字段）→ 行为不变，仍按 web 驱动。"""
-        import asyncio
-
-        from web import routes_chat as web_api
-
-        calls = []
-        agent = SimpleNamespace(
-            session=SimpleNamespace(messages=[]),
-            permission_store=None,
-            permission_rules=None,
-            workspace_uuid="ws-if",
-            current_session_id="sess-if",
-        )
-        agent.is_running = lambda: False
-        agent.set_turn_interface = lambda name: calls.append(name)
-        agent.run = lambda **kw: None
-
-        async def fake_get_agent(ws, sid):
-            return agent
-
-        monkeypatch.setattr(web_api, "_get_or_create_runner", fake_get_agent)
-        monkeypatch.setattr("core.memory_service.memory_enabled", lambda *a: False)
-
-        request = SimpleNamespace(content="hi", images=None)  # 无 interface 属性 → 缺省 web（getattr 约定）
-
-        async def run():
-            resp = await web_api.send_message("ws-if", "sess-if", request)
-            agen = resp.body_iterator
-            async for _ in agen:
-                pass
-
-        asyncio.run(run())
-        assert calls == ["web", None]
+        assert resp["accepted"] is True
+        assert resp["queued"] is False
+        # 固定 web；run 后复位 None
+        assert calls == ["web", "run", None]
 
 
 class TestListSessionsMetaOnly:
@@ -733,7 +697,9 @@ class TestAnswerAskUserApprovalRoute:
     @staticmethod
     def _runner(sm, permission):
 
+        from core.output_sink import OutputSink
         from core.tools.permission import PermissionStore
+        from web.deps import _bind_default_sink
 
         store = PermissionStore()
         if permission is not None:
@@ -744,10 +710,11 @@ class TestAnswerAskUserApprovalRoute:
             permission_rules=None,
             current_session_id="sess-approval",
             workspace_uuid="ws-approval",
-            default_sink=None,
+            default_sink=OutputSink(),
             resume_calls=[],
             stopped=False,
         )
+        _bind_default_sink(runner, "ws-approval", "sess-approval")
         runner.resume_after_ask_user = lambda sink=None: runner.resume_calls.append(sink)
 
         def _no_run(**_kw):
@@ -769,32 +736,28 @@ class TestAnswerAskUserApprovalRoute:
                 return runner
 
         released = []
+        from web.turn_runner import _run_turn_sync
+
         monkeypatch.setattr(routes, "registry", _Registry())
         monkeypatch.setattr(routes, "_claim_session_run", lambda key: True)
         monkeypatch.setattr(routes, "_release_session_run", lambda key: released.append(key))
+        # start_turn 被换成同步的 _run_turn_sync，认领释放发生在 turn_runner 内
+        monkeypatch.setattr(
+            "web.turn_runner._release_session_run", lambda key: released.append(key))
         monkeypatch.setattr(routes, "get_teen_mode", lambda: SimpleNamespace(
             guard_workspace=lambda *a, **kw: None))
+        monkeypatch.setattr(
+            routes, "start_turn",
+            lambda runner, prepared, key: _run_turn_sync(runner, prepared, key),
+        )
         return released
 
     @staticmethod
     def _post(routes, request):
         import asyncio
-        import json
 
-        async def run():
-            resp = await routes.answer_ask_user("ws-approval", "sess-approval", request)
-            text = ""
-            agen = resp.body_iterator
-            while True:
-                try:
-                    chunk = await agen.__anext__()
-                except StopAsyncIteration:
-                    break
-                text += chunk if isinstance(chunk, str) else chunk.decode()
-            return [json.loads(line[6:]) for line in text.split("\n")
-                    if line.startswith("data: ")]
-
-        return asyncio.run(run())
+        return asyncio.run(routes.answer_ask_user(
+            "ws-approval", "sess-approval", request))
 
     def test_abort_does_not_resume_and_ends_turn(self, tmp_path, monkeypatch):
         import time
@@ -805,9 +768,26 @@ class TestAnswerAskUserApprovalRoute:
         runner, store = self._runner(sm, permission)
         released = self._patch(monkeypatch, runner)
 
-        events = self._post(routes, routes.AnswerAskUserRequest(
-            tool_use_id=tool_use_id, decision="abort"))
+        import queue
 
+        from core.event_bus import get_event_bus
+
+        bus = get_event_bus()
+        q: queue.Queue = queue.Queue()
+        bus.subscribe(q, "ws-approval", "sess-approval")
+        try:
+            resp = self._post(routes, routes.AnswerAskUserRequest(
+                tool_use_id=tool_use_id, decision="abort"))
+            events = []
+            while True:
+                try:
+                    events.append(q.get_nowait())
+                except queue.Empty:
+                    break
+        finally:
+            bus.unsubscribe(q)
+
+        assert resp["accepted"] is True
         assert runner.resume_calls == [], "终止后不应恢复循环（否则模型会继续执行）"
         block = sm.messages[1]["content"][0]
         assert block["_meta"]["outcome"] == "aborted"
@@ -815,11 +795,10 @@ class TestAnswerAskUserApprovalRoute:
         assert not store.is_approved(permission["decision_id"])
         assert store.pending is None
         assert released == ["ws-approval:sess-approval"]
-        # 首帧关闭卡片，另有终止提示
-        assert events[0]["type"] == "tool_result"
-        assert events[0]["tool_use_id"] == tool_use_id
+        # 关闭卡片 + 终止提示都走 EventBus
+        assert any(e.get("type") == "tool_result" and e.get("tool_use_id") == tool_use_id
+                   for e in events)
         assert any(e["type"] == "text" and "任务已终止" in e.get("content", "") for e in events)
-        assert events[-1]["type"] == "done"
 
     def test_approve_resumes_once(self, tmp_path, monkeypatch):
         import time
@@ -857,19 +836,22 @@ class TestAnswerAskUserApprovalRoute:
     def test_expired_returns_error_without_resume(self, tmp_path, monkeypatch):
         import time
 
+        from fastapi import HTTPException
+
         from web import routes_ask_user as routes
 
         sm, tool_use_id, permission = self._session(tmp_path, deadline_ts=time.time() - 5)
         runner, store = self._runner(sm, permission)
         self._patch(monkeypatch, runner)
 
-        events = self._post(routes, routes.AnswerAskUserRequest(
-            tool_use_id=tool_use_id, decision="approve"))
+        with pytest.raises(HTTPException) as exc:
+            self._post(routes, routes.AnswerAskUserRequest(
+                tool_use_id=tool_use_id, decision="approve"))
 
+        assert exc.value.status_code == 409
         assert runner.resume_calls == []
         assert not store.is_approved(permission["decision_id"])
         assert sm.messages[1]["content"][0]["_meta"]["outcome"] == "expired"
-        assert any(e["type"] == "error" and "超时" in e.get("content", "") for e in events)
 
     def test_decision_on_question_card_rejected(self, tmp_path, monkeypatch):
         from fastapi import HTTPException

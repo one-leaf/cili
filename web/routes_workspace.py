@@ -48,6 +48,7 @@ from core.session import (
     session_display_name,
     session_key,
 )
+from core.session_events import publish_session_changed
 from core.session_owner import is_mine, owner_fields, owner_label
 from core.teen_mode import deny_message, get_teen_mode
 from core.text_extract import real_user_text
@@ -702,6 +703,7 @@ async def import_session(workspace_uuid: str, payload: dict = Body(...),
     except Exception as e:
         logger.error(f"Failed to import session: {e}")
         raise HTTPException(status_code=500, detail="导入会话失败")
+    publish_session_changed(workspace_uuid, session.session_id, "created")
     return session.to_dict()
 
 
@@ -950,6 +952,7 @@ async def create_session(workspace_uuid: str, request: CreateSessionRequest, ws_
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to create session: {e}")
 
+    publish_session_changed(workspace_uuid, session.session_id, "created")
     return session.to_dict()
 
 
@@ -985,6 +988,7 @@ async def delete_session(workspace_uuid: str, session_id: str, ws_dir: Path = De
     # cleanup 会 save，必须在目录还在时摘除 runner。
     # 磁盘 cleanup/save 属阻塞操作，丢线程池执行。
     await asyncio.to_thread(_purge_session, workspace_uuid, session_id, sessions_dir_for_data_dir(ws_dir))
+    publish_session_changed(workspace_uuid, session_id, "deleted")
     return {"success": True}
 
 
@@ -1003,14 +1007,18 @@ async def rename_session(workspace_uuid: str, session_id: str, request: RenameSe
     try:
         runner = registry.get(key)
         if runner:
-            # runner 已加载：经 rename() 改内存并置脏（递增版本号），落盘不短路
+            # runner 已加载：改内存后必须立即落盘——列表/其他页面按 meta.json
+            # 重拉，不 save 会读到旧名（重启后重命名也会丢）
             runner.session.rename(request.name)
+            runner.session.save(force=True)
+            publish_session_changed(workspace_uuid, session_id, "renamed")
             return {"success": True}
 
         meta = read_meta(session_dir)
         meta["name"] = request.name
         meta.setdefault("metadata", {})["updated_at"] = now
         atomic_write_json(session_dir / META_FILE, meta)
+        publish_session_changed(workspace_uuid, session_id, "renamed")
         return {"success": True}
     except Exception as e:
         logger.error(f"Failed to rename session {session_id}: {e}")
@@ -1096,6 +1104,7 @@ async def batch_session_operation(workspace_uuid: str, request: BatchSessionRequ
                 await asyncio.to_thread(
                     _purge_session, workspace_uuid, session_id, sessions_dir
                 )
+                publish_session_changed(workspace_uuid, session_id, "deleted")
                 results.append({"session_id": session_id, "success": True})
             elif request.action in ("hide", "unhide"):
                 # Set hidden status in meta.json

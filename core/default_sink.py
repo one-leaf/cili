@@ -14,8 +14,10 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING
 
+from core.base_session_runner import RETRY_CLEAR_SENTINEL
 from core.event_bus import get_event_bus
 from core.output_sink import OutputSink
+from core.todo_store import get_todos_from_session
 
 logger = logging.getLogger(__name__)
 
@@ -70,6 +72,14 @@ def bind_default_sink(runner: "SessionRunner", workspace_uuid: str, session_id: 
         })
 
     def _default_on_text(text: str) -> None:
+        # 413 重试清屏是控制帧，不是正文：请求级 sink 退役后由持久 sink 负责。
+        if text == RETRY_CLEAR_SENTINEL:
+            bus.publish({
+                "type": "retry_clear",
+                "workspace_uuid": workspace_uuid,
+                "session_id": session_id,
+            })
+            return
         bus.publish({
             "type": "text",
             "workspace_uuid": workspace_uuid,
@@ -102,7 +112,7 @@ def bind_default_sink(runner: "SessionRunner", workspace_uuid: str, session_id: 
             return
         if tool_name == "agent" and _agent_action(runner, tool_use_id) == "spawn":
             return
-        bus.publish({
+        event = {
             "type": "tool_result",
             "workspace_uuid": workspace_uuid,
             "session_id": session_id,
@@ -110,7 +120,17 @@ def bind_default_sink(runner: "SessionRunner", workspace_uuid: str, session_id: 
             "content": output,
             "is_error": is_error,
             "tool_use_id": tool_use_id,
-        })
+        }
+        # 实时任务清单：前端据 todos 渲染待办卡（历史从 _meta 渲染）。
+        # 原先由请求级 sink 补充，退役后迁移到这里。
+        if tool_name == "todo_write" and not is_error:
+            todos = get_todos_from_session(
+                getattr(runner, "session", None),
+                getattr(runner, "workspace_uuid", "") or "",
+            )
+            if todos is not None:
+                event["todos"] = todos
+        bus.publish(event)
         if tool_name in _file_mutating_tools():
             bus.publish({
                 "type": "files_changed",
@@ -120,9 +140,8 @@ def bind_default_sink(runner: "SessionRunner", workspace_uuid: str, session_id: 
             })
 
     def _default_on_turn_complete() -> None:
-        # 后台泵 / 看门狗自动恢复等回合没有请求级 sink，接口层不会调用
-        # drain_outbox_events：在 turn_complete 前由持久 sink 补齐 Web 文件交付。
-        # 前台/IM 回合有专属 sink，由对应接入端取走，不能在这里抢。
+        # 在 turn_complete 前由持久 sink 补齐 Web 文件交付；前台/IM 回合有
+        # 专属 sink，由对应接入端取走，不能在这里抢。
         try:
             # 未声明接口（后台通知/cron 恢复）也按 Web 卡片兜底：没有入站上下文时
             # 无法走 IM 富媒体上传，落 file_card 至少不会丢失。
@@ -133,12 +152,16 @@ def bind_default_sink(runner: "SessionRunner", workspace_uuid: str, session_id: 
         except Exception:  # noqa: BLE001 —— 交付失败不影响回合收尾
             logger.exception("[default-sink] 出站文件交付失败")
 
-        # 回合已落盘：前端据此重拉会话。刷新页面后请求级流已断开，
+        # 回合已落盘：前端据此重拉会话。HTTP 请求已结束，
         # 这条全局事件是界面唯一能知道「本回合结束了」的途径。
+        # 计数器供 turn_runner 判断 run 的 finally 是否已经发过收尾事件
+        # （aborted / run 前异常不会经过这里，需要后台任务兜底）。
+        runner._turn_complete_seq = getattr(runner, "_turn_complete_seq", 0) + 1
         bus.publish({
             "type": "turn_complete",
             "workspace_uuid": workspace_uuid,
             "session_id": session_id,
+            "turn_id": getattr(runner, "current_turn_id", "") or "",
         })
 
     def _default_on_user_message(payload: dict) -> None:

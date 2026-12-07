@@ -40,11 +40,11 @@ CSRF：写操作端点使用 `csrf_protect`（校验 Origin/Referer 为本站）
 
 - 资源复数、按归属嵌套：`/api/workspaces/{uuid}/…`；动作是单段 snake_case 子路径
   （`queue/resume`、`mailbox/resume`、`ask-user/answers`）。
-- 请求体字段：`profile`（驱动客户端，当前仅 web；CLI 已移除，缺省 web）、`protocol`（模型协议）。
+- 请求体字段：`protocol`（模型协议）；`/messages` 不再接受 `profile`，Web 固定按 `web` 驱动。
 - 占位语义：ask_user/审批卡的 block `_meta` 用 `ask_user_completed`（旧会话回退 `completed`）。
-- 错误：400 参数/CSRF、403 权限/青少年拒绝、404 不存在、413 负载过大、429 青少年锁定、
-  500 服务端异常。青少年拒绝统一转 403/429。
-- 静态资源不缓存；`/api/events` 与两个 SSE 端点为 `text/event-stream`。
+- 错误：400 参数/CSRF、403 权限/青少年拒绝、404 不存在、409 冲突（会话忙/卡片已处理）、
+  413 负载过大、429 青少年锁定、500 服务端异常。青少年拒绝统一转 403/429。
+- 静态资源不缓存；只有 `/api/events` 是 `text/event-stream`。
 
 ## 四、端点总表
 
@@ -70,7 +70,7 @@ CSRF：写操作端点使用 `csrf_protect`（校验 Origin/Referer 为本站）
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | GET | `/api/workspaces/{uuid}/sessions` | 列表（metadata 摊平、按更新时间倒序） |
-| POST | `/api/workspaces/{uuid}/sessions` | 新建（`channel` 默认 web；cli 显式传 cli） |
+| POST | `/api/workspaces/{uuid}/sessions` | 新建（`channel` 默认 web；远程通道由各自接入端创建） |
 | GET | `/api/workspaces/{uuid}/sessions/{sid}` | 详情 |
 | DELETE | `/api/workspaces/{uuid}/sessions/{sid}` | 删除（`core.session_purge` 唯一顺序；青少年 hard） |
 | POST | `…/sessions/{sid}/rename`、`/hidden` | 重命名/隐藏 |
@@ -78,14 +78,14 @@ CSRF：写操作端点使用 `csrf_protect`（校验 Origin/Referer 为本站）
 | GET | `…/sessions/{sid}/export`；POST `/api/workspaces/{uuid}/sessions/import` | 导出/导入 |
 | GET | `…/sessions/{sid}/executions`、`/executions/{exec_id}` | 子代理执行日志 |
 | GET/POST | `…/sessions/{sid}/model` | 会话级模型覆盖（空串清除） |
-| POST | `…/sessions/{sid}/messages` | **发送消息，SSE 流**（`content/images/attachments/profile/client_id`） |
+| POST | `…/sessions/{sid}/messages` | **投递消息，返回 ack**（`content/images/attachments/client_id`）；`{accepted, queued, item?, mode?}` |
 | POST | `…/sessions/{sid}/stop` | 停止（`scope=turn|background|session`） |
 | POST | `…/sessions/{sid}/mailbox/resume` | 排空后台通知并恢复循环（与 queue/resume 不同） |
 | POST | `…/sessions/{sid}/fork` | 克隆上下文到兄弟会话（`next_steps/label`） |
 | POST | `…/sessions/{sid}/revert` | 撤销到 `msg_id`（清空队列） |
 | GET | `…/sessions/{sid}/status` | 运行状态 + 队列摘要 |
 | GET | `…/sessions/{sid}/context` | 上下文占用报告（上次请求服务端实际值 + 消息体/提示词估算明细 + 三桶用量；只读） |
-| POST | `…/sessions/{sid}/ask-user/answers` | 提问卡/审批卡答案（`tool_use_id` + `answer/decision/answers`），SSE |
+| POST | `…/sessions/{sid}/ask-user/answers` | 提问卡/审批卡答案（`tool_use_id` + `answer/decision/answers`），返回 ack；resume 在后台执行 |
 | POST | `…/sessions/{sid}/suggest` | 推荐输入（`refresh/exclude/input`） |
 | GET | `…/sessions/{sid}/timeline` | 会话时间线 |
 | GET | `…/sessions/{sid}/stream/{tool_use_id}` | 工具输出增量轮询（`offset` 字节） |
@@ -98,7 +98,7 @@ CSRF：写操作端点使用 `csrf_protect`（校验 Origin/Referer 为本站）
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | `/api/events?workspace_uuid&session_id&types&token` | SSE 全局流；`types` 逗号分隔的事件类型不受 session 过滤 |
+| GET | `/api/events?workspace_uuid&token` | SSE 全局流；只按工作区过滤，前端按 `session_id` 路由 |
 
 帧类型（实际发出）：
 
@@ -107,7 +107,8 @@ CSRF：写操作端点使用 `csrf_protect`（校验 Origin/Referer 为本站）
 - 回合：`user_message`（投递回显）、`turn_complete`、`queue_update`、`todo_update`
 - 子代理：`session_start`、`session_progress`、`session_complete`、`run_started`、`run_finished`、
   `background_runner_resume`
-- 工作区级：`workflow_changed`、`session_changed`、`session_fork_created`、`files_changed`、`inbox_changed`（纯信号，前端收到后重拉 `/api/inbox/count`）
+- 工作区级：`workflow_changed`、`session_changed`（带 `action=created|renamed|deleted`；工作流会话不带）、
+  `session_fork_created`、`files_changed`、`inbox_changed`（纯信号，前端收到后重拉 `/api/inbox/count`）
 - 交付：`file`（Web 下载卡片事件）
 
 ### 4.4 文件（`routes_files.py`）
@@ -233,21 +234,26 @@ CSRF：写操作端点使用 `csrf_protect`（校验 Origin/Referer 为本站）
 
 ## 五、SSE 细节
 
-### 5.1 请求级流（POST /messages、POST /ask-user/answers）
+### 5.1 回合投递（POST /messages、POST /ask-user/answers）
 
-`web/sse.py`：runner 同步回调 → 队列 → `StreamingResponse`。
-
-- 正文/思考/工具事件同时扇出到 `runner.default_sink`（全局流）；前端用 `isSending` 去重。
-- `retry_clear` 帧：413 去图重试时要求前端清空已流式文本。
-- 回合末先推 outbox 的 `file` 帧（`web.delivery`），再推结束哨兵。
-- 客户端断开：`/ask-user/answers` 取消恢复循环；`/messages` 默认不中断后台执行，
-  仅终止 SSE 生成器。
+- 路由只做入队/认领/校验，立即返回 ack；`execute_turn` 由 `web.turn_runner.start_turn`
+  放进专用 executor，认领权随任务走。
+- 回合输出全部经 `runner.default_sink` 发到 EventBus；页面用 `/api/events` 渲染。
+- `retry_clear` / `error` / `file` / ask_user 关闭事件都在 EventBus 上；
+  `turn_complete` 由回合收尾发布，aborted/run 前异常由后台任务兜底。
+- 多页面回答同一张卡片：先答先得；后到方 409 `busy`/`already_handled`。
 
 ### 5.2 全局流（GET /api/events）
 
-- 按 `workspace_uuid`/`session_id` 过滤；`types` 中列出的类型不受 session 过滤。
+- 只按 `workspace_uuid` 过滤；同一工作区的所有会话事件都下发，前端按 `session_id` 路由。
 - 回合落盘后必发 `turn_complete`（页面刷新后界面唯一感知回合结束的途径）。
-- 无请求级 sink 的回合（后台恢复/看门狗）由 `default_sink` 补齐 Web 文件交付。
+- Web 文件交付由 `default_sink` 在 `turn_complete` 前补 `file` 事件与 `file_card` 消息。
+- 流首帧固定：`retry: 3000` 字段行 + `hello`（`boot_id`/`version`）；`boot_id` 变化表示
+  服务器重启，前端清空在途视图并按 REST 重建。
+- 连接期间维护本机 presence（`web/presence.py`）：启动时若 presence 新鲜，服务器重启
+  只等页面自动重连（8 秒宽限），不新开标签页；心跳同时刷新 presence 文件 mtime。
+- 非 200 导致 EventSource `CLOSED` 时前端按指数退避重建 URL（重读 token），
+  REST 探测到 401/403 明确提示凭据失效。
 
 ## 六、前端结构（`web/static/`）
 
@@ -267,16 +273,18 @@ CSRF：写操作端点使用 `csrf_protect`（校验 Origin/Referer 为本站）
 | `file-tree.js` / `file-browser.js` / `file-api.js` | 文件树、目录浏览弹窗、REST 封装 |
 | `workflow-pane.js` / `memory.js` / `cron-settings.js` / `session-about.js` / `context-gauge.js` | 工作流面板/记忆/定时/时间线/上下文仪表 |
 | `agent-cards.js` / `inbox.js` / `sse-client.js` | 子代理卡片 / 收件箱面板 / SSE 客户端 |
+| `session-view.js` | 会话虚拟表：每会话回合容器与渲染器、事件按 `session_id` 路由 |
 | `utils.js` / `markdown-core.js` / `voice-input.js` / `tts.js` | 工具函数/Markdown 核心/语音 |
 
-脚本顺序：`utils → chat-scroll → voice/tts → file-tree → settings… → app → 各面板 → context-gauge → chat → interaction-cards → queue-control → agent-cards → inbox → sse-client`。
+脚本顺序：`utils → chat-scroll → voice/tts → file-tree → settings… → app → 各面板 → context-gauge → chat → interaction-cards → queue-control → agent-cards → inbox → session-view → sse-client`。
 所有事件绑定在 `DOMContentLoaded` 后执行。
 
 ## 七、契约与迁移
 
-- 请求字段 `profile`（原 `interface`）；配置键 `protocol`（原 `interface_type`）。
+- 请求字段 `profile` 已删除（Web 回合固定按 `web` 驱动）；配置键 `protocol`（原 `interface_type`）。
 - 工具注册键与工具名统一（`todo_write`）；`send_user_file` 的接口门控由 `Tool.interface_scoped` 声明。
 - ChatGPT OAuth 命名族：包 `core/llm/chatgpt_oauth`、路由 `/api/config/chatgpt-oauth/*`、
   provider 键 `chatgpt-oauth`、凭证前缀 `chatgpt-oauth:`。
 - 启动迁移（`core/migrations`）：`provider_protocol_key`、`chatgpt_oauth_naming`、
-  `session_placeholder_meta`、`tui_channel_to_cli`、`legacy_file_urls`；配置在 `data/cili/backup/migrations/` 备份。
+  `session_placeholder_meta`、`tui_channel_to_cli`、`legacy_file_urls`、
+  `cli_channel_to_web`；配置在 `data/cili/backup/migrations/` 备份。

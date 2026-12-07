@@ -1,7 +1,7 @@
 """流式/长任务专用线程池。
 
 为什么要独立于默认 executor：SSE 的队列轮询（阻塞 ``queue.get``）与整回合执行
-都是**长生命周期、且不可取消**的工作（见 ``web/sse.py`` 的注释），却和请求期短
+都是**长生命周期、且不可取消**的工作（见 ``web/routes_chat.py`` 的 SSE 注释），却和请求期短
 任务（如会话列表的 meta 读取）共用事件循环的默认 executor。默认 executor 只有
 ``min(32, cpu+4)`` 个 worker，被长任务占满后短任务的提交会**永久排队**——症状是
 主页加载卡死（``/api/workspaces/{uuid}/sessions`` 拿不到线程）。

@@ -84,7 +84,10 @@ function _reattachTurnContainer() {
 // （有实时输出事件时 sse-client 会跳过延迟立即建气泡）
 
 const toolStreamTimers = {};  // { tool_use_id: { delayTimer, pre, offset, div } }
+// 已发起但还没收到结果的 agent spawn（结果事件用于抑制普通工具气泡）。
+// 有上限：default_sink 会抑制 spawn 的 tool_result，条目可能永远等不到删除。
 const _pendingAgentSpawnCalls = new Set();
+const _PENDING_SPAWN_LIMIT = 500;
 
 // 旧版工作流占位 tool_use（id = task-{8位hex}，用于生成 worker 卡）不渲染成
 // 「[调用工具: agent]」气泡。新格式的步骤调用 id 是 task-{run_id}-{index}，
@@ -129,13 +132,6 @@ function stopToolStreaming(toolUseId) {
     }
 }
 
-// 清理所有流式定时器（会话切换时调用）
-function clearAllToolStreaming() {
-    for (const id of Object.keys(toolStreamTimers)) {
-        stopToolStreaming(id);
-    }
-    _pendingAgentSpawnCalls.clear();
-}
 
 // 输入框底部左侧：附件 chip（预览选区 + Ctrl+V 上传文件）
 function renderComposerAttachments() {
@@ -399,10 +395,6 @@ function renderMessages(messages) {
     _renderedChatSessionKey = sessionKey;
 
     chatMessages.innerHTML = '';
-    // 全局事件流那条路的渲染器持有 DOM 引用，清空后必须重置
-    if (typeof resetMasterStreamBlocks === 'function') {
-        resetMasterStreamBlocks();
-    }
     if (!messages || messages.length === 0) {
         chatMessages.innerHTML = newSessionWelcomeHtml();
         // 空会话也要挂回在飞容器（否则新会话第一条消息切回后看不到输出）。
@@ -961,10 +953,10 @@ chatMessages.addEventListener('scroll', () => {
     }
 });
 
-// ── 单回合流式渲染器（sendMessage 与 ask-user/answers 共用） ──
+// ── 单回合流式渲染器（全局事件流驱动，每会话一个） ──
 // 两个入口的 SSE 事件分派曾各写一份并已漂移；统一在这里维护。
 function createTurnStreamRenderer({ sessionId, turnContainer, addTurnMessage, scrollIfViewing,
-                                   onUserMessage = null, onQueued = null }) {
+                                   onUserMessage = null }) {
     let assistantDiv = null;
     let assistantContent = '';
     let thinkDiv = null;
@@ -1076,6 +1068,9 @@ function createTurnStreamRenderer({ sessionId, turnContainer, addTurnMessage, sc
                 const input = event.input || {};
                 const action = input.action || 'spawn';
                 if (action === 'spawn') {
+                    if (_pendingAgentSpawnCalls.size >= _PENDING_SPAWN_LIMIT) {
+                        _pendingAgentSpawnCalls.clear();  // 只用于去重，清空无副作用
+                    }
                     _pendingAgentSpawnCalls.add(event.tool_use_id);
                     finalizeAssistantBlock();
                     return;
@@ -1111,8 +1106,12 @@ function createTurnStreamRenderer({ sessionId, turnContainer, addTurnMessage, sc
                 return;
             }
             if (event.tool === 'ask_user') {
-                // 限定在本回合容器内查找：全局查找会命中别的会话里的同名卡片
-                const askCard = turnContainer.querySelector(`.ask-user-card[data-tool-use-id="${event.tool_use_id}"]`);
+                // 先在本回合容器内查找；历史渲染的卡片（如刷新后待答）在活动
+                // 消息区里兜底——其他页面先答先得时本页要靠这条事件关闭卡片。
+                let askCard = turnContainer.querySelector(`.ask-user-card[data-tool-use-id="${event.tool_use_id}"]`);
+                if (!askCard && isCurrentSession()) {
+                    askCard = chatMessages.querySelector(`.ask-user-card[data-tool-use-id="${event.tool_use_id}"]`);
+                }
                 if (askCard) {
                     const btn = askCard.querySelector('.ask-submit');
                     if (btn && !btn.classList.contains('ask-submitted')) {
@@ -1123,7 +1122,8 @@ function createTurnStreamRenderer({ sessionId, turnContainer, addTurnMessage, sc
                     askCard.querySelectorAll('.ask-option').forEach(el => el.style.pointerEvents = 'none');
                     askCard.querySelectorAll('input').forEach(el => el.disabled = true);
                     settleAskUserCard(askCard);
-                    updateComposerButtons();
+                    // 活动视图才刷新全局输入区按钮（其他页面/会话的卡片关闭不影响本页）
+                    if (isCurrentSession()) updateComposerButtons();
                 }
                 return;
             }
@@ -1174,8 +1174,6 @@ function createTurnStreamRenderer({ sessionId, turnContainer, addTurnMessage, sc
         } else if (event.type === 'user_message') {
             // 回调会改全局队列条状态：切走后不得作用到新会话
             if (onUserMessage && isCurrentSession()) onUserMessage(event);
-        } else if (event.type === 'queued') {
-            if (onQueued && isCurrentSession()) onQueued(event);
         } else if (event.type === 'error') {
             addTurnMessage('assistant', `错误: ${escapeHtml(event.content)}`);
         }
@@ -1201,7 +1199,21 @@ function createTurnStreamRenderer({ sessionId, turnContainer, addTurnMessage, sc
         }
     }
 
-    return { handleEvent, flush };
+    // 回合收尾/容器清空后放弃内部块引用：下一次回合从头建块
+    function reset() {
+        assistantDiv = null;
+        assistantContent = '';
+        thinkDiv = null;
+        thinkCardDiv = null;
+        thinkStartedAt = null;
+        thinkLastDeltaAt = null;
+        thinkContent = '';
+        assistantRenderQueued = false;
+        thinkRenderQueued = false;
+        toolStartTimes.clear();
+    }
+
+    return { handleEvent, flush, reset };
 }
 
 // 子代理（agent run）开始执行时立即渲染占位卡片（POST SSE 推送）
@@ -1303,8 +1315,11 @@ async function sendMessage() {
     const clientId = makeClientId();
     const attachmentsToSend = attachments.length > 0 ? attachments : null;
 
-    // 运行中：入队，不创建回合容器、不置 isSending（设计 §5.7.2）
-    if (sessionRunning) {
+    // 重复点击保护：POST 在途时不再发第二条（含排队分支，避免双份入队）
+    if (isSending) return;
+
+    // 运行中（或本页已有在飞回合容器，/status 可能滞后）：入队，不做回合容器
+    if (sessionRunning || activeTurnContainers.has(sessionId)) {
         try {
             const resp = await fetch(
                 `/api/workspaces/${currentWorkspace.uuid}/sessions/${sessionId}/queue`,
@@ -1338,35 +1353,14 @@ async function sendMessage() {
         return;
     }
 
-    // 本页已有前台流时不再开第二条（会话空闲时 isSending 才会为真）
-    if (isSending) return;
-
     // Clear input（按钮配色由 updateComposerButtons 统一决定）
     chatInput.value = '';
     pendingAttachments = [];
     suppressEditorContextChip();
     renderComposerAttachments();
     isSending = true;
-    foregroundStreamSessionId = sessionId;
     sessionRunning = true;
     updateComposerButtons();
-
-    // 本回合的助手侧输出全部渲染进专属容器（用户消息仍在消息区直接显示）。
-    // 容器随会话可见性挂载/脱离：切走后内容留着，切回时 renderMessages 挂回。
-    //
-    // ⚠️ 容器必须**在用户消息之后**才挂进消息区。DOM 顺序即显示顺序，若先挂容器
-    // 再 append 用户消息，本回合的流式输出就会渲染在用户刚发的那条消息**上方**。
-    // （renderMessages 重建时是先渲染历史、最后 _reattachTurnContainer 挂容器，
-    //   所以这里保持「用户消息 → 容器」的顺序才与重建结果一致。）
-    const turnContainer = document.createElement('div');
-    turnContainer.className = 'turn-stream';
-    const addTurnMessage = (role, content) =>
-        addMessage(role, content, undefined, undefined, turnContainer);
-    const scrollIfViewing = () => {
-        if (currentSession && currentSession.session_id === sessionId) {
-            scrollChatIfNearBottom();
-        }
-    };
 
     // 清掉新会话的欢迎语：它是 app.js 用 innerHTML 直接设的，不在消息数组里，
     // 因此 renderMessages 不会覆盖它；不清就会一直停在用户第一条消息上方。
@@ -1378,38 +1372,12 @@ async function sendMessage() {
         _renderUserAttachmentChips(userDiv.querySelector('.message-content'), attachmentsToSend);
     }
 
-    // 用户消息挂好后再挂助手容器（DOM 顺序 = 显示顺序）
-    chatMessages.appendChild(turnContainer);
-    activeTurnContainers.set(sessionId, turnContainer);
+    // 用户消息挂好后再挂回合容器（DOM 顺序 = 显示顺序）：容器归会话视图所有，
+    // 切走后仍接收全局事件流，切回时由 renderMessages 挂回。
+    SessionViewRegistry.beginTurn(sessionId, { userDiv, attachments: attachmentsToSend });
 
     // 主动发送是显式动作：无论此前是否在翻历史，都回底并恢复贴底
     scrollChatIfNearBottom(true);
-
-    // 服务端确认投递（user_message 帧）时用它校正合并后的气泡内容
-    const optimisticUserDiv = userDiv;
-
-    // Create placeholder for assistant response
-    const renderer = createTurnStreamRenderer({
-        sessionId, turnContainer, addTurnMessage, scrollIfViewing,
-        onUserMessage: (event) => {
-            handleDeliveredBatch(event);
-            if (optimisticUserDiv && event.content) {
-                const contentDiv = optimisticUserDiv.querySelector('.message-content');
-                if (contentDiv) {
-                    contentDiv.innerHTML = renderMarkdownWithLinks(event.content);
-                    if (attachmentsToSend) {
-                        _renderUserAttachmentChips(contentDiv, attachmentsToSend);
-                    }
-                }
-                optimisticUserDiv.dataset.rawContent = event.content;
-            }
-        },
-        onQueued: (event) => {
-            if (optimisticUserDiv) optimisticUserDiv.remove();
-            if (event.item) upsertQueuedItem(event.item);
-            showToast('消息已排队，当前回合结束后自动插入');
-        },
-    });
 
     try {
         const requestBody = { content: message, client_id: clientId };
@@ -1424,77 +1392,51 @@ async function sendMessage() {
                 body: JSON.stringify(requestBody)
             }
         );
-
-        if (!response.ok) {
-            throw new Error(`HTTP ${response.status}: ${await response.text()}`);
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok || data.accepted === false) {
+            const detail = data.detail;
+            throw new Error((detail && (detail.message || detail)) || `HTTP ${response.status}`);
         }
 
-        // Handle streaming response
-        const reader = response.body.getReader();
-        const decoder = new TextDecoder();
-        let buffer = '';
-
-        while (true) {
-            const { done, value } = await reader.read();
-            if (done) break;
-
-            buffer += decoder.decode(value, { stream: true });
-
-            // Process complete lines
-            const lines = buffer.split('\n');
-            buffer = lines.pop() || '';  // Keep incomplete last line
-
-            for (const line of lines) {
-                if (!line.startsWith('data: ')) continue;
-
-                const dataStr = line.slice(6).trim();
-                if (!dataStr || dataStr === '[DONE]') continue;
-
-                try {
-                    const event = JSON.parse(dataStr);
-
-                    // 丢弃不属于本流的帧
-                    if (event.session_id && event.session_id !== sessionId) continue;
-
-                    renderer.handleEvent(event);
-                } catch (e) {
-                    console.error('Failed to parse SSE event:', e, dataStr);
-                }
+        if (data.kind === 'help' && data.text) {
+            // 信息类命令不产生回合：用户气泡保留，回复直接追加（服务端已落盘）。
+            // 期间可能已切走：不得把帮助文本渲染进别的会话
+            SessionViewRegistry.endTurn(sessionId);
+            if (currentSession && currentSession.session_id === sessionId) {
+                addMessage('assistant', data.text);
             }
+        } else if (data.queued) {
+            // 未拿到执行权：消息留在服务端队列，实际投递时由 user_message 事件补气泡
+            userDiv.remove();
+            SessionViewRegistry.endTurn(sessionId);
+            if (data.item) upsertQueuedItem(data.item);
+            showToast('消息已排队，当前回合结束后自动插入');
         }
 
-        // 回合已结束并落盘：先 flush 节流中的渲染，再注销容器。
-        renderer.flush();
-        // 注销容器：否则重拉会把「已落盘的完整回合」和容器里那份流式渲染各显示一遍。
-        activeTurnContainers.delete(sessionId);
-
-        // Refresh session to get persisted state（仅当仍停留在该会话时，避免切走后被拉回）
+        // 运行/队列状态以服务端为准（排队分支也刷新：提交期间原回合可能刚结束）
         if (currentSession && currentSession.session_id === sessionId) {
-            await loadSession(sessionId);
+            await refreshSessionStatus(sessionId);
+            renderQueueBar();
         }
-
     } catch (error) {
         console.error('Failed to send message:', error);
+        // 请求失败：移除乐观气泡与空回合容器（若服务端其实已受理，turn_complete 会重拉）
+        userDiv.remove();
+        SessionViewRegistry.endTurn(sessionId);
         if (currentSession && currentSession.session_id === sessionId) {
             addMessage('assistant', '发送消息失败: ' + error.message);
         }
     } finally {
-        // 异常路径下也要注销容器，避免它一直挂在消息区
-        activeTurnContainers.delete(sessionId);
         clearTimeout(window._stopPendingTimer);
-        // 前台流已结束：无论是否还停留在该会话，本页都不再持有请求级流
-        if (foregroundStreamSessionId === sessionId) {
-            foregroundStreamSessionId = null;
-        }
-        // 仅当仍在查看本会话时才重置发送/停止状态，
-        // 避免旧会话流结束时覆盖新会话的运行状态
+        // 只复位本会话的状态：期间切走时 isSending 已由 loadSession 按新会话重置
         if (currentSession && currentSession.session_id === sessionId) {
             isSending = false;
             isStopping = false;
-            // 回合可能还有排队批次在后台继续：状态以 /status 为准
+            // 失败/排队路径也要以服务端状态纠正（进程内失败时 sessionRunning
+            // 不能停在乐观的 true，否则输入区一直显示停止按钮）
             await refreshSessionStatus(sessionId);
-            updateComposerButtons();
             renderQueueBar();
+            updateComposerButtons();
             // 回合结束不打断阅读：仅当用户还贴着底部时跟随
             scrollChatIfNearBottom();
         }

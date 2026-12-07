@@ -53,8 +53,10 @@ class TestEventsPollingUsesStreamExecutor:
         monkeypatch.setattr(routes_chat, "get_stream_executor", lambda: rec)
         try:
             async def run():
-                resp = await routes_chat.stream_global_events(session_id="sess-sep")
+                resp = await routes_chat.stream_global_events(workspace_uuid="ws-x")
                 agen = resp.body_iterator
+                await agen.__anext__()  # retry: 字段行
+                await agen.__anext__()  # hello 帧
                 get_event_bus().publish({
                     "type": "text", "workspace_uuid": "ws-x",
                     "session_id": "sess-sep", "content": "hi",

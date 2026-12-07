@@ -49,10 +49,9 @@ def build_web_file_card(runner, f: OutboxFile) -> tuple[str, dict, dict]:
 def drain_web_files(runner, *, publish_global: bool = False) -> list[OutboxFile]:
     """取走并交付 Web 会话的出站文件：落 file_card，可选发全局 file 事件。
 
-    供两种路径使用：
-    - 请求级 SSE（``web/sse.drain_outbox_events``）：只落卡片，帧由调用方编码；
-    - 后台/自动恢复回合（``core/default_sink``）：落卡片并发全局 file 事件，
-      再由 ``turn_complete`` 让前端重拉会话。
+    由 ``core/default_sink`` 在 ``turn_complete`` 前调用：落卡片并发全局
+    file 事件，再由 ``turn_complete`` 让前端重拉会话；``publish_global``
+    保留给需要显式广播的调用方。
     """
     key = session_key(runner.workspace_uuid, runner.current_session_id)
     files = drain_files(key)

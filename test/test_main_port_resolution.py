@@ -19,6 +19,10 @@ class TestDefaultPort:
         monkeypatch.setattr(main_mod.sys, "argv", ["main.py", "--no-browser"])
         assert main_mod.parse_args().no_browser is True
 
+    def test_force_open_browser_flag(self, monkeypatch):
+        monkeypatch.setattr(main_mod.sys, "argv", ["main.py", "--force-open-browser"])
+        assert main_mod.parse_args().force_open_browser is True
+
 
 class TestAutoOpenBrowser:
     def test_no_browser_flag_suppresses(self):

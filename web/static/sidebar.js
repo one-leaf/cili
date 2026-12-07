@@ -889,6 +889,7 @@ async function loadSession(sessionId) {
     try {
         // 初始加载最近 50 条消息
         const response = await fetch(`/api/workspaces/${currentWorkspace.uuid}/sessions/${sessionId}?limit=50&offset=0`);
+        if (!response.ok) return;  // 会话已被删除（其他页面/标签）：{detail} 不能当会话对象
         const session = await response.json();
         if (epoch !== sessionLoadEpoch) return;
         currentSession = session;
@@ -913,10 +914,7 @@ async function loadSession(sessionId) {
             AgentCardStore.beginSession(sessionKey, { keepModels: sameSession });
         }
 
-        // 清理 master 工具流；子代理卡片由 AgentCardStore 按会话保留/清理
-        clearAllToolStreaming();
-
-        // 重连全局事件流到当前会话（worker 消息 + 工具输出实时推送）
+        // 事件流按工作区订阅（已连接则保持），切换会话不重建连接
         connectEventSource();
 
         // 输入框常开：运行中不再禁用，由按钮状态与队列条表达（设计 §5.7.1）
@@ -974,13 +972,12 @@ async function createNewSession() {
         await loadSessions();
         chatMessages.innerHTML = newSessionWelcomeHtml();
 
-        // 完整重置发送/停止状态（可能在旧会话运行中创建新会话）
-        clearAllToolStreaming();
+        // 重置当前会话相关的发送/停止状态（其他会话的在飞视图留在虚拟表里）
         if (window.AgentCardStore) {
             AgentCardStore.clear();
         }
         _renderedSessionKey = null;
-        // 重连事件流到新会话
+        // 事件流按工作区订阅（已连接则保持）
         connectEventSource();
         chatInput.disabled = false;
         isSending = false;

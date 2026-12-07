@@ -211,7 +211,7 @@ class SessionRunner(BaseSessionRunner):
         # 最近一次声明过的接口：回合结束复位为 None 后，后台通知触发的恢复
         # （无接口层请求在场）沿用它，否则接口专属工具在恢复回合里全部不可见。
         self._last_turn_interface: str | None = None
-        # 本次回合是否有接口专属 sink（请求级 SSE / IM 输出）。
+        # 本次回合是否有接口专属 sink（Web 后台 / IM 输出）。
         # 无专属 sink 的后台/自动恢复回合，出站文件由 default_sink 兜底交付。
         self._turn_has_custom_sink = False
         self._turn_iterations = 0  # 单个用户轮次内的累计迭代（跨 ask_user/session resume 不重置）

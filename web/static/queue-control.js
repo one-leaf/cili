@@ -3,7 +3,7 @@
 
 // ── 排队队列条与投递 ──
 // 队列状态在服务端：本地只缓存快照（queue_update / /status），操作均走 API。
-const _deliveredQueueIds = new Set();  // 已投递批次幂等键（请求流 + 全局流双路去重）
+const _deliveredQueueIds = new Set();  // 已投递批次幂等键（user_message 重放去重）
 
 function makeClientId() {
     try {
@@ -75,7 +75,7 @@ function upsertQueuedItem(item) {
 }
 
 function handleDeliveredBatch(event) {
-    // 同一批可能同时到达请求级帧与全局事件：按 item_ids 幂等
+    // 同一批可能被重复投递（重连补发/多路径）：按 item_ids 幂等
     const ids = event.item_ids || [];
     const fresh = ids.filter(id => !_deliveredQueueIds.has(id));
     ids.forEach(id => _deliveredQueueIds.add(id));

@@ -6,7 +6,7 @@ Cili 的会话层是接口无关的（``core/session_registry.py`` 持有 runner
 曾经设想的 ``Interface`` ABC（2026-11-19 删除）
 ----------------------------------------------
 ``OutputSink``（``core/output_sink.py``）就是渲染 seam：Web 的
-``make_sse_callbacks(queue, runner)``、QQ 的 ``QQSink(...)``、微信/邮件的 Sink
+``default_sink``（事件总线）、QQ 的 ``QQSink(...)``、微信/邮件的 Sink
 都是同一角色的实现。原设想每个接入端做成 ``Interface`` 子类、实现 ``make_sink``
 ——实际落地时（web/qq/wechat/email）没有一个继承它：接入端的真实扩展点是
 「inbound 模块 + Sink 实现 + ``core.interface_profile`` 能力档案」，回合驱动

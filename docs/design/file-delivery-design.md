@@ -63,7 +63,7 @@
 
 | 接口 | 交付形态 | 备注 |
 |---|---|---|
-| web | 下载卡片（link） | 请求级 SSE 推 `file` 帧；刷新后靠 `file_card` 消息 |
+| web | 下载卡片（link） | `default_sink` 推 `file` 事件；刷新后靠 `file_card` 消息 |
 | qq | 富媒体上传 | 受被动回复配额；超软限制（图片 20MB/视频 30MB）降级为文件卡片 |
 | wechat | 媒体上传 | context_token 预算与 defer 队列 |
 | email | 附件 | 一回合只回一封纯文本邮件 |

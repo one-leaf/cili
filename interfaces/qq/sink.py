@@ -19,8 +19,9 @@
 
 与 ``default_sink`` 的关系
 -------------------------
-``layer_sink`` 的覆盖语义是**替换**而非叠加，所以这里像 ``web/sse.py`` 一样
-**手动扇出到 base**——否则 QQ 驱动的回合在 Web 的 /api/events 全局流里就看不见了。
+``layer_sink`` 的覆盖语义是**替换**而非叠加，所以这里像 Web 的
+``default_sink`` 一样**手动扇出到 base**——否则 QQ 驱动的回合在 Web 的
+/api/events 全局流里就看不见了。
 """
 
 from __future__ import annotations

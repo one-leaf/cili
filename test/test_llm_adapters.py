@@ -63,6 +63,30 @@ class TestAnthropicAdapter:
             "type": "enabled", "budget_tokens": 10000,
         }
 
+    def test_thinking_budget_shrinks_with_max_tokens(self):
+        config = ResolvedModel(
+            name="m", api_key="key", base_url="https://api.anthropic.com",
+            protocol="anthropic", reasoning="medium",
+        )
+        body = AnthropicAdapter(config).serialize(
+            [Message(role="user", content="hi")],
+            system="", tools=None, model="m", max_tokens=2000,
+        )
+        assert body["thinking"] == {"type": "enabled", "budget_tokens": 1999}
+
+    def test_thinking_skipped_when_budget_below_api_minimum(self):
+        """回归：连接探测用 max_tokens=10，预算收窄到 9 会被 API 以 400 拒绝
+        （budget_tokens >= 1024）；此时应不携带 thinking 参数。"""
+        config = ResolvedModel(
+            name="m", api_key="key", base_url="https://api.anthropic.com",
+            protocol="anthropic", reasoning="low",
+        )
+        body = AnthropicAdapter(config).serialize(
+            [Message(role="user", content="hi")],
+            system="", tools=None, model="m", max_tokens=10,
+        )
+        assert "thinking" not in body
+
     def test_thinking_skipped_for_chat_model(self):
         """model_type='chat' 不发送 thinking，即使配置了 medium 档位。"""
         config = ResolvedModel(

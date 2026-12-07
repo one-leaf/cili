@@ -1485,6 +1485,11 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help=argparse.SUPPRESS,  # internal: start.ps1 升级重启迭代不重复打开浏览器
     )
+    parser.add_argument(
+        "--force-open-browser",
+        action="store_true",
+        help="强制打开浏览器（跳过「已有页面在运行」的判定）",
+    )
     return parser.parse_args()
 
 
@@ -1953,6 +1958,24 @@ def _should_open_browser(args: argparse.Namespace) -> bool:
                 or os.environ.get("CILI_LAUNCH_RESTART"))
 
 
+def _wait_for_server_ready(host: str, port: int, timeout: float = 20.0) -> bool:
+    """等待端口可连接（浏览器判定必须在服务就绪后做，否则页面来不及重连）。"""
+    import socket
+
+    if host in ("0.0.0.0", "", "::"):
+        target = "127.0.0.1"
+    else:
+        target = host
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            with socket.create_connection((target, port), timeout=0.5):
+                return True
+        except OSError:
+            time.sleep(0.1)
+    return False
+
+
 def _open_url_in_browser(url: str) -> None:
     """打开界面地址：优先手工配置的 browser_path；未配置或路径失效时现场探测
     （Edge→Chrome，见 ``_detect_browser_path``），都没找到才回退系统默认浏览器。"""
@@ -1990,13 +2013,34 @@ def _start_web_interface(args: argparse.Namespace) -> None:
 
     # Auto-open browser after server starts
     def _open_browser():
-        """等待 2 秒后自动打开浏览器（让服务器有时间就绪）"""
+        """服务器就绪后判定：已有页面在重连则不新开标签页。
+
+        presence 文件新鲜说明刚有本机页面连着事件流（服务器重启场景）：
+        给页面 8 秒自动重连的宽限；冷启动只等 2.5 秒确认没有页面。
+        """
         # 升级重启的迭代不再弹新标签页：start.ps1 传 --no-browser（环境变量
         # CILI_LAUNCH_RESTART 作为兜底，供其它启动方式标记重启迭代）
         if not _should_open_browser(args):
             return
-        time.sleep(2)
-        _open_url_in_browser(f"http://localhost:{args.port}")
+        url = f"http://localhost:{args.port}"
+        if not _wait_for_server_ready(args.host, args.port):
+            _open_url_in_browser(url)
+            return
+        if getattr(args, "force_open_browser", False):
+            _open_url_in_browser(url)
+            return
+        from web import presence
+
+        grace = 8.0 if presence.presence_exists() else 2.5
+        deadline = time.monotonic() + grace
+        while time.monotonic() < deadline:
+            if presence.has_local_client():
+                # 已有页面自动重连成功：不新开 tab，把窗口拉到前台（best-effort）
+                from web.window_activate import activate_existing_window
+                activate_existing_window()
+                return
+            time.sleep(0.25)
+        _open_url_in_browser(url)
 
     threading.Thread(target=_open_browser, daemon=True).start()
 

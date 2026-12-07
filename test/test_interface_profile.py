@@ -4,7 +4,7 @@
 - 注册表与解析规则（未声明不猜 / autonomous → agent / 未知名字告警）
 - 能力段生成（各接口的事实行、否定式声明、无 web-based UI 残留）
 - send_user_file 描述随档案变化 + Web 回合可见性
-- 出站文件 web 落地（drain_outbox_events：file 帧 + file_card 消息）
+- 出站文件 web 落地（drain_web_files：file 事件 + file_card 消息）
 - 技能按接口过滤（frontmatter interfaces）
 - 角色 JSON 的 interface_caps 块声明与静态区 Web 假设清除
 """
@@ -228,7 +228,7 @@ class TestWebSendFileVisibility:
 
 
 class TestDrainOutboxEvents:
-    """web/sse.drain_outbox_events：file 帧 + file_card 消息 + 队列清空。"""
+    """web/delivery.drain_web_files：file 事件 + file_card 消息 + 队列清空。"""
 
     @staticmethod
     def _fake_runner(tmp_path):
@@ -246,18 +246,23 @@ class TestDrainOutboxEvents:
         )
         return runner, added
 
-    def test_drain_emits_frame_and_persists_card(self, tmp_path):
+    def test_drain_emits_event_and_persists_card(self, tmp_path):
         from core import outbox
-        from web.sse import drain_outbox_events
+        from core.event_bus import get_event_bus
+        from web.delivery import drain_web_files
 
         (tmp_path / "report.pdf").write_bytes(b"x")
         assert outbox.enqueue_file("ws-drain:s-drain", str(tmp_path / "report.pdf"), "季度报告")
 
         runner, added = self._fake_runner(tmp_path)
         q: queue.Queue = queue.Queue()
-        drain_outbox_events(runner, q)
-
-        frame = json.loads(q.get_nowait().removeprefix("data: ").strip())
+        bus = get_event_bus()
+        bus.subscribe(q, "ws-drain", "s-drain")
+        try:
+            drain_web_files(runner, publish_global=True)
+            frame = q.get_nowait()
+        finally:
+            bus.unsubscribe(q)
         assert frame["type"] == "file"
         assert frame["name"] == "report.pdf"
         assert frame["path"] == "report.pdf"
@@ -277,25 +282,36 @@ class TestDrainOutboxEvents:
 
     def test_space_in_filename_url_encoded(self, tmp_path):
         from core import outbox
-        from web.sse import drain_outbox_events
+        from core.event_bus import get_event_bus
+        from web.delivery import drain_web_files
 
         (tmp_path / "my report.pdf").write_bytes(b"x")
         outbox.enqueue_file("ws-drain:s-drain", str(tmp_path / "my report.pdf"))
 
         runner, _ = self._fake_runner(tmp_path)
         q: queue.Queue = queue.Queue()
-        drain_outbox_events(runner, q)
-
-        frame = json.loads(q.get_nowait().removeprefix("data: ").strip())
+        bus = get_event_bus()
+        bus.subscribe(q, "ws-drain", "s-drain")
+        try:
+            drain_web_files(runner, publish_global=True)
+            frame = q.get_nowait()
+        finally:
+            bus.unsubscribe(q)
         assert frame["path"] == "my%20report.pdf"
 
     def test_empty_outbox_is_noop(self, tmp_path):
-        from web.sse import drain_outbox_events
+        from core.event_bus import get_event_bus
+        from web.delivery import drain_web_files
 
         runner, added = self._fake_runner(tmp_path)
         q: queue.Queue = queue.Queue()
-        drain_outbox_events(runner, q)
-        assert q.empty()
+        bus = get_event_bus()
+        bus.subscribe(q, "ws-drain", "s-drain")
+        try:
+            drain_web_files(runner, publish_global=True)
+            assert q.empty()
+        finally:
+            bus.unsubscribe(q)
         assert added == []
 
     def test_delivery_notice_recorded_and_filtered(self):

@@ -70,6 +70,25 @@ class TestTokenCookieAuth:
         assert resp.status_code == 200
         assert "set-cookie" not in {k.lower() for k in resp.headers.keys()}
 
+    def test_valid_query_token_wins_over_stale_cookie(self, monkeypatch):
+        """令牌轮换后浏览器残留旧 cookie：URL 带新 token 仍应放行并刷新 cookie。"""
+        resp = self._run_middleware(
+            monkeypatch,
+            self._request(headers={"Cookie": "cili_access_token=old"},
+                          query="token=secret"),
+        )
+        assert resp.status_code == 200
+        assert "cili_access_token=secret" in resp.headers.get("set-cookie", "")
+
+    def test_valid_cookie_wins_over_stale_query_token(self, monkeypatch):
+        """反向：SSE 重连 URL 带旧 token，cookie 已是新值时应放行。"""
+        resp = self._run_middleware(
+            monkeypatch,
+            self._request(headers={"Cookie": "cili_access_token=secret"},
+                          query="token=old"),
+        )
+        assert resp.status_code == 200
+
 
 class TestCsrfMiddleware:
     """P1-5：非只读请求统一做 CSRF 来源校验，不再依赖每个路由记得加 Depends。"""

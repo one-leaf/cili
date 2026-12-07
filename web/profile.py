@@ -24,8 +24,8 @@ PROFILE = InterfaceProfile(
     max_message_chars=None,
     streaming=True,
     thinking_visible=True,
-    # send_user_file 在 Web 落地为下载卡片：回合末 drain outbox → SSE file 帧 +
-    # 落一条 file_card 消息（见 web/sse.drain_outbox_events）
+    # send_user_file 在 Web 落地为下载卡片：回合末 drain outbox → EventBus file
+    # 事件 + 落一条 file_card 消息（见 core/default_sink.py）
     can_send_file=True,
     file_delivery="link",
     # file_size_limit_mb 不设：交付是本地下载链接（FileResponse 流式响应），

@@ -375,4 +375,4 @@ def _is_session_idle(key: str) -> bool:
     return registry.is_idle(key)
 
 
-# SSE 适配（回调组 / 事件流 / 执行壳）已移至 web/sse.py —— 与 core 解耦。
+# 回合输出统一走 core.default_sink → EventBus；Web 由 /api/events 消费。

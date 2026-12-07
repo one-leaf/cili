@@ -106,21 +106,31 @@ class TestMasterAgentIntegration:
         runner.cleanup()
 
     def test_tool_execution(self, dgx_config, workspace_uuid, test_workspace_dir, protocol):
-        """工具调用：执行 bash 命令。"""
+        """工具调用：执行 bash 命令。
+
+        DGX 真机模型偶尔不调工具直接作答（非确定性）：最多重试两次，
+        两次都没调工具才算失败。
+        """
         from core.session_runner import SessionRunner
 
-        runner = SessionRunner(dgx_config, role="master", cwd=str(test_workspace_dir), workspace_uuid=workspace_uuid)
         tool_calls = []
         tool_results = []
-
-        runner.run(
-            "Run the command 'echo Hello Test' and show me the output.",
-            sink=OutputSink(
-                on_text=lambda t: None,
-                on_tool_call=lambda name, inp, tid: tool_calls.append((name, inp, tid)),
-                on_tool_result=lambda name, out, err, tid: tool_results.append((name, out, err, tid)),
-            ),
-        )
+        for _attempt in range(3):
+            runner = SessionRunner(dgx_config, role="master", cwd=str(test_workspace_dir), workspace_uuid=workspace_uuid)
+            tool_calls.clear()
+            tool_results.clear()
+            runner.run(
+                "Run the command 'echo Hello Test' and show me the output.",
+                sink=OutputSink(
+                    on_text=lambda t: None,
+                    on_tool_call=lambda name, inp, tid: tool_calls.append((name, inp, tid)),
+                    on_tool_result=lambda name, out, err, tid: tool_results.append((name, out, err, tid)),
+                ),
+            )
+            # 小输出内联到消息，不残留外部 .txt（见 test_tool_execution_creates_files）
+            runner.cleanup()
+            if tool_calls:
+                break
 
         assert len(tool_calls) > 0, f"[{protocol}] Should have called at least one tool"
         tool_names = [tc[0] for tc in tool_calls]
@@ -129,9 +139,6 @@ class TestMasterAgentIntegration:
         bash_results = [tr for tr in tool_results if tr[0] == "bash"]
         assert len(bash_results) > 0
         assert "Hello Test" in bash_results[0][1], f"[{protocol}] Output: {bash_results[0][1]}"
-
-        # 小输出内联到消息，不残留外部 .txt（见 test_tool_execution_creates_files）
-        runner.cleanup()
 
     def test_session_persistence(self, dgx_config, workspace_uuid, test_workspace_dir, protocol):
         """会话持久化：跨 agent 实例加载消息。"""
@@ -225,16 +232,18 @@ class TestAgentIntegration:
         if mid_system_unsupported(protocol):
             pytest.skip(f"DGX {protocol} 后端不支持中途 system 消息（设计 5.10.11）")
         dgx_config = make_dgx_config(protocol)
-        session_dir = test_workspace_dir / f"agent_{secrets.token_hex(4)}"
+        # session_dir 与 exec_id 必须同名：新格式里 SessionStore 的会话目录是
+        # sessions_dir/exec_id，目录名与 exec_id 不一致时消息会落到另一个目录。
+        exec_id = exec_id or f"agent_{secrets.token_hex(4)}"
+        session_dir = test_workspace_dir / exec_id
         session_dir.mkdir(parents=True, exist_ok=True)
 
         kwargs = {
             "task": task,
             "cwd": str(test_workspace_dir),
             "session_dir": session_dir,
-            # 自主执行的消息按 exec_id 写入 epochs/{n}.messages.jsonl；
             # 不传 exec_id 时不会落盘消息，测试就查不到历史。
-            "exec_id": exec_id or f"agent_{secrets.token_hex(4)}",
+            "exec_id": exec_id,
         }
 
         runner = SessionRunner(dgx_config, role="worker", **kwargs)
@@ -312,12 +321,17 @@ class TestAgentIntegration:
 
         index_file = session_dir / "index.json"
         assert index_file.exists(), f"index.json should exist at {index_file}"
+        meta_file = session_dir / "meta.json"
+        assert meta_file.exists(), f"meta.json should exist at {meta_file}"
 
-        with open(index_file, "r", encoding="utf-8") as f:
-            saved_data = json.load(f)
-        assert saved_data.get("session_id") == exec_id
+        # 新格式：session_id 在 meta.json，index.json 只留提交视图
+        with open(meta_file, "r", encoding="utf-8") as f:
+            saved_meta = json.load(f)
+        assert saved_meta.get("session_id") == exec_id
         # 消息已独立到 messages.jsonl（index.json 只留 commits 元数据）
-        assert "messages" not in saved_data
+        with open(index_file, "r", encoding="utf-8") as f:
+            saved_index = json.load(f)
+        assert "messages" not in saved_index
         assert _read_agent_messages(session_dir), "messages.jsonl should exist"
 
 

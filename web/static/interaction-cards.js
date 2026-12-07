@@ -151,117 +151,69 @@ function renderAskUserQuestions(container, input, toolUseId) {
         const answer = formatAnswers();
         if (!answer.trim()) return;
 
-        // 捕获提交时刻的会话：本流的帧要按它过滤，期间用户可能切走
+        const workspaceUuid = currentWorkspace.uuid;
         const sessionId = currentSession.session_id;
         submitBtn.textContent = '提交中...';
         submitBtn.disabled = true;
-        // 提交答案同样会跑一个前台回合：置位两个标志，让事件流那边的
-        // 同名渲染器让位（否则本回合正文会被请求级流与全局流各渲染一遍）
         isSending = true;
-        foregroundStreamSessionId = sessionId;
-        sessionRunning = true;
         updateComposerButtons();
 
         try {
-            // 调用 ask-user/answers API
             const response = await fetch(
-                `/api/workspaces/${currentWorkspace.uuid}/sessions/${sessionId}/ask-user/answers`,
+                `/api/workspaces/${workspaceUuid}/sessions/${sessionId}/ask-user/answers`,
                 {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ tool_use_id: toolUseId, answer })
                 }
             );
-
-            if (!response.ok) {
-                throw new Error(`HTTP ${response.status}: ${await response.text()}`);
+            const data = await response.json().catch(() => ({}));
+            if (!response.ok || data.accepted === false) {
+                const detail = data.detail;
+                const code = detail && detail.code;
+                if (code === 'busy' || code === 'already_handled' || code === 'expired') {
+                    // 多页面先答先得：其他页面已结算/正在结算，本页关闭卡片
+                    submitBtn.textContent = code === 'expired' ? '已超时'
+                        : (code === 'busy' ? '其他页面处理中' : '已被其他页面处理');
+                    submitBtn.disabled = true;
+                    settleAskUserCard(card);
+                    card.querySelectorAll('.ask-option').forEach(el => el.style.pointerEvents = 'none');
+                    card.querySelectorAll('input').forEach(el => el.disabled = true);
+                    if (isActiveSession(sessionId)) {
+                        showToast(code === 'busy' ? '会话正在处理其他操作'
+                            : (code === 'expired' ? '该问题已超时' : '该问题已被其他页面回答'));
+                        await loadSession(sessionId);
+                    }
+                    return;
+                }
+                throw new Error((detail && (detail.message || detail)) || `HTTP ${response.status}`);
             }
 
-            // 标记卡片为已提交
+            // ack：标记卡片为已提交；后续输出与卡片关闭都走全局事件流
             submitBtn.textContent = '✓ 已提交';
             submitBtn.classList.add('ask-submitted');
+            submitBtn.disabled = true;
             settleAskUserCard(card);
             card.querySelectorAll('.ask-option').forEach(el => el.style.pointerEvents = 'none');
             card.querySelectorAll('input').forEach(el => el.disabled = true);
-            updateComposerButtons();
-
-            // 处理 SSE 流
-            const reader = response.body.getReader();
-            const decoder = new TextDecoder();
-            let buffer = '';
-
-            // 与 sendMessage 同样的专属容器：切走后内容留着，切回时挂回
-            const turnContainer = document.createElement('div');
-            turnContainer.className = 'turn-stream';
-            chatMessages.appendChild(turnContainer);
-            activeTurnContainers.set(sessionId, turnContainer);
-            const addTurnMessage = (role, content) =>
-                addMessage(role, content, undefined, undefined, turnContainer);
-            const scrollIfViewing = () => {
-                if (currentSession && currentSession.session_id === sessionId) {
-                    scrollChatIfNearBottom();
-                }
-            };
-
-            const renderer = createTurnStreamRenderer({
-                sessionId, turnContainer, addTurnMessage, scrollIfViewing,
-            });
-
-            while (true) {
-                const { done, value } = await reader.read();
-                if (done) break;
-
-                buffer += decoder.decode(value, { stream: true });
-                const lines = buffer.split('\n');
-                buffer = lines.pop() || '';
-
-                for (const line of lines) {
-                    if (!line.startsWith('data: ')) continue;
-                    const dataStr = line.slice(6).trim();
-                    if (!dataStr || dataStr === '[DONE]') continue;
-
-                    try {
-                        const event = JSON.parse(dataStr);
-
-                        // 丢弃不属于本流的帧
-                        if (event.session_id && event.session_id !== sessionId) continue;
-
-                        renderer.handleEvent(event);
-                    } catch (e) {
-                        console.error('Failed to parse SSE event:', e, dataStr);
-                    }
-                }
+            if (isActiveSession(sessionId)) {
+                sessionRunning = true;
+                updateComposerButtons();
+                await refreshSessionStatus(sessionId);
             }
-
-            // 回合已结束并落盘：先 flush 节流中的渲染，再注销容器
-            renderer.flush();
-            activeTurnContainers.delete(sessionId);
-
-            // Refresh session to get persisted state（仅当仍停留在该会话时，
-            // 避免切走后把用户拉回旧会话）
-            if (currentSession && currentSession.session_id === sessionId) {
-                await loadSession(sessionId);
-            }
-
         } catch (error) {
             console.error('Failed to submit answer:', error);
             submitBtn.textContent = '提交失败';
             submitBtn.disabled = false;
-            if (currentSession && currentSession.session_id === sessionId) {
-                addMessage('assistant', '提交答案失败: ' + error.message);
+            if (isActiveSession(sessionId)) {
+                showToast('提交答案失败: ' + error.message);
             }
         } finally {
-            // 异常路径下也要注销容器，避免它一直挂在消息区
-            activeTurnContainers.delete(sessionId);
-            // 只清理属于本会话的标志：期间可能已切走（此时 isSending 由切会话
-            // 时的 loadSession 按新会话 /status 重置）或已在别的会话发起新请求
-            if (currentSession && currentSession.session_id === sessionId) {
+            // 只复位本会话的状态：期间切走时由新会话的 loadSession 重置
+            if (isActiveSession(sessionId)) {
                 isSending = false;
                 isStopping = false;
                 updateComposerButtons();
-            }
-            if (foregroundStreamSessionId === sessionId) {
-                foregroundStreamSessionId = null;
             }
         }
     });
@@ -368,6 +320,7 @@ function renderApprovalCard(container, input, toolUseId) {
 
 async function submitApprovalDecision(toolUseId, decision, card) {
     if (!currentSession) return;
+    const workspaceUuid = currentWorkspace.uuid;
     const sessionId = currentSession.session_id;
     card.classList.add('submitted');
     card.querySelectorAll('button').forEach(b => { b.disabled = true; });
@@ -377,87 +330,61 @@ async function submitApprovalDecision(toolUseId, decision, card) {
     }
 
     isSending = true;
-    foregroundStreamSessionId = sessionId;
     sessionRunning = true;
     updateComposerButtons();
 
     try {
         const response = await fetch(
-            `/api/workspaces/${currentWorkspace.uuid}/sessions/${sessionId}/ask-user/answers`,
+            `/api/workspaces/${workspaceUuid}/sessions/${sessionId}/ask-user/answers`,
             {
                 method: 'POST',
                 headers: {'Content-Type': 'application/json'},
                 body: JSON.stringify({tool_use_id: toolUseId, decision}),
             }
         );
-        if (!response.ok) {
-            throw new Error(`HTTP ${response.status}: ${await response.text()}`);
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok || data.accepted === false) {
+            const detail = data.detail;
+            const code = detail && detail.code;
+            if (code === 'busy' || code === 'already_handled' || code === 'expired') {
+                // 多页面先答先得：其他页面已结算/正在结算，本页关闭卡片
+                if (code === 'expired') {
+                    countdown.textContent = '已超时，已按拒绝处理';
+                    card.classList.add('aborted');
+                } else {
+                    countdown.textContent = code === 'busy' ? '其他页面处理中' : '已被其他页面处理';
+                }
+                if (isActiveSession(sessionId)) {
+                    showToast(code === 'busy' ? '会话正在处理其他操作'
+                        : (code === 'expired' ? '该审批已超时' : '该审批已被其他页面处理'));
+                    await loadSession(sessionId);
+                }
+                return;
+            }
+            throw new Error((detail && (detail.message || detail)) || `HTTP ${response.status}`);
         }
         if (decision === 'abort') {
             countdown.textContent = '已终止任务';
             card.classList.add('aborted');
         }
-
-        // 与提问卡提交共用同一套 SSE 消费方式
-        const turnContainer = document.createElement('div');
-        turnContainer.className = 'turn-stream';
-        chatMessages.appendChild(turnContainer);
-        activeTurnContainers.set(sessionId, turnContainer);
-        const addTurnMessage = (role, content) =>
-            addMessage(role, content, undefined, undefined, turnContainer);
-        const scrollIfViewing = () => {
-            if (currentSession && currentSession.session_id === sessionId) {
-                scrollChatIfNearBottom();
-            }
-        };
-        const renderer = createTurnStreamRenderer({
-            sessionId, turnContainer, addTurnMessage, scrollIfViewing,
-        });
-
-        const reader = response.body.getReader();
-        const decoder = new TextDecoder();
-        let buffer = '';
-        while (true) {
-            const {done, value} = await reader.read();
-            if (done) break;
-            buffer += decoder.decode(value, {stream: true});
-            const lines = buffer.split('\n');
-            buffer = lines.pop() || '';
-            for (const line of lines) {
-                if (!line.startsWith('data: ')) continue;
-                const dataStr = line.slice(6).trim();
-                if (!dataStr || dataStr === '[DONE]') continue;
-                try {
-                    const event = JSON.parse(dataStr);
-                    if (event.session_id && event.session_id !== sessionId) continue;
-                    renderer.handleEvent(event);
-                } catch (e) {
-                    console.error('Failed to parse approval SSE event:', e, dataStr);
-                }
-            }
-        }
-        renderer.flush();
-        activeTurnContainers.delete(sessionId);
-        if (currentSession && currentSession.session_id === sessionId) {
-            await loadSession(sessionId);
+        // ack：后续输出与关闭事件都走全局事件流；运行状态以 /status 为准
+        if (isActiveSession(sessionId)) {
+            await refreshSessionStatus(sessionId);
         }
     } catch (error) {
         console.error('Failed to submit approval decision:', error);
         countdown.textContent = '提交失败，请重试';
         card.classList.remove('submitted');
         card.querySelectorAll('button').forEach(b => { b.disabled = false; });
-        if (currentSession && currentSession.session_id === sessionId) {
-            addMessage('assistant', '提交审批失败: ' + error.message);
+        if (isActiveSession(sessionId)) {
+            showToast('提交审批失败: ' + error.message);
         }
     } finally {
-        activeTurnContainers.delete(sessionId);
-        if (currentSession && currentSession.session_id === sessionId) {
+        // 只复位本会话的状态：期间切走时由新会话的 loadSession 重置
+        if (isActiveSession(sessionId)) {
             isSending = false;
             isStopping = false;
             updateComposerButtons();
-        }
-        if (foregroundStreamSessionId === sessionId) {
-            foregroundStreamSessionId = null;
         }
     }
 }

@@ -27,6 +27,9 @@ from core.llm.types import (
 
 logger = logging.getLogger(__name__)
 
+# Anthropic API 对 thinking.budget_tokens 的硬下限
+_MIN_THINKING_BUDGET_TOKENS = 1024
+
 
 class AnthropicAdapter(Adapter):
     """Adapter for Anthropic Messages API."""
@@ -231,12 +234,13 @@ class AnthropicAdapter(Adapter):
                 "high": 10000,
             }
             budget_tokens = budget_map[effort]
-            # API 约束 max_tokens > budget_tokens：max_output_tokens 配得很小时
-            # 按请求上限收窄，而不是发一个必然 400 的预算。
+            # API 约束 max_tokens > budget_tokens **且** budget_tokens >= 1024：
+            # max_output_tokens 配得很小时（如连接探测 max_tokens=10）按请求上限
+            # 收窄会得到一个必然 400 的预算，此时直接不携带思考参数。
             max_out = body.get("max_tokens")
             if isinstance(max_out, int) and max_out > 0:
                 budget_tokens = min(budget_tokens, max_out - 1)
-            if budget_tokens <= 0:
+            if budget_tokens < _MIN_THINKING_BUDGET_TOKENS:
                 return
             body["thinking"] = {"type": "enabled", "budget_tokens": budget_tokens}
         # default / 其他值：不发送 thinking 参数，也不发送 temperature（已移除）

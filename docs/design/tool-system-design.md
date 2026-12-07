@@ -116,7 +116,7 @@ core/tools/
 
 1. 工具列表：`SessionRunner._eligible_tools()`（接口门控 + DeepSeek 服务端工具门控）。
 2. 执行：`TurnExecutor` 负责占位/流式/落盘/截断与并行批（`concurrency_safe`）。
-3. 事件：`OutputSink` 回调 → 请求级 SSE（`web/sse`）与全局事件流（`default_sink`）。
+3. 事件：`OutputSink` 回调 → 全局事件流（`default_sink` → `/api/events`）。
 4. 回合末：`files_changed`（`mutates_workspace`）、outbox 交付（`send_user_file`）。
 
 ## 七、测试约定

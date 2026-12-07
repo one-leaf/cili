@@ -4,9 +4,8 @@
 线程取**，需要一个接口无关的交接点：工具不知道（也不该知道）当前是 Web 还是
 QQ 在驱动会话。
 
-生命周期：回合结束后由接口层取走（``drain_files``）并交给当前接入端——Web 推
-file 帧 + 落 file_card 消息（``web/sse.drain_outbox_events``），QQ/微信走富媒体
-上传。
+生命周期：回合结束后由接口层取走（``drain_files``）并交给当前接入端——Web 由
+``default_sink`` 发 file 事件 + 落 file_card 消息，QQ/微信走富媒体上传。
 
 容量与条数
 ----------
