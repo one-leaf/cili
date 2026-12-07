@@ -166,7 +166,8 @@ class TestWebSearchTool:
 
         call = client.calls[0]
         assert call["tools"] == [{"type": "deepseek_web_search", "name": "deepseek_web_search"}]
-        assert call["max_tokens"] == tool.max_output_tokens
+        # 输出上限交给 client（模型 max_output_tokens），工具不再单独设上限
+        assert "max_tokens" not in call
         # 辅助调用固定关闭思考
         assert client.model_config is not None and client.model_config.reasoning == "off"
         assert client.closed
@@ -236,6 +237,26 @@ class TestWebSearchTool:
         result = tool.execute(query="q")
 
         assert "[summary truncated by server-side output limit]" in result.output
+
+    def test_overlong_summary_capped_before_returning(self, install_client):
+        """输出上限交给模型后，摘要回传主对话前按字符数收口。"""
+        install_client(LLMResponse(content=[
+            ServerBlock(raw={
+                "type": "web_search_tool_result",
+                "tool_use_id": "s1",
+                "content": [{"type": "web_search_result", "title": "A", "url": "https://a.example"}],
+            }),
+            TextBlock(text="冗长摘要" * 2000),
+        ]))
+        tool = DeepSeekWebSearchTool(model_provider=lambda: _model())
+
+        result = tool.execute(query="q")
+
+        summary = result.output.split("Summary (server-side; may cite pages not listed above):\n", 1)[1]
+        # 摘要被截断到上限附近（外层还包着不可信数据标记，所以只比长度量级）
+        assert "冗长摘要" * 2000 not in result.output
+        assert "[summary truncated]" in summary
+        assert len(summary) < tool.max_summary_chars + 200
 
     def test_empty_response_is_error(self, install_client):
         install_client(LLMResponse(content=[]))

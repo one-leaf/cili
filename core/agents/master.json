@@ -222,6 +222,5 @@
   "streaming": true,
   "mcp": true,
   "approval": true,
-  "max_iterations": null,
-  "max_tokens": 32768
+  "max_iterations": null
 }

@@ -657,8 +657,6 @@ def apply_ops(store: MemoryStore, ops: list[dict]) -> dict:
     return {"applied": applied, "failed": failed}
 
 
-_SUMMARY_MAX_BYTES = 8 * 1024  # ≈1,500 tokens（中文按 2.5–3 字符/token 粗估）
-
 # 类型 → 摘要必需章节（标题固定英文，正文跟随记忆内容语言）
 _SUMMARY_SECTION_MAP = {
     "preference": "## User Preferences",
@@ -696,37 +694,125 @@ def _summary_sections(text: str) -> dict[str, str]:
     return {key: "\n".join(body).strip() for key, body in sections.items()}
 
 
-def validate_summary(text: str, by_type: dict | None = None) -> bool:
-    """校验摘要必备章节；某类型有条目时对应节必须非空且不是 none。"""
+def validate_summary(text: str) -> bool:
+    """校验摘要结构：至少一节，且出现的章节不能是空壳（标题下无任何内容）。
+
+    ``none`` 是合法内容（提示词要求无条目时写 `none`）。也不要求某类型
+    「必须有章节」：截断会整节删除，缺章节是正常结果。
+    """
     sections = _summary_sections(text)
-    for type_, heading in _SUMMARY_SECTION_MAP.items():
-        count = int((by_type or {}).get(type_, 0) or 0)
-        if count <= 0:
+    return bool(sections) and all(body for body in sections.values())
+
+
+def _split_preamble(text: str) -> tuple[list[str], list[tuple[str, list[str]]]]:
+    """拆成「首个 ## 之前的开头行」与「(标题, 正文行) 章节列表」。
+
+    章节正文去掉尾部空行（渲染时本来也会剥掉），否则预算结算会把它们算进
+    长度，删掉真实内容后仍显示"未超限"。
+    """
+    preamble: list[str] = []
+    sections: list[tuple[str, list[str]]] = []
+    for line in text.splitlines():
+        if line.startswith("## "):
+            sections.append((line.strip(), []))
+        elif sections:
+            sections[-1][1].append(line)
+        else:
+            preamble.append(line)
+    for _, body in sections:
+        while body and not body[-1].strip():
+            body.pop()
+    return preamble, sections
+
+
+def _render_summary(preamble: list[str],
+                    sections: list[tuple[str, list[str]] | None]) -> str:
+    """渲染；``None`` 表示该章节已被整体删除。"""
+    out = list(preamble)
+    for section in sections:
+        if section is None:
             continue
-        body = sections.get(heading, "").strip()
-        if not body or body.lower() == "none":
-            return False
-    return True
+        heading, body = section
+        out.append(heading)
+        out.extend(body)
+    return "\n".join(out).strip()
 
 
-def _write_summary(memory_dir: str, summary: str, by_type: dict | None = None) -> bool:
-    """写本机详细摘要 summary.md；校验失败返回 False（保留旧内容）。"""
+def _cap_summary(text: str, limit: int) -> str:
+    """把摘要压到 limit 字符以内，章节要么完整、要么整节删除。
+
+    逐行从头截断会留下半行残句和空壳标题。这里按节删减：每轮从正文最多的
+    章节尾部删一行，删空后连同标题整节移除。标题本身超限时只能整段截断。
+    """
+    if len(text) <= limit:
+        return text
+    preamble, raw_sections = _split_preamble(text)
+    sections: list[tuple[str, list[str]] | None] = [
+        (heading, list(body)) for heading, body in raw_sections
+    ]
+    total = len(_render_summary(preamble, sections))
+
+    while total > limit:
+        # 优先从正文最多的章节尾部删整行；只剩一行时改为截短这一行，
+        # 避免把超长单行章节删成空壳或整节误删。
+        best: tuple[int, int] | None = None       # (可删体积, 章节下标) —— 删整行
+        longest_line: tuple[int, int] | None = None  # (行长度, 章节下标) —— 截短
+        for index, section in enumerate(sections):
+            if section is None:
+                continue
+            heading, body = section
+            if len(body) > 1:
+                size = sum(len(line) + 1 for line in body[:-1])
+            elif body and len(body[0]) > 1:
+                longest_line = max(longest_line or (0, 0), (len(body[0]), index))
+                continue
+            else:
+                size = len(heading) + 1 if not body else 0
+            if size and (best is None or size > best[0]):
+                best = (size, index)
+        if best is None and longest_line is not None:
+            index = longest_line[1]
+            line = sections[index][1][0]
+            cut = min(len(line) - 1, total - limit)
+            if cut <= 0:
+                break
+            sections[index][1][0] = line[:-cut].rstrip()
+            total -= cut
+            continue
+        if best is None:
+            break
+        _, index = best
+        heading, body = sections[index]
+        if body:
+            total -= len(body.pop()) + 1
+        else:
+            total -= len(heading) + 1
+            sections[index] = None
+
+    rendered = _render_summary(preamble, sections)
+    if len(rendered) <= limit:
+        return rendered
+    # 兜底：只剩一边超长标题/单行时走到这里。切在行边界上，避免半行残句。
+    kept: list[str] = []
+    size = 0
+    for line in rendered.splitlines():
+        if size + len(line) + 1 > limit:
+            break
+        kept.append(line)
+        size += len(line) + 1
+    return "\n".join(kept).strip() or rendered[:limit]
+
+
+def _write_summary(memory_dir: str, summary: str) -> bool:
+    """写本机详细摘要 summary.md；结构不合法时保留旧内容并返回 False。"""
+    from core.memory_store import MAX_SUMMARY_CHARS
+
     text = _strip_basic_summary(summary)
     if not text:
         return False
-    if len(text.encode("utf-8")) > _SUMMARY_MAX_BYTES:
-        kept: list[str] = []
-        size = 0
-        for line in text.splitlines():
-            line_size = len((line + "\n").encode("utf-8"))
-            if size + line_size > _SUMMARY_MAX_BYTES:
-                break
-            kept.append(line)
-            size += line_size
-        text = "\n".join(kept)
-    # 截断后再校验：否则尾部必需章节可能被截掉而校验仍通过。
-    if by_type is not None and not validate_summary(text, by_type):
-        logger.warning("[memory] summary missing required type sections; keeping old summary")
+    text = _cap_summary(text, MAX_SUMMARY_CHARS)
+    if not validate_summary(text):
+        logger.warning("[memory] summary has empty sections; keeping old summary")
         return False
     from core.memory_paths import write_path
     path = write_path(memory_dir, "summary.md")
@@ -840,7 +926,7 @@ def run_summary_refresh(workspace_uuid: str, writer: Callable | None = None) -> 
     if not summary:
         return {"written": False, "reason": "empty summary"}
     basic = build_basic_summary(store, workspace_uuid)
-    written = _write_summary(memory_dir, summary, by_type=basic.get("by_type"))
+    written = _write_summary(memory_dir, summary)
     return {
         "written": written,
         "summary_len": len(summary.encode("utf-8")),
@@ -849,11 +935,10 @@ def run_summary_refresh(workspace_uuid: str, writer: Callable | None = None) -> 
 
 
 def default_summary_writer(messages: list[Message], system: str, schema: dict,
-                           max_tokens: int = 4000, workspace_uuid: str = "") -> dict:
+                           workspace_uuid: str = "") -> dict:
     client = _lite_client(workspace_uuid)
     try:
-        return client.chat_structured(messages, system=system, output_schema=schema,
-                                      max_tokens=_output_limit(client, max_tokens))
+        return client.chat_structured(messages, system=system, output_schema=schema)
     finally:
         client.close()
 
@@ -986,13 +1071,12 @@ def _run_consolidation_for_journal(
 
         # 基础摘要按应用后的真实 entries 重写（即使部分 op 失败也反映现状）。
         try:
-            basic = write_basic_summary(store, workspace_uuid)
+            write_basic_summary(store, workspace_uuid)
         except Exception as e:  # noqa: BLE001 —— 基础摘要失败不阻塞整合
             logger.warning("write basic summary failed for workspace %s: %s", workspace_uuid, e)
-            basic = {}
         complete = not unhandled and not failed_cursors
         if summary and complete:
-            _write_summary(memory_dir, summary, by_type=basic.get("by_type"))
+            _write_summary(memory_dir, summary)
 
         # 水位只推进到第一条未处理/失败记录之前，其余记录仍在游标之后可见。
         first_unhandled = min(set(unhandled) | failed_cursors, default=0)
@@ -1091,9 +1175,6 @@ def run_consolidation(
 
 # ─── 默认 LLM 调用（lite model 控成本；测试注入回调替换）───────────
 
-_DEFAULT_EXTRACT_MAX_TOKENS = 8000
-_DEFAULT_CONSOLIDATE_MAX_TOKENS = 16000
-
 
 def _lite_client(workspace_uuid: str = ""):
     config = load_config()
@@ -1102,28 +1183,19 @@ def _lite_client(workspace_uuid: str = ""):
     return create_llm_client(model, sensitive_dir=sensitive_dir)
 
 
-def _output_limit(client, requested: int) -> int:
-    """max_tokens 取请求值与模型配置上限的较小者，避免小模型被超上限拒绝。"""
-    return min(requested, client.config.max_output_tokens)
-
-
 def default_extractor(messages: list[Message], system: str, schema: dict,
-                      max_tokens: int = _DEFAULT_EXTRACT_MAX_TOKENS,
                       workspace_uuid: str = "") -> dict:
     client = _lite_client(workspace_uuid)
     try:
-        return client.chat_structured(messages, system=system, output_schema=schema,
-                                      max_tokens=_output_limit(client, max_tokens))
+        return client.chat_structured(messages, system=system, output_schema=schema)
     finally:
         client.close()
 
 
 def default_consolidator(messages: list[Message], system: str, schema: dict,
-                         max_tokens: int = _DEFAULT_CONSOLIDATE_MAX_TOKENS,
                          workspace_uuid: str = "") -> dict:
     client = _lite_client(workspace_uuid)
     try:
-        return client.chat_structured(messages, system=system, output_schema=schema,
-                                      max_tokens=_output_limit(client, max_tokens))
+        return client.chat_structured(messages, system=system, output_schema=schema)
     finally:
         client.close()

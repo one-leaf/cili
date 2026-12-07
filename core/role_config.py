@@ -31,7 +31,6 @@ _DEFAULTS = {
     "max_iterations": None,  # None -> config.system.max_iterations
     "max_epochs": 1,  # same logical worker run can continue in a new epoch
     "max_consecutive_failures": 5,
-    "max_tokens": None,  # None -> 继承角色模型的 max_tokens
     "system_prompt": {},
     "user_layers": [],
     "mcp": False,  # 是否注入已配置的 MCP 服务器工具
@@ -55,7 +54,6 @@ class RoleConfig:
     max_iterations: int | None = None  # None -> config.system.max_iterations
     max_epochs: int = 1  # continuation epochs for worker/lite
     max_consecutive_failures: int = 5
-    max_tokens: int | None = None  # None -> 继承角色模型的 max_tokens；否则覆盖
     system_prompt: dict = field(default_factory=dict)  # {"blocks": [...]}
     user_layers: list[dict] = field(default_factory=list)
     mcp: bool = False  # 是否注入已配置的 MCP 服务器工具
@@ -109,10 +107,6 @@ def load_role(role: str, config: Config | None = None) -> RoleConfig:
         max_epochs=coerce_int(merged["max_epochs"], 1, minimum=1),
         max_consecutive_failures=coerce_int(
             merged["max_consecutive_failures"], 5, minimum=1
-        ),
-        max_tokens=(
-            coerce_int(merged["max_tokens"], 1, minimum=1)
-            if merged["max_tokens"] is not None else None
         ),
         system_prompt=merged["system_prompt"] or {},
         user_layers=list(merged["user_layers"]),

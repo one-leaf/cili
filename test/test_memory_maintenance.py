@@ -116,7 +116,7 @@ def test_run_merges_and_updates_state(ws, monkeypatch):
     store = _seed_duplicate(ws)
     monkeypatch.setattr(mm, "run_summary_refresh", lambda uuid: {"skipped": True})
 
-    def merger(messages, system, schema, max_tokens=4000):
+    def merger(messages, system, schema):
         return {"merges": [{
             "keep": "alpha", "archive": ["beta"], "content": "merged body",
             "description": "merged", "reason": "duplicate",

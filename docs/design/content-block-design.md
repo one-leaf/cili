@@ -83,9 +83,9 @@ class Adapter(ABC):
 
 | 方法 | 说明 |
 |---|---|
-| `chat(messages, system=, tools=, max_tokens=, session_id=)` | 非流式，返回 `LLMResponse` |
+| `chat(messages, system=, tools=, max_tokens=, session_id=)` | 非流式，返回 `LLMResponse`（`max_tokens` 省略 = 模型配置的 `max_output_tokens`） |
 | `chat_stream(...)` | 流式，逐块产出 `StreamChunk` |
-| `chat_structured(messages, system, output_schema, max_tokens=)` | 结构化输出（解析/修复/截断重试） |
+| `chat_structured(messages, system, output_schema, max_tokens=)` | 结构化输出（解析/修复/截断重试）；默认同 `chat` |
 
 `LLMResponse`：`content`、`stop_reason`、`usage`、`raw`。
 

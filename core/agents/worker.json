@@ -225,6 +225,5 @@
   "budget_notice": true,
   "max_epochs": 3,
   "max_iterations": null,
-  "max_consecutive_failures": 5,
-  "max_tokens": 32768
+  "max_consecutive_failures": 5
 }

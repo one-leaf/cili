@@ -256,6 +256,31 @@ class TestChatStructuredTextFallback:
         assert len(calls) == 2  # 重试后仍失败才抛出
 
 
+# ========== 连接探测 ==========
+
+
+class TestConnectionProbe:
+    """test_connection 用极小的 max_tokens：不发网络，只断言请求参数。"""
+
+    def test_probe_uses_tiny_output_budget(self, monkeypatch):
+        config = ResolvedModel(name="m", api_key="key", protocol="anthropic",
+                               base_url="https://example.invalid", max_output_tokens=32768)
+        client = create_llm_client(config)
+        calls: list[dict] = []
+
+        def _fake_chat(messages, **kwargs):
+            calls.append(kwargs)
+            from core.llm.types import LLMResponse, TextBlock
+            return LLMResponse(content=[TextBlock(text="ok")], stop_reason="end_turn")
+
+        monkeypatch.setattr(client, "chat", _fake_chat)
+        success, _ = client.test_connection()
+        client.close()
+
+        assert success is True
+        assert calls and calls[0]["max_tokens"] == 10
+
+
 # ========== DGX 集成测试（真实 LLM 调用） ==========
 
 
@@ -344,3 +369,71 @@ class TestLLMClientDGX:
         assert response.usage is not None
         assert response.usage.input_tokens > 0, f"[{protocol}] Should have input_tokens"
         assert response.usage.output_tokens > 0, f"[{protocol}] Should have output_tokens"
+
+
+class TestChatStructuredTruncationRetry:
+    """截断是确定性失败：只在能抬预算时重试一次，否则立即抛出。"""
+
+    @staticmethod
+    def _client(calls, finish_reasons, arguments="{"):
+        config = ResolvedModel(
+            name="gpt-4o", api_key="key", protocol="openai",
+            base_url="https://api.openai.com",
+        )
+        adapter = OpenAIAdapter(config)
+
+        class FakeTransport:
+            def with_retry(self, op, **k):
+                return op()
+
+            def post(self, url, headers, body, timeout=None):
+                calls.append(body)
+                finish = finish_reasons[min(len(calls) - 1, len(finish_reasons) - 1)]
+                data = {
+                    "choices": [{
+                        "message": {"content": ""},
+                        "finish_reason": finish,
+                    }],
+                    "usage": {"prompt_tokens": 5,
+                              "completion_tokens": body["max_tokens"]
+                              if finish == "length" else 5},
+                }
+                return 200, {}, data, b"{}"
+
+        return LLMClient(adapter=adapter, transport=FakeTransport(), config=config)
+
+    def test_truncated_with_room_retries_with_doubled_budget(self):
+        calls = []
+        client = self._client(calls, ["length", "stop"])
+        client.max_tokens = 8000
+        with pytest.raises(ValueError):
+            client.chat_structured(
+                messages=[Message(role="user", content="hi")],
+                output_schema={"type": "object", "properties": {}},
+                max_tokens=2000,
+            )
+        assert [c["max_tokens"] for c in calls] == [2000, 4000]
+
+    def test_truncated_at_model_cap_does_not_retry(self):
+        calls = []
+        client = self._client(calls, ["length"])
+        client.max_tokens = 2000
+        with pytest.raises(ValueError):
+            client.chat_structured(
+                messages=[Message(role="user", content="hi")],
+                output_schema={"type": "object", "properties": {}},
+                max_tokens=2000,
+            )
+        assert len(calls) == 1  # 无空间可抬，不做无意义重试
+
+    def test_bad_json_still_retries_with_same_budget(self):
+        calls = []
+        client = self._client(calls, ["stop"], arguments="{bad")
+        client.max_tokens = 8000
+        with pytest.raises(ValueError):
+            client.chat_structured(
+                messages=[Message(role="user", content="hi")],
+                output_schema={"type": "object", "properties": {}},
+                max_tokens=2000,
+            )
+        assert [c["max_tokens"] for c in calls] == [2000, 2000]

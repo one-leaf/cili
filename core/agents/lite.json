@@ -89,6 +89,5 @@
   "streaming": true,
   "mcp": false,
   "max_epochs": 1,
-  "max_iterations": 200,
-  "max_tokens": 8192
+  "max_iterations": 200
 }

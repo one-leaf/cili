@@ -36,6 +36,10 @@ STATUS_ARCHIVED = "archived"
 # description 存储上限（memory_pipeline 也复用，勿单独改）
 MAX_DESCRIPTION_LEN = 1024
 
+# 详细摘要（summary.md）唯一上限：生成侧截断与注入侧裁剪共用同一个数。
+# 提示词要求 <= 1500 token；中文实测约 2.5 字符/token，故取 3750 字符。
+MAX_SUMMARY_CHARS = 3750
+
 # 老化阈值（天）
 STALE_AFTER_DAYS = 30
 ARCHIVE_AFTER_DAYS = 90

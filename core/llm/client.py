@@ -50,6 +50,9 @@ logger = logging.getLogger(__name__)
 _TOTAL_RETRY_TIMEOUT_S = float(os.environ.get("CILI_LLM_TOTAL_RETRY_TIMEOUT", "300"))
 
 
+_TRUNCATION_STOP_REASONS = ("length", "max_tokens")
+
+
 def _extract_json_dict(text: str) -> dict | None:
     """尽力从模型正文中解析 JSON 对象。
 
@@ -463,15 +466,37 @@ class LLMClient:
         try:
             return self._parse_tool_args(response)
         except ValueError as e:
-            # LLM 结构化输出偶发坏 JSON/截断：盲重试一次（瞬态失败通常可恢复），仍失败则抛出
-            logger.warning("structured output parse failed, retrying once: %s", e)
+            retry_tokens = self._retry_budget(response, max_tokens or self.max_tokens)
+            if retry_tokens is None:
+                # 坏 JSON 是偶发输出问题，同样的请求可能成功；
+                # 截断则是确定性失败，重投必然再截一次 —— 只在能抬预算时重试。
+                raise
+            logger.warning(
+                "structured output parse failed (%s), retrying with max_tokens=%s: %s",
+                response.stop_reason or "?", retry_tokens, e,
+            )
             response = self.chat(
                 messages=messages,
                 system=system,
                 tools=tools,
-                max_tokens=max_tokens,
+                max_tokens=retry_tokens,
             )
             return self._parse_tool_args(response)
+
+    def _retry_budget(self, response: LLMResponse, used: int) -> int | None:
+        """解析失败后的重试预算；None 表示不值得重试。
+
+        截断（stop_reason=length/max_tokens，或输出已顶到上限）是确定性的：
+        同样的输入与预算必然再次截断。只有在还能抬预算时才重试，否则直接
+        抛出真实原因，而不是白等一个完整往返。
+        """
+        truncated = response.stop_reason in _TRUNCATION_STOP_REASONS or (
+            bool(response.usage) and used > 0 and response.usage.output_tokens >= used
+        )
+        if not truncated:
+            return used
+        raised = min(used * 2, self.max_tokens)
+        return raised if raised > used else None
 
     def _parse_tool_args(self, response: LLMResponse) -> dict[str, Any]:
         """从响应中提取工具调用参数并解析 JSON（失败时附带出错位置片段便于诊断）。
@@ -507,6 +532,9 @@ class LLMClient:
             (success, message) tuple
         """
         try:
+            # 连接探测只验证连通性，不需要生成空间：小上限同时让 Anthropic
+            # 适配器跳过 thinking 参数（budget < 1024 不发）。这是探测专用，
+            # 不属于任务级输出上限。
             self.chat(
                 messages=[Message(role="user", content="Hi")],
                 max_tokens=10,

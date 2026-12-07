@@ -25,6 +25,10 @@ from core.permission_settings import get_permission_config
 
 logger = logging.getLogger(__name__)
 
+# 判定输出只是一个小 JSON（实测 240–510 token）：给模型上限没有意义，
+# 反而会把 60s 线程超时留给一个可能跑满 32k 的生成，所以单独收窄。
+# low 档例外：adapter 取 min(4096, max_tokens-1) 做思考预算，所以 low 档
+# 直接用模型上限，让思考有空间、JSON 也写得完。
 _JUDGE_MAX_TOKENS = 2000
 _MAX_CONSECUTIVE_DENIALS = 3
 _MAX_TOTAL_DENIALS = 20
@@ -353,14 +357,12 @@ class PermissionJudge:
             sensitive_dir = os.path.join(self.workspace_root, ".cili") if self.workspace_root else None
             for model_cfg in attempts:
                 client = create_llm_client(model_cfg, sensitive_dir=sensitive_dir)
+                # off 档没有思考开销，收窄到判定所需的量；low 档不传上限，
+                # 让 adapter 的思考预算（min(4096, max_tokens-1)）拿到足够空间。
                 try:
-                    max_tokens = _JUDGE_MAX_TOKENS
-                    cap = getattr(model_cfg, "max_output_tokens", None)
-                    if isinstance(cap, int) and cap > 0:
-                        max_tokens = min(max_tokens, cap)
                     resp = client.chat_structured(
                         messages, system=_SYSTEM_PROMPT, output_schema=_OUTPUT_SCHEMA,
-                        max_tokens=max_tokens)
+                        max_tokens=_JUDGE_MAX_TOKENS if model_cfg.reasoning == "off" else None)
                     result["resp"] = resp
                     result["reasoning_used"] = model_cfg.reasoning
                     return

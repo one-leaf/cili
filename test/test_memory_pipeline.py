@@ -335,21 +335,49 @@ class TestConsolidation:
         run_consolidation("ws1", consolidator=fake)
         assert summary_path.read_text(encoding="utf-8") == "OLD SUMMARY"
 
-    def test_write_summary_validates_after_truncation(self, tmp_path):
-        """截断可能切掉尾部必需章节；截断后再校验，失败则保留旧摘要。"""
-        from core.memory_pipeline import _write_summary
+    def test_write_summary_truncates_instead_of_rejecting(self, tmp_path):
+        """超长时按节删减，而不是整份拒绝：内容被压缩，摘要照常更新。"""
+        from core.memory_pipeline import _write_summary, validate_summary
+        from core.memory_store import MAX_SUMMARY_CHARS
 
-        memory = tmp_path / "memory"
-        old = memory / "cache" / "memory" / "summary.md"
-        old.parent.mkdir(parents=True)
-        old.write_text("## Project State\nold", encoding="utf-8")
+        # 生产布局：{workspace}/.cili/memory → 摘要落 {workspace}/.cili/cache/memory/
+        memory = tmp_path / ".cili" / "memory"
         summary = (
             "## User Preferences\n" + ("x" * 9000) + "\n\n"
-            "## Project State\nfact\n\n## Reusable Techniques\nskill\n\n## References\nnone"
+            "## Project State\nfact\n\n## Reusable Techniques\nskill\n\n## References\nref"
         )
-        by_type = {"fact": 1, "preference": 1, "skill": 1, "reference": 0}
+        assert _write_summary(str(memory), summary) is True
+        from core.memory_paths import read_text
 
-        assert _write_summary(str(memory), summary, by_type=by_type) is False
+        written = read_text(str(memory), "summary.md")
+        assert len(written) <= MAX_SUMMARY_CHARS
+        assert validate_summary(written) is True
+
+    def test_cap_summary_drops_section_whole(self):
+        """章节被删空时整节移除，不留空壳标题或半行残片。"""
+        from core.memory_pipeline import _cap_summary, _split_preamble
+
+        text = ("## Project State\n- f\n"
+                "## Reusable Techniques\n- 技巧说明\n## References\n- r")
+        out = _cap_summary(text, 55)
+
+        headings = [heading for heading, _ in _split_preamble(out)[1]]
+        assert "## Project State" in headings
+        assert len(out) <= 55
+        # 没有「标题存在但正文为空」的空壳
+        for heading, body in _split_preamble(out)[1]:
+            assert any(line.strip() for line in body), heading
+
+    def test_write_summary_keeps_old_when_structure_invalid(self, tmp_path):
+        """没有任何章节（全是散文）时拒绝整份摘要，保留旧内容。"""
+        from core.memory_pipeline import _write_summary
+
+        memory = tmp_path / ".cili" / "memory"
+        old = tmp_path / ".cili" / "cache" / "memory" / "summary.md"
+        old.parent.mkdir(parents=True)
+        old.write_text("## Project State\nold", encoding="utf-8")
+
+        assert _write_summary(str(memory), "只有散文没有章节标题") is False
         assert old.read_text(encoding="utf-8") == "## Project State\nold"
 
     def test_catalog_lines_orders_newest_first(self, tmp_path):
@@ -394,14 +422,17 @@ class TestConsolidation:
         order = [line.split(" | ")[0].removeprefix("- ") for line in lines if line.startswith("- ")]
         assert order == ["new", "old-hot"]
 
-    def test_validate_summary_type_coverage(self):
+    def test_validate_summary_structure(self):
+        """只校验结构：至少一节，标题下不能完全没内容；缺章节与 none 都放行。"""
         from core.memory_pipeline import validate_summary
 
-        by_type = {"fact": 1, "preference": 0, "skill": 0, "reference": 0}
-        assert not validate_summary("## User Preferences\nnone", by_type)
-        assert validate_summary("## Project State\n项目事实", by_type)
-        assert validate_summary("## Project State\nnone", {"fact": 0, "preference": 0,
-                                                          "skill": 0, "reference": 0})
+        assert not validate_summary("随便几句没有章节")
+        assert not validate_summary("## Project State\n\n## References\n- r")
+        assert validate_summary("## Project State\n项目事实")
+        # none 是提示词要求的合法写法
+        assert validate_summary("## User Preferences\nnone")
+        # 缺章节是截断的正常结果
+        assert validate_summary("## Project State\n项目事实\n## References\n- r")
 
     def test_failure_leaves_cursor_untouched(self, projects_dir):
         self._seed(projects_dir)

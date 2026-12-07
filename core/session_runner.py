@@ -287,7 +287,7 @@ class SessionRunner(BaseSessionRunner):
             ),
         )
 
-        # Create LLM client（角色模型，max_tokens 取角色配置与模型上限的较小值）
+        # Create LLM client（角色模型；输出上限来自模型配置的 max_output_tokens）
         self.client = self._build_client(self.model)
 
         if self._mode == "interactive":
@@ -452,13 +452,9 @@ class SessionRunner(BaseSessionRunner):
         return ref.strip() if isinstance(ref, str) and ref.strip() else None
 
     def _build_client(self, model):
-        """按模型配置创建客户端，并应用角色级 max_tokens 上限。"""
+        """按模型配置创建客户端（输出上限由模型配置的 max_output_tokens 决定）。"""
         # 工作区敏感词规则：上行请求（对话/压缩/总结/子代理）统一在此挂上
-        client = create_llm_client(model, sensitive_dir=get_workspace_data_dir(self.workspace_uuid))
-        role_max_tokens = self.role_cfg.max_tokens
-        if role_max_tokens and isinstance(model.max_output_tokens, int):
-            client.max_tokens = min(role_max_tokens, model.max_output_tokens)
-        return client
+        return create_llm_client(model, sensitive_dir=get_workspace_data_dir(self.workspace_uuid))
 
     def _set_model_runtime(self, ref: str) -> None:
         """替换运行时模型与客户端（不落盘；调用方负责持久化）。"""

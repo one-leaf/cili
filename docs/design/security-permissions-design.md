@@ -104,6 +104,8 @@
 ## 七、AI 判定器
 
 - 一次性 `chat_structured`（不起子 agent），默认用 lite 角色，可配 `judge.model`；
+- 思考档位：先 `off` 试，失败降级 `low`；`off` 档输出上限收窄到 2000 token
+  （判定 JSON 实测 240–510 token），`low` 档不设上限，给思考预算留空间；
 - 输入含动作文本、静态证据、可选的最近用户消息（`intent_context`，判断“是否已授权”而非“动作危险”）；
 - 结论：allow / ask / deny；高置信才自动执行；deny 不缓存；
 - 连续失败达到 `max_consecutive_failures` → 本会话停用自动判定，转 `ask`；

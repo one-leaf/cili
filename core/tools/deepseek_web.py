@@ -70,9 +70,11 @@ class _ServerToolBase(Tool):
     is_deepseek_server_tool = True
     server_type = ""
     system_prompt = ""
-    max_output_tokens = 2048
     max_results = 30
     max_snippet_chars = 500
+    # 摘要回传主对话前的字符上限：输出 token 上限交给模型配置后，这里是
+    # 唯一约束，防止啰嗦摘要把几万字符塞进主上下文
+    max_summary_chars = 4000
 
     # 上游明确表示「该模型/端点不支持搜索」的两类错误
     _CAPABILITY_MARKERS = ("unsupported server tool", "access denied for web search")
@@ -125,7 +127,6 @@ class _ServerToolBase(Tool):
                 messages=[Message(role="user", content=user_text)],
                 system=self.system_prompt,
                 tools=[{"type": self.server_type, "name": self.server_type}],
-                max_tokens=self.max_output_tokens,
                 session_id=getattr(self.session, "session_id", "") or "",
             )
         except Exception as e:  # noqa: BLE001 —— 统一转成工具错误结果，不打断回合
@@ -207,9 +208,11 @@ class _ServerToolBase(Tool):
 
         return hits, fetched, texts, error, seen_blocks, invoked_tools
 
-    @staticmethod
-    def _summary(texts: list[str]) -> str:
-        return "\n\n".join(t.strip() for t in texts if t.strip()).strip()
+    def _summary(self, texts: list[str]) -> str:
+        text = "\n\n".join(t.strip() for t in texts if t.strip()).strip()
+        if len(text) > self.max_summary_chars:
+            text = text[: self.max_summary_chars].rstrip() + "\n\n[summary truncated]"
+        return text
 
     def _format_response(self, response, **kwargs) -> ToolResult:  # pragma: no cover
         raise NotImplementedError

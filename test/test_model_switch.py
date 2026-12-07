@@ -53,7 +53,7 @@ class TestRunnerSetModel:
         runner.config = cfg
         runner.workspace_uuid = ""
         runner.role = "master"
-        runner.role_cfg = SimpleNamespace(max_tokens=0)
+        runner.role_cfg = SimpleNamespace()
         runner.model = cfg.resolve_model("p/a")
         runner.model_ref = "p/a"
         runner._closed = []

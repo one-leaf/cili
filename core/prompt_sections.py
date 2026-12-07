@@ -213,7 +213,6 @@ def build_environment_context(workspace_uuid: str = "", cwd: str = "", *,
 
 # ─── 记忆注入（codex 式：检索指令 + 基础摘要 + 本机详细摘要）──────────
 
-_MEMORY_SUMMARY_MAX_CHARS = 6 * 1024  # 详细摘要注入上限（粗保护；生成侧另有硬校验）
 _MEMORY_RECENT_IN_BASIC = 10          # 基础摘要里的最近条目数
 _MEMORY_TOP_TAGS = 6                  # 每类展示的 Top tags 数
 
@@ -346,9 +345,13 @@ def _render_memory_section(memory_dir: Path, shared_path: Path | None = None) ->
                 name = str(item.get("name") or "").strip()
                 parts.append(f"  - {title} (`{name}`)")
 
+        # 注入上限与生成侧共用同一个常量：两边口径不一致时，注入截断会
+        # 悄悄砍掉尾部章节，而生成侧却认为内容完整。
+        from core.memory_store import MAX_SUMMARY_CHARS
+
         detailed = _strip_basic_section(
             read_memory_text(str(memory_dir), "summary.md")
-        ).strip()[:_MEMORY_SUMMARY_MAX_CHARS]
+        ).strip()[:MAX_SUMMARY_CHARS]
         if detailed:
             parts.extend(["", "### Memory Summary (local)", detailed])
     except Exception:

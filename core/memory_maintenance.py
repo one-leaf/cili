@@ -398,7 +398,7 @@ def run(workspace_uuid: str, merger: Callable | None = None, force: bool = False
         for batch in _chunks(groups, 15):
             result = merger_fn(
                 [Message(role="user", content=_group_prompt(store, batch))],
-                _MAINTENANCE_SYSTEM_PROMPT, MAINTENANCE_SCHEMA, max_tokens=4000,
+                _MAINTENANCE_SYSTEM_PROMPT, MAINTENANCE_SCHEMA,
             )
             found = (result or {}).get("merges") or []
             if isinstance(found, list):

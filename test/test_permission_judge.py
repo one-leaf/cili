@@ -250,3 +250,50 @@ class TestJudgeConfigAndText:
         assert len(items) == 1
         assert "删除 build 目录" in items[0]
         assert len(items[0]) <= 600
+
+
+class TestJudgeTokenBudget:
+    """判定输出很小，off 档收窄上限；low 档要给思考预算留空间（不传上限）。"""
+
+    def _judge_with_model(self, monkeypatch):
+        from core.config import ResolvedModel
+        from core.security import permission_judge as pj
+
+        model = ResolvedModel(name="m", protocol="anthropic", api_key="k",
+                              base_url="https://example.invalid", reasoning="medium")
+        cfg = SimpleNamespace(permissions=PermissionConfig.from_dict({}))
+        cfg.judge = cfg.permissions.judge
+        cfg.model_for_role = lambda role: model
+        judge = PermissionJudge(cfg, None, PermissionStore(), role="master",
+                                has_user_channel=True, workspace_root="", cwd=".")
+        calls: list[dict] = []
+
+        class _Client:
+            max_tokens = 32768
+
+            def __init__(self, model_cfg, **_kwargs):
+                self.model_cfg = model_cfg
+
+            def chat_structured(self, messages, **kwargs):
+                calls.append({"reasoning": self.model_cfg.reasoning,
+                              "max_tokens": kwargs.get("max_tokens")})
+                # 第一次（off）失败，触发 low 档降级
+                if self.model_cfg.reasoning == "off":
+                    raise RuntimeError("off failed")
+                return {"decision": "allow", "risk": "low",
+                        "summary": "ok", "reason": "ok"}
+
+            def close(self):
+                pass
+
+        monkeypatch.setattr(pj, "create_llm_client", lambda cfg, **_kw: _Client(cfg))
+        return judge, calls
+
+    def test_off_capped_low_uncapped(self, monkeypatch):
+        judge, calls = self._judge_with_model(monkeypatch)
+        decision = judge.decide(_permission())
+        assert decision.decision == "allow"
+        assert calls == [
+            {"reasoning": "off", "max_tokens": 2000},
+            {"reasoning": "low", "max_tokens": None},
+        ]

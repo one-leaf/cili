@@ -16,7 +16,10 @@ DeepSeek 侧执行，结果以 `server_tool_use` / `*_tool_result` 内容块随�
 
 - 只声明一个服务端工具（`{"type": server_type, "name": server_type}`），不声明任何客户端工具；
 - 固定 `reasoning="off"`：只消费摘要文本，不触发深度搜索；
-- `max_tokens=2048`；系统提示要求“必须使用该工具，再简要总结”；
+- 不单独设 `max_tokens`，输出上限沿用模型配置的 `max_output_tokens`；
+  系统提示要求“必须使用该工具，再简要总结”；
+- 摘要回传主对话前按 `max_summary_chars=4000` 截断（token 上限交给模型后，这是
+  防止长摘要撑爆主上下文的唯一约束）；
 - 摘要被输出上限截断时（`stop_reason=max_tokens`）追加截断标记，避免误读为完整内容；
 - 解析响应：`web_search_tool_result`（结果数组或错误对象）、`web_fetch_tool_result`
   （页面内容/错误码）、`TextBlock` 摘要；
