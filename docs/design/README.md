@@ -51,7 +51,6 @@
 | [email-interface-design.md](email-interface-design.md) | 邮件接入端：IMAP + SMTP、多账号、白名单与十道闸 |
 | [qq-interface-design.md](qq-interface-design.md) | QQ 接入端：官方机器人、单条流式消息、被动回复配额 |
 | [wechat-interface-design.md](wechat-interface-design.md) | 微信接入端：iLink 长轮询、多账号、进度节拍 |
-| [cli-client-design.md](cli-client-design.md) | 终端客户端：进程外、HTTP+SSE、cwd 即工作区 |
 
 ## 平台能力
 

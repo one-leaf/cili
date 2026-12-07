@@ -40,7 +40,7 @@ CSRF：写操作端点使用 `csrf_protect`（校验 Origin/Referer 为本站）
 
 - 资源复数、按归属嵌套：`/api/workspaces/{uuid}/…`；动作是单段 snake_case 子路径
   （`queue/resume`、`mailbox/resume`、`ask-user/answers`）。
-- 请求体字段：`profile`（驱动客户端，web/cli/…；缺省 web）、`protocol`（模型协议）。
+- 请求体字段：`profile`（驱动客户端，当前仅 web；CLI 已移除，缺省 web）、`protocol`（模型协议）。
 - 占位语义：ask_user/审批卡的 block `_meta` 用 `ask_user_completed`（旧会话回退 `completed`）。
 - 错误：400 参数/CSRF、403 权限/青少年拒绝、404 不存在、413 负载过大、429 青少年锁定、
   500 服务端异常。青少年拒绝统一转 403/429。

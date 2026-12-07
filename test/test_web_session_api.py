@@ -504,7 +504,7 @@ class TestAskUserDirectInput:
 
 
 class TestSendMessageInterface:
-    """interface 字段：run_runner 按 request.interface 调 set_turn_interface（TUI 客户端接入点）。"""
+    """interface 字段：run_runner 按 request.interface 调 set_turn_interface（Web 回合接入点）。"""
 
     def test_interface_passed_to_set_turn_interface(self, monkeypatch):
         import asyncio
@@ -529,7 +529,7 @@ class TestSendMessageInterface:
         monkeypatch.setattr(web_api, "_get_or_create_runner", fake_get_agent)
         monkeypatch.setattr("core.memory_service.memory_enabled", lambda *a: False)
 
-        request = SimpleNamespace(content="hi", images=None, profile="cli")
+        request = SimpleNamespace(content="hi", images=None, profile="qq")
 
         async def run():
             resp = await web_api.send_message("ws-if", "sess-if", request)
@@ -545,8 +545,8 @@ class TestSendMessageInterface:
 
         text = asyncio.run(run())
 
-        # 回合内置为 cli，finally 复位为 None
-        assert calls == ["cli", None]
+        # 回合内置为 qq，finally 复位为 None
+        assert calls == ["qq", None]
         assert '"done"' in text
 
     def test_interface_defaults_to_web(self, monkeypatch):

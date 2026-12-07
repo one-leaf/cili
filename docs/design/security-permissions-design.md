@@ -118,7 +118,7 @@
 2. 用户提交：`approve`（本次会话）/ `remember`（写工作区规则）/ `deny` / `abort`；
 3. `apply_answer` 结算占位符并注入结果，runner 恢复；
 4. `approval_watchdog` 每 5 秒扫描空闲 runner：超时结算为“未响应、未执行”；
-   `auto_resume=web` 只恢复 Web，`all` 恢复有服务端推送通道的接口（Web/TUI），
+   `auto_resume=web` 只恢复 Web，`all` 恢复有服务端推送通道的接口（Web），
    `none` 只结算；服务启动前发出的历史审批只结算不自动恢复；
 5. 青少年模式：strict 下未解锁不出卡、判定放行不落盘；受保护路径硬 deny。
 

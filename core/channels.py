@@ -9,15 +9,11 @@
 
 本模块不 import 任何其他 core/ 模块，供 core、interfaces、web 共同引用。
 
-通道 id 与能力档案名解耦
-------------------------
-终端通道的产品名与能力档案名统一为 ``cli``（§4 契约）。
-
 会话归属标记
 ------------
 会话在创建时把三元组写进 ``meta.json`` 的 ``metadata``：
 
-- ``channel``：通道 id（qq / wechat / cli / email / web / cron）
+- ``channel``：通道 id（qq / wechat / email / web / cron）
 - ``channel_account``：通道内账号（QQ/微信账号 id、邮箱地址；本地通道为空）
 - ``channel_chat``：账号内聊天/对方（openid、user_id、发件人；本地通道为空）
 
@@ -37,12 +33,11 @@ class Channel:
     label: str
     default_session_title: str
     profile: str | None      # 能力档案名（core/interface_profile）
-    kind: str                # "local"（web/cli/cron）| "remote"（qq/wechat/email）
+    kind: str                # "local"（web/cron）| "remote"（qq/wechat/email）
 
 
 CHANNELS: dict[str, Channel] = {
     "web": Channel("web", "网页", "网页会话", profile="web", kind="local"),
-    "cli": Channel("cli", "终端", "CLI 会话", profile="cli", kind="local"),
     "qq": Channel("qq", "QQ", "QQ 会话", profile="qq", kind="remote"),
     "wechat": Channel("wechat", "微信", "微信会话", profile="wechat", kind="remote"),
     # 邮件通道预留：实现时在 interfaces/email/profile.py 注册同名能力档案
@@ -52,7 +47,7 @@ CHANNELS: dict[str, Channel] = {
 
 # 允许经 Web API 新建会话时声明的通道：远程通道的会话由各自接入端创建，
 # cron 会话由调度器创建——都不接受客户端指定。
-API_CREATE_CHANNEL_IDS = frozenset({"web", "cli"})
+API_CREATE_CHANNEL_IDS = frozenset({"web"})
 
 # 标记键名（meta.json → metadata）
 MARKER_CHANNEL = "channel"

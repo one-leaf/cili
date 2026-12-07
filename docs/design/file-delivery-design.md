@@ -12,7 +12,6 @@
    - Web：`web.delivery.drain_web_files` → `file` 事件 + `file_card` 消息（下载卡片）。
    - QQ / 微信：各自 `_send_outbox_files`（富媒体上传；超软限制降级为文件卡片）。
    - 邮件：`send_user_file` 转为附件随回信发出。
-   - CLI：不可见（终端形态决定），仍登记但不交付。
 3. 交付后把回执写入会话（UI 可见、不进 LLM 上下文）。
 
 ## 二、约束来自接口档案
@@ -68,7 +67,6 @@
 | qq | 富媒体上传 | 受被动回复配额；超软限制（图片 20MB/视频 30MB）降级为文件卡片 |
 | wechat | 媒体上传 | context_token 预算与 defer 队列 |
 | email | 附件 | 一回合只回一封纯文本邮件 |
-| cli | 无 | 终端不可见 |
 
 ## 七、测试
 

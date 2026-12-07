@@ -126,7 +126,7 @@ def bind_default_sink(runner: "SessionRunner", workspace_uuid: str, session_id: 
         try:
             # 未声明接口（后台通知/cron 恢复）也按 Web 卡片兜底：没有入站上下文时
             # 无法走 IM 富媒体上传，落 file_card 至少不会丢失。
-            if (getattr(runner, "_turn_interface", None) in ("web", "cli", None)
+            if (getattr(runner, "_turn_interface", None) in ("web", None)
                     and not getattr(runner, "_turn_has_custom_sink", False)):
                 from web.delivery import drain_web_files  # Web 卡片渲染属接入端
                 drain_web_files(runner, publish_global=True)

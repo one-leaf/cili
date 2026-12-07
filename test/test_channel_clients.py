@@ -1,4 +1,4 @@
-"""Web 建会话与终端客户端的通道选择测试。"""
+"""Web 建会话的通道选择测试。"""
 
 from __future__ import annotations
 
@@ -35,11 +35,11 @@ class TestWebCreate:
         from web.routes_workspace import CreateSessionRequest, create_session
 
         resp = asyncio.run(create_session(
-            "ws", CreateSessionRequest(name="终端会话", channel="cli"),
+            "ws", CreateSessionRequest(name="网页会话", channel="web"),
             ws_dir=tmp_path,
         ))
         meta = read_meta(tmp_path / "sessions" / resp["session_id"])
-        assert session_marker(meta["metadata"]) == ("cli", "", "")
+        assert session_marker(meta["metadata"]) == ("web", "", "")
 
     def test_rejects_remote_channel(self, tmp_path):
         from fastapi import HTTPException
@@ -52,59 +52,13 @@ class TestWebCreate:
                 ws_dir=tmp_path,
             ))
 
+    def test_rejects_removed_cli_channel(self, tmp_path):
+        from fastapi import HTTPException
 
-class _FakeTuiClient:
-    def __init__(self, sessions):
-        self._sessions = list(sessions)
-        self.created: list[str | None] = []
+        from web.routes_workspace import CreateSessionRequest, create_session
 
-    def list_sessions(self, workspace_uuid):
-        return self._sessions
-
-    def create_session(self, workspace_uuid, name=None, *, channel=None):
-        self.created.append(channel)
-        return {"session_id": "new1", "name": name or "New Session"}
-
-
-class _FakeRenderer:
-    def status_line(self, *a, **k):
-        pass
-
-    def error_line(self, *a, **k):
-        pass
-
-
-class TestTuiSelection:
-    def _app(self, sessions, mode):
-        from clients.cli.app import TuiApp
-
-        client = _FakeTuiClient(sessions)
-        app = TuiApp(client, _FakeRenderer(), mode=mode)
-        app.workspace_uuid = "ws"
-        return app, client
-
-    def test_dedicated_adopts_cli_session(self):
-        app, _ = self._app([
-            {"session_id": "w1", "channel": "web", "name": "网页"},
-            {"session_id": "c1", "channel": "cli", "name": "终端"},
-        ], "dedicated")
-        assert app._setup_session() is True
-        assert app.session_id == "c1"
-
-    def test_dedicated_creates_when_none(self):
-        app, client = self._app([{"session_id": "w1", "channel": "web"}], "dedicated")
-        assert app._setup_session() is True
-        assert client.created == ["cli"]
-        assert app.session_id == "new1"
-
-    def test_latest_and_new(self):
-        app, _ = self._app([
-            {"session_id": "w1", "channel": "web", "name": "网页"},
-            {"session_id": "c1", "channel": "cli", "name": "终端"},
-        ], "latest")
-        assert app._setup_session() is True
-        assert app.session_id == "w1"
-
-        app, client = self._app([], "new")
-        assert app._setup_session() is True
-        assert client.created == ["cli"]
+        with pytest.raises(HTTPException):
+            asyncio.run(create_session(
+                "ws", CreateSessionRequest(name="x", channel="cli"),
+                ws_dir=tmp_path,
+            ))

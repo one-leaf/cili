@@ -69,7 +69,7 @@
 ## 六、与其它子系统的关系
 
 - **组织托管**：加入组织后 `owner_user_id` 取组织用户；退出组织后旧会话仍按 node id 归属；
-- **通道会话**（QQ/微信/CLI）：`metadata.channel_account/account_id` 在无组织用户时作为用户标识；
+- **通道会话**（QQ/微信）：`metadata.channel_account/account_id` 在无组织用户时作为用户标识；
 - **cron**：定时任务使用同一组归属字段（`core/cron/service.py` 创建时写入），`engine.py` 只在本节点调度；
   旧任务没有 owner 时由当前节点接管并补全字段；
 - **工作流**：`workflow.json` 的 `owner` 使用同一组字段；非创建者不能 update/delete，可 fork 一份自己的；

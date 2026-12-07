@@ -167,6 +167,29 @@ def test_migrate_tui_channel(tmp_path):
     assert migrate_tui_channel(workspaces_json, lambda uuid: workspace) == 0
 
 
+def test_migrate_cli_channel_to_web(tmp_path):
+    from core.migrations.steps import migrate_cli_channel_to_web
+
+    workspace = tmp_path / "ws"
+    session_dir = workspace / "sessions" / "abc12345"
+    session_dir.mkdir(parents=True)
+    (session_dir / "meta.json").write_text(json.dumps({
+        "session_id": "abc12345",
+        "metadata": {
+            "channel": "cli", "interface": "cli",
+            "channel_account": "", "channel_chat": "",
+        },
+    }), encoding="utf-8")
+    workspaces_json = tmp_path / "workspaces.json"
+    workspaces_json.write_text(json.dumps([{"uuid": "w1"}]), encoding="utf-8")
+
+    assert migrate_cli_channel_to_web(workspaces_json, lambda uuid: workspace) == 1
+    meta = json.loads((session_dir / "meta.json").read_text(encoding="utf-8"))
+    assert meta["metadata"]["channel"] == "web"
+    assert meta["metadata"]["interface"] == "web"
+    assert migrate_cli_channel_to_web(workspaces_json, lambda uuid: workspace) == 0
+
+
 def test_migrate_chatgpt_oauth_handles_null_models(tmp_path):
     from core.migrations.steps import migrate_chatgpt_oauth_naming
 

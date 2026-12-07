@@ -167,7 +167,7 @@ function buildSessionRow(session) {
     ownerBadge.title = ownerLabel;
     ownerBadge.innerHTML = ownerIcon;
     preview.appendChild(ownerBadge);
-    // 通道徽标：只标非 Web 来源（QQ/微信/终端/定时），网页会话不占位
+    // 通道徽标：只标非 Web 来源（QQ/微信/邮件/定时），网页会话不占位
     const channelLabel = SESSION_CHANNEL_LABELS[session.channel];
     if (channelLabel && session.channel !== 'web') {
         const badge = document.createElement('span');

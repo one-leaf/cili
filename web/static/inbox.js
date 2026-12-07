@@ -11,7 +11,6 @@
         qq: 'QQ',
         wechat: '微信',
         email: '邮件',
-        cli: '终端',
     };
 
     const state = {

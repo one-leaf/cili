@@ -1653,6 +1653,7 @@ def _prepare_environment() -> None:
         from core.migrations import run_pending
         from core.migrations.steps import (
             migrate_chatgpt_oauth_naming,
+            migrate_cli_channel_to_web,
             migrate_legacy_file_urls,
             migrate_mcp_servers_to_workspace,
             migrate_placeholder_meta,
@@ -1673,6 +1674,8 @@ def _prepare_environment() -> None:
                  lambda: migrate_placeholder_meta(WORKSPACES_JSON, get_workspace_data_dir)),
                 ("tui_channel_to_cli",
                  lambda: migrate_tui_channel(WORKSPACES_JSON, get_workspace_data_dir)),
+                ("cli_channel_to_web",
+                 lambda: migrate_cli_channel_to_web(WORKSPACES_JSON, get_workspace_data_dir)),
                 ("legacy_file_urls",
                  lambda: migrate_legacy_file_urls(WORKSPACES_JSON, get_workspace_data_dir)),
                 ("mcp_servers_workspace",
@@ -2041,7 +2044,7 @@ def _start_web_interface(args: argparse.Namespace) -> None:
     log_config["loggers"]["uvicorn"]["handlers"].extend(["file", "error_file"])
     log_config["loggers"]["uvicorn.access"]["handlers"].extend(["access_file", "error_file"])
 
-    # 服务端发现锚点：TUI 客户端（cli.cmd）据此连接，兼容自定义 --port。
+    # 服务端信息锚点：port_guard 识别同实例、外部工具读取端口（兼容自定义 --port）。
     # uvicorn.run 返回（含 Ctrl+C）后删除，避免留下过期端口信息。
     server_info_path = os.path.join(_PROJECT_ROOT, "data", "cili", "server.json")
     try:
@@ -2054,7 +2057,7 @@ def _start_web_interface(args: argparse.Namespace) -> None:
                 "started_at": time.strftime("%Y-%m-%d %H:%M:%S"),
             }, f)
     except OSError:
-        pass  # 落盘失败只影响 TUI 自动发现，服务端照常启动
+        pass  # 落盘失败只影响端口发现/外部工具读取，服务端照常启动
 
     # Server 显式创建（而非 uvicorn.run）：升级重启需要句柄触发优雅停机
     # （request_restart 置 should_exit）。timeout_graceful_shutdown 给优雅停机

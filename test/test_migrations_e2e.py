@@ -13,6 +13,7 @@ import json
 from core.migrations import load_completed, run_pending
 from core.migrations.steps import (
     migrate_chatgpt_oauth_naming,
+    migrate_cli_channel_to_web,
     migrate_legacy_file_urls,
     migrate_placeholder_meta,
     migrate_provider_interface_type,
@@ -74,6 +75,8 @@ def test_full_migration_chain_on_old_snapshot(tmp_path):
          lambda: migrate_placeholder_meta(data_dir / "workspaces.json", data_dir_for)),
         ("tui_channel_to_cli",
          lambda: migrate_tui_channel(data_dir / "workspaces.json", data_dir_for)),
+        ("cli_channel_to_web",
+         lambda: migrate_cli_channel_to_web(data_dir / "workspaces.json", data_dir_for)),
         ("legacy_file_urls",
          lambda: migrate_legacy_file_urls(data_dir / "workspaces.json", data_dir_for)),
     ]
@@ -91,7 +94,7 @@ def test_full_migration_chain_on_old_snapshot(tmp_path):
 
     # 会话：channels/meta/URL/占位标记
     meta = json.loads((session_dir / "meta.json").read_text(encoding="utf-8"))
-    assert meta["metadata"]["channel"] == "cli"
+    assert meta["metadata"]["channel"] == "web"
     text = (session_dir / "messages.jsonl").read_text(encoding="utf-8")
     assert "/api/workspaces/w1/files/uploads/a.png" in text
     index = json.loads((session_dir / "index.json").read_text(encoding="utf-8"))

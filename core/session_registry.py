@@ -96,7 +96,7 @@ class SessionRegistry:
         调用方负责 workspace 存在性校验（接口相关，不在此层）。
 
         青少年模式：受限工作区在此做接口无关的兜底拦截（Web / QQ / 微信 /
-        TUI / cron 共用此池，逐个入口挂守卫必有遗漏，这里是最后防线）。
+        cron 共用此池，逐个入口挂守卫必有遗漏，这里是最后防线）。
         """
         get_teen_mode().guard_workspace(workspace_uuid, source="registry")
         from core.workspace_relocation import is_workspace_migrating

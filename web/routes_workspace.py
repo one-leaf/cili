@@ -83,7 +83,7 @@ logger = logging.getLogger(__name__)
 
 class CreateSessionRequest(BaseModel):
     name: str = "New Session"
-    # 会话归属通道：Web 界面默认 web；CLI 客户端显式传 cli
+    # 会话归属通道：Web 界面默认 web；远程通道由各自接入端创建
     channel: str = "web"
 
 

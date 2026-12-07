@@ -5,7 +5,7 @@ cili 的审批采用「退出循环 + 占位符 + 恢复」：卡片发出后回
 结算为「超时未响应，未执行」，并按接口能力决定是否自动 resume：
 
 - Web：有常驻 SSE 推送通道，结算后直接 resume，模型能及时看到超时结果；
-- IM（QQ/微信）/ TUI：没有新的入站消息就没有可回复的 msg_id / context_token，
+- IM（QQ/微信）：没有新的入站消息就没有可回复的 msg_id / context_token，
   自动恢复的产出送不出去，还会耗被动回复配额——只结算，等用户下次入站带走；
 - 服务重启：启动时只结算不恢复，避免隔夜无人跑模型。
 
@@ -26,11 +26,11 @@ DEFAULT_INTERVAL_SECONDS = 5.0
 _PROCESS_STARTED_AT = time.time()
 
 # auto_resume 策略 → 有服务端推送通道、可自动恢复的接口集合。
-# 注意：`all` 表示「全部可推送接口」，目前只有 web/cli；IM（QQ/微信/邮件）
+# 注意：`all` 表示「全部可推送接口」，目前只有 web；IM（QQ/微信/邮件）
 # 没有可靠的服务端推送恢复通道，不在此集合内。
 _PUSH_CAPABLE_INTERFACES = {
     "web": frozenset({"web"}),
-    "all": frozenset({"web", "cli"}),
+    "all": frozenset({"web"}),
 }
 
 

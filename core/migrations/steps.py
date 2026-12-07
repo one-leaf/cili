@@ -251,7 +251,11 @@ def migrate_chatgpt_oauth_naming(global_config_path: Path) -> bool:
 
 
 def migrate_tui_channel(workspaces_json: Path, get_data_dir) -> int:
-    """旧会话 metadata 的通道/档案名 `tui` → `cli`（§4 契约）。"""
+    """历史步骤：旧会话 metadata 的通道/档案名 `tui` → `cli`。
+
+    CLI 客户端移除后，``migrate_cli_channel_to_web`` 会紧接着把 ``cli`` 统一
+    归到 ``web``；保留本步骤是为了让尚未跑过它的旧安装按原顺序迁移。
+    """
     changed = 0
     try:
         entries = json.loads(Path(workspaces_json).read_text(encoding="utf-8"))
@@ -279,6 +283,48 @@ def migrate_tui_channel(workspaces_json: Path, get_data_dir) -> int:
             for key in ("channel", "interface"):
                 if metadata.get(key) == "tui":
                     metadata[key] = "cli"
+                    touched = True
+            if touched:
+                atomic_write_text(
+                    meta_path, json.dumps(meta, ensure_ascii=False, indent=2)
+                )
+                changed += 1
+    return changed
+
+
+def migrate_cli_channel_to_web(workspaces_json: Path, get_data_dir) -> int:
+    """旧终端客户端会话的通道/档案名 `cli` → `web`（CLI 客户端已移除）。
+
+    与 ``migrate_tui_channel`` 配合：更早的 ``tui`` 先被改为 ``cli``，本步骤
+    再统一归到 ``web``；已运行过旧步骤的安装也会执行本步骤。幂等。
+    """
+    changed = 0
+    try:
+        entries = json.loads(Path(workspaces_json).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return 0
+    if not isinstance(entries, list):
+        return 0
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        sessions_dir = Path(get_data_dir(entry.get("uuid", ""))) / "sessions"
+        if not sessions_dir.is_dir():
+            continue
+        for meta_path in sessions_dir.glob("*/meta.json"):
+            try:
+                meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if not isinstance(meta, dict):
+                continue
+            metadata = meta.get("metadata")
+            if not isinstance(metadata, dict):
+                continue
+            touched = False
+            for key in ("channel", "interface"):
+                if metadata.get(key) in ("cli", "tui"):
+                    metadata[key] = "web"
                     touched = True
             if touched:
                 atomic_write_text(

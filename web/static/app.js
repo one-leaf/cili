@@ -1,6 +1,6 @@
 // 会话来源通道的展示名（core/channels.py 的 id → 中文标签）
 const SESSION_CHANNEL_LABELS = {
-    web: '网页', qq: 'QQ', wechat: '微信', cli: '终端', email: '邮件', cron: '定时',
+    web: '网页', qq: 'QQ', wechat: '微信', email: '邮件', cron: '定时',
 };
 
 // 当前会话是否是旧版未绑定工作流的面板会话（metadata.workflow_panel.workflow_id 为空）

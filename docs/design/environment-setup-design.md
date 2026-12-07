@@ -10,7 +10,6 @@
 | `start.cmd` | Windows 双击入口，转调 `start.ps1` |
 | `start.ps1` | 便携模式：检测/下载 Git Bash 与 Python 3.11 到 `data/deps/`，再启动 `main.py` |
 | `python main.py` | 直接启动（需 Python 在 PATH） |
-| `cli.cmd` | 终端客户端（`python -m clients.cli`），非服务端 |
 
 `main()` 只做三阶段编排：
 

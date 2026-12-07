@@ -78,7 +78,7 @@ core/tools/
 `PermissionResolver` 统一裁决（规则 `deny > ask > allow`，AI 判定 `slow`）。
 命令静态证据在 `ShellToolBase.collect_command_findings`；判定器为 `PermissionJudge`（`lite` 模型）。
 占位结果通过 `core/tools/permission.META_KEY` 返回，审批卡与 ask_user 共用
-`core/approval_cards` 管道，Watchdog 负责超时结算（Web/CLI 可自动恢复）。
+`core/approval_cards` 管道，Watchdog 负责超时结算（Web 可自动恢复）。
 
 ## 四、角色白名单
 

@@ -7,7 +7,6 @@
 - 出站文件 web 落地（drain_outbox_events：file 帧 + file_card 消息）
 - 技能按接口过滤（frontmatter interfaces）
 - 角色 JSON 的 interface_caps 块声明与静态区 Web 假设清除
-- 终端样例档案（clients/cli）
 """
 
 from __future__ import annotations
@@ -20,9 +19,7 @@ from types import SimpleNamespace
 
 import pytest
 
-import clients.cli.profile  # noqa: F401
-
-# 注册副作用：三份接入端档案 + 终端样例
+# 注册副作用：三份接入端档案
 import interfaces.qq.profile  # noqa: F401
 import interfaces.wechat.profile  # noqa: F401
 import web.profile  # noqa: F401
@@ -393,18 +390,6 @@ class TestSkillInterfaceFilter:
         assert "web-only" not in tool._list_skills().output
         tool.set_interface_profile(None)
         assert "web-only" not in tool._list_skills().output
-
-
-# ─── 终端样例档案（第三阶段） ─────────────────────────────────────────
-
-
-class TestTuiSampleProfile:
-    def test_cli_profile_registered(self):
-        profile = get_profile("cli")
-        assert profile is not None
-        assert "markdown" in profile.renders
-        assert profile.image_protocol in ("none", "sixel", "kitty", "iterm2")
-        assert not profile.can_send_file
 
 
 # ─── 后台/自动恢复回合的出站文件兜底 ─────────────────────────────────

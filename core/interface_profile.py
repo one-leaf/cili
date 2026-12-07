@@ -47,8 +47,6 @@ class InterfaceProfile:
     - ``not_rendered``：明确**不**渲染的东西（显式否定式声明——deepseek-harness
       的先例：告诉模型「没有什么」比只列正面能力更能挡住瞎猜）。
     - ``max_message_chars``：单条消息字符上限；None 表示无上限。
-    - ``image_protocol``：终端图片协议（none|sixel|kitty|iterm2），为终端接入端
-      预留（pi 的 TerminalCapabilities 只认 kitty/iterm2）。
     - ``file_delivery``：``upload``（上传到聊天）/ ``link``（transcript 内下载链接）
       / ``none``（不支持 send_user_file）。
     - ``guidance``：行为指令文案（含禁止项），逐行进入能力段。
@@ -63,7 +61,6 @@ class InterfaceProfile:
     max_message_chars: int | None = None
     streaming: bool = False
     thinking_visible: bool = False
-    image_protocol: str = "none"
     can_send_file: bool = False
     file_delivery: str = "none"
     file_size_limit_mb: int | None = None

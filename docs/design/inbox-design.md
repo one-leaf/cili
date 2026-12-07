@@ -105,7 +105,7 @@ workspace_name, session_id, session_title, dedupe_key, payload, max_body_chars)`
 
 ## 九、已知边界
 
-- 仅 Web 端展示；QQ/微信/邮件/CLI 不显示收件箱；
+- 仅 Web 端展示；QQ/微信/邮件不显示收件箱；
 - 单进程内存态 + 文件锁，不支持多进程同时写；多实例部署需外部存储；
 - 500 条上限与 30 天回收站保留是硬编码常量；
 - 通知正文不注入 LLM 上下文，模型只能通过工具写入、不能读取收件箱。

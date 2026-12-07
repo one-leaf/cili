@@ -116,7 +116,7 @@ on_session_start / on_session_progress / on_session_complete / on_turn_complete`
 - `SessionRunner.fork_session(...)`：克隆快照（或超限时生成 handoff 文档）到兄弟会话，
   登记注册表、绑定默认 sink、注册邮箱；`run_sync` 供工作流同步执行。
 - `resume_after_ask_user()` / `resume_from_notification()`：答案提交与后台通知恢复。
-- 审批卡超时由 `core/approval_watchdog` 结算；Web/CLI 可自动恢复循环
+- 审批卡超时由 `core/approval_watchdog` 结算；Web 可自动恢复循环
   （`auto_resume` 只覆盖有推送通道的接口）。
 
 ## 九、测试约定

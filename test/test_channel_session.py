@@ -306,4 +306,4 @@ class TestCommands:
         assert session_marker(_meta(tmp_path, sid)["metadata"]) == ("qq", "acc1", "u1")
 
 
-# ─── Web 创建 / TUI 会话选择 ─────────────────────────────────────────
+# ─── Web 创建 / QQ 会话选择 ──────────────────────────────────────────
