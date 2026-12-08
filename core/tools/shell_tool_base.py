@@ -98,7 +98,8 @@ class ShellToolBase(Tool):
                     "type": "boolean",
                     "description": (
                         "action='run' only. If true, run the command in background and return immediately "
-                        "with a task_id. You will receive an automatic notification when it completes — no polling needed."
+                        "with a task_id. When it finishes you are notified automatically with the output tail and "
+                        "exit code — do not poll with sleep or repeated read calls."
                     ),
                 },
                 "task_id": {

@@ -75,6 +75,20 @@ class BackgroundTask:
     result: dict | None = None  # Runner execution result
     exec_id: str | None = None  # Runner execution ID for UI card rendering
 
+    # 完成通知投递目标：shell 任务归创建它的会话（worker/lite 的后台任务通知
+    # 必须回到 worker 自己的队列，否则它永远看不到 "completed" 而反复轮询）。
+    # 空 = 用 session_id（owner_session_id，master 的根会话）。
+    notify_session_id: str = ""
+    # 完成时要读取的完整输出文件（工具实例属性在 execute 后会被清空，须启动时留存）
+    output_path: str = ""
+    # 任务来源工具名（bash / pwsh / python），通知文案用
+    tool_name: str = ""
+    # 完成通知只发一次（reader 收尾与 register 补偿两条路径可能都触发）
+    finished_notified: bool = False
+    # 最近输出留痕（reader 线程直接追加，与 output_log 分开避免 read 重复拼接）：
+    # 完成通知要带输出末尾，而此时还没有人 read 过，队列里的行无人消费。
+    recent_output: list[str] = field(default_factory=list)
+
 
 _MAX_OUTPUT_LOG_CHARS = 2_000_000
 
@@ -278,6 +292,126 @@ class BackgroundMixin:
         env["PATH"] = os.pathsep.join([_VENV_DIR, _VENV_SCRIPTS, env.get("PATH", "")])
         return env
 
+    def _finish_background_task(self, task: BackgroundTask | None) -> None:
+        """记录 shell/python 任务的终态并发送完成通知（幂等）。
+
+        reader 线程收尾、kill 主动收尾两处调用；finished_notified 保证只发一次。
+        停止意图（stop_requested）先于 kill 成功置位，据此保留 terminated 语义。
+        """
+        if task is None:
+            return
+        with BackgroundTaskManager._lock:
+            if task.finished_notified:
+                return
+            task.finished_notified = True
+            # 停止意图先于 kill 成功置位（见 _kill_background_task），据此保留
+            # terminated 语义；只看 status 会在 reader 抢先 EOF 时误记成 completed。
+            killed = task.stop_requested or task.status in ("killed", "stopped")
+        if not killed:
+            # 等待退出码可能阻塞最多 2s，放在锁外，避免拖住 task list / status
+            exit_code = self._background_exit_code(task)
+            with BackgroundTaskManager._lock:
+                task.status = "completed"
+                task.exit_code = exit_code
+        self._on_background_task_finished(task)
+
+    @staticmethod
+    def _background_exit_code(task: BackgroundTask) -> int | None:
+        """stdout EOF 时进程可能尚未回收：短暂等待拿到真实退出码。
+
+        不设等待时 returncode 常为 None，完成通知会显示「exit code None」。
+        """
+        proc = task.process
+        if proc is None:
+            return None
+        try:
+            if proc.poll() is None:
+                proc.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            return None
+        except Exception:  # noqa: BLE001
+            return None
+        return proc.returncode
+
+    def _on_background_task_finished(self, task: BackgroundTask) -> None:
+        """shell/python 后台任务结束时通知会话（否则只能 read/sleep 轮询）。
+
+        默认实现：把完成回执投进本会话的 message_bus，master 空闲时由
+        SessionRunner 的 on_background_complete 回调恢复循环消费；运行中则
+        在下一轮迭代顶部（_drain_session_notifications）看到。接口层（Web）
+        覆盖此方法额外广播恢复事件。
+
+        agent 任务不走这里：AgentBackgroundMixin 有自己的完成回调。
+        """
+        session_id = task.notify_session_id or task.session_id
+        if not session_id:
+            return
+        try:
+            from core.agent_mailbox import get_agent_mailbox
+            mbus = get_agent_mailbox()
+            # worker/lite 自己的队列也要登记为目标（master 创建时已注册自身，
+            # 子代理队列只在 spawn 别名里；缺了这里 send 会静默丢弃）。
+            mbus.register_session(session_id)
+            mbus.send(
+                session_id, session_id,
+                self._background_completion_text(task),
+                message_type="notification",
+            )
+        except Exception as e:  # noqa: BLE001 —— 通知失败不影响任务状态
+            logger.warning(f"[bg] 后台任务完成通知投递失败 {task.task_id}: {e}")
+            return
+        # 通知已在邮箱里：master 空闲时恢复循环消费（运行中则下一轮迭代自会看到）。
+        # 用户主动停止的任务不唤醒会话（通知留在邮箱，下一次用户回合仍能看到）。
+        if task.suppress_auto_resume:
+            return
+        callback = getattr(self, "on_background_complete", None)
+        if callback:
+            try:
+                callback(task.task_id, task.status)
+            except Exception as e:  # noqa: BLE001
+                logger.warning(f"[bg] on_background_complete 回调失败 {task.task_id}: {e}")
+
+    def _background_completion_text(self, task: BackgroundTask) -> str:
+        """完成通知正文：状态 + 退出码 + 输出末尾预览 + 完整输出路径。"""
+        lines = [f"[后台任务完成] {task.task_id}（{task.tool_name or 'shell'}）"]
+        if task.status == "killed" or task.stop_requested:
+            lines.append("状态：已终止")
+        else:
+            lines.append(f"状态：已结束（exit code {task.exit_code}）")
+        tail = self._background_output_tail(task)
+        if tail:
+            lines.append("输出末尾：")
+            lines.append(tail)
+        if task.output_path:
+            lines.append(f"完整输出：{task.output_path}")
+        lines.append(
+            f"如需查看更多请调用 {task.tool_name or 'bash'} action=\"read\" "
+            f"task_id=\"{task.task_id}\"，不要用 sleep 等待。"
+        )
+        return "\n".join(lines)
+
+    @staticmethod
+    def _background_output_tail(task: BackgroundTask, limit: int = 2000) -> str:
+        """取输出末尾，优先完整输出文件（只读尾部），退回 recent_output。"""
+        text = ""
+        if task.output_path:
+            try:
+                with open(task.output_path, "rb") as f:
+                    f.seek(0, os.SEEK_END)
+                    size = f.tell()
+                    # UTF-8 最多 4 字节/字符；多读一些保证覆盖 limit 个字符
+                    read_bytes = min(size, (limit + 64) * 4)
+                    f.seek(size - read_bytes)
+                    text = f.read().decode("utf-8", errors="replace")
+            except OSError:
+                text = ""
+        if not text and task.recent_output:
+            text = "".join(task.recent_output)
+        text = text.strip()
+        if len(text) > limit:
+            text = "…（前文省略）\n" + text[-limit:]
+        return text
+
     def _start_background_task(
         self,
         command: str,
@@ -307,6 +441,11 @@ class BackgroundMixin:
 
         # Determine output file
         output_file = self.output_file
+        # task 在下方构造，reader 线程可能在构造前就收尾（极快命令）。用单元素
+        # 持有者 + 就绪事件：reader 一直等到持有者填充后再判断怎么收尾，避免
+        # 「reader 早于 register 结束、`if holder` 为空、通知永久丢失」的竞态。
+        holder: list[BackgroundTask] = []
+        holder_ready = threading.Event()
 
         try:
             # Start process with stdin pipe for write_stdin support
@@ -348,6 +487,11 @@ class BackgroundMixin:
                 try:
                     for line in proc.stdout:
                         _put_line(line)
+                        if holder:
+                            task = holder[0]
+                            task.recent_output.append(line)
+                            if len(task.recent_output) > 400:
+                                del task.recent_output[:200]
                         # Write to output file in real-time
                         if f_out:
                             try:
@@ -368,6 +512,10 @@ class BackgroundMixin:
                         except Exception:
                             pass
                     _put_line(None)  # Sentinel: EOF（队列满时允许丢弃）
+                    # 等任务注册完成再收尾：否则 task 还没构造，通知会丢失。
+                    holder_ready.wait()
+                    if holder:
+                        self._finish_background_task(holder[0])
 
             thread = threading.Thread(target=reader_thread, daemon=True)
             thread.start()
@@ -380,21 +528,33 @@ class BackgroundMixin:
                 output_queue=output_queue,
                 workspace_uuid=getattr(self, "workspace_uuid", ""),
                 session_id=owner_session_id(getattr(self, "session", None)),
+                # 通知回到创建者自己的队列（worker/lite 不投给 master）
+                notify_session_id=getattr(self.session, "session_id", "") or "",
                 kind=kind,
                 label=command[:100],
+                output_path=output_file or "",
+                tool_name=self.name,
             )
 
+            holder.append(task)
             BackgroundTaskManager.register(task)
+            holder_ready.set()
+            # 进程可能在 reader 启动前就已退出（极快命令）；reader 迟早会因 EOF
+            # 收尾，这里不重复触发，交给 reader 统一处理。
 
             return ToolResult(
                 f"Background task started.\n"
                 f"Task ID: {task_id}\n"
                 f"Command: {command}\n\n"
-                f"Use action=\"read\", task_id=\"{task_id}\" to check output.\n"
-                f"Use action=\"kill\", task_id=\"{task_id}\" to terminate."
+                f"You will be notified automatically when it finishes — do NOT poll "
+                f"with sleep or repeated read calls; continue with other work meanwhile.\n"
+                f"Use action=\"kill\", task_id=\"{task_id}\" to terminate early. "
+                f"Only use action=\"read\" if you need the output before it finishes."
             )
 
         except Exception as e:
+            # 建线程/注册失败时释放 reader 的就绪等待，避免它永久阻塞
+            holder_ready.set()
             return ToolResult(f"Error starting background task: {e}", error=True)
 
     @staticmethod
@@ -466,13 +626,16 @@ class BackgroundMixin:
             else:
                 return ToolResult(f"{head} (exit code {task.exit_code})")
 
-        # Still running
+        # Still running。附一句「会通知、别再轮询」：模型拿到 still running 时
+        # 最容易接着 sleep / read 循环；点明完成会自动投递才能打断这个循环。
         self._append_output_log(task, output_parts)
         output = "".join(output_parts).strip()
+        notice = ("It is still running; you will be notified automatically when it finishes "
+                  "— do not poll with sleep or repeated read calls.")
         if output:
-            return ToolResult(f"[Task {task_id} still running]\n{output}")
+            return ToolResult(f"[Task {task_id} still running]\n{output}\n\n{notice}")
         else:
-            return ToolResult(f"Task {task_id} still running (no new output)")
+            return ToolResult(f"Task {task_id} still running (no new output). {notice}")
 
     def _kill_background_task(self, task_id: str) -> ToolResult:
         """Terminate a background task."""
@@ -483,12 +646,18 @@ class BackgroundMixin:
         if task.process is None:
             return ToolResult(f"Error: task '{task_id}' is a session/agent task (no process)", error=True)
 
+        # 先置「停止意图」（stop_requested）：reader 收到 EOF 后 _finish 据此仍记
+        # terminated，而不是误记 completed。status 仍等 kill 成功后才置 killed，
+        # 这样 kill 抛异常时任务不会被错误标成已终止。模型主动 kill 也不再唤醒自己。
+        task.stop_requested = True
+        task.suppress_auto_resume = True
         try:
             # Kill process tree；保留任务记录供终态/审计，活跃快照按状态过滤。
             self._kill_process_tree(task.process)
             task.process.wait(timeout=5)
             task.status = "killed"
-            task.stop_requested = True
+            # reader 线程可能仍阻塞在 proc.stdout：主动收尾一次，确保 kill 也发通知。
+            self._finish_background_task(task)
             return ToolResult(f"Task {task_id} terminated")
 
         except subprocess.TimeoutExpired:
@@ -498,7 +667,7 @@ class BackgroundMixin:
             except Exception:
                 pass
             task.status = "killed"
-            task.stop_requested = True
+            self._finish_background_task(task)
             return ToolResult(f"Task {task_id} force terminated")
 
         except Exception as e:

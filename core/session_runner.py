@@ -594,6 +594,12 @@ class SessionRunner(BaseSessionRunner):
                 # 后台 session 完成后自动恢复 master 循环
                 agent_tool.on_background_complete = self._handle_background_session_complete
 
+            # shell/python 后台任务完成同样自动恢复（此前只有 agent 有通知，
+            # bash 工具却对外宣称「会自动通知」，模型只能 read/sleep 轮询）。
+            # 回调挂在 Tool 基类属性上，由 BackgroundMixin 完成后触发。
+            for tool in self.tools:
+                tool.on_background_complete = self._handle_background_session_complete
+
         self._sync_workflow_tool()
 
     def _sync_workflow_tool(self) -> None:
@@ -1338,12 +1344,15 @@ class SessionRunner(BaseSessionRunner):
             logger.debug("[SessionRunner] 待答占位检查失败", exc_info=True)
         self._resume_loop(sink=sink, interface=interface or self._resume_interface())
 
-    def _handle_background_session_complete(self, exec_id: str, status: str) -> None:
+    def _handle_background_session_complete(self, task_id: str, status: str) -> None:
         """后台 session 完成后自动恢复 master 循环（如果 master 空闲）。
 
-        由 AgentTool.on_background_complete 回调触发。
+        由后台 agent 与 shell/python 任务的 on_background_complete 回调触发。
         检查 message_bus 是否有未读通知，如果有且 master 空闲，则自动恢复循环。
         使用 default_sink（发布事件到全局事件总线）。
+
+        回调签名统一为 ``(task_id, status)``；两者都先投递 mailbox 通知再触发，
+        所以这里不依赖传入参数，只以「邮箱有没有未读」为准。
         """
         if self._mode != "interactive":
             return
@@ -1367,7 +1376,7 @@ class SessionRunner(BaseSessionRunner):
         except Exception:
             return
         # 使用 default_sink（发布到全局事件总线）
-        logger.info(f"[SessionRunner:{self.role}] 后台 session {exec_id} 完成，自动恢复 master 循环")
+        logger.info(f"[SessionRunner:{self.role}] 后台任务 {task_id} 完成，自动恢复 master 循环")
         self._resume_loop(sink=self.default_sink, interface=self._resume_interface())
 
     def _image_history_mode(self) -> str:

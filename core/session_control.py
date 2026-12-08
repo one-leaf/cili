@@ -96,6 +96,8 @@ def _stop_shell(task: BackgroundTask) -> None:
     if task.stop_requested or task.status in ("killed", "completed", "error"):
         return
     task.stop_requested = True
+    # 用户主动停：不唤醒会话（与 _stop_agent 一致），完成通知留在邮箱待下轮查看
+    task.suppress_auto_resume = True
     process = task.process
     if process is not None:
         try:

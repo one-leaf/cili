@@ -108,7 +108,10 @@ class PythonTool(Tool):
             "Matplotlib: CJK fonts are preconfigured — use Chinese text directly; use mathtext `$...$` for sub/superscripts, not Unicode ₁₂³.\n"
             "Rules: avoid eval/exec and shell escapes (os.system, subprocess) — static analysis flags them; do not invoke bash/pwsh from Python code. "
             "Built-in skill scripts under core/skills run without approval; workspace skill scripts still go through the checks. "
-            "Prefer this tool over bash/pwsh (it adds AST and path-target checks). No timeout parameter: for long jobs use run_in_background=true → task_id, then read/kill/write_stdin/list."
+            "Prefer this tool over bash/pwsh (it adds AST and path-target checks). No timeout parameter: "
+            "for long jobs use run_in_background=true → task_id and you will be notified automatically when "
+            "it finishes — do NOT poll with sleep or repeated read calls. Use read/kill/write_stdin/list to "
+            "manage the task; read only when you need output early."
         )
 
     @property
@@ -152,7 +155,8 @@ class PythonTool(Tool):
                     "type": "boolean",
                     "description": (
                         "action='execute'/'execute_file' only. If true, run in background and return immediately "
-                        "with a task_id. You will receive an automatic notification when it completes — no polling needed."
+                        "with a task_id. When it finishes you are notified automatically with the output tail and "
+                        "exit code — do not poll with sleep or repeated read calls."
                     ),
                 },
                 "task_id": {

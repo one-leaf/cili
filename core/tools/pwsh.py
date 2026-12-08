@@ -84,9 +84,12 @@ class PwshTool(ShellToolBase):
             "just to dodge the judgment — follow the suggestion in the error instead.\n"
             f"Current working directory: {self.cwd}\n\n"
             "## Background tasks\n"
-            "Long-running commands: action=\"run\", run_in_background=true → task_id. "
-            "You will receive an automatic notification when it completes — no polling needed. "
-            "Use action=\"read\"/\"kill\"/\"write_stdin\"/\"list\" to manage background tasks."
+            "Long-running commands (servers, builds, long scans): action=\"run\", "
+            "run_in_background=true → task_id. The exact output tail and exit code are delivered "
+            "to you automatically when it finishes — no polling needed.\n"
+            "Do NOT use `Start-Sleep`/`sleep` (or repeated action=\"read\") to wait for a background "
+            "task; you will be notified. Use action=\"kill\"/\"write_stdin\"/\"list\" to manage running "
+            "tasks. Only call action=\"read\" when you need the output before the task finishes."
         )
 
     def _resolve_working_dir(self, working_dir: str) -> str:

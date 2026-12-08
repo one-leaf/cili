@@ -78,6 +78,39 @@
         return { icon: '◫', label: '浏览器', detail: join(action, target) };
     }
 
+    // 工具回执里的后台任务号：创建是 `Task ID: bg-3`，读写是 `Task bg-3 ...` /
+    // `[Task bg-3 still running]`。任务号是进程级全局计数，不按会话归零，
+    // 所以必须和它对应的命令展示在同一张卡上才认得出。
+    function backgroundTaskId(content) {
+        if (typeof content !== 'string') return '';
+        const match = content.match(/Task ID: (bg-\d+)/)
+            || content.match(/Task (bg-\d+)/);
+        return match ? match[1] : '';
+    }
+
+    // bash / pwsh 共用：run 显示命令，其余动作是后台任务管理（没有 command 参数）
+    function shellDisplay(label, i = {}) {
+        const action = text(i.action) || 'run';
+        if (action === 'list') return { icon: '$', label, detail: '列出后台任务' };
+        if (action === 'read') {
+            return { icon: '$', label, detail: join('读取后台任务', text(i.task_id)) };
+        }
+        if (action === 'kill') {
+            return { icon: '$', label, detail: join('终止后台任务', text(i.task_id)) };
+        }
+        if (action === 'write_stdin') {
+            return { icon: '$', label, detail: join('写入后台任务', text(i.task_id)) };
+        }
+        // 后台启动：title 里点明「后台任务」，否则调用卡与普通命令无法区分，
+        // 事后看到「读取后台任务 bg-3」也回不到是哪条命令
+        const badge = i.run_in_background === true ? '后台任务' : '';
+        return {
+            icon: '$',
+            label,
+            detail: join(badge, clip(text(i.command) || text(i.description))),
+        };
+    }
+
     // 各工具的调用摘要：返回 { icon, label, detail }
     const CALLS = {
         read(i = {}) {
@@ -100,15 +133,15 @@
             return { icon: '✎', label: '编辑', detail: text(i.file_path) };
         },
         bash(i = {}) {
-            return { icon: '$', label: '执行命令', detail: clip(text(i.command) || text(i.description)) };
+            return shellDisplay('Bash', i);
         },
         pwsh(i = {}) {
-            return { icon: '$', label: '执行 PowerShell', detail: clip(text(i.command)) };
+            return shellDisplay('PowerShell', i);
         },
         python(i = {}) {
             const action = text(i.action) || 'execute';
             if (action === 'execute' || action === 'execute_file') {
-                return { icon: '>', label: '运行 Python', detail: clip(text(i.code) || text(i.script_file) || text(i.file_path)) };
+                return { icon: '>', label: 'Python', detail: clip(text(i.code) || text(i.script_file) || text(i.file_path)) };
             }
             return { icon: '>', label: 'Python', detail: join(action, text(i.task_id)) };
         },
@@ -453,6 +486,19 @@
             case 'pwsh':
                 if (isNum(m.exit_code) && m.exit_code !== 0) {
                     detail = `退出码 ${m.exit_code}`;
+                }
+                // 创建/读取/终止后台任务时，把任务号放到结果卡标题上：
+                // 调用卡只有命令文本，任务号原本埋在正文里，事后无法对应
+                {
+                    const taskId = backgroundTaskId(content);
+                    if (taskId) detail = join(`后台任务 ${taskId}`, detail);
+                }
+                break;
+            case 'python':
+                // Python 的后台任务也走 action=read/kill/write_stdin + task_id
+                {
+                    const taskId = backgroundTaskId(content);
+                    if (taskId) detail = `后台任务 ${taskId}`;
                 }
                 break;
             case 'web_search':

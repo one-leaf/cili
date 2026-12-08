@@ -160,6 +160,9 @@ class Tool(ShellMixin, BackgroundMixin):
         self._exec_lock = threading.Lock()
         # 当前回合的能力档案（由 SessionRunner.set_turn_interface 推送）
         self.interface_profile = None
+        # 后台 shell/python 任务完成回调（由 SessionRunner 注入）：
+        # callback(task_id, status)，master 空闲时恢复循环消费完成通知。
+        self.on_background_complete = None
 
     def _resolve_path(self, path: str) -> str:
         """Resolve a file path to absolute, relative to cwd (纯解析器).

@@ -342,10 +342,14 @@ class AgentBackgroundMixin:
                     "background": True, "background_running": not stopping}
             if stopping:
                 meta["status"] = "stopping"
+            note = "" if stopping else (
+                "\nYou will be notified automatically when it finishes — do not poll "
+                "with sleep or repeated status calls."
+            )
             return ToolResult(
                 f"Runner {task_id} {'stopping (stop requested)' if stopping else 'still running'}.\n"
                 f"Estimated iterations: {iterations}\n"
-                f"Current tool: {getattr(runner, '_current_tool', None) or 'none'}",
+                f"Current tool: {getattr(runner, '_current_tool', None) or 'none'}{note}",
                 meta=meta,
             )
 
