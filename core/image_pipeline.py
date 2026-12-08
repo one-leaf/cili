@@ -463,6 +463,14 @@ def project_images_for_request(
     ``demoted_paths`` 用于 3MB/413 时按 path/id 降级当前回合图片。
     单图 base64 超过服务端上限的图片无条件降级（即使仍属当前回合）。
     请求级数量/字节预算由 :func:`apply_image_budget` 单独执行。
+
+    **调用约定（重要）**：本函数原地改写传入的 ``messages``，调用方必须传
+    *可安全改写的副本*。``tool_result`` 的嵌套 ``content`` 与其中图片块由本
+    函数自行复制；但消息 ``content`` 列表及其顶层 block **不会被复制**——
+    若它们与 ``SessionStore.messages`` 共享，改写会污染会话本体并随 save
+    落盘。标准做法是经 ``ConversationStore.get_valid_messages(strip_meta=False)``
+    取消息（它已逐层复制到顶部 block）。见
+    ``test_project_does_not_mutate_shared_nested_content``。
     """
     demoted = set(demoted_paths or ())
     for msg in messages:
