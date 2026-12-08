@@ -48,6 +48,7 @@ from core.session import (
     session_display_name,
     session_key,
 )
+from core.session_control import activity_map as session_activity_map
 from core.session_events import publish_session_changed
 from core.session_owner import is_mine, owner_fields, owner_label
 from core.teen_mode import deny_message, get_teen_mode
@@ -477,11 +478,27 @@ async def list_sessions(
     elif scope == "others":
         session_list = [s for s in session_list if s.get("owner_mine") is not True]
 
+    # 运行态随列表一并返回：首屏就能标出哪些会话还在跑，不必等轮询
+    activity = session_activity_map(workspace_uuid)
+
     # 先排序再剥离内部字段：把 pop 写进 sort 的 key 里带副作用，难读
     session_list.sort(key=lambda s: s.get("_mtime", 0), reverse=True)
     for s in session_list:
         s.pop("_mtime", None)
+        live = activity.get(s["session_id"]) or {}
+        s["running"] = bool(live.get("running"))
+        s["background"] = int(live.get("background") or 0)
     return {"sessions": session_list}
+
+
+@router.get("/api/workspaces/{workspace_uuid}/sessions/activity")
+async def list_session_activity(
+    workspace_uuid: str,
+    ws_dir: Path = Depends(require_workspace_data_dir),
+):
+    """工作区内活跃会话的运行态（侧栏轮询用）：``session_id -> 状态``。"""
+    # ws_dir 只为复用工作区存在性/迁移/青少年模式守卫，此处不需要其值
+    return {"activity": session_activity_map(workspace_uuid)}
 
 
 def _collect_session_list(sessions_dir: Path) -> list[dict]:

@@ -122,6 +122,7 @@ document.addEventListener('visibilitychange', () => {
     if (currentSession && typeof refreshSessionStatus === 'function') {
         refreshSessionStatus(currentSession.session_id);
     }
+    if (typeof refreshSessionActivity === 'function') refreshSessionActivity();
 });
 
 function isActiveSession(sessionId) {
@@ -254,6 +255,8 @@ function handleBusEvent(e) {
     // 回合已落盘：清空离屏回合容器；活动会话重拉落盘内容（含运行/队列状态）
     if (e.type === 'turn_complete') {
         SessionViewRegistry.endTurn(e.session_id);
+        // 侧栏活动标记：任一会话收尾都立即对齐一次（不等 5s 轮询）
+        if (typeof refreshSessionActivity === 'function') refreshSessionActivity();
         if (isActiveSession(e.session_id)) {
             isStopping = false;
             updateComposerButtons();

@@ -69,7 +69,8 @@ CSRF：写操作端点使用 `csrf_protect`（校验 Origin/Referer 为本站）
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | `/api/workspaces/{uuid}/sessions` | 列表（metadata 摊平、按更新时间倒序） |
+| GET | `/api/workspaces/{uuid}/sessions` | 列表（metadata 摊平、按更新时间倒序；带 `running`/`background` 运行态） |
+| GET | `/api/workspaces/{uuid}/sessions/activity` | 活跃会话运行态映射（侧栏脉冲标记轮询；只读内存） |
 | POST | `/api/workspaces/{uuid}/sessions` | 新建（`channel` 默认 web；远程通道由各自接入端创建） |
 | GET | `/api/workspaces/{uuid}/sessions/{sid}` | 详情 |
 | DELETE | `/api/workspaces/{uuid}/sessions/{sid}` | 删除（`core.session_purge` 唯一顺序；青少年 hard） |

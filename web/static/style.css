@@ -1212,6 +1212,33 @@ body {
 .session-owner-badge.others { color: #a05a2c; background: rgba(210, 130, 70, 0.16); }
 .session-owner-badge.unowned { color: #6b7280; background: rgba(127, 127, 127, 0.14); }
 
+/* 运行态：头像右下角脉冲点。主色=master 回合在跑；琥珀=仅后台 agent/shell */
+.session-owner-badge.busy,
+.session-owner-badge.busy-bg { position: relative; }
+.session-owner-badge.busy::after,
+.session-owner-badge.busy-bg::after {
+    content: '';
+    position: absolute;
+    right: -1px;
+    bottom: -1px;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    border: 1px solid var(--sidebar-bg, #fff);
+    animation: session-busy-pulse 1.5s ease-in-out infinite;
+}
+/* 与 composer 的红/黄两态同源：主回合=a8564f(红)，后台=bfa273(黄) */
+.session-owner-badge.busy::after { background: var(--composer-stop-bg, #a8564f); }
+.session-owner-badge.busy-bg::after { background: var(--composer-bg-bg, #bfa273); }
+@keyframes session-busy-pulse {
+    0%, 100% { opacity: 1; transform: scale(1); }
+    50% { opacity: .35; transform: scale(.8); }
+}
+@media (prefers-reduced-motion: reduce) {
+    .session-owner-badge.busy::after,
+    .session-owner-badge.busy-bg::after { animation: none; }
+}
+
 .session-channel-badge {
     display: inline-block;
     font-size: 10px;

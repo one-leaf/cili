@@ -19,7 +19,7 @@ from typing import Callable
 
 from core.attachment import Attachment
 from core.config import load_config
-from core.session import SessionStore, session_key
+from core.session import SessionStore, session_key, split_session_key
 from core.session_runner import SessionRunner
 from core.teen_mode import get_teen_mode
 
@@ -313,6 +313,27 @@ class SessionRegistry:
             if self._claims:
                 return True
         return any(h.runner.is_running() for h in list(self._hosted.values()))
+
+    def running_session_ids(self, workspace_uuid: str) -> set[str]:
+        """某工作区内正在执行的会话 id 集合（侧栏活动标记用，只读）。
+
+        口径与 ``any_running`` 一致：认领即算忙，覆盖「已认领但尚未进入
+        is_running」的窗口。
+
+        两把锁分别取、不嵌套：``remove()`` 是 claims→data、``evict_idle()`` 是
+        data→claims，嵌套取锁会形成锁序反转死锁；轮询端点每 5s 调到，不能冒这
+        个险。分两次取快照的窗口里 runner 被淘汰只会让标记晚 5s 消失或提前消失，
+        对 UI 无影响。``is_running()`` 只读一个 bool，放锁外调用。
+        """
+        prefix = f"{workspace_uuid}:"
+        with self._claims_lock:
+            claimed = {k for k in self._claims if k.startswith(prefix)}
+        with self._data_lock:
+            hosted = list(self._hosted.items())
+        running = {
+            k for k, h in hosted if k.startswith(prefix) and h.runner.is_running()
+        }
+        return {split_session_key(k)[1] for k in claimed | running}
 
     # ---------- Attachment（多接口附着；D 阶段接入路由） ----------
 

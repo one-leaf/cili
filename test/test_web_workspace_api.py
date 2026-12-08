@@ -567,3 +567,50 @@ class TestGetSessionTodos:
             routes_workspace.get_session("ws-uuid", "abc12345", None, 0, ws_dir=tmp_path)
         )
         assert [m["content"] for m in result["messages"]] == ["内存最新"]
+
+class TestSessionActivityFields:
+    """侧栏运行态：list_sessions 带 running/background，activity 端点给轮询用。"""
+
+    def _make_session(self, sessions_dir, name):
+        from core.session import SessionStore
+        store = SessionStore.create_new_session(sessions_dir, name)
+        store.add_message("user", "你好", flush=True)
+        store.save()
+        return store
+
+    def test_list_sessions_includes_activity(self, test_workspace, monkeypatch):
+        import asyncio
+
+        from core.config import get_workspace_data_dir
+        from web import routes_workspace
+
+        ws_dir = get_workspace_data_dir("test-workspace")
+        sessions_dir = ws_dir / "sessions"
+        busy = self._make_session(sessions_dir, "运行中")
+        idle = self._make_session(sessions_dir, "空闲")
+        monkeypatch.setattr(
+            routes_workspace, "session_activity_map",
+            lambda ws: {busy.session_id: {"running": True, "background": 0}},
+        )
+
+        result = asyncio.run(routes_workspace.list_sessions("test-workspace", ws_dir=ws_dir))
+        by_id = {s["session_id"]: s for s in result["sessions"]}
+        assert by_id[busy.session_id]["running"] is True
+        assert by_id[idle.session_id]["running"] is False
+        assert by_id[idle.session_id]["background"] == 0
+
+    def test_activity_endpoint_returns_map(self, test_workspace, monkeypatch):
+        import asyncio
+
+        from core.config import get_workspace_data_dir
+        from web import routes_workspace
+
+        ws_dir = get_workspace_data_dir("test-workspace")
+        monkeypatch.setattr(
+            routes_workspace, "session_activity_map",
+            lambda ws: {"sess-1": {"running": False, "background": 2}},
+        )
+
+        result = asyncio.run(routes_workspace.list_session_activity("test-workspace", ws_dir=ws_dir))
+        assert result == {"activity": {"sess-1": {"running": False, "background": 2}}}
+

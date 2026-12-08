@@ -36,6 +36,26 @@ def snapshot(workspace_uuid: str, session_id: str, *, running: bool) -> dict[str
     }
 
 
+def activity_map(workspace_uuid: str) -> dict[str, dict[str, Any]]:
+    """工作区内各会话的活动摘要：``session_id -> {running, background}``。
+
+    纯内存只读（注册表认领 + 后台任务表），无磁盘 IO，供侧栏轮询标记
+    「哪些会话还在跑」。只含活跃会话，空闲会话不出现在结果里。
+    """
+    from core.session_registry import registry
+
+    activity: dict[str, dict[str, Any]] = {
+        session_id: {"running": True, "background": 0}
+        for session_id in registry.running_session_ids(workspace_uuid)
+    }
+    for task in BackgroundTaskManager.workspace_tasks(workspace_uuid):
+        if not task.session_id:
+            continue
+        entry = activity.setdefault(task.session_id, {"running": False, "background": 0})
+        entry["background"] += 1
+    return activity
+
+
 def stop_turn(workspace_uuid: str, session_id: str) -> bool:
     """只停 master 回合；后台任务保留。"""
     from core.session_registry import registry, session_key

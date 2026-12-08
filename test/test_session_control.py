@@ -261,3 +261,26 @@ def test_common_stop_bg(monkeypatch):
         args="bg",
     )
     assert "已停止 2 个后台任务" in commands._cmd_stop(ctx)
+
+
+def test_activity_map_merges_running_and_background(monkeypatch):
+    """侧栏标记：回合运行与后台任务各自成态，空闲会话不出现。"""
+    registry = SimpleNamespace(running_session_ids=lambda ws: {"sess-1", "sess-3"})
+    monkeypatch.setattr("core.session_registry.registry", registry)
+    _task("agent-1", ws="ws-1", sid="sess-1", kind="agent")
+    _task("bg-1", ws="ws-1", sid="sess-2", kind="shell")
+    _task("agent-2", ws="ws-2", sid="sess-9", kind="agent")
+
+    activity = session_control.activity_map("ws-1")
+
+    assert activity == {
+        "sess-1": {"running": True, "background": 1},
+        "sess-3": {"running": True, "background": 0},
+        "sess-2": {"running": False, "background": 1},
+    }
+
+
+def test_activity_map_empty_when_idle(monkeypatch):
+    registry = SimpleNamespace(running_session_ids=lambda ws: set())
+    monkeypatch.setattr("core.session_registry.registry", registry)
+    assert session_control.activity_map("ws-1") == {}

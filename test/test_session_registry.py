@@ -58,3 +58,75 @@ class TestEvictClaimRace:
         reg.evict_idle()
         assert "ws:a" in reg._hosted
         runners["ws:a"].cleanup.assert_not_called()
+
+
+class TestRunningSessionIds:
+    """侧栏活动标记的数据源：认领 ∪ is_running，且按工作区隔离。"""
+
+    def _registry(self):
+        reg = SessionRegistry(max_runners=20)
+        running = SimpleNamespace(is_running=lambda: True)
+        idle = SimpleNamespace(is_running=lambda: False)
+        for key, runner in (("ws1:a", running), ("ws1:b", idle), ("ws2:c", running)):
+            reg._hosted[key] = HostedSession(key=key, runner=runner)
+        return reg
+
+    def test_running_runner_counted(self):
+        reg = self._registry()
+        assert reg.running_session_ids("ws1") == {"a"}
+
+    def test_claimed_but_not_started_counted(self):
+        """认领即算忙：覆盖「已认领但尚未进入 is_running」的窗口。"""
+        reg = self._registry()
+        reg._claims.add("ws1:b")
+        assert reg.running_session_ids("ws1") == {"a", "b"}
+
+    def test_other_workspace_isolated(self):
+        reg = self._registry()
+        assert reg.running_session_ids("ws2") == {"c"}
+        assert reg.running_session_ids("ws3") == set()
+
+
+class TestRunningSessionIdsLocking:
+    """回归：取锁不得嵌套——remove() 是 claims→data、evict_idle 是 data→claims，
+    嵌套会锁序反转死锁。这里用「嵌套即报错」的锁替身验证。"""
+
+    def test_no_nested_lock_acquisition(self):
+        import threading
+
+        class NoNestLock:
+            """可重入（被测代码可能不重入，但断言只在跨锁嵌套时触发）。"""
+
+            def __init__(self, name, probe):
+                self.name = name
+                self.probe = probe
+                self._rlock = threading.RLock()
+
+            def __enter__(self):
+                held = self.probe.get()
+                assert not held, f"嵌套取锁：{held} 内再取 {self.name}"
+                self.probe.set({self.name})
+                self._rlock.acquire()
+                return self
+
+            def __exit__(self, *exc):
+                self.probe.set(set())
+                self._rlock.release()
+
+        held_names = []
+
+        class Probe:
+            def get(self):
+                return set(held_names)
+
+            def set(self, value):
+                held_names[:] = list(value)
+
+        reg = SessionRegistry(max_runners=20)
+        reg._claims_lock = NoNestLock("claims", Probe())
+        reg._data_lock = NoNestLock("data", Probe())
+        reg._hosted["ws1:a"] = HostedSession(
+            key="ws1:a", runner=SimpleNamespace(is_running=lambda: True))
+        reg._claims.add("ws1:b")
+
+        assert reg.running_session_ids("ws1") == {"a", "b"}

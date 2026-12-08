@@ -12,11 +12,72 @@ async function loadSessions() {
         );
         const data = await response.json();
         sessions = data.sessions;
+        // 列表自带运行态：首屏直接标出正在跑的会话，不必等第一轮轮询
+        syncSessionActivityFromSessions();
         renderSidebarList();
+        startSessionActivityPolling();
     } catch (error) {
         console.error('Failed to load sessions:', error);
         sessionsList.innerHTML = '<div class="empty-state">加载会话失败</div>';
     }
+}
+
+// ── 会话运行态标记（侧栏头像右下角脉冲点） ─────────────────
+// running=true：master 回合在跑（主色）；background>0：仅有后台 agent/shell（琥珀色）。
+// 只切已有行的 class，不重绘整表，避免轮询让列表闪动。
+let sessionActivity = {};            // session_id -> {running, background}
+
+function syncSessionActivityFromSessions() {
+    sessionActivity = {};
+    for (const s of sessions) {
+        if (s.running || s.background) {
+            sessionActivity[s.session_id] = {
+                running: !!s.running,
+                background: s.background || 0,
+            };
+        }
+    }
+}
+
+function applySessionActivity() {
+    if (!sessionsList) return;
+    sessionsList.querySelectorAll('.session-item[data-session-id]').forEach(row => {
+        const badge = row.querySelector('.session-owner-badge');
+        if (!badge) return;
+        const live = sessionActivity[row.dataset.sessionId];
+        const running = !!(live && live.running);
+        const background = live ? (live.background || 0) : 0;
+        badge.classList.toggle('busy', running);
+        badge.classList.toggle('busy-bg', !running && background > 0);
+        const base = badge.dataset.ownerTitle || '';
+        const state = running
+            ? ' · 正在运行'
+            : (background > 0 ? ` · ${background} 个后台任务运行中` : '');
+        badge.title = base + state;
+    });
+}
+
+async function refreshSessionActivity() {
+    if (!currentWorkspace) return;
+    const wsId = currentWorkspace.uuid;
+    try {
+        const resp = await fetch(`/api/workspaces/${wsId}/sessions/activity`);
+        if (!resp.ok) return;
+        const data = await resp.json();
+        // 请求期间已切走工作区：旧数据不得写进新列表
+        if (!currentWorkspace || currentWorkspace.uuid !== wsId) return;
+        sessionActivity = data.activity || {};
+        applySessionActivity();
+    } catch (e) { /* 轮询失败沿用上次标记，不打扰用户 */ }
+}
+
+let _activityPollTimer = null;
+function startSessionActivityPolling() {
+    if (_activityPollTimer) return;
+    _activityPollTimer = setInterval(() => {
+        if (document.hidden || !currentWorkspace) return;
+        refreshSessionActivity();
+    }, 5000);
 }
 
 // ── 会话与工作流合并列表 ───────────────────────────────────
@@ -113,11 +174,13 @@ function renderSidebarList() {
             ? buildWorkflowRow(entry)
             : buildSessionRow(entry.session));
     });
+    applySessionActivity();
 }
 
 function buildSessionRow(session) {
     const div = document.createElement('div');
     div.className = 'session-item';
+    div.dataset.sessionId = session.session_id;
     const isSelected = selectedSessions.has(session.session_id);
     if (isSelected) {
         div.classList.add('selected');
@@ -165,6 +228,7 @@ function buildSessionRow(session) {
     const ownerBadge = document.createElement('span');
     ownerBadge.className = `session-owner-badge ${ownerState}`;
     ownerBadge.title = ownerLabel;
+    ownerBadge.dataset.ownerTitle = ownerLabel;
     ownerBadge.innerHTML = ownerIcon;
     preview.appendChild(ownerBadge);
     // 通道徽标：只标非 Web 来源（QQ/微信/邮件/定时），网页会话不占位
