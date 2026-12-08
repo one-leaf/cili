@@ -9,6 +9,7 @@ from core.inbox import (
     MAX_TOOL_BODY_CHARS,
     get_inbox_store,
 )
+from core.session import is_placeholder_session_name
 from core.tools.background import owner_session_id
 from core.tools.base import Tool, ToolResult
 
@@ -94,7 +95,7 @@ class SendNotificationTool(Tool):
                 logger.debug("[inbox] 读取工作区名称失败: %s", workspace_uuid, exc_info=True)
 
         session_title = str(getattr(self.session, "name", "") or "")
-        if session_title == "New Session":
+        if is_placeholder_session_name(session_title):
             session_title = ""
 
         profile = getattr(self, "interface_profile", None)

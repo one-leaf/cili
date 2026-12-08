@@ -47,6 +47,8 @@ from core.session import (
     read_meta,
     session_display_name,
     session_key,
+    title_source,
+    TITLE_SOURCE_USER,
 )
 from core.session_control import activity_map as session_activity_map
 from core.session_events import publish_session_changed
@@ -530,6 +532,7 @@ def _collect_session_list(sessions_dir: Path) -> list[dict]:
                     "agent_count": metadata.get("agent_count", metadata.get("subagent_count", 0)),
                     "preview": preview,
                     "display_name": session_display_name(meta.get("name", ""), preview),
+                    "title_source": title_source(metadata),
                     "hidden": metadata.get("hidden", False),
                     "channel": metadata.get(MARKER_CHANNEL, ""),
                     "channel_account": metadata.get(MARKER_ACCOUNT, ""),
@@ -554,6 +557,7 @@ def _collect_session_list(sessions_dir: Path) -> list[dict]:
                     "display_name": session_display_name(
                         old.get("name", ""), preview_from_messages(old_messages)
                     ),
+                    "title_source": title_source(metadata),
                     "hidden": metadata.get("hidden", False),
                     "channel": metadata.get(MARKER_CHANNEL, ""),
                     "channel_account": metadata.get(MARKER_ACCOUNT, ""),
@@ -1027,13 +1031,17 @@ async def rename_session(workspace_uuid: str, session_id: str, request: RenameSe
             # runner 已加载：改内存后必须立即落盘——列表/其他页面按 meta.json
             # 重拉，不 save 会读到旧名（重启后重命名也会丢）
             runner.session.rename(request.name)
+            # 用户手打的名字：自动标题此后永久让位（core.session.can_auto_title）
+            runner.session.metadata["title_source"] = TITLE_SOURCE_USER
             runner.session.save(force=True)
             publish_session_changed(workspace_uuid, session_id, "renamed")
             return {"success": True}
 
         meta = read_meta(session_dir)
         meta["name"] = request.name
-        meta.setdefault("metadata", {})["updated_at"] = now
+        metadata = meta.setdefault("metadata", {})
+        metadata["updated_at"] = now
+        metadata["title_source"] = TITLE_SOURCE_USER
         atomic_write_json(session_dir / META_FILE, meta)
         publish_session_changed(workspace_uuid, session_id, "renamed")
         return {"success": True}

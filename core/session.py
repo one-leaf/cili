@@ -664,7 +664,38 @@ def usage_total_for_session_dir(
 
 # 新建会话时的占位名：此时展示名应改用首条消息预览（见 session_display_name）
 PLACEHOLDER_SESSION_NAME = "新会话"
+# 接口层建会话的默认名（CreateSessionRequest.name 的默认值）。与前端传的「新会话」
+# 不一致是历史遗留，判定占位名时两者都要认，否则自动标题会误判为「用户已命名」。
+PLACEHOLDER_SESSION_NAME_EN = "New Session"
 UNNAMED_SESSION_NAME = "未命名"
+
+# 标题来源（metadata.title_source）：等级递增，自动逻辑只能覆盖低等级。
+# derived = 规则兜底（占位名/首条消息预览），auto = 模型生成，user = 用户手打。
+TITLE_SOURCE_DERIVED = "derived"
+TITLE_SOURCE_AUTO = "auto"
+TITLE_SOURCE_USER = "user"
+_TITLE_SOURCE_RANK = {
+    TITLE_SOURCE_DERIVED: 0,
+    TITLE_SOURCE_AUTO: 1,
+    TITLE_SOURCE_USER: 2,
+}
+
+
+def is_placeholder_session_name(name: str) -> bool:
+    """名字是否仍是建会话时的占位名（未被任何人命名过）。"""
+    stripped = (name or "").strip()
+    return stripped in (PLACEHOLDER_SESSION_NAME, PLACEHOLDER_SESSION_NAME_EN)
+
+
+def title_source(metadata: dict | None) -> str:
+    """会话标题来源；未标注的旧会话按 ``derived``（可被自动标题覆盖）。"""
+    value = (metadata or {}).get("title_source")
+    return value if value in _TITLE_SOURCE_RANK else TITLE_SOURCE_DERIVED
+
+
+def can_auto_title(metadata: dict | None) -> bool:
+    """自动标题是否有权覆盖当前标题：用户手打过名字就永久让位。"""
+    return _TITLE_SOURCE_RANK[title_source(metadata)] < _TITLE_SOURCE_RANK[TITLE_SOURCE_USER]
 
 
 def session_display_name(name: str, preview: str = "") -> str:
@@ -679,7 +710,7 @@ def session_display_name(name: str, preview: str = "") -> str:
     """
     name = (name or "").strip()
     preview = (preview or "").strip()
-    if name == PLACEHOLDER_SESSION_NAME and preview:
+    if is_placeholder_session_name(name) and preview:
         return preview
     return name or preview or UNNAMED_SESSION_NAME
 

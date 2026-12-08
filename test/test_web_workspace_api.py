@@ -1,5 +1,6 @@
 """web 工作区域测试：依赖校验、列表、创建、指令文件、上传、删除、导入导出。"""
 
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
@@ -578,14 +579,15 @@ class TestSessionActivityFields:
         store.save()
         return store
 
-    def test_list_sessions_includes_activity(self, test_workspace, monkeypatch):
+    def test_list_sessions_includes_activity(self, tmp_path, monkeypatch):
         import asyncio
 
-        from core.config import get_workspace_data_dir
         from web import routes_workspace
 
-        ws_dir = get_workspace_data_dir("test-workspace")
+        # 用独立 tmp_path：写进共享 test-workspace 会污染其他测试的会话目录
+        ws_dir = tmp_path / ".cili"
         sessions_dir = ws_dir / "sessions"
+        sessions_dir.mkdir(parents=True)
         busy = self._make_session(sessions_dir, "运行中")
         idle = self._make_session(sessions_dir, "空闲")
         monkeypatch.setattr(
@@ -599,13 +601,13 @@ class TestSessionActivityFields:
         assert by_id[idle.session_id]["running"] is False
         assert by_id[idle.session_id]["background"] == 0
 
-    def test_activity_endpoint_returns_map(self, test_workspace, monkeypatch):
+    def test_activity_endpoint_returns_map(self, tmp_path, monkeypatch):
         import asyncio
 
-        from core.config import get_workspace_data_dir
         from web import routes_workspace
 
-        ws_dir = get_workspace_data_dir("test-workspace")
+        ws_dir = tmp_path / ".cili"
+        ws_dir.mkdir(parents=True)
         monkeypatch.setattr(
             routes_workspace, "session_activity_map",
             lambda ws: {"sess-1": {"running": False, "background": 2}},
@@ -614,3 +616,62 @@ class TestSessionActivityFields:
         result = asyncio.run(routes_workspace.list_session_activity("test-workspace", ws_dir=ws_dir))
         assert result == {"activity": {"sess-1": {"running": False, "background": 2}}}
 
+
+class TestRenameMarksUserSource:
+    """手动改名写 title_source=user，此后自动标题永久让位。
+
+    用独立 tmp_path：写进共享 test-workspace 会话目录会污染其他测试。
+    """
+
+    def test_rename_via_runner_sets_user_source(self, tmp_path):
+        import asyncio
+
+        from core.session import SessionStore
+        from core.session_registry import HostedSession, registry
+        from web.routes_workspace import RenameSessionRequest, rename_session
+
+        ws_dir = tmp_path / ".cili"
+        sessions_dir = ws_dir / "sessions"
+        sessions_dir.mkdir(parents=True)
+        store = SessionStore.create_new_session(sessions_dir, "改名前")
+        store.add_message("user", "你好", flush=True)
+        store.save()
+
+        key = f"test-workspace:{store.session_id}"
+        previous = dict(registry._hosted)
+        try:
+            registry._hosted[key] = HostedSession(
+                key=key, runner=SimpleNamespace(session=store))
+            result = asyncio.run(rename_session(
+                "test-workspace", store.session_id,
+                RenameSessionRequest(name="用户起的名"), ws_dir=ws_dir,
+            ))
+            assert result == {"success": True}
+            assert store.name == "用户起的名"
+            assert store.metadata.get("title_source") == "user"
+        finally:
+            registry._hosted.clear()
+            registry._hosted.update(previous)
+
+    def test_rename_without_runner_sets_user_source(self, tmp_path):
+        """runner 未加载时走 meta.json 分支，同样要标 user。"""
+        import asyncio
+        import json
+
+        from core.session import META_FILE, SessionStore
+        from web.routes_workspace import RenameSessionRequest, rename_session
+
+        ws_dir = tmp_path / ".cili"
+        sessions_dir = ws_dir / "sessions"
+        sessions_dir.mkdir(parents=True)
+        store = SessionStore.create_new_session(sessions_dir, "改名前2")
+        store.add_message("user", "你好", flush=True)
+        store.save()
+
+        asyncio.run(rename_session(
+            "test-workspace", store.session_id,
+            RenameSessionRequest(name="用户起的名2"), ws_dir=ws_dir,
+        ))
+        meta = json.loads((store.session_dir / META_FILE).read_text(encoding="utf-8"))
+        assert meta["name"] == "用户起的名2"
+        assert meta["metadata"].get("title_source") == "user"

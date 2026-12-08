@@ -474,3 +474,44 @@ def test_empty_injected_blocks_survive_jsonl(tmp_path):
     meta = loaded.messages[0]["_meta"]
     assert meta.get("injected_blocks") == []
     assert meta.get("real_input_block") == 0
+
+
+class TestTitleSource:
+    """标题来源三级制：derived < auto < user，用户手打的名字永不被自动覆盖。"""
+
+    def test_placeholder_names_both_variants(self):
+        """前端传「新会话」、接口默认「New Session」，两个都要认作占位名。"""
+        from core.session import is_placeholder_session_name
+
+        assert is_placeholder_session_name("新会话") is True
+        assert is_placeholder_session_name("New Session") is True
+        assert is_placeholder_session_name("  新会话  ") is True
+        assert is_placeholder_session_name("我的会话") is False
+        assert is_placeholder_session_name("") is False
+
+    def test_display_name_treats_both_placeholders_as_unnamed(self):
+        """展示名逻辑：占位名 + 有预览 → 用预览（此前只认「新会话」）。"""
+        from core.session import session_display_name
+
+        assert session_display_name("新会话", "首条消息") == "首条消息"
+        assert session_display_name("New Session", "首条消息") == "首条消息"
+        assert session_display_name("我的会话", "首条消息") == "我的会话"
+
+    def test_title_source_defaults_to_derived(self):
+        """未标注来源的旧会话按 derived 处理，允许自动标题接管。"""
+        from core.session import title_source
+
+        assert title_source({}) == "derived"
+        assert title_source(None) == "derived"
+        assert title_source({"title_source": "bogus"}) == "derived"
+        assert title_source({"title_source": "auto"}) == "auto"
+        assert title_source({"title_source": "user"}) == "user"
+
+    def test_can_auto_title_respects_user(self):
+        """只有 user 级挡住自动标题；derived / auto 都可以被覆盖。"""
+        from core.session import can_auto_title
+
+        assert can_auto_title({}) is True
+        assert can_auto_title({"title_source": "derived"}) is True
+        assert can_auto_title({"title_source": "auto"}) is True
+        assert can_auto_title({"title_source": "user"}) is False
