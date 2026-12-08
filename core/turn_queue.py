@@ -180,7 +180,10 @@ class TurnQueue:
             if len(q.items) >= MAX_ITEMS:
                 raise QueueError(f"排队消息已达上限（{MAX_ITEMS} 条），请等待执行或先清空队列。")
             if len(item.content or "") > MAX_TEXT:
-                raise QueueError(f"单条排队消息过长（上限 {MAX_TEXT} 字符）。")
+                raise QueueError(
+                    f"单条消息过长（上限 {MAX_TEXT} 字符）；"
+                    "长文本请存为工作区文件后作为附件发送。"
+                )
             if _image_bytes(item.user_input) > MAX_IMAGE_BYTES:
                 raise QueueError("排队图片总大小超过 8MB，请减少图片后重试。")
             if not item.item_id:

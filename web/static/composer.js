@@ -315,4 +315,44 @@ async function uploadFilesAsAttachments(files) {
     return { uploadedCount, errors };
 }
 
+// ─── 长文本转附件 ────────────────────────────────────────────────────
+// 把一段纯文本写成 uploads/ 下的 .txt，作为附件 chip 随消息发送。
+// 与 uploadFilesAsAttachments 共用 /api/files/upload，只是内容来自内存字符串。
+// 返回 true = 已转为附件（调用方应清空正文）；false = 失败（调用方必须保留原文）。
+async function attachTextAsFile(text) {
+    if (!currentWorkspace) {
+        showToast('请先选择工作区');
+        return false;
+    }
+    const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
+    const file = new File([text], `paste-${stamp}.txt`, { type: 'text/plain' });
+    try {
+        const result = await uploadFiles('uploads', [file]);
+        const up = (result.uploaded || [])[0];
+        if (!up) {
+            const why = (result.errors || [])[0]?.error || '上传失败';
+            showToast(`转附件失败：${why}；文本已保留在输入框`, 4000);
+            return false;
+        }
+        const rel = `uploads/${up.name}`;
+        if (!pendingAttachments.some((a) => a.path === rel)) {
+            pendingAttachments.push({
+                path: rel,
+                name: up.name,
+                media_type: 'text/plain',
+                label: formatPasteLabel(text),  // chip 显示「粘贴的内容 · 4.9 KB · 128 行」
+            });
+        }
+        if (window.FileTree && typeof window.FileTree.refresh === 'function') {
+            window.FileTree.refresh();
+        }
+        renderComposerAttachments();
+        updateComposerButtons();
+        return true;
+    } catch (e) {
+        showToast(`转附件失败：${e.message || e}；文本已保留在输入框`, 4000);
+        return false;
+    }
+}
+
 // Setup event listeners

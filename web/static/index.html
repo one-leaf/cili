@@ -245,7 +245,7 @@
                             <path d="M20 3v4"/><path d="M22 5h-4"/>
                         </svg>
                     </button>
-                    <textarea id="chat-input" placeholder="输入消息... (Shift+Enter 换行, Ctrl+V 粘贴文件)" rows="3"></textarea>
+                    <textarea id="chat-input" placeholder="输入消息... (Shift+Enter 换行, Ctrl+V 粘贴, 长文本自动存为附件)" rows="3"></textarea>
                     <div id="input-attachments" class="input-attachments" hidden></div>
                     <div class="input-actions">
                         <select id="model-select" class="model-select" title="切换模型" aria-label="切换模型" disabled>
@@ -1798,6 +1798,7 @@
     <script src="/static/cron-settings.js"></script>
     <script src="/static/session-about.js"></script>
     <script src="/static/workflow-pane.js"></script>
+    <script src="/static/long-text.js"></script>
     <script src="/static/app.js"></script>
     <script src="/static/chat-empty-state.js"></script>
     <script src="/static/composer.js"></script>

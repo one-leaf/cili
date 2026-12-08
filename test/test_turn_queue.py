@@ -132,6 +132,12 @@ class TestLimits:
         with pytest.raises(QueueError):
             q.enqueue(KEY, _item("字" * (MAX_TEXT + 1)))
 
+    def test_single_text_cap_message_is_actionable(self, q):
+        """超限文案要指向解法：长文本存为文件后作为附件发送。"""
+        with pytest.raises(QueueError) as ei:
+            q.enqueue(KEY, _item("字" * (MAX_TEXT + 1)))
+        assert "附件" in str(ei.value)
+
     def test_image_bytes_cap(self, q, monkeypatch):
         monkeypatch.setattr(tq_mod, "MAX_IMAGE_BYTES", 64)
         with pytest.raises(QueueError):

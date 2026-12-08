@@ -155,7 +155,8 @@ function renderComposerAttachments() {
     }
     pendingAttachments.forEach((att, idx) => {
         if (ctx && att.path === ctx.path) return;
-        items.push({ kind: 'file', idx, label: `@${att.name}`, title: att.path });
+        // 粘贴文本用「粘贴的内容 · 4.9 KB · 128 行」，普通附件用 @文件名
+        items.push({ kind: 'file', idx, label: att.label || `@${att.name}`, title: att.path });
     });
 
     const wrap = area.parentElement;
@@ -1232,7 +1233,21 @@ function renderAgentRunComplete(execId, stats, status) {
 async function sendMessage() {
     // 先收尾语音转写，再读取输入框内容（未定稿的临时转写会并入正文）
     if (window.CiliVoice) window.CiliVoice.stop();
-    const message = chatInput.value.trim();
+    let message = chatInput.value.trim();
+
+    // 正文超 7000 字符：发送瞬间转附件，避免撞后端 MAX_TEXT=8000。
+    // 只看字符数不看行数——手打的文本是用户有意写的，不能因「行数多」就搬进文件。
+    // 待答提问卡/审批卡存在时不做转换：此时正文是「答案」，转附件会让卡片永远悬着。
+    const pendingAsk = typeof hasPendingAskUser === 'function' && hasPendingAskUser();
+    if (message && isOversizeForSend(message) && !pendingAsk) {
+        const snapshot = message;
+        if (await attachTextAsFile(snapshot)) {
+            chatInput.value = '';
+            message = '';
+            showToast(`正文已存为「${formatPasteLabel(snapshot)}」，模型会按需读取`, 3500);
+        }
+        // 失败：保留正文，让用户知道会撞 8000（后端文案已可操作）
+    }
     const editorContext = getActiveEditorContext();
     const attachments = [];
     const attachmentPaths = new Set();

@@ -456,7 +456,7 @@ function setupEventListeners() {
             sendMessage();
         }
     });
-    // Ctrl+V：只上传到 uploads；后续在文件树中预览选择（与预览流程完全一致）
+    // Ctrl+V：文件/图片上传到 uploads；大段纯文本也存成 uploads 附件（长文本转附件）
     chatInput.addEventListener('paste', async (e) => {
         const cd = e.clipboardData;
         if (!cd) return;
@@ -477,10 +477,25 @@ function setupEventListeners() {
                 if (item.kind === 'file') addFile(item.getAsFile());
             }
         }
-        if (files.length === 0) return;
+        const text = (cd.getData('text/plain') || '').trim();
+
+        // 纯文本：短的不拦截（交给浏览器插入），长的转附件
+        if (files.length === 0) {
+            if (!text || !isLongPaste(text)) return;
+            e.preventDefault();
+            if (await attachTextAsFile(text)) {
+                showToast(`已存为「${formatPasteLabel(text)}」，模型会按需读取`, 3500);
+            }
+            return;
+        }
+
         e.preventDefault();
         if (!currentWorkspace) {
             showToast('请先选择工作区');
+            // 文本不能跟着一起丢：短的回正文，长的留在剪贴板让用户重试
+            if (text && !isLongPaste(text)) {
+                chatInput.setRangeText(text, chatInput.selectionStart, chatInput.selectionEnd, 'end');
+            }
             return;
         }
         const EXT_BY_MIME = {
@@ -512,6 +527,16 @@ function setupEventListeners() {
             }
         } catch (err) {
             showToast('上传失败：' + (err.message || '未知错误'));
+        }
+        // 富文本 + 图片混合粘贴：文字此前被静默丢弃，按长短补回到正文或附件
+        if (text) {
+            if (isLongPaste(text)) {
+                if (await attachTextAsFile(text)) {
+                    showToast(`已存为「${formatPasteLabel(text)}」，模型会按需读取`, 3500);
+                }
+            } else {
+                chatInput.setRangeText(text, chatInput.selectionStart, chatInput.selectionEnd, 'end');
+            }
         }
     });
 
@@ -709,6 +734,8 @@ async function handleWorkspaceChange() {
     if (!selectedUuid) {
         currentWorkspace = null;
         currentSession = null;
+        pendingAttachments = [];
+        renderComposerAttachments();
         updateComposerButtons();
         refreshModelSelect();
         if (window.ContextGauge) ContextGauge.refresh();  // 无会话：隐藏指示器
@@ -775,6 +802,9 @@ async function handleWorkspaceChange() {
         AgentCardStore.clear();
     }
     if (window.SessionViewRegistry) SessionViewRegistry.dropWorkspace();
+    // 附件路径是工作区相对路径，换工作区后必须清空，否则会指向不存在的文件
+    pendingAttachments = [];
+    renderComposerAttachments();
     _renderedSessionKey = null;
     isMultiSelectMode = false;
     showHiddenSessions = false;
@@ -845,6 +875,9 @@ dropOverlay.appendChild(dropOverlayInner);
 document.body.appendChild(dropOverlay);
 let dragDepth = 0;
 
+// 自主消费文本拖放的输入控件：命中时全局 drop 处理器必须放行
+const EDITABLE_SELECTOR = 'input, textarea, select, [contenteditable]:not([contenteditable="false"])';
+
 function isFileDrag(e) {
     return e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files');
 }
@@ -884,7 +917,18 @@ document.addEventListener('dragleave', (e) => {
 });
 
 document.addEventListener('drop', async (e) => {
-    if (!isFileDrag(e)) return;
+    if (!isFileDrag(e)) {
+        // 纯文本拖放：其它输入控件（设置页、工作区向导等）自己消费，不抢
+        const text = (e.dataTransfer?.getData('text/plain') || '').trim();
+        if (!text || !isLongPaste(text)) return;  // 短文本交给原生
+        const origin = (e.composedPath && e.composedPath()[0]) || e.target;
+        if (origin?.closest?.(EDITABLE_SELECTOR) && origin !== chatInput) return;
+        e.preventDefault();
+        if (await attachTextAsFile(text)) {
+            showToast(`已存为「${formatPasteLabel(text)}」，模型会按需读取`, 3500);
+        }
+        return;
+    }
     e.preventDefault();
     hideDropOverlay();
 

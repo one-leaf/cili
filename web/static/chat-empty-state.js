@@ -114,7 +114,7 @@ let selectedWorkflows = new Set();
 let currentSessionLoadedOffset = 0;  // 已加载的消息数（从末尾算起）
 let currentSessionHasMore = false;   // 是否还有更多历史消息
 let isLoadingMore = false;           // 是否正在加载更多消息
-let pendingAttachments = [];         // [{ path: "uploads/x", name, media_type }]
+let pendingAttachments = [];         // [{ path: "uploads/x", name, media_type, label? }]
 let modelSelectBusy = false;         // 模型列表加载/切换请求进行中
 // 推荐输入（suggest）：当前气泡内容 / 生成中 / 请求序号（丢弃过期响应）
 let suggestItems = [];
