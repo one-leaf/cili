@@ -178,15 +178,19 @@ def first_real_user_text(messages: list[dict], *, limit: int = 200) -> str:
     return ""
 
 
-def is_real_user_input(msg: dict) -> bool:
+def is_real_user_input(msg: dict, *, include_out_of_context: bool = False) -> bool:
     """该消息是否是用户真实发言（合成消息 / 附件 / 动态注入都不算）。
 
     纯 ``tool_result`` 的 user 消息是工具回路，不是用户发言：轮数统计、
     分支点等场景都不应把它当作一轮用户输入。
+
+    ``include_out_of_context=True`` 时不再要求消息仍在上下文里：用于「本会话
+    一共发生过几次用户发言」这类累计口径——压缩后老消息变 ``valid=False``，
+    按默认口径计数会随压缩掉回去。
     """
     if not isinstance(msg, dict) or msg.get("role") != "user":
         return False
-    if not is_message_in_context(msg):
+    if not include_out_of_context and not is_message_in_context(msg):
         return False
     content = msg.get("content")
     if isinstance(content, list):
