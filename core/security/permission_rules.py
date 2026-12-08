@@ -24,7 +24,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from core.fs_utils import atomic_write_json, load_json_or_backup, path_key
+from core.fs_utils import atomic_write_json, keyed_lock, load_json_or_backup, path_key
 from core.time_utils import now_str
 
 logger = logging.getLogger(__name__)
@@ -710,12 +710,7 @@ _PATH_LOCKS_GUARD = threading.Lock()
 
 def _path_lock(path: Path | None) -> threading.RLock:
     key = path_key(str(path)) if path else ""
-    with _PATH_LOCKS_GUARD:
-        lock = _PATH_LOCKS.get(key)
-        if lock is None:
-            lock = threading.RLock()
-            _PATH_LOCKS[key] = lock
-        return lock
+    return keyed_lock(_PATH_LOCKS, _PATH_LOCKS_GUARD, key, threading.RLock)
 
 
 class PermissionRules:

@@ -31,7 +31,12 @@ import threading
 from pathlib import Path
 from typing import Any
 
-from core.fs_utils import atomic_write_json, atomic_write_text, load_json_or_backup
+from core.fs_utils import (
+    atomic_write_json,
+    atomic_write_text,
+    keyed_lock,
+    load_json_or_backup,
+)
 from core.image_pipeline import sanitize_images_for_persistence
 from core.teen_mode import guard_or_raise
 from core.text_extract import real_user_text
@@ -306,12 +311,7 @@ _SESSION_LOCKS_GUARD = threading.Lock()
 
 def _get_session_lock(session_dir: Path) -> threading.Lock:
     """获取（或创建）session 目录的写锁。"""
-    session_dir = Path(session_dir)
-    with _SESSION_LOCKS_GUARD:
-        lock = _SESSION_LOCKS.get(session_dir)
-        if lock is None:
-            lock = _SESSION_LOCKS.setdefault(session_dir, threading.Lock())
-        return lock
+    return keyed_lock(_SESSION_LOCKS, _SESSION_LOCKS_GUARD, Path(session_dir))
 
 
 def _drop_session_lock(session_dir: Path) -> None:

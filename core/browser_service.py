@@ -50,7 +50,8 @@ from core.browser_tabs import TabPool
 from core.browser_url_policy import check_navigate_url
 from core.browser_worker import WorkerExecutor
 from core.config import PROJECT_ROOT
-from core.tools.base import UNTRUSTED_DATA_BEGIN, UNTRUSTED_DATA_END, ToolResult
+from core.tools.result import ToolResult
+from core.untrusted import UNTRUSTED_DATA_BEGIN, UNTRUSTED_DATA_END
 
 # 每 tab 的 console / network / dialog 缓冲上限；WS 帧单独限量
 BUFFER_MAXLEN = 1000

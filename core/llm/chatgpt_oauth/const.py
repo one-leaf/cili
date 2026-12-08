@@ -12,7 +12,6 @@ REVOKE_URL = f"{ISSUER}/api/accounts/oauth/revoke"
 
 API_BASE = "https://api.openai.com/v1"
 RESOURCE = API_BASE
-MODELS_URL = f"{API_BASE}/models"
 
 DYNAMIC_CLIENT_ID = "dynamic_agent_client"
 CLIENT_ID_RE = r"^oaiapp_[A-Za-z0-9_-]+$"

@@ -54,6 +54,15 @@ def _validate_memory_name(name: str) -> None:
         raise HTTPException(status_code=400, detail="Invalid memory entry name")
 
 
+def _require_memory_delete_allowed(name: str) -> None:
+    """青少年模式 deny_memory_delete：删除/归档记忆需在解锁窗口内，拒绝时写审计与计数。"""
+    tm = get_teen_mode()
+    if tm.policy().get("deny_memory_delete") and not tm.is_unlocked():
+        tm.audit("deny", action="memory_delete", target=name, source="web")
+        tm.record_denied("memory_delete")
+        raise HTTPException(status_code=403, detail=deny_message("memory_delete"))
+
+
 @router.get("/api/workspaces/{workspace_uuid}/memory")
 async def list_memory(workspace_uuid: str, memory_type: str = "", status: str = "", q: str = ""):
     """记忆总览：统计 + 条目列表（可按 memory_type/status/关键词过滤）+ 待整合数 + 开关。"""
@@ -145,11 +154,7 @@ async def archive_memory_entry(workspace_uuid: str, name: str, request_raw: Requ
     """
     csrf_protect(request_raw)
     _validate_memory_name(name)
-    tm = get_teen_mode()
-    if tm.policy().get("deny_memory_delete") and not tm.is_unlocked():
-        tm.audit("deny", action="memory_delete", target=name, source="web")
-        tm.record_denied("memory_delete")
-        raise HTTPException(status_code=403, detail=deny_message("memory_delete"))
+    _require_memory_delete_allowed(name)
     md = _memory_dir(workspace_uuid)
     try:
         MemoryStore(md).archive(name)
@@ -176,11 +181,7 @@ async def delete_memory_entry(workspace_uuid: str, name: str, request_raw: Reque
     """永久删除条目（不可恢复）。青少年模式 deny_memory_delete 下需解锁。"""
     csrf_protect(request_raw)
     _validate_memory_name(name)
-    tm = get_teen_mode()
-    if tm.policy().get("deny_memory_delete") and not tm.is_unlocked():
-        tm.audit("deny", action="memory_delete", target=name, source="web")
-        tm.record_denied("memory_delete")
-        raise HTTPException(status_code=403, detail=deny_message("memory_delete"))
+    _require_memory_delete_allowed(name)
     md = _memory_dir(workspace_uuid)
     try:
         MemoryStore(md).delete(name)

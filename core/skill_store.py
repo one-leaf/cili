@@ -23,6 +23,7 @@ from urllib.parse import quote, unquote, urlsplit
 import httpx
 
 from core import skills_catalog
+from core.fs_utils import WINDOWS_RESERVED_NAMES as _WINDOWS_RESERVED
 from core.fs_utils import atomic_write_json, is_path_within
 from core.interface_profile import registered_profile_names
 
@@ -46,12 +47,6 @@ _ALLOWED_ROLES = frozenset({"master", "worker", "lite"})
 # 已知接口名：接口档案随接入端 import 注册，但安装技能时未启用接口的档案
 # 可能尚未注册；这里保留静态清单，避免把合法技能误判为非法。
 _KNOWN_INTERFACES = frozenset({"web", "qq", "wechat", "email", "agent"})
-
-_WINDOWS_RESERVED = frozenset({
-    "CON", "PRN", "AUX", "NUL",
-    *(f"COM{i}" for i in range(1, 10)),
-    *(f"LPT{i}" for i in range(1, 10)),
-})
 
 _LOCKS: dict[str, threading.Lock] = {}
 _LOCKS_GUARD = threading.Lock()

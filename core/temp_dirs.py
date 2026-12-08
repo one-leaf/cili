@@ -18,7 +18,3 @@ def temp_root() -> str:
             return os.path.realpath(value)
     return os.path.realpath(tempfile.gettempdir())
 
-
-def new_temp_dir(prefix: str) -> str:
-    """在进程临时根目录下创建唯一子目录。"""
-    return tempfile.mkdtemp(prefix=prefix, dir=temp_root())

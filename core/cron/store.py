@@ -16,7 +16,7 @@ from pathlib import Path
 
 from core.config import get_workspace_data_dir
 from core.cron.model import JOB_ID_RE, CronValidationError, Job, JobState
-from core.fs_utils import atomic_write_json, load_json_or_backup
+from core.fs_utils import atomic_write_json, keyed_lock, load_json_or_backup
 from core.workspace_layout import workspace_runtime_dir
 
 logger = logging.getLogger(__name__)
@@ -32,13 +32,7 @@ def store_lock() -> threading.RLock:
 
 
 def job_lock(workspace_uuid: str, job_id: str) -> threading.RLock:
-    with _job_locks_guard:
-        key = (workspace_uuid or "", job_id)
-        lock = _job_locks.get(key)
-        if lock is None:
-            lock = threading.RLock()
-            _job_locks[key] = lock
-        return lock
+    return keyed_lock(_job_locks, _job_locks_guard, (workspace_uuid or "", job_id), threading.RLock)
 
 
 def _validate_job_id(job_id: str) -> str:

@@ -23,6 +23,7 @@ from core.config import (
     validate_workspace_name,
     workspaces_root,
 )
+from core.fs_utils import WINDOWS_RESERVED_NAMES as WINDOWS_RESERVED
 from core.fs_utils import atomic_write_text, path_key
 from core.time_utils import now_str
 
@@ -167,13 +168,6 @@ def template_stage(stage: str) -> str:
     """模板文件名使用的学段：去掉五•四学制后缀，未知学段回退通用模板。"""
     base = stage.replace("（五•四学制）", "").strip()
     return base if base in ("小学", "初中", "高中") else stage
-
-WINDOWS_RESERVED = {
-    "CON", "PRN", "AUX", "NUL",
-    *(f"COM{i}" for i in range(1, 10)),
-    *(f"LPT{i}" for i in range(1, 10)),
-}
-
 
 class WorkspaceWizardError(ValueError):
     """向导输入、路径或创建校验失败。"""

@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from core import config as config_mod
-from core.workspace_migration import migrate_default_workspace
+from core.workspace_migration import ensure_default_workspace, migrate_default_workspace
 
 LEGACY_UUID = "d1b45267"
 
@@ -216,7 +216,7 @@ def test_ensure_default_workspace_triggers_migration(env, monkeypatch):
     _populate_root(ws)
     _write_index([_legacy(ws)])
 
-    uuid = config_mod.ensure_default_workspace()
+    uuid = ensure_default_workspace()
     assert uuid == LEGACY_UUID
     assert Path(config_mod.find_workspace_entry(LEGACY_UUID)["directory"]) == ws / "default"
     assert (ws / "default" / ".cili" / "sessions" / "s1.json").exists()

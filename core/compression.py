@@ -159,10 +159,6 @@ def microcompact_mark_orphans(messages: list[dict]) -> int:
     return invalidated_count
 
 
-def microcompact_mark_orphans_and_errors(messages: list[dict]) -> int:
-    """兼容旧名：错误对清理已删除，只保留孤立 tool_result 清理。"""
-    return microcompact_mark_orphans(messages)
-
 
 def _invalidate(msg: dict) -> bool:
     if msg.get("_meta", {}).get("valid") is False:

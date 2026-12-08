@@ -28,7 +28,7 @@ from core.config import (
     get_workspace_data_dir,
     load_config,
 )
-from core.fs_utils import atomic_write_json, atomic_write_text
+from core.fs_utils import atomic_write_json, atomic_write_text, keyed_lock
 from core.llm import Message, create_llm_client
 from core.memory_journal import Journal
 from core.memory_store import (
@@ -201,13 +201,7 @@ _pointer_locks_guard = threading.Lock()
 
 
 def _pointer_lock(memory_dir: str, session_id: str) -> threading.Lock:
-    key = f"{memory_dir}|{session_id}"
-    with _pointer_locks_guard:
-        lock = _pointer_locks.get(key)
-        if lock is None:
-            lock = threading.Lock()
-            _pointer_locks[key] = lock
-        return lock
+    return keyed_lock(_pointer_locks, _pointer_locks_guard, f"{memory_dir}|{session_id}")
 
 
 # ─── 消息格式化 ─────────────────────────────────────────────────────
@@ -655,16 +649,6 @@ def apply_ops(store: MemoryStore, ops: list[dict]) -> dict:
             failed.append({"cursor": _op_cursor(op), "op": action, "name": name,
                            "reason": reason, "error": str(e)})
     return {"applied": applied, "failed": failed}
-
-
-# 类型 → 摘要必需章节（标题固定英文，正文跟随记忆内容语言）
-_SUMMARY_SECTION_MAP = {
-    "preference": "## User Preferences",
-    "fact": "## Project State",
-    "skill": "## Reusable Techniques",
-    "reference": "## References",
-}
-_SUMMARY_OPTIONAL_SECTIONS = ("## User Profile",)
 
 
 def _strip_basic_summary(text: str) -> str:

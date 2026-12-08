@@ -52,13 +52,6 @@ def _is_prefix_extension(accepted: str, incoming: str) -> bool:
     return _normalize_ws(incoming).startswith(_normalize_ws(accepted))
 
 
-def _common_prefix_len(a: str, b: str) -> int:
-    n = min(len(a), len(b))
-    i = 0
-    while i < n and a[i] == b[i]:
-        i += 1
-    return i
-
 
 class StreamingController:
     """节流地把累积文本推给 ``target``，并处理前缀发散。"""

@@ -16,7 +16,6 @@ from core.config_migrations import migrate_legacy_config
 from core.fs_utils import atomic_write_json
 from core.paths import resolve_storage_path
 from core.permission_settings import PermissionConfig
-from core.time_utils import now_str
 
 logger = logging.getLogger(__name__)
 
@@ -957,81 +956,3 @@ def save_workspace_meta(workspace_uuid: str, config: dict) -> bool:
     """Save workspace metadata into workspaces.json (keyed by uuid)."""
     config["uuid"] = workspace_uuid
     return upsert_workspace_entry(config)
-
-
-def _init_workspace_git_quietly(workspace_uuid: str) -> None:
-    """尽力初始化工作区 Git 仓库（失败仅记日志，不阻断启动/调用方流程）。"""
-    try:
-        from core.workspace_git import init_workspace_git, is_git_initialized
-        if not is_git_initialized(workspace_uuid):
-            ok, msg = init_workspace_git(workspace_uuid)
-            if not ok:
-                logger.info(f"[config] 工作区 Git 初始化未执行: {msg}")
-    except Exception as e:  # noqa: BLE001 —— git 缺失/子进程异常都不该影响启动
-        logger.warning(f"[config] 工作区 Git 初始化失败: {e}")
-
-
-def ensure_default_workspace() -> str | None:
-    """确保存在名为 "Default" 的工作区，返回其 uuid（失败返回 None）。
-
-    原先私有在 ``web/deps.py``；QQ 接入端启动时也要确定「当前工作区」的兜底，
-    故下沉 core。幂等。
-
-    Default 默认开启版本管理与记忆：新建时直接写入；旧条目缺省字段一次性
-    补齐（显式关闭过的不动），补齐时顺带初始化 Git 仓库。
-    """
-    import secrets
-
-    try:
-        # 旧布局迁移（workspace/ 根 → workspace/default/）；已迁移或全新安装时为 no-op
-        try:
-            from core.workspace_migration import migrate_default_workspace
-            migrate_default_workspace()
-        except Exception as e:  # noqa: BLE001 —— 迁移失败不阻断启动，旧路径仍可用
-            logger.error(f"[config] 默认工作区迁移失败: {e}")
-
-        # 已存在 Default / legacy default → 直接返回（顺手迁移名字 + 补默认字段）
-        for entry in load_workspaces_index():
-            name = entry.get("workspace_name")
-            uuid = entry.get("uuid")
-            if name in ("Default", "default") and uuid:
-                changed = False
-                if name == "default":
-                    entry["workspace_name"] = "Default"
-                    changed = True
-                if "git_enabled" not in entry or "memory_enabled" not in entry:
-                    entry.setdefault("git_enabled", True)
-                    entry.setdefault("memory_enabled", True)
-                    changed = True
-                if changed:
-                    save_workspace_meta(uuid, entry)
-                    if entry.get("git_enabled"):
-                        _init_workspace_git_quietly(uuid)
-                # 数据目录被手动删除时按需重建（原 main._ensure_default_workspace 行为）
-                get_workspace_data_dir(uuid).mkdir(parents=True, exist_ok=True)
-                (get_workspace_data_dir(uuid) / "sessions").mkdir(exist_ok=True)
-                return uuid
-
-        workspace_uuid = secrets.token_hex(4)
-        default_dir = workspaces_root() / "default"
-        default_dir.mkdir(parents=True, exist_ok=True)
-        ws_data_dir = default_dir / ".cili"
-        ws_data_dir.mkdir(parents=True, exist_ok=True)
-        (ws_data_dir / "sessions").mkdir(exist_ok=True)
-
-        now = now_str()
-        save_workspace_meta(workspace_uuid, {
-            "workspace_name": "Default",
-            "directory": str(default_dir),
-            "created_at": now,
-            "updated_at": now,
-            # 新建默认开启版本管理与记忆
-            "git_enabled": True,
-            "memory_enabled": True,
-        })
-        _init_workspace_git_quietly(workspace_uuid)
-        logger.info(f"[config] 已创建默认工作区: {workspace_uuid}")
-        return workspace_uuid
-    except (OSError, PermissionError) as e:
-        logger.error(f"[config] 创建默认工作区失败: {e}")
-        return None

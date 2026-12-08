@@ -32,7 +32,6 @@ ITEM_FILE = 4
 ITEM_VIDEO = 5
 
 # message_type：1 = 用户发来，2 = bot 发出
-MESSAGE_TYPE_USER = 1
 MESSAGE_TYPE_BOT = 2
 
 # message_state：2 = 完整消息（发送时用）
@@ -40,13 +39,10 @@ MESSAGE_STATE_FINISH = 2
 
 # getuploadurl 的 media_type
 UPLOAD_MEDIA_IMAGE = 1
-UPLOAD_MEDIA_VIDEO = 2
 UPLOAD_MEDIA_FILE = 3
-UPLOAD_MEDIA_VOICE = 4
 
 # 业务错误码（ret 与 errcode 任一命中即算）
 ERRCODE_CONTEXT_RESTRICTED = -2   # context 受限 / 配额用尽 → defer，不重试
-ERRCODE_INVALID_ARGUMENT = -3     # 参数非法
 ERRCODE_STALE_TOKEN = -14         # bot token 失效 → 需重新扫码
 
 # 群聊成员的 id 以该后缀结尾（本次范围仅私聊，见到即忽略）

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from core.fs_utils import UTF8_BOM_CHAR, atomic_write_text, is_powershell_script
-from core.security.path_target import OP_WRITE, PathTarget
 from core.text_sanitize import clean_surrogates
 from core.tool_limits import EDIT_RESULT_MAX_CHARS
 from core.tools.base import Tool, ToolResult
@@ -69,15 +68,9 @@ class EditTool(Tool):
         occurrence: int | None = None,
         line_hint: int | None = None,
     ) -> ToolResult:
-        escape = self._relative_escape_guard(file_path)
-        if escape is not None:
-            return escape
-        policy = self._path_policy()
-        resolved = policy.resolve(file_path)
-        gate = self._path_gate([PathTarget(OP_WRITE, file_path, "edit", resolved=resolved)])
-        if gate:
-            return gate
-        file_path = resolved
+        file_path, blocked = self._write_gate(file_path, "edit")
+        if blocked is not None:
+            return blocked
 
         workflow_guard = self._workflow_definition_guard(file_path)
         if workflow_guard:

@@ -62,13 +62,13 @@ from core.session_runner_runtime.loop import (
     LoopPolicy,
 )
 from core.time_utils import now_str
-from core.tools import create_tools, get_tool_by_name
 from core.tools.deepseek_web import SERVER_TOOL_NAMES
 from core.tools.permission import (
     META_KEY,
     build_approved_actions_section,
     build_permission_question,
 )
+from core.tools.registry import create_tools, get_tool_by_name
 
 # 状态词表：status 只表达生命周期，终态之外一律 running。
 # 阶段（phase：running/check/handoff/finalizing）只用于展示，绝不写进 status。
@@ -975,21 +975,13 @@ class SessionRunner(BaseSessionRunner):
 
     # ─── master session fork ─────────────────────────────────────
 
-    def fork_session(self, next_steps: str = "", label: str | None = None, *,
-                     metadata: dict | None = None,
-                     run_sync: bool = False,
-                     on_clone=None,
-                     timeout_seconds: int = 0) -> dict:
+    def fork_session(self, next_steps: str = "", label: str | None = None) -> dict:
         """Clone the completed-turn context of this master session into a sibling.
 
         Fork is a session-level operation, not a worker handoff. With an empty
         next_steps it only copies the current session snapshot. With a next-stage
         task it copies the snapshot (or falls back to a handoff document when
         the snapshot is too large) and starts that task.
-
-        ``run_sync`` 供工作流编排器使用：在调用方线程同步执行并返回结果状态；
-        ``on_clone`` 交出 clone 引用（用于停止）；``timeout_seconds`` 为同步模式
-        的步骤超时；``metadata`` 合并进新会话的 metadata（工作流标记/hidden 等）。
         """
         if self.role != "master":
             return {"status": "error", "message": "fork is only available for master sessions"}
@@ -1097,8 +1089,6 @@ class SessionRunner(BaseSessionRunner):
                 self.session_dir, store.session_dir, snapshot)
             if copied_outputs:
                 logger.info("[fork] 复制工具输出文件 %d 个", copied_outputs)
-        if metadata:
-            store.metadata.update(metadata)
         store.save(force=True)
 
         clone = SessionRunner(
@@ -1118,13 +1108,6 @@ class SessionRunner(BaseSessionRunner):
         )
         from core.default_sink import bind_default_sink
         bind_default_sink(clone, self.workspace_uuid, store.session_id)
-        # on_clone 必须在默认 sink 绑定之后回调：工作流会在回调里替换 sink，
-        # 把步骤的实时事件转发到结果会话（先回调会被 bind_default_sink 覆盖）。
-        if on_clone is not None:
-            try:
-                on_clone(clone)
-            except Exception as e:  # noqa: BLE001 —— 回调失败不阻断 fork
-                logger.warning(f"[fork] on_clone callback failed: {e}")
         try:
             from core.agent_mailbox import get_agent_mailbox
             mbus = get_agent_mailbox()
@@ -1144,9 +1127,6 @@ class SessionRunner(BaseSessionRunner):
         if not auto_run:
             return result
 
-        if run_sync:
-            return self._run_fork_sync(clone, next_steps, key, timeout_seconds, result)
-
         def _run() -> None:
             try:
                 clone.run(user_input=next_steps, meta={"fork": True})
@@ -1158,53 +1138,6 @@ class SessionRunner(BaseSessionRunner):
         threading.Thread(
             target=_run, daemon=True, name=f"fork-{store.session_id}"
         ).start()
-        return result
-
-    def _run_fork_sync(self, clone: "SessionRunner", prompt: str, key: str,
-                       timeout_seconds: int, result: dict) -> dict:
-        """同步执行 fork 出来的 clone（工作流步骤）：返回 completed/error/timeout。"""
-        holder: dict = {"error": None}
-
-        def _run() -> None:
-            try:
-                clone.run(user_input=prompt, meta={"fork": True})
-            except Exception as e:  # noqa: BLE001 —— 记录后由主线程判定
-                holder["error"] = e
-                self._persist_clone_error(clone, e)
-
-        thread = threading.Thread(
-            target=_run, daemon=True, name=f"fork-sync-{clone.current_session_id}")
-        thread.start()
-        if timeout_seconds and timeout_seconds > 0:
-            thread.join(timeout_seconds)
-        else:
-            thread.join()
-
-        timed_out = thread.is_alive()
-        if timed_out:
-            logger.warning("[fork] 步骤执行超时，停止 clone %s", clone.current_session_id)
-            try:
-                clone.stop()
-            except Exception:  # noqa: BLE001
-                pass
-            thread.join(10)
-
-        error = holder.get("error")
-        try:
-            from core.session_registry import registry
-            registry.release(key)
-        except Exception:  # noqa: BLE001
-            pass
-
-        result = dict(result)
-        if timed_out:
-            result["status"] = "timeout"
-            result["error"] = "步骤超时"
-        elif error is not None:
-            result["status"] = "error"
-            result["error"] = str(error)
-        else:
-            result["status"] = "completed"
         return result
 
     def _publish_fork_session_created(self, new_session_id: str,

@@ -32,23 +32,11 @@ logger = logging.getLogger(__name__)
 _ID_RE = re.compile(r"^[0-9a-f]{8}$")
 
 _global_lock = threading.RLock()
-_workflow_locks: dict[tuple[str, str], threading.RLock] = {}
-_locks_guard = threading.Lock()
 
 
 def store_lock() -> threading.RLock:
     """工作流配置/状态的进程级可重入锁。"""
     return _global_lock
-
-
-def workflow_lock(workspace_uuid: str, workflow_id: str) -> threading.RLock:
-    with _locks_guard:
-        key = (workspace_uuid or "", workflow_id)
-        lock = _workflow_locks.get(key)
-        if lock is None:
-            lock = threading.RLock()
-            _workflow_locks[key] = lock
-        return lock
 
 
 def root(workspace_uuid: str = "") -> Path:

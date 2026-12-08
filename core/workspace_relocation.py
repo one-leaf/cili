@@ -30,7 +30,6 @@ from core.win_locks import describe_holders
 logger = logging.getLogger(__name__)
 
 JOURNAL_NAME = "workspace-migration.json"
-LOCK_NAME = "workspace-migration.lock"
 
 _PROCESS_LOCK = threading.Lock()
 _JOURNAL_LOCK = threading.RLock()
@@ -61,11 +60,6 @@ class MigrationCancelled(MigrationError):
 def is_workspace_migrating(workspace_uuid: str) -> bool:
     with _MIGRATING_LOCK:
         return workspace_uuid in _MIGRATING
-
-
-def migrating_workspaces() -> set[str]:
-    with _MIGRATING_LOCK:
-        return set(_MIGRATING)
 
 
 def _mark_migrating(workspace_uuid: str) -> None:

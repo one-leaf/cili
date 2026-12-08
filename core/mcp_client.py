@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING, Any
 
 from core.config import MCPConfig
 from core.mcp_naming import _sanitize_mcp_tool_name
-from core.tools.base import ToolResult
+from core.tools.result import ToolResult
 
 if TYPE_CHECKING:
     from core.tools.mcp import MCPToolWrapper

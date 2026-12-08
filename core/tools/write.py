@@ -5,7 +5,6 @@ from __future__ import annotations
 import os
 
 from core.fs_utils import UTF8_BOM_CHAR, atomic_write_text, is_powershell_script
-from core.security.path_target import OP_WRITE, PathTarget
 from core.text_sanitize import clean_surrogates
 from core.tool_limits import WRITE_RESULT_MAX_CHARS
 from core.tools.base import Tool, ToolResult
@@ -45,15 +44,9 @@ class WriteTool(Tool):
     MAX_RESULT_SIZE_CHARS = WRITE_RESULT_MAX_CHARS  # 工具结果上限
 
     def execute(self, file_path: str, content: str) -> ToolResult:
-        escape = self._relative_escape_guard(file_path)
-        if escape is not None:
-            return escape
-        policy = self._path_policy()
-        resolved = policy.resolve(file_path)
-        gate = self._path_gate([PathTarget(OP_WRITE, file_path, "write", resolved=resolved)])
-        if gate:
-            return gate
-        file_path = resolved
+        file_path, blocked = self._write_gate(file_path, "write")
+        if blocked is not None:
+            return blocked
 
         workflow_guard = self._workflow_definition_guard(file_path)
         if workflow_guard:

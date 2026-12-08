@@ -19,7 +19,6 @@ from core.config import (
     CONFIG_RELOAD_LOCK,
     GLOBAL_CONFIG_PATH,
     PROJECT_ROOT,
-    ensure_default_workspace,
     find_workspace_entry,
     get_workspace_data_dir,
     get_workspace_meta,
@@ -30,6 +29,7 @@ from core.default_sink import bind_default_sink
 from core.session_registry import registry
 from core.session_runner import SessionRunner
 from core.teen_mode import get_teen_mode
+from core.workspace_migration import ensure_default_workspace
 
 logger = logging.getLogger(__name__)
 
@@ -179,7 +179,7 @@ def _new_short_id() -> str:
 
 
 def _ensure_default_workspace() -> str | None:
-    """确保默认工作区存在（实现已下沉 ``core.config.ensure_default_workspace``）。
+    """确保默认工作区存在（实现在 ``core.workspace_migration.ensure_default_workspace``）。
 
     QQ 接入端启动时也要做同一件事，故下沉共用；此处保留同名薄封装。
     青少年模式：Default 受限时兜底改为白名单内第一个工作区（§3.13）。

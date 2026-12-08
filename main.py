@@ -312,7 +312,7 @@ def _setup_directories() -> None:
     # 工作区索引 + 默认工作区（含旧布局 workspace/ → workspace/default/ 迁移）
     _ensure_system_workspace()
     try:
-        from core.config import ensure_default_workspace
+        from core.workspace_migration import ensure_default_workspace
         ensure_default_workspace()
     except Exception as e:
         print(f"[setup] Warning: failed to ensure default workspace: {e}")

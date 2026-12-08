@@ -20,7 +20,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from core.config import DATA_DIR
-from core.fs_utils import atomic_write_json, atomic_write_text, load_json_or_backup
+from core.fs_utils import (
+    atomic_write_json,
+    atomic_write_text,
+    keyed_lock,
+    load_json_or_backup,
+)
 
 _MAX_IGNORED_BYTES = 5 * 1024 * 1024
 _KEEP_IGNORED_LINES = 5000
@@ -71,13 +76,7 @@ _LOCKS_GUARD = threading.Lock()
 
 
 def _lock_for(path: Path) -> threading.Lock:
-    key = str(path)
-    with _LOCKS_GUARD:
-        lock = _LOCKS.get(key)
-        if lock is None:
-            lock = threading.Lock()
-            _LOCKS[key] = lock
-        return lock
+    return keyed_lock(_LOCKS, _LOCKS_GUARD, str(path))
 
 
 def cursor_path(account_id: str) -> Path:

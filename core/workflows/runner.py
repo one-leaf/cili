@@ -36,6 +36,7 @@ from core.config import (
     get_workspace_sessions_dir as workspace_sessions_dir,
 )
 from core.event_bus import get_event_bus
+from core.fs_utils import keyed_lock
 from core.inbox import MAX_SYSTEM_BODY_CHARS, get_inbox_store
 from core.output_sink import OutputSink
 from core.session import SessionStore
@@ -43,7 +44,7 @@ from core.session_registry import registry, session_key
 from core.session_runner import SessionRunner
 from core.text_extract import message_text
 from core.time_utils import now_str
-from core.tools.base import ToolResult
+from core.tools.result import ToolResult
 from core.tools.workflow_agent import WorkflowAgentTool
 from core.workflows import store
 from core.workflows.model import (
@@ -1139,12 +1140,7 @@ def _unregister_runner(key: str, runner: WorkflowRunner) -> None:
 
 
 def _start_lock(key: str) -> threading.Lock:
-    with _start_locks_guard:
-        lock = _start_locks.get(key)
-        if lock is None:
-            lock = threading.Lock()
-            _start_locks[key] = lock
-        return lock
+    return keyed_lock(_start_locks, _start_locks_guard, key)
 
 
 def start_workflow_runner(workspace_uuid: str, workflow: Workflow,

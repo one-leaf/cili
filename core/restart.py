@@ -17,7 +17,6 @@ from typing import Any
 logger = logging.getLogger(__name__)
 
 LAUNCHER_ENV = "CILI_LAUNCHER"
-LAUNCH_RESTART_ENV = "CILI_LAUNCH_RESTART"
 RESTART_EXIT_CODE = 42
 # 环境重建退出码：managed Python 环境损坏且自动修复无效时以此退出；
 # start.ps1 删除 data/deps/python 重装后重启（与 42 的升级重启区分）。

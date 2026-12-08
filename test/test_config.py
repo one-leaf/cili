@@ -414,13 +414,13 @@ class TestEnsureDefaultWorkspace:
 
     def test_new_default_enables_both(self, tmp_path, monkeypatch):
         """全新创建：Default 默认 git_enabled/memory_enabled=True，并触发 git 初始化"""
-        from core import config
+        from core import config, workspace_migration
 
         monkeypatch.setattr(config, "WORKSPACES_JSON", tmp_path / "workspaces.json")
         inited = []
-        monkeypatch.setattr(config, "_init_workspace_git_quietly", lambda uuid: inited.append(uuid))
+        monkeypatch.setattr(workspace_migration, "_init_workspace_git_quietly", lambda uuid: inited.append(uuid))
 
-        uuid = config.ensure_default_workspace()
+        uuid = workspace_migration.ensure_default_workspace()
         assert uuid
         entry = config.get_workspace_meta(uuid)
         assert entry["git_enabled"] is True
@@ -429,7 +429,7 @@ class TestEnsureDefaultWorkspace:
 
     def test_existing_default_backfills_and_renames(self, tmp_path, monkeypatch):
         """旧条目（缺省字段）：一次性补默认开启；legacy default 顺手改名"""
-        from core import config
+        from core import config, workspace_migration
 
         monkeypatch.setattr(config, "WORKSPACES_JSON", tmp_path / "workspaces.json")
         config.upsert_workspace_entry({
@@ -438,9 +438,9 @@ class TestEnsureDefaultWorkspace:
             "directory": str(tmp_path / "ws"),
         })
         inited = []
-        monkeypatch.setattr(config, "_init_workspace_git_quietly", lambda uuid: inited.append(uuid))
+        monkeypatch.setattr(workspace_migration, "_init_workspace_git_quietly", lambda uuid: inited.append(uuid))
 
-        uuid = config.ensure_default_workspace()
+        uuid = workspace_migration.ensure_default_workspace()
         assert uuid == "old-ws"
         entry = config.get_workspace_meta("old-ws")
         assert entry["workspace_name"] == "Default"
@@ -450,7 +450,7 @@ class TestEnsureDefaultWorkspace:
 
     def test_explicit_off_not_overridden(self, tmp_path, monkeypatch):
         """显式关闭过的字段不回填，也不触发 git 初始化"""
-        from core import config
+        from core import config, workspace_migration
 
         monkeypatch.setattr(config, "WORKSPACES_JSON", tmp_path / "workspaces.json")
         config.upsert_workspace_entry({
@@ -461,9 +461,9 @@ class TestEnsureDefaultWorkspace:
             "memory_enabled": False,
         })
         inited = []
-        monkeypatch.setattr(config, "_init_workspace_git_quietly", lambda uuid: inited.append(uuid))
+        monkeypatch.setattr(workspace_migration, "_init_workspace_git_quietly", lambda uuid: inited.append(uuid))
 
-        uuid = config.ensure_default_workspace()
+        uuid = workspace_migration.ensure_default_workspace()
         assert uuid == "off-ws"
         entry = config.get_workspace_meta("off-ws")
         assert entry["git_enabled"] is False
@@ -472,7 +472,7 @@ class TestEnsureDefaultWorkspace:
 
     def test_backfill_runs_only_once(self, tmp_path, monkeypatch):
         """字段补齐后再次调用：幂等，不再触发 git 初始化"""
-        from core import config
+        from core import config, workspace_migration
 
         monkeypatch.setattr(config, "WORKSPACES_JSON", tmp_path / "workspaces.json")
         config.upsert_workspace_entry({
@@ -481,10 +481,10 @@ class TestEnsureDefaultWorkspace:
             "directory": str(tmp_path / "ws"),
         })
         inited = []
-        monkeypatch.setattr(config, "_init_workspace_git_quietly", lambda uuid: inited.append(uuid))
+        monkeypatch.setattr(workspace_migration, "_init_workspace_git_quietly", lambda uuid: inited.append(uuid))
 
-        assert config.ensure_default_workspace() == "once-ws"
-        assert config.ensure_default_workspace() == "once-ws"
+        assert workspace_migration.ensure_default_workspace() == "once-ws"
+        assert workspace_migration.ensure_default_workspace() == "once-ws"
         assert inited == ["once-ws"]
 
 

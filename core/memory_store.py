@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from core import time_utils
-from core.fs_utils import atomic_write_text
+from core.fs_utils import atomic_write_text, keyed_lock
 from core.time_utils import now_str
 
 logger = logging.getLogger(__name__)
@@ -56,12 +56,7 @@ _STORE_LOCKS_GUARD = threading.Lock()
 
 
 def _dir_lock(memory_dir: str) -> threading.Lock:
-    with _STORE_LOCKS_GUARD:
-        lock = _STORE_LOCKS.get(memory_dir)
-        if lock is None:
-            lock = threading.Lock()
-            _STORE_LOCKS[memory_dir] = lock
-        return lock
+    return keyed_lock(_STORE_LOCKS, _STORE_LOCKS_GUARD, memory_dir)
 
 
 # ── 检索分词 ──────────────────────────────────────────

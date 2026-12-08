@@ -668,9 +668,3 @@ def get_inbox_store() -> InboxStore:
             _store = InboxStore(inbox_file_path())
         return _store
 
-
-def reset_inbox_store() -> None:
-    """清空单例（测试切换临时 DATA_DIR 时使用）。"""
-    global _store
-    with _store_lock:
-        _store = None

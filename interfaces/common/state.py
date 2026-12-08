@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
-from core.fs_utils import atomic_write_json, load_json_or_backup
+from core.fs_utils import atomic_write_json, keyed_lock, load_json_or_backup
 from core.session_modes import SESSION_MODES
 
 logger = logging.getLogger(__name__)
@@ -102,13 +102,7 @@ _LOCKS_GUARD = threading.Lock()
 
 
 def _lock_for(path: Path) -> threading.Lock:
-    key = str(path)
-    with _LOCKS_GUARD:
-        lock = _LOCKS.get(key)
-        if lock is None:
-            lock = threading.Lock()
-            _LOCKS[key] = lock
-        return lock
+    return keyed_lock(_LOCKS, _LOCKS_GUARD, str(path))
 
 
 def _legacy_account_state(

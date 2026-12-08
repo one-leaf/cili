@@ -17,8 +17,11 @@ from core.compression import (
     truncate_result as _truncate_result,
 )
 from core.fs_utils import is_path_within, normalize_bash_path
+from core.permission_settings import PermissionConfig
 from core.security.path_policy import PathPolicy
-from core.security.path_target import OP_DELETE, OP_READ, PathTarget
+from core.security.path_target import OP_DELETE, OP_READ, OP_WRITE, PathTarget
+from core.security.permission_policy import PermissionResolver
+from core.teen_mode import guard_tool_command, guard_tool_read
 from core.tool_limits import (
     BASH_MAX_OUTPUT_LINES,
     BASH_RESULT_MAX_CHARS,
@@ -43,6 +46,7 @@ from core.untrusted import (
 from core.untrusted import (
     UNTRUSTED_DATA_END as UNTRUSTED_DATA_END,
 )
+from core.workflows.guards import workflow_definition_violation
 
 
 @runtime_checkable
@@ -186,19 +190,28 @@ class Tool(ShellMixin, BackgroundMixin):
             return None
         return ToolResult(relative_escape_text([path]), error=True)
 
+    def _write_gate(self, path: str, action: str) -> tuple[str, None] | tuple[None, ToolResult]:
+        """写文件的统一门禁：越界检查 → 解析绝对路径 → 写入权限门。
+
+        放行时返回 ``(解析后的路径, None)``；被拦截时返回 ``(None, 拦截结果)``。
+        """
+        escape = self._relative_escape_guard(path)
+        if escape is not None:
+            return None, escape
+        resolved = self._path_policy().resolve(path)
+        gate = self._path_gate([PathTarget(OP_WRITE, path, action, resolved=resolved)])
+        if gate:
+            return None, gate
+        return resolved, None
+
     def _workflow_definition_guard(self, resolved: str) -> ToolResult | None:
         """禁止直接用 write/edit 改工作流定义（实现在 core.workflows.guards）。"""
-        from core.workflows.guards import workflow_definition_violation
-
         message = workflow_definition_violation(self.cwd, resolved)
         return ToolResult(message, error=True) if message else None
 
     def _permission_policy(self):
         """取本次注入的裁决器；独立工具场景构造默认策略。"""
         if self.permission_policy is None:
-            from core.permission_settings import PermissionConfig
-            from core.security.permission_policy import PermissionResolver
-
             self.permission_policy = PermissionResolver(
                 PermissionConfig(), self.permission_rules, self.permission_store,
                 workspace_root=self.cwd, cwd=self.cwd,
@@ -308,15 +321,11 @@ class Tool(ShellMixin, BackgroundMixin):
 
     def _teen_command_guard(self, command: str) -> ToolResult | None:
         """青少年模式：回退类命令硬拒（实现在 core.teen_mode）。"""
-        from core.teen_mode import guard_tool_command
-
         message = guard_tool_command(self.name, command)
         return ToolResult(message, error=True) if message else None
 
     def _teen_read_guard(self, resolved: str) -> ToolResult | None:
         """青少年模式读侧门（实现在 core.teen_mode）。"""
-        from core.teen_mode import guard_tool_read
-
         message = guard_tool_read(
             resolved, is_inside=lambda p: self._path_policy().is_inside(p)
         )

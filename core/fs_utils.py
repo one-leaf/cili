@@ -18,12 +18,21 @@ import json
 import logging
 import os
 import secrets
+import threading
 import time
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 logger = logging.getLogger(__name__)
+
+
+# Windows 保留设备名：CON/PRN/AUX/NUL/COM1-9/LPT1-9（作为文件名主干时不可用）
+WINDOWS_RESERVED_NAMES = frozenset({
+    "CON", "PRN", "AUX", "NUL",
+    *(f"COM{i}" for i in range(1, 10)),
+    *(f"LPT{i}" for i in range(1, 10)),
+})
 
 
 def os_temp_root() -> str:
@@ -263,3 +272,18 @@ def ensure_gitignore_entries(
             changed = True
     if changed:
         atomic_write_text(path, "\n".join(kept) + "\n")
+
+
+def keyed_lock(locks: dict, guard: threading.Lock, key, factory=threading.Lock):
+    """按 key 取锁：``guard`` 保护 ``locks`` 表，表里没有该 key 时用 ``factory`` 新建。
+
+    各模块保留自己的 ``locks`` 表与 ``guard``（锁的生命周期不同：会话删除时要
+    释放锁），这里只统一「持保护锁、查表、没有就新建」的写法。
+    ``factory`` 传 ``threading.RLock`` 可得到可重入锁。
+    """
+    with guard:
+        lock = locks.get(key)
+        if lock is None:
+            lock = factory()
+            locks[key] = lock
+        return lock

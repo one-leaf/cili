@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from core.config import DATA_DIR, PROJECT_ROOT
-from core.fs_utils import atomic_write_json
+from core.fs_utils import atomic_write_json, keyed_lock
 from core.paths import resolve_storage_path, to_storage_path
 
 _DEFAULT_TIMEOUT = 120
@@ -72,12 +72,7 @@ def _cache_key(source: str) -> tuple[str, os.stat_result]:
 
 
 def _key_lock(key: str) -> threading.Lock:
-    with _cache_guard:
-        lock = _cache_locks.get(key)
-        if lock is None:
-            lock = threading.Lock()
-            _cache_locks[key] = lock
-        return lock
+    return keyed_lock(_cache_locks, _cache_guard, key)
 
 
 def _get_cache_dir() -> Path:

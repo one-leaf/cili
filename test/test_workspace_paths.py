@@ -8,6 +8,7 @@ import os
 import pytest
 
 import core.config as config_mod
+import core.workspace_migration as workspace_migration
 import core.workspaces as workspaces_mod
 from core.paths import resolve_storage_path, to_storage_path
 
@@ -151,10 +152,10 @@ def test_migration_rewrites_project_paths(project):
 
 
 def test_ensure_default_workspace_uses_root(project, monkeypatch):
-    monkeypatch.setattr(config_mod, "_init_workspace_git_quietly", lambda uuid: None)
+    monkeypatch.setattr(workspace_migration, "_init_workspace_git_quietly", lambda uuid: None)
     config_mod.reset_workspaces_root_cache()
 
-    uuid = config_mod.ensure_default_workspace()
+    uuid = workspace_migration.ensure_default_workspace()
     assert uuid
 
     raw = json.loads(config_mod.WORKSPACES_JSON.read_text(encoding="utf-8"))
