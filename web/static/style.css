@@ -1477,6 +1477,11 @@ body {
     overflow-wrap: break-word;
     width: fit-content;
     position: relative;
+    /* 离屏消息跳过 layout/paint：长会话里几百条历史气泡不再参与每帧排版。
+       contain-intrinsic-size 的 auto 关键字会记住上次实测高度，滚动条长度
+       与回滚位置保持稳定；Ctrl+F 仍能命中离屏内容（浏览器会临时恢复渲染）。 */
+    content-visibility: auto;
+    contain-intrinsic-size: auto 120px;
 }
 
 .message.user {
@@ -2759,6 +2764,16 @@ html:not([data-theme="dark"]) .message.thinking {
     border-radius: 8px;
     border: 1px solid var(--border-color);
     cursor: pointer;
+}
+
+/* 图片不可用（老会话没有可访问路径 / 文件已被移动删除）：占位而不是破图 */
+.image-missing {
+    display: inline-block;
+    padding: 4px 10px;
+    border: 1px dashed var(--border-color);
+    border-radius: 6px;
+    color: var(--text-light);
+    font-size: 12px;
 }
 
 /* Buttons */

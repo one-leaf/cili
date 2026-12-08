@@ -32,7 +32,7 @@ from core.config import (
     workspaces_root,
 )
 from core.fs_utils import atomic_write_json, load_json_or_backup
-from core.image_pipeline import sanitize_images_for_persistence
+from core.image_pipeline import build_history_view, ui_image_content
 from core.project_instructions import PROJECT_INSTRUCTION_FILES
 from core.session import (
     MESSAGES_FILE,
@@ -82,6 +82,13 @@ from web.deps import (
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
+
+# UI 历史视图里单条工具结果的显示上限：前端一个气泡本来也装不下更多，
+# 全量内容用 read_tool_result / 输出文件查看。此前是 100K 字符，50 条历史
+# 就是 5M 文本进 DOM，长会话渲染卡顿的主因之一。
+_UI_TOOL_RESULT_MAX_CHARS = 20_000
+# 已标记 truncated 的结果：truncate_middle 按 token 计（4 字节 ≈ 1 token）
+_UI_TOOL_RESULT_TRUNCATED_TOKENS = 2_000
 
 # ---------- Models ----------
 
@@ -608,6 +615,9 @@ async def get_session(
                 messages = None
         if messages is None:
             messages = load_history_messages(session_dir)
+            # 磁盘历史可能早于图片引用化策略：内联 base64 原样下发会让长会话
+            # 变成几十 MB 的 JSON + 每回合重建时重解码。只改视图，不动文件。
+            messages = build_history_view(messages)
 
         total_count = len(messages)
 
@@ -657,8 +667,9 @@ async def export_session(workspace_uuid: str, session_id: str,
     try:
         meta = await asyncio.to_thread(load_history_meta, session_dir)
         messages = await asyncio.to_thread(load_history_messages, session_dir)
+        # 导出要求完整内容，不套 UI 显示截断
         await asyncio.to_thread(
-            _resolve_tool_results_for_session, messages, session_dir, workspace_uuid)
+            _resolve_tool_results_for_session, messages, session_dir, workspace_uuid, True)
     except Exception as e:
         logger.error(f"Failed to export session {session_id}: {e}")
         raise HTTPException(status_code=500, detail="导出会话失败")
@@ -806,8 +817,8 @@ def _ui_history_from_runner(runner) -> list[dict] | None:
     切到正在运行的会话时直接对接内存状态，不再等 checkpoint 把 commits
     写进 index.json（回合中工具批只 flush jsonl，块级 _meta 会滞后）。
     过滤规则与 ``load_history_messages`` 对齐：摘要 / 压缩事件 / 动态上下文 /
-    收尾消息不进聊天界面；按 image_history_mode 把内联图片替换为引用文本，
-    与 jsonl 落盘口径一致，避免把整段 base64 发给前端。
+    收尾消息不进聊天界面；图片一律转路径视图，不把 base64 发给前端
+    （与磁盘视图同口径）。
 
     深拷贝：回填工具结果会就地改写 content，绝不能落到 live 消息上。
     """
@@ -816,25 +827,26 @@ def _ui_history_from_runner(runner) -> list[dict] | None:
     if not isinstance(messages, list) or not messages:
         # 空列表视同不可用：会话加载失败时磁盘历史更可信
         return None
-    image_mode = getattr(session, "image_history_mode", "current_turn")
     view: list[dict] = []
     for msg in list(messages):
         if not isinstance(msg, dict) or not is_ui_history_message(msg):
             continue
         copied = copy.deepcopy(msg)
-        if image_mode != "full":
-            copied["content"] = sanitize_images_for_persistence(copied.get("content"))
+        copied["content"] = ui_image_content(copied.get("content"))
         view.append(copied)
     return view
 
 
 def _resolve_tool_results_for_session(messages: list[dict], session_dir: Path,
-                                      workspace_uuid: str = "") -> None:
+                                      workspace_uuid: str = "",
+                                      full_content: bool = False) -> None:
     """从外部文件按需读取工具结果内容，注入到消息中。
 
     用于前端渲染历史会话。Session 中只存元信息，内容保存在外部文件。
     此函数从文件读取内容并注入到消息中，供前端渲染。
     同时给已回答的 ask_user tool_use 块添加 _meta.answered 标记。
+
+    ``full_content=True`` 不做显示截断（导出/导入要求完整内容）。
     """
     from core.tool_output import find_tool_output_file
 
@@ -883,6 +895,12 @@ def _resolve_tool_results_for_session(messages: list[dict], session_dir: Path,
                 # （jsonl 保留占位、答案在外部文件，必须读文件恢复）
                 answered = block_meta.get("completed") is True and bool(output_path)
                 if block.get("content") and not answered:
+                    # 内联内容同样按显示上限截断：历史里堆积的大结果不该整段进 DOM
+                    inline = block["content"]
+                    if not full_content and isinstance(inline, str) \
+                            and len(inline) > _UI_TOOL_RESULT_MAX_CHARS:
+                        block["content"] = truncate_result(
+                            inline, _UI_TOOL_RESULT_MAX_CHARS)
                     continue
                 file_size = block_meta.get("file_size", 0)
 
@@ -939,12 +957,18 @@ def _resolve_tool_results_for_session(messages: list[dict], session_dir: Path,
                 if file_path.suffix.lower() == ".json":
                     multimodal_text = _multimodal_result_text(file_content)
                     if multimodal_text is not None:
-                        block["content"] = truncate_result(multimodal_text, 100_000)
+                        block["content"] = (multimodal_text if full_content
+                                            else truncate_result(multimodal_text, 100_000))
                         continue
+
+                if full_content:
+                    block["content"] = file_content
+                    continue
 
                 # 截断显示（前端不需要完整内容）
                 if truncated:
-                    truncated_content = truncate_middle(file_content, 8000)
+                    truncated_content = truncate_middle(file_content,
+                                                        _UI_TOOL_RESULT_TRUNCATED_TOKENS)
                     if not file_size:
                         file_size = len(file_content)
                     guide = (
@@ -954,8 +978,10 @@ def _resolve_tool_results_for_session(messages: list[dict], session_dir: Path,
                     )
                     block["content"] = truncated_content + guide
                 else:
-                    # 正常输出：限制到 100K 字符
-                    block["content"] = truncate_result(file_content, 100_000)
+                    # 正常输出：限制显示体积（前端一个气泡装不下更多，读全量用
+                    # read_tool_result；下拉 50 条 × 100K 曾经是卡顿主因之一）
+                    block["content"] = truncate_result(
+                        file_content, _UI_TOOL_RESULT_MAX_CHARS)
 
 
 @router.post("/api/workspaces/{workspace_uuid}/sessions")
@@ -1195,7 +1221,8 @@ async def get_execution(workspace_uuid: str, session_id: str, exec_id: str, ws_d
         if step_dir.is_dir():
             exec_dir = step_dir
     await asyncio.to_thread(
-        _resolve_tool_results_for_session, payload["messages"], exec_dir, workspace_uuid
+        _resolve_tool_results_for_session, payload["messages"], exec_dir, workspace_uuid,
+        True,  # 执行记录详情：完整内容，不做 UI 显示截断
     )
 
     return payload

@@ -75,6 +75,13 @@ function _bindChatPinTracking() {
         });
         _chatResizeObserver.observe(el);
     }
+    // 图片来自工作区文件接口（懒加载），尺寸要等解码后才撑开；ResizeObserver
+    // 盯的是容器本身，看不到内容变高。load 不冒泡，用捕获阶段接住。
+    el.addEventListener('load', (e) => {
+        if (e.target && e.target.tagName === 'IMG' && _chatPinnedToBottom) {
+            scrollChatIfNearBottom();
+        }
+    }, true);
 }
 
 function isChatPinnedToBottom() {
@@ -87,6 +94,70 @@ function setChatPinnedToBottom(pinned) {
     if (!_chatPinnedToBottom) _chatAutoScrollTarget = null;
 }
 
+// ── 重建前的阅读锚点 ──
+// renderMessages 会清空消息区重建；content-visibility: auto 让离屏气泡没有
+// 真实高度，重建后直接写回 scrollTop 会落在错误的行上（实测偏 16 条）。
+// 重建前记下「第一条可见气泡 + 它相对容器顶的偏移」，重建后逐帧按偏移校正。
+function captureChatScrollAnchor() {
+    const el = document.getElementById('chat-messages');
+    if (!el) return null;
+    const boxTop = el.getBoundingClientRect().top;
+    for (const node of el.children) {
+        if (!node.classList || !node.classList.contains('message')) continue;
+        const rect = node.getBoundingClientRect();
+        if (rect.bottom > boxTop + 1) {
+            const msgId = node.dataset.msgId;
+            if (!msgId) return null;  // 没有稳定标识就直接放弃，退回 scrollTop
+            // 同一条消息会有多个气泡（思考 / 工具 / 正文共用 _meta.id），
+            // 只按 id 找会跳到同组第一个气泡上，要连出现序号一起记
+            let ordinal = 0;
+            let prev = node.previousElementSibling;
+            while (prev) {
+                if (prev.classList && prev.classList.contains('message')
+                        && prev.dataset.msgId === msgId) ordinal += 1;
+                prev = prev.previousElementSibling;
+            }
+            return { msgId, ordinal, offset: rect.top - boxTop };
+        }
+    }
+    return null;
+}
+
+function restoreChatScrollAnchor(anchor) {
+    if (!anchor) return;
+    const el = document.getElementById('chat-messages');
+    if (!el) return;
+    const matches = [...el.querySelectorAll('.message[data-msg-id]')]
+        .filter((node) => node.dataset.msgId === anchor.msgId);
+    const target = matches[anchor.ordinal];
+    if (!target) return;
+    let cancelled = false;
+    // 恢复窗口内用户自己滚动就立即让位，不和人抢滚动条
+    const cancel = () => { cancelled = true; };
+    el.addEventListener('wheel', cancel, { passive: true, once: true });
+    el.addEventListener('touchmove', cancel, { passive: true, once: true });
+    let stable = 0;
+    let frames = 0;
+    const step = () => {
+        if (cancelled) return;
+        frames += 1;
+        const boxTop = el.getBoundingClientRect().top;
+        const delta = (target.getBoundingClientRect().top - boxTop) - anchor.offset;
+        if (Math.abs(delta) <= 1) {
+            stable += 1;
+            if (stable >= 2) return;
+        } else {
+            stable = 0;
+            _chatAutoScrollTarget = el.scrollTop + delta;
+            _chatAutoScrollAt = Date.now();
+            el.scrollTop += delta;
+        }
+        if (frames < CHAT_RESTORE_MAX_FRAMES) requestAnimationFrame(step);
+    };
+    requestAnimationFrame(step);
+}
+const CHAT_RESTORE_MAX_FRAMES = 12;
+
 function scrollChatIfNearBottom(force = false) {
     const el = document.getElementById('chat-messages');
     if (!el) return;
@@ -97,4 +168,34 @@ function scrollChatIfNearBottom(force = false) {
     _chatAutoScrollTarget = target;
     _chatAutoScrollAt = Date.now();
     el.scrollTop = target;
+    // 消息气泡带 content-visibility: auto，离屏时按 120px 估算，进入视口才
+    // 撑到真实高度 —— 一次赋值会停在「估算出来的底部」，随后内容增高把视图
+    // 甩到上方。连续几帧重新贴底即可收敛（实测 2–3 帧）；用户中途滚走时
+    // scroll 事件会清掉贴底状态，这里自然停止。
+    if (_chatSettleFrames === 0) _chatSettleLoop(el);
+}
+
+// 贴底修正的有界重试：帧数上限保证不会和用户的滚动抢控制权。
+const CHAT_SETTLE_MAX_FRAMES = 6;
+let _chatSettleFrames = 0;
+function _chatSettleLoop(el) {
+    _chatSettleFrames = CHAT_SETTLE_MAX_FRAMES;
+    // 「已经贴底」不能作为停止条件：估算高度下第一次检查必然成立，而真正
+    // 撑开后底部还在更下面。改为要求「贴底且高度不再变化」连续两帧。
+    let stable = 0;
+    let lastH = -1;
+    const step = () => {
+        if (_chatSettleFrames <= 0) return;
+        _chatSettleFrames -= 1;
+        if (!_chatPinnedToBottom) { _chatSettleFrames = 0; return; }
+        const h = el.scrollHeight;
+        _chatAutoScrollTarget = h;
+        _chatAutoScrollAt = Date.now();
+        el.scrollTop = h;
+        stable = (h === lastH) ? stable + 1 : 0;
+        lastH = h;
+        if (stable >= 2) { _chatSettleFrames = 0; return; }
+        requestAnimationFrame(step);
+    };
+    requestAnimationFrame(step);
 }

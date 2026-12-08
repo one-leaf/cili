@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 from web.routes_workspace import (
     _multimodal_result_text,
@@ -124,9 +125,11 @@ def test_live_runner_view_filters_and_sanitizes():
 
     # 摘要 / 动态上下文不进聊天界面
     assert [m["_meta"].get("id") for m in view] == ["m1", "m2", "m3"]
-    # 图片块替换为引用文本（与 jsonl 同口径），base64 不下发
+    # 图片块转路径视图：保留缩略图路径，base64 不下发
     first_block = view[1]["content"][0]
-    assert first_block["type"] == "text" and "uploads/a.png" in first_block["text"]
+    assert first_block["type"] == "image"
+    assert first_block["_meta"]["path"] == "uploads/a.png"
+    assert first_block["source"]["type"] == "path"
     assert "base64" not in json.dumps(view, ensure_ascii=False)
     # 回合中的块级 _meta 立即可用（不用等 checkpoint 写 commits）
     assert view[2]["content"][0]["_meta"]["output_path"] == "t1.json"
@@ -141,3 +144,92 @@ def test_multimodal_result_text_plain_json_passthrough():
     assert _multimodal_result_text("not json") is None
     # 空多模态（无文本无图片）也退回原文，不产出空内容
     assert _multimodal_result_text('{"type": "multimodal", "blocks": []}') is None
+
+
+def test_build_history_view_strips_inline_base64():
+    """老会话 jsonl 里内联的图片 base64 不下发：只留工作区相对路径。"""
+    from core.image_pipeline import build_history_view
+
+    messages = [
+        {"role": "user", "content": [
+            {"type": "text", "text": "看图"},
+            {"type": "image",
+             "source": {"type": "base64", "media_type": "image/png", "data": "AAAA"},
+             "_meta": {"path": "uploads/a.png", "media_type": "image/png"}},
+        ]},
+        # 没有落盘路径的老图：只留占位标记
+        {"role": "user", "content": [
+            {"type": "image",
+             "source": {"type": "base64", "media_type": "image/jpeg", "data": "BBBB"}},
+        ]},
+        {"role": "assistant", "content": "普通消息不动"},
+    ]
+
+    view = build_history_view(messages)
+
+    assert "AAAA" not in json.dumps(view, ensure_ascii=False)
+    assert "BBBB" not in json.dumps(view, ensure_ascii=False)
+    img = view[0]["content"][1]
+    assert img["type"] == "image" and img["_meta"]["path"] == "uploads/a.png"
+    assert img["source"]["type"] == "path" and "data" not in img["source"]
+    assert view[1]["content"][0]["source"]["type"] == "missing"
+    # 不含图片的消息原样共享，不复制
+    assert view[2] is messages[2]
+    # 不改原消息
+    assert messages[0]["content"][1]["source"]["data"] == "AAAA"
+
+
+def test_build_history_view_tool_result_images_use_image_refs():
+    """tool_result 内嵌图片按 image_refs 顺序拿路径，base64 同样剔除。"""
+    from core.image_pipeline import build_history_view
+
+    messages = [{"role": "user", "content": [{
+        "type": "tool_result", "tool_use_id": "t1",
+        "content": [
+            {"type": "text", "text": "shot"},
+            {"type": "image",
+             "source": {"type": "base64", "media_type": "image/png", "data": "CCCC"}},
+        ],
+        "_meta": {"image_refs": [{"path": "attachments/t1-0.png"}]},
+    }]}]
+
+    view = build_history_view(messages)
+
+    tool_result = view[0]["content"][0]
+    assert "CCCC" not in json.dumps(view, ensure_ascii=False)
+    img = tool_result["content"][1]
+    assert img["_meta"]["path"] == "attachments/t1-0.png"
+    assert img["source"]["type"] == "path"
+
+
+def test_get_session_disk_view_has_no_inline_base64(tmp_path, monkeypatch):
+    """磁盘历史与 runner 历史同口径：接口响应里不出现 base64 图片。"""
+    import asyncio
+
+    from web import routes_workspace
+
+    (tmp_path / "sessions" / "abc12345").mkdir(parents=True)
+    (tmp_path / "sessions" / "abc12345" / "index.json").write_text("{}", encoding="utf-8")
+
+    monkeypatch.setattr(
+        routes_workspace, "load_history_meta",
+        lambda d: {"session_id": "abc12345", "name": "n", "metadata": {}},
+    )
+    monkeypatch.setattr(
+        routes_workspace, "load_history_messages",
+        lambda d: [{"role": "user", "content": [
+            {"type": "image",
+             "source": {"type": "base64", "media_type": "image/jpeg", "data": "DDDD"},
+             "_meta": {"path": "uploads/a.jpg"}},
+        ], "_meta": {}}],
+    )
+    monkeypatch.setattr(routes_workspace, "registry", SimpleNamespace(get=lambda key: None))
+    monkeypatch.setattr(routes_workspace, "read_todos", lambda *a, **k: [], raising=False)
+
+    result = asyncio.run(
+        routes_workspace.get_session("ws-uuid", "abc12345", None, 0, ws_dir=tmp_path)
+    )
+
+    payload = json.dumps(result["messages"], ensure_ascii=False)
+    assert "DDDD" not in payload
+    assert result["messages"][0]["content"][0]["_meta"]["path"] == "uploads/a.jpg"

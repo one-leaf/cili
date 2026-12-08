@@ -677,5 +677,6 @@
 
     window.ToolDisplay = {
         call, result, titleText, renderCall, renderResult, fmtDuration, isPendingApproval,
+        workspaceFileUrl,
     };
 })();

@@ -268,7 +268,12 @@ function normalizeContent(content) {
                 blocks.push({ kind: 'text', text: block.text || '', _meta: block._meta || null });
             } else if (block.type === 'image') {
                 const source = block.source || {};
-                blocks.push({ kind: 'image', data: source.data || '', media_type: source.media_type || 'image/png' });
+                blocks.push({
+                    kind: 'image',
+                    data: source.data || '',
+                    media_type: source.media_type || 'image/png',
+                    path: (block._meta && block._meta.path) || '',
+                });
             } else if (block.type === 'thinking' || block.type === 'reasoning') {
                 blocks.push({ kind: 'thinking', text: block.thinking || block.text || '' });
             } else if (block.type === 'tool_use' || block.type === 'tool_call') {
@@ -341,6 +346,32 @@ function _attachmentFromLegacyText(text) {
     return null;
 }
 
+// 用户/助手图片元素：历史视图下发的是路径（base64 已剔除），实时回合仍可能是
+// base64。路径图走工作区文件接口，加载失败时降级为占位说明。
+function _makeImageEl(block, alt) {
+    const placeholder = () => {
+        const fallback = document.createElement('span');
+        fallback.className = 'image-missing';
+        fallback.textContent = '图片已不可用';
+        return fallback;
+    };
+    const imgEl = document.createElement('img');
+    if (block.data) {
+        imgEl.src = `data:${block.media_type};base64,${block.data}`;
+    } else if (block.path && typeof ToolDisplay !== 'undefined' && ToolDisplay.workspaceFileUrl) {
+        const url = ToolDisplay.workspaceFileUrl(block.path);
+        if (!url) return placeholder();
+        imgEl.src = url;
+        imgEl.loading = 'lazy';
+        imgEl.addEventListener('error', () => imgEl.replaceWith(placeholder()));
+    } else {
+        // 老会话图片没有落盘路径：不给空 src（会渲染成破图）
+        return placeholder();
+    }
+    imgEl.alt = alt;
+    return imgEl;
+}
+
 function _renderUserAttachmentChips(container, attachments) {
     if (!container || !attachments || attachments.length === 0) return;
     // 同一回合的附件分散在多条独立消息里，已有一行时追加而不是重建
@@ -393,6 +424,9 @@ function renderMessages(messages) {
     // 重建会清空 DOM，先把阅读位置与贴底状态记下来
     const prevScrollTop = chatMessages.scrollTop;
     const wasPinned = isChatPinnedToBottom();
+    // 翻历史时按「可见气泡 + 偏移」恢复：content-visibility 下离屏气泡只有
+    // 估算高度，直接写回 scrollTop 会落到别的行上
+    const scrollAnchor = sameSession && !wasPinned ? captureChatScrollAnchor() : null;
     _renderedChatSessionKey = sessionKey;
 
     chatMessages.innerHTML = '';
@@ -491,10 +525,7 @@ function renderMessages(messages) {
                     const imgContainer = document.createElement('div');
                     imgContainer.className = 'user-images';
                     imageParts.forEach(img => {
-                        const imgEl = document.createElement('img');
-                        imgEl.src = `data:${img.media_type};base64,${img.data}`;
-                        imgEl.alt = '用户图片';
-                        imgContainer.appendChild(imgEl);
+                        imgContainer.appendChild(_makeImageEl(img, '用户图片'));
                     });
                     contentDiv.appendChild(imgContainer);
                 }
@@ -568,10 +599,7 @@ function renderMessages(messages) {
                 // Render as an assistant message with the image
                 const div = addMessage('assistant', '', msgId, msg._meta?.created_at);
                 const contentDiv = div.querySelector('.message-content');
-                const imgEl = document.createElement('img');
-                imgEl.src = `data:${block.media_type};base64,${block.data}`;
-                imgEl.alt = '图片';
-                contentDiv.appendChild(imgEl);
+                contentDiv.appendChild(_makeImageEl(block, '图片'));
             } else if (block.kind === 'thinking' && block.text) {
                 // 思考块：与工具结果卡一致，标题 + 正文常显
                 const div = addMessage('assistant', '', msgId, msg._meta?.created_at);
@@ -688,8 +716,14 @@ function renderMessages(messages) {
     if (sameSession) {
         // 同一会话的重建（回合落盘后刷新、撤销后重载）：用户翻历史时不打断，
         // 回到原位置；本来就贴底则继续贴底。
-        chatMessages.scrollTop = wasPinned ? chatMessages.scrollHeight : prevScrollTop;
         setChatPinnedToBottom(wasPinned);
+        if (wasPinned) {
+            scrollChatIfNearBottom(true);
+        } else if (scrollAnchor) {
+            restoreChatScrollAnchor(scrollAnchor);
+        } else {
+            chatMessages.scrollTop = prevScrollTop;
+        }
     } else {
         // 打开/切回会话属于显式动作：强制回底并恢复贴底
         scrollChatIfNearBottom(true);
@@ -789,10 +823,7 @@ function prependMessages(messages) {
                     const imgContainer = document.createElement('div');
                     imgContainer.className = 'user-images';
                     imageParts.forEach(img => {
-                        const imgEl = document.createElement('img');
-                        imgEl.src = `data:${img.media_type};base64,${img.data}`;
-                        imgEl.alt = '用户图片';
-                        imgContainer.appendChild(imgEl);
+                        imgContainer.appendChild(_makeImageEl(img, '用户图片'));
                     });
                     contentDiv.appendChild(imgContainer);
                 }

@@ -207,7 +207,14 @@
             if (src.type === 'base64') {
                 return `<img src="data:${src.media_type || 'image/png'};base64,${src.data || ''}" alt="图片" style="max-width:100%;border-radius:4px;margin:4px 0;">`;
             }
-            return '';
+            // 历史视图只下发路径（base64 不下发）：走工作区文件接口
+            const rel = block._meta && block._meta.path;
+            if (src.type === 'path' && rel && workspaceUuid) {
+                const encoded = String(rel).replace(/\\/g, '/').split('/').map(encodeURIComponent).join('/');
+                return `<img src="/api/workspaces/${encodeURIComponent(workspaceUuid)}/files/${encoded}" alt="图片" style="max-width:100%;border-radius:4px;margin:4px 0;">`;
+            }
+            // 没有可访问路径的老图：留一行说明，不假装有图
+            return '<div class="image-missing" style="color:#888;font-size:12px;margin:4px 0;">[图片不可用]</div>';
         }
 
         function injectWorkspaceUuid(text) {

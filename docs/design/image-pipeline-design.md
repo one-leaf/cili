@@ -70,6 +70,17 @@
 - 前端渲染图片依赖 sidecar 路径（会话附件目录）与上传路径；
 - 记忆/压缩/搜索只看到引用，不接触 base64。
 
+### UI 历史视图（`build_history_view` / `ui_image_content`）
+
+磁盘视图与运行中内存视图在下发给前端前都经过 `ui_image_content`：内联图片换成
+`{source:{type:"path"|"missing"}, _meta:{path, media_type}}`，base64 一律不下发。
+
+- 为什么要单独一层：`sanitize_images_for_persistence` 只在新写入时生效，策略之前落盘的
+  会话里 base64 仍是内联的（实测单会话 25MB 图片数据）；只改下发的视图，不重写用户数据；
+- `type:"path"` 由前端拼成工作区文件接口 URL 出缩略图（懒加载），`missing` 表示老图没有
+  可访问路径，只显示占位；工具结果内嵌图片的路径按 `_meta.image_refs` 顺序取；
+- 旧格式 `[image ref: ...]` 文本块只有路径、无法出图，这里不做回填（避免猜路径）。
+
 ## 七、工具读图
 
 - `read` 的图片分支与 PDF 无文本层的页面回退共用 `image_read`：归一化后返回 multimodal

@@ -109,6 +109,82 @@ def _text_ref_block(block: dict[str, Any], parent_meta: dict[str, Any] | None = 
     return {"type": "text", "id": block.get("id", ""), "text": ref}
 
 
+def _ui_image_block(block: dict[str, Any]) -> dict[str, Any]:
+    """图片块 → UI 视图块：只留路径与类型，base64 不下发。
+
+    ``_meta.path`` 是工作区可相对路径，前端走工作区文件接口按需加载缩略图；
+    老会话图片没有落盘路径时 path 为空，前端只显示占位。
+    """
+    meta = _block_meta(block)
+    source = block.get("source") if isinstance(block.get("source"), dict) else {}
+    path = str(meta.get("path") or "")
+    media_type = str(meta.get("media_type") or source.get("media_type") or "")
+    return {
+        "type": "image",
+        "id": block.get("id", ""),
+        "source": {"type": "path" if path else "missing", "media_type": media_type},
+        "_meta": {"path": path, "media_type": media_type},
+    }
+
+
+def ui_image_content(content: Any) -> Any:
+    """把消息 content 里的内联图片替换为路径视图；其它块原样返回。"""
+    if not isinstance(content, list):
+        return content
+    new_blocks: list[Any] = []
+    changed = False
+    for block in content:
+        if not isinstance(block, dict):
+            new_blocks.append(block)
+            continue
+        if block.get("type") == "image":
+            new_blocks.append(_ui_image_block(block))
+            changed = True
+            continue
+        if block.get("type") == "tool_result" and isinstance(block.get("content"), list):
+            parent_meta = _block_meta(block)
+            nested: list[Any] = []
+            nested_changed = False
+            image_index = 0
+            for sub in block["content"]:
+                if isinstance(sub, dict) and sub.get("type") == "image":
+                    refs = parent_meta.get("image_refs")
+                    ref = refs[image_index] if (
+                        isinstance(refs, list) and image_index < len(refs)
+                        and isinstance(refs[image_index], dict)) else None
+                    image_index += 1
+                    inner = _ui_image_block(sub)
+                    # 工具图路径挂在父 tool_result 的 image_refs 上（按顺序对应）
+                    if not inner["_meta"]["path"] and ref and ref.get("path"):
+                        inner["_meta"]["path"] = str(ref["path"])
+                        inner["source"]["type"] = "path"
+                    nested.append(inner)
+                    nested_changed = True
+                else:
+                    nested.append(sub)
+            if nested_changed:
+                new_blocks.append({**block, "content": nested})
+                changed = True
+                continue
+        new_blocks.append(block)
+    return new_blocks if changed else content
+
+
+def build_history_view(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """UI 历史视图：内联 base64 图片替换为路径视图（磁盘文件保持原样）。
+
+    默认图片策略之前写下的会话把图片 base64 直接内联在 jsonl 里，单个会话能到
+    几十 MB；每次打开会话 / 回合结束重载都要把整段 base64 下发并重解码。
+    这里只改下发给前端的视图，不重写用户数据。
+    """
+    out: list[dict[str, Any]] = []
+    for msg in messages:
+        content = msg.get("content")
+        new_content = ui_image_content(content)
+        out.append(msg if new_content is content else {**msg, "content": new_content})
+    return out
+
+
 def collect_image_keys(
     messages: list[dict[str, Any]], *, turn_id: str | None = None
 ) -> list[str]:
