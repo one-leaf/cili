@@ -1,5 +1,6 @@
 """图片管线测试：EXIF 方向、请求投影、持久化 sanitize、引用文本。"""
 
+import copy
 import io
 
 import pytest
@@ -388,3 +389,48 @@ def test_project_mutation_does_not_reach_disk(tmp_path):
 
     txt = (store.session_dir / "messages.jsonl").read_text(encoding="utf-8")
     assert "QUJD" in txt, "投影破坏了未落盘消息，图片 base64 丢失"
+
+
+def test_project_does_not_mutate_nested_image_block_meta():
+    """回归：嵌套图片块本身也是共享对象，投影往里写 _meta 同样会污染会话本体。
+
+    只复制外层 content 列表不够——`sub` 仍指向会话里的同一个 dict。
+    """
+    img = {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "QUJD"}}
+    source = [{"type": "text", "text": "shot"}, img]
+    original = {
+        "type": "tool_result",
+        "tool_use_id": "t1",
+        "content": source,
+        "_meta": {"turn_id": "old", "image_refs": [{"path": "s/x.png"}]},
+    }
+    session_messages = [{"role": "user", "content": [original]}]
+    before = copy.deepcopy(session_messages)
+
+    # 模拟 get_valid_messages：外层 dict 复制，嵌套共享
+    requested = [{"role": "user", "content": [dict(original)]}]
+    project_images_for_request(requested, "new-turn")
+
+    assert before == session_messages, "嵌套图片块被投影写入了 _meta"
+
+
+def test_project_preserves_existing_nested_image_meta():
+    """已有 _meta 的嵌套图片块：会话本体不变，请求副本仍带原 _meta。"""
+    img = {
+        "type": "image",
+        "source": {"type": "base64", "media_type": "image/png", "data": "QQ=="},
+        "_meta": {"keep": "v"},
+    }
+    original = {
+        "type": "tool_result",
+        "tool_use_id": "t2",
+        "content": [img],
+        "_meta": {"turn_id": "old", "image_refs": [{"path": "s/y.png"}]},
+    }
+    session_messages = [{"role": "user", "content": [original]}]
+    before = copy.deepcopy(session_messages)
+
+    requested = [{"role": "user", "content": [dict(original)]}]
+    project_images_for_request(requested, "new-turn")
+
+    assert before == session_messages

@@ -526,10 +526,15 @@ def _project_content(
                 if sub.get("type") != "image":
                     continue
                 sub_meta = _merged_image_meta(sub, parent_meta, nested_image_index)
+                # 图片块本身也是共享对象，下面要往它的 _meta 里写路径/Turn，
+                # 先复制一层，否则照样污染会话本体。
+                sub = dict(sub)
+                nested[sub_idx] = sub
                 # 把 path 等元数据挂到图片块，供预算/降级使用。
-                sub.setdefault("_meta", {}).update({
-                    k: v for k, v in sub_meta.items() if k not in ("path", "turn_id")
-                })
+                sub["_meta"] = {
+                    **(sub.get("_meta") or {}),
+                    **{k: v for k, v in sub_meta.items() if k not in ("path", "turn_id")},
+                }
                 if "path" in sub_meta:
                     sub["_meta"]["path"] = sub_meta["path"]
                 if "turn_id" in sub_meta:
