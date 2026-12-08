@@ -301,3 +301,90 @@ def test_ensure_user_image_meta_rewrites_source_with_normalized_data(tmp_path):
     assert meta.get("normalized") is True
     assert meta.get("path")
     assert (tmp_path / "uploads").is_dir()
+
+
+def _nested_image_session_like_messages():
+    """构造「会话浅拷贝后」的请求消息：外层是副本，嵌套 content 列表共享。
+
+    这正是 ConversationStore.get_valid_messages(strip_meta=False) 的产物形态。
+    """
+    source = [
+        {"type": "text", "text": "shot"},
+        {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "BBBB"}},
+    ]
+    original = {
+        "type": "tool_result",
+        "tool_use_id": "t1",
+        "content": source,
+        "_meta": {
+            "turn_id": "turn_old",
+            "image_refs": [{"path": "sessions/s/t1-0.png", "media_type": "image/png"}],
+        },
+    }
+    # 模拟 get_valid_messages：外层 dict 复制、嵌套列表保持同一引用
+    requested = dict(original)
+    return source, original, [{"role": "user", "content": [requested]}]
+
+
+def test_project_does_not_mutate_shared_nested_content():
+    """回归：投影必须复制嵌套 content，不得就地改写会话本体。
+
+    否则历史图片会被永久降级成引用文本，并在下一次 save 时落盘丢失。
+    """
+    source, original, messages = _nested_image_session_like_messages()
+
+    project_images_for_request(messages, "turn_current")
+
+    # 会话本体（共享的嵌套列表）保持不变
+    assert [b["type"] for b in source] == ["text", "image"]
+    assert original["content"] is source
+    # 请求副本已投影
+    assert [b["type"] for b in messages[0]["content"][0]["content"]] == ["text", "text"]
+
+
+def test_project_force_reference_does_not_mutate_shared_nested_content():
+    """force_reference=True（建议输入/摘要路径）同样不得改写会话本体。"""
+    source, original, messages = _nested_image_session_like_messages()
+
+    project_images_for_request(messages, "turn_current", force_reference=True)
+
+    assert [b["type"] for b in source] == ["text", "image"]
+    assert original["content"] is source
+
+
+def test_project_mutation_does_not_reach_disk(tmp_path):
+    """端到端：未落盘的消息被投影破坏后会随首次 save 写进 jsonl。
+
+    注意 jsonl 是追加式：已落盘的行不会重写，所以必须用「尚未落盘」的消息
+    才能暴露这个破坏（正常回合里本回合新产生的工具输出正是这种状态）。
+    """
+    from core.session import SessionStore
+    from core.session_runner_runtime.conversation import ConversationStore
+
+    store = SessionStore.create_new_session(tmp_path, "t")
+    store.image_history_mode = "full"  # full 模式不做落盘 sanitize
+    store.messages.append({
+        "role": "assistant",
+        "content": [{"type": "tool_call", "id": "t1", "name": "read", "arguments": "{}"}],
+    })
+    store.messages.append({
+        "role": "user",
+        "content": [{
+            "type": "tool_result",
+            "tool_use_id": "t1",
+            "content": [
+                {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "QUJD"},
+                 "_meta": {"path": "x/y.png", "turn_id": "old"}},
+            ],
+        }],
+        "_meta": {"turn_id": "old"},
+    })
+    # 故意不 save：模拟本回合刚执行完工具、图片还在内存
+
+    conv = ConversationStore.__new__(ConversationStore)
+    conv.messages = store.messages
+    project_images_for_request(conv.get_messages_with_header(), "new", force_reference=True)
+    store.save(force=True)  # 正常回合收尾的首次落盘
+
+    txt = (store.session_dir / "messages.jsonl").read_text(encoding="utf-8")
+    assert "QUJD" in txt, "投影破坏了未落盘消息，图片 base64 丢失"

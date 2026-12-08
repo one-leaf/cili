@@ -513,6 +513,12 @@ def _project_content(
             nested = block.get("content")
             if not isinstance(nested, list):
                 continue
+            # 复制一份再改：调用方传进来的 dict 来自 get_valid_messages 的浅拷贝，
+            # 外层 block 是副本但嵌套 content 列表仍与 SessionStore.messages 共享。
+            # 就地改写会污染会话本体（历史图片被永久降级成引用文本），
+            # 且在下一次 save 时落盘。与 _retire_carrier 同一防护。
+            nested = list(nested)
+            block["content"] = nested
             nested_image_index = 0
             for sub_idx, sub in enumerate(nested):
                 if not isinstance(sub, dict):
