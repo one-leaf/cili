@@ -41,13 +41,19 @@ Anthropic 侧 `cache_control scope=global`），之后为**动态区**（会话�
 | `project_instructions` | `_gen_project_instructions` | 工作区 AGENTS.md/agent.md/CLAUDE.md/claude.md（优先级顺序，`core/project_instructions`） |
 | `workflow_panel` | `_gen_workflow_panel` | 工作流面板会话的步骤上下文 |
 
-user 层在 `_get_messages_with_header` 中动态注入，**不写入 messages**；
-连续的注入 user 消息与首条用户消息会被合并（`_merge_user_messages`），避免连续 user 角色。
+user 层由 `session_runner._build_user_layer_blocks` 产出，**统一包在
+`<system-reminder>` 外壳里**（与记忆/接口能力一致）；新会话首次请求时写进
+`messages[0]` 的注入前缀（`dynamic_context.ensure_baseline`），旧会话走只读 overlay。
+之后的变更由 `dynamic_context.sync_diff` 按块比较、只在末尾追加 `+`/`-` 差异，
+不再重写 `messages[0]`。
 
 ## 四、分层职责
 
 - `core/prompt_sections.py`：工具/技能/环境上下文等段落生成函数。
-- `core/project_instructions.py`：项目指令文件查找与注入消息构造。
+- `core/project_instructions.py`：项目指令文件查找与注入消息构造；另有纯规则的
+  类型判定 / 事实抽取 / 骨架渲染 / 受管区重建（`detect_category`、`extract_facts`、
+  `render_agents_md`、`rebuild`、`apply_refresh`），供工作区向导、Web 重建端点与
+  `project-instructions` 技能共用，全程不联网、不调模型。
 - `core/prompt_builder.py`：块注册表、顺序拼装、user 层注入与合并。
 - `core/interface_profile.py`：接口能力档案（`render_capability_section`）。
 

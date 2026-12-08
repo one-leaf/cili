@@ -233,6 +233,40 @@ async function loadInstructions() {
     }
 }
 
+async function rebuildInstructions() {
+    if (!currentWorkspace) return;
+    const statusEl = document.getElementById('instructions-status');
+    const btn = document.getElementById('instructions-rebuild-btn');
+
+    // 人工写的文件不会被改，后端只返回待补项——先预览再定
+    btn.disabled = true;
+    statusEl.textContent = '扫描项目中...';
+    statusEl.className = 'settings-status info';
+    try {
+        const response = await fetch(`/api/workspaces/${currentWorkspace.uuid}/instructions/rebuild`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ mode: 'auto', apply: true })
+        });
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.detail || '重建失败');
+
+        if (data.changed) {
+            statusEl.textContent = `✓ 已重建（${data.filled_slots?.length || 0} 项已填，${data.pending_slots?.length || 0} 项待补）`;
+            statusEl.className = 'settings-status success';
+            await loadInstructions();
+        } else {
+            statusEl.textContent = data.reason || '无需改动';
+            statusEl.className = 'settings-status info';
+        }
+    } catch (error) {
+        statusEl.textContent = '✗ 重建失败: ' + error.message;
+        statusEl.className = 'settings-status error';
+    } finally {
+        btn.disabled = false;
+    }
+}
+
 async function saveInstructions() {
     if (!currentWorkspace) return;
     const statusEl = document.getElementById('instructions-status');
@@ -263,99 +297,6 @@ async function saveInstructions() {
         statusEl.textContent = '✗ 保存失败: ' + error.message;
         statusEl.className = 'settings-status error';
     }
-}
-
-async function generateInstructions() {
-    if (!currentWorkspace) return;
-    const statusEl = document.getElementById('instructions-status');
-    const generateBtn = document.getElementById('instructions-generate-btn');
-
-    const confirmed = confirm(
-        '将启动 AI 分析项目代码并生成 AGENTS.md。\n\n' +
-        '此过程可能需要几分钟，期间会扫描项目结构和代码。\n\n' +
-        '是否继续？'
-    );
-    if (!confirmed) return;
-
-    generateBtn.disabled = true;
-    generateBtn.textContent = '生成中...';
-    statusEl.textContent = '正在启动 AI 生成...';
-    statusEl.className = 'settings-status info';
-
-    try {
-        const response = await fetch(`/api/workspaces/${currentWorkspace.uuid}/instructions/generate`, {
-            method: 'POST'
-        });
-
-        if (!response.ok) {
-            const err = await response.json();
-            throw new Error(err.detail || 'Failed to start');
-        }
-
-        const data = await response.json();
-        const taskId = data.task_id;
-
-        // 轮询状态
-        pollGenerateStatus(taskId);
-    } catch (error) {
-        statusEl.textContent = '✗ 启动失败: ' + error.message;
-        statusEl.className = 'settings-status error';
-        generateBtn.disabled = false;
-        generateBtn.textContent = 'AI 生成';
-    }
-}
-
-let generatePollTimer = null;
-
-function stopGeneratePolling() {
-    if (generatePollTimer) {
-        clearTimeout(generatePollTimer);
-        generatePollTimer = null;
-    }
-}
-
-async function pollGenerateStatus(taskId) {
-    const statusEl = document.getElementById('instructions-status');
-    const generateBtn = document.getElementById('instructions-generate-btn');
-    const editor = document.getElementById('instructions-editor');
-    const filenameEl = document.getElementById('instructions-filename');
-    // 轮询期间切换工作区后不能拿旧 taskId 去查新工作区
-    const workspaceUuid = currentWorkspace?.uuid;
-
-    const poll = async () => {
-        generatePollTimer = null;
-        if (!currentWorkspace || currentWorkspace.uuid !== workspaceUuid) return;
-        try {
-            const response = await fetch(`/api/workspaces/${workspaceUuid}/instructions/generate/${taskId}`);
-            const data = await response.json();
-
-            if (data.status === 'running') {
-                statusEl.textContent = 'AI 正在分析代码...';
-                generatePollTimer = setTimeout(poll, 3000);
-            } else if (data.status === 'completed') {
-                statusEl.textContent = '✓ 生成完成';
-                statusEl.className = 'settings-status success';
-                generateBtn.disabled = false;
-                generateBtn.textContent = 'AI 生成';
-                // 重新加载内容
-                filenameEl.textContent = 'AGENTS.md';
-                await loadInstructions();
-            } else {
-                statusEl.textContent = '✗ 生成失败: ' + (data.summary || 'Unknown error');
-                statusEl.className = 'settings-status error';
-                generateBtn.disabled = false;
-                generateBtn.textContent = 'AI 生成';
-            }
-        } catch (error) {
-            statusEl.textContent = '✗ 查询状态失败: ' + error.message;
-            statusEl.className = 'settings-status error';
-            generateBtn.disabled = false;
-            generateBtn.textContent = 'AI 生成';
-        }
-    };
-
-    stopGeneratePolling();
-    poll();
 }
 
 async function loadTemplateList() {

@@ -1,5 +1,6 @@
 """web 工作区域测试：依赖校验、列表、创建、指令文件、上传、删除、导入导出。"""
 
+import json
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -675,3 +676,69 @@ class TestRenameMarksUserSource:
         meta = json.loads((store.session_dir / META_FILE).read_text(encoding="utf-8"))
         assert meta["name"] == "用户起的名2"
         assert meta["metadata"].get("title_source") == "user"
+
+
+class TestRebuildInstructionsEndpoint:
+    """POST /instructions/rebuild：纯规则重建，不启会话、不调模型。"""
+
+    def _prepare(self, tmp_path, monkeypatch, category="code"):
+        import core.config as config_mod
+        monkeypatch.setattr(config_mod, "WORKSPACES_JSON", tmp_path / "workspaces.json")
+        ws_dir = tmp_path / "ws"
+        ws_dir.mkdir()
+        (ws_dir / "pyproject.toml").write_text("[tool.pytest]", encoding="utf-8")
+        config_mod.upsert_workspace_entry({
+            "uuid": "wsrebuild",
+            "workspace_name": "Rebuild",
+            "directory": str(ws_dir),
+            "category": category,
+        })
+        return ws_dir
+
+    def _call(self, ws_dir, **kwargs):
+        import asyncio
+
+        from web.routes_workspace import (
+            RebuildInstructionsRequest,
+            rebuild_instructions,
+        )
+        return asyncio.run(rebuild_instructions(
+            "wsrebuild", RebuildInstructionsRequest(**kwargs), ws_dir=ws_dir,
+        ))
+
+    def test_preview_does_not_write(self, tmp_path, monkeypatch):
+        ws_dir = self._prepare(tmp_path, monkeypatch)
+        result = self._call(ws_dir, apply=False)
+        assert result["changed"] is True
+        assert not (ws_dir / "AGENTS.md").exists()
+
+    def test_apply_writes_file(self, tmp_path, monkeypatch):
+        ws_dir = self._prepare(tmp_path, monkeypatch)
+        result = self._call(ws_dir, apply=True)
+        assert result["file"] == "AGENTS.md"
+        assert (ws_dir / "AGENTS.md").is_file()
+        assert str(tmp_path) not in json.dumps(result, ensure_ascii=False)
+
+    def test_invalid_mode_rejected(self, tmp_path, monkeypatch):
+        from fastapi import HTTPException
+
+        ws_dir = self._prepare(tmp_path, monkeypatch)
+        with pytest.raises(HTTPException) as exc:
+            self._call(ws_dir, mode="bogus")
+        assert exc.value.status_code == 400
+
+    def test_unclassified_workspace_is_not_written(self, tmp_path, monkeypatch):
+        """判不出类型（org 等 index-unknown）时端点不得擅自建文件。"""
+        import core.config as config_mod
+        monkeypatch.setattr(config_mod, "WORKSPACES_JSON", tmp_path / "workspaces.json")
+        ws_dir = tmp_path / "org-ws"
+        ws_dir.mkdir()
+        config_mod.upsert_workspace_entry({
+            "uuid": "wsrebuild",
+            "workspace_name": "Org",
+            "directory": str(ws_dir),
+            "category": "org",
+        })
+        result = self._call(ws_dir)
+        assert result["changed"] is False
+        assert not (ws_dir / "AGENTS.md").exists()

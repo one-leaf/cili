@@ -132,14 +132,8 @@ def _copy_referenced_tool_outputs(parent_dir: Path, fork_dir: Path,
     return copied
 
 
-def _strip_system_reminder(text: str) -> str:
-    """去掉生成器产生的 ``<system-reminder>`` 外壳（项目指令/面板改为普通 block）。"""
-    stripped = text.strip()
-    opening = "<system-reminder>"
-    closing = "</system-reminder>"
-    if stripped.startswith(opening) and stripped.endswith(closing):
-        return stripped[len(opening):-len(closing)].strip()
-    return stripped
+_SR_OPEN = "<system-reminder>"
+_SR_CLOSE = "</system-reminder>"
 
 
 class SessionRunner(BaseSessionRunner):
@@ -771,7 +765,11 @@ class SessionRunner(BaseSessionRunner):
             self.add_message("user", msg.get("content"), meta=msg.get("_meta"))
 
     def _build_user_layer_blocks(self) -> list[dict]:
-        """项目指令/工作流面板 → 普通 text block（不包 ``<system-reminder>``）。"""
+        """项目指令/工作流面板 → text block，统一保证 system-reminder 外壳。
+
+        与记忆/接口能力保持一致：注入内容一律包壳，模型才能区分
+        「用户此刻说的话」与「系统给的项目约定」。
+        """
         blocks: list[dict] = []
         for layer in self.role_cfg.user_layers:
             if not layer.get("enabled", True):
@@ -783,16 +781,18 @@ class SessionRunner(BaseSessionRunner):
             if not msg:
                 continue
             content = msg.get("content", "")
-            if isinstance(content, list):
-                for block in content:
-                    if isinstance(block, dict) and block.get("type") == "text":
-                        text = _strip_system_reminder(str(block.get("text") or ""))
-                        if text:
-                            blocks.append({"type": "text", "text": text})
-            else:
-                text = _strip_system_reminder(str(content or ""))
-                if text:
-                    blocks.append({"type": "text", "text": text})
+            items = content if isinstance(content, list) else [
+                {"type": "text", "text": str(content or "")}
+            ]
+            for block in items:
+                if not isinstance(block, dict) or block.get("type") != "text":
+                    continue
+                text = str(block.get("text") or "").strip()
+                if not text:
+                    continue
+                if not (text.startswith(_SR_OPEN) and text.endswith(_SR_CLOSE)):
+                    text = f"{_SR_OPEN}\n{text}\n{_SR_CLOSE}"
+                blocks.append({"type": "text", "text": text})
         return blocks
 
     # ─── interactive（master）：会话管理 ────────────────────────────

@@ -101,6 +101,22 @@ class TestPrompts:
 
     # -- build_system_prompt (块拼装) --
 
+    def test_master_prompt_names_project_instruction_files(self):
+        """master 的 role 块要点名 AGENTS.md/CLAUDE.md，否则模型不会想到去改它们。"""
+        import json
+        from pathlib import Path
+
+        path = Path(__file__).resolve().parents[1] / "core" / "agents" / "master.json"
+        blocks = json.loads(path.read_text(encoding="utf-8"))["system_prompt"]["blocks"]
+        role = next(b for b in blocks if b.get("id") == "role")
+        lines = [line for line in role["content"] if "AGENTS.md" in line]
+        assert len(lines) == 1
+        assert "CLAUDE.md" in lines[0]
+        # 措辞是条件句（只改过时的几行），不是无条件重写
+        assert "Stale" in lines[0]
+        assert "fix just those lines" in lines[0]
+        assert "never rewrite the file" in lines[0]
+
     def test_system_prompt_text_block_only(self):
         """纯 text 块：按 content 原样输出（返回 list[str]）。"""
         from core.prompt_builder import build_system_prompt

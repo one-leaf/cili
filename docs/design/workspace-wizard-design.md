@@ -36,7 +36,8 @@
 - 语言：Python / TypeScript / Java / C# / Go / Rust / C/C++ / PHP / Kotlin / Swift / 其他；
 - 项目类型：Web 后端、Web 前端、全栈、CLI、桌面、移动、数据处理、库/SDK、游戏、其他；
 - `CODE_SCAFFOLD_DIRS` 决定初始目录；`.gitignore` 按语言合并公共项（`.env`、系统文件等）；
-- `AGENTS.md` 主体：项目概况 + 四条准则 + 语言约束 + 项目类型约束（模板在 `core/templates/code/`）。
+- `AGENTS.md` 主体由 `core/project_instructions.render_agents_md` 渲染：项目概况（含扫描到的命令/入口/目录统计，
+  受管区标记内）+ 约定 / 已知的坑（区外，只能由人或模型写）。
 
 ## 五、预检与创建
 

@@ -548,7 +548,7 @@ function setupEventListeners() {
     document.getElementById('workspace-delete-btn').addEventListener('click', deleteWorkspaceConfig);
 
     // 项目提示词相关按钮
-    document.getElementById('instructions-generate-btn').addEventListener('click', generateInstructions);
+    document.getElementById('instructions-rebuild-btn').addEventListener('click', rebuildInstructions);
     document.getElementById('instructions-template-select').addEventListener('change', loadTemplate);
 
     // File insert button

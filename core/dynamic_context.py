@@ -66,11 +66,18 @@ def _environment_text(runner) -> str:
 
 
 def gather(runner) -> dict[str, list[str]]:
-    """收集当前动态内容：user 提醒块 + 环境 system 块。"""
+    """收集当前动态内容：记忆/接口提醒 + user 层（项目指令/工作流面板）+ 环境。
+
+    ``user_layer_blocks`` 存的是**文本**；``messages[0]["_meta"]["user_layer_blocks"]``
+    存的是**下标**。同名不同容器，别混用。
+    """
     user_blocks = [block for block in (_memory_block(runner), _interface_block(runner)) if block]
     environment = _environment_text(runner)
     return {
         "user_blocks": user_blocks,
+        "user_layer_blocks": [
+            block["text"] for block in _project_blocks(runner) if block.get("type") == "text"
+        ],
         "system_blocks": [environment] if environment else [],
     }
 
@@ -98,9 +105,10 @@ def _project_blocks(runner) -> list[dict]:
 
 def _injected_blocks(runner) -> tuple[list[dict], list[int]]:
     """全部注入 block + 其中的 user 层（项目指令/工作流面板）下标。"""
-    user_blocks = gather(runner)["user_blocks"]
-    blocks = [{"type": "text", "text": text} for text in user_blocks] + _project_blocks(runner)
-    return blocks, list(range(len(user_blocks), len(blocks)))
+    snapshot = gather(runner)                   # 单一来源，避免与 diff 基准漂移
+    texts = snapshot["user_blocks"] + snapshot["user_layer_blocks"]
+    blocks = [{"type": "text", "text": text} for text in texts]
+    return blocks, list(range(len(snapshot["user_blocks"]), len(blocks)))
 
 
 def _first_text_index(blocks: list[dict], start: int) -> int | None:
@@ -150,6 +158,7 @@ def _tail_user_index(messages: list[dict]) -> int | None:
 def _save_snapshot(session, snapshot: dict) -> None:
     session.metadata[DYNAMIC_SNAPSHOT_KEY] = {
         "user_blocks": list(snapshot.get("user_blocks") or []),
+        "user_layer_blocks": list(snapshot.get("user_layer_blocks") or []),
         "system_blocks": list(snapshot.get("system_blocks") or []),
     }
 
@@ -164,7 +173,9 @@ def overlay_messages(runner) -> list[dict]:
     """旧会话的只读请求视图：每次请求按当前消息重新叠加 baseline / 项目指令 / 环境。
 
     不能缓存整份消息列表——回合中新增的 assistant / tool_result 必须立刻可见；
-    ``get_messages_with_header()`` 返回的新 dict / block 可安全改写。
+    ``get_messages_with_header()`` 返回的顶层 dict / block 是副本可改写，但
+    ``tool_result`` 的嵌套 ``content`` 列表仍与会话本体共享——要改它必须先
+    ``list(...)`` 复制（见 ``image_pipeline._project_content`` / ``_retire_carrier``）。
     """
     messages = [dict(msg) for msg in runner.context.get_messages_with_header()]
     first_idx = _first_user_index(messages)
@@ -335,6 +346,17 @@ def prepare_turn_boundary(runner) -> None:
 # ─── diff ────────────────────────────────────────────────────────────
 
 
+def _user_layer_diff_header(old: list[str], new: list[str]) -> str:
+    """按块数变化给出结论句；项目指令与工作流面板共用这个键。"""
+    if new and not old:
+        return "以下项目约定已生效："
+    if old and not new:
+        return "项目约定已全部移除，不再适用。以下为影响："
+    if len(new) < len(old):
+        return "项目约定有移除（见「已移除」）。未列出的部分不变："
+    return "项目约定已更新（以下为差异；未列出的部分不变）："
+
+
 def _diff_blocks(old: list[str], new: list[str]) -> list[str]:
     parts: list[str] = []
     for i in range(max(len(old), len(new))):
@@ -381,6 +403,20 @@ def sync_diff(runner) -> None:
                 "text": "<system-reminder>\n" + "\n".join(parts) + "\n</system-reminder>",
             }], meta={"dynamic_context": "diff", "dynamic_kind": "user_reminder"})
         snapshot["user_blocks"] = new_user
+        session.metadata[DYNAMIC_SNAPSHOT_KEY] = snapshot
+
+    old_layer = list(snapshot.get("user_layer_blocks") or [])
+    new_layer = list(current.get("user_layer_blocks") or [])
+    if new_layer != old_layer:
+        parts = _diff_blocks(old_layer, new_layer)
+        if parts:
+            prepare_turn_boundary(runner)
+            session.add_message("user", [{
+                "type": "text",
+                "text": "<system-reminder>\n" + _user_layer_diff_header(old_layer, new_layer)
+                        + "\n" + "\n".join(parts) + "\n</system-reminder>",
+            }], meta={"dynamic_context": "diff", "dynamic_kind": "user_layer"})
+        snapshot["user_layer_blocks"] = new_layer
         session.metadata[DYNAMIC_SNAPSHOT_KEY] = snapshot
 
     old_system = list(snapshot.get("system_blocks") or [])

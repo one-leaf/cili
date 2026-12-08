@@ -61,8 +61,7 @@ CSRF：写操作端点使用 `csrf_protect`（校验 Origin/Referer 为本站）
 | POST | `/api/workspaces/{uuid}/git/pull`、`/git/push` | 拉取/推送 |
 | GET | `/api/workspaces/{uuid}/instructions` | 读取 AGENTS.md/CLAUDE.md |
 | PUT | `/api/workspaces/{uuid}/instructions` | 保存（文件名守卫 + 路径越界校验） |
-| POST | `/api/workspaces/{uuid}/instructions/generate` | 后台 worker 扫描生成（返回 task_id） |
-| GET | `/api/workspaces/{uuid}/instructions/generate/{task_id}` | 生成任务状态 |
+| POST | `/api/workspaces/{uuid}/instructions/rebuild` | 纯规则重建（`mode`: auto/create/refresh；`apply=false` 只预览） |
 | GET | `/api/workspaces/{uuid}/instructions/templates`、`/templates/{name}` | 模板清单/内容 |
 
 ### 4.2 会话（`routes_workspace.py` + `routes_chat.py`）

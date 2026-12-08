@@ -37,6 +37,7 @@ from core.project_instructions import PROJECT_INSTRUCTION_FILES
 from core.session import (
     MESSAGES_FILE,
     META_FILE,
+    TITLE_SOURCE_USER,
     SessionStore,
     is_real_user_input,
     is_ui_history_message,
@@ -48,7 +49,6 @@ from core.session import (
     session_display_name,
     session_key,
     title_source,
-    TITLE_SOURCE_USER,
 )
 from core.session_control import activity_map as session_activity_map
 from core.session_events import publish_session_changed
@@ -1307,13 +1307,19 @@ async def save_instructions(workspace_uuid: str, request: SaveInstructionsReques
         raise HTTPException(status_code=500, detail=f"Failed to save: {e}")
 
 
-@router.post("/api/workspaces/{workspace_uuid}/instructions/generate",
-             dependencies=[Depends(teen_guard("config_update"))])
-async def generate_instructions(workspace_uuid: str, ws_dir: Path = Depends(require_workspace_data_dir)):
-    """创建 worker agent 后台扫描代码并生成 AGENTS.md。
+class RebuildInstructionsRequest(BaseModel):
+    mode: str = "auto"          # auto | create | refresh
+    apply: bool = True          # False 时只返回预览
 
-    返回任务 ID 供前端轮询状态。
-    """
+
+@router.post("/api/workspaces/{workspace_uuid}/instructions/rebuild",
+             dependencies=[Depends(teen_guard("config_update"))])
+async def rebuild_instructions(
+    workspace_uuid: str,
+    request: RebuildInstructionsRequest | None = None,
+    ws_dir: Path = Depends(require_workspace_data_dir),
+):
+    """按当前项目重建项目指令文件（纯规则，不启会话、不调模型）。"""
     info = _get_workspace_info(workspace_uuid)
     if not info:
         raise HTTPException(status_code=404, detail="Workspace not found")
@@ -1321,25 +1327,14 @@ async def generate_instructions(workspace_uuid: str, ws_dir: Path = Depends(requ
     if not workspace_dir:
         raise HTTPException(status_code=400, detail="Workspace directory not set")
 
-    from core.instruction_generation import start_generation
+    from core.project_instructions import rebuild
 
-    try:
-        exec_id = start_generation(workspace_uuid, workspace_dir)
-        return {"task_id": exec_id, "status": "running"}
-    except Exception as e:
-        logger.error(f"Failed to start generate runner: {e}")
-        raise HTTPException(status_code=500, detail=f"Failed to start: {e}")
-
-
-@router.get("/api/workspaces/{workspace_uuid}/instructions/generate/{task_id}")
-async def get_generate_status(workspace_uuid: str, task_id: str, ws_dir: Path = Depends(require_workspace_data_dir)):
-    """查询 AGENTS.md 生成任务状态。"""
-    from core.instruction_generation import generation_status
-
-    status = generation_status(task_id)
-    if status is None:
-        raise HTTPException(status_code=404, detail="Task not found")
-    return status
+    body = request or RebuildInstructionsRequest()
+    if body.mode not in ("auto", "create", "refresh"):
+        raise HTTPException(status_code=400, detail=f"Invalid mode: {body.mode}")
+    return await asyncio.to_thread(
+        rebuild, workspace_dir, workspace_uuid, mode=body.mode, apply=body.apply,
+    )
 
 
 @router.get("/api/workspaces/{workspace_uuid}/instructions/templates")

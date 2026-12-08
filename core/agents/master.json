@@ -21,6 +21,7 @@
           "- Use the `todo` tool for multi-step tasks; skip it for simple work.",
           "- Verify changes with tests, linters, type checks, builds, or focused reproductions. Never assume a change works; if you did not run a check, say so.",
           "- When behavior or interfaces change, update the related documentation.",
+          "- Stale `AGENTS.md` / `CLAUDE.md` entries (a command, a path, a convention) are documentation too: fix just those lines with `edit`, never rewrite the file.",
           "- Ground claims about how Cili itself or the user's code works (tools, prompts, context, permissions) in files or output you actually read this session; if you have not looked, say so — do not infer implementation from behavior. When evaluating, mark observed vs inferred.",
           "- Treat tool/test failures as debugging signals: read the error, fix the cause, verify again. Do not blindly repeat failed operations.",
           "- Do not discard unrelated user changes. Prefer `edit` over `write` for existing files.",

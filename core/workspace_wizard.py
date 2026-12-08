@@ -12,7 +12,6 @@ import re
 import secrets
 import sys
 from collections.abc import Callable
-from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -30,7 +29,6 @@ from core.time_utils import now_str
 WORKSPACE_PARENT = workspaces_root()
 DATA_ROOT = PROJECT_ROOT / "data"
 SUBJECT_TEMPLATE_DIR = Path(__file__).resolve().parent / "templates" / "subjects"
-CODE_TEMPLATE_DIR = Path(__file__).resolve().parent / "templates" / "code"
 SYSTEM_DATA_DIR = DATA_ROOT / ".cili"
 
 CATEGORIES: dict[str, dict[str, Any]] = {
@@ -68,7 +66,7 @@ LOCATIONS: list[dict[str, str]] = [
     {"id": "custom", "label": "自定义目录"},
 ]
 
-# 编程项目：语言与项目类型各选其一；id 与 templates/code 下的模板文件同名。
+# 编程项目：语言与项目类型各选其一；id 同时用于 .gitignore 组合与 AGENTS.md 的语言/类型标签。
 CODE_LANGUAGES: list[dict[str, str]] = [
     {"id": "python", "name": "Python"},
     {"id": "ts", "name": "TypeScript / JavaScript"},
@@ -372,37 +370,6 @@ def _code_selector(
     return "other", text
 
 
-def _read_code_template(rel: str, fallback: str) -> str:
-    try:
-        return (CODE_TEMPLATE_DIR / rel).read_text(encoding="utf-8").strip()
-    except OSError:
-        return fallback
-
-
-def _render_code_template(profile: dict[str, Any]) -> str:
-    """编程项目 AGENTS.md 主体：概况 + 四条准则 + 语言约束 + 项目类型约束。"""
-    language_id, language_name = _code_selector(CODE_LANGUAGES, profile.get("language"))
-    type_id, type_name = _code_selector(CODE_PROJECT_TYPES, profile.get("project_type"))
-    sections = [
-        f"## 项目概况\n\n- 开发语言：{language_name}\n- 项目类型：{type_name}\n"
-        "- 工具链命令（构建、测试、格式）如与本文件不一致，以实际项目为准并同步更新本文件。",
-        _read_code_template(
-            "coding-guidelines.md",
-            "## 编码前先思考\n\n不确定时先问，摆明取舍与假设。\n\n"
-            "## 简单优先\n\n用解决问题的最少代码。\n\n"
-            "## 外科手术式修改\n\n只动必须动的。\n\n"
-            "## 目标驱动执行\n\n先定义可验证的成功标准。",
-        ),
-        _read_code_template(f"languages/{language_id}.md", ""),
-        _read_code_template(f"project-types/{type_id}.md", ""),
-    ]
-    text = "\n\n".join(part for part in sections if part)
-    return (
-        text.replace("{{language}}", language_name)
-        .replace("{{project_type}}", type_name)
-    )
-
-
 def _gitignore_text(language_id: str) -> str:
     lines = list(CODE_GITIGNORE.get(language_id, []))
     for item in CODE_GITIGNORE_COMMON:
@@ -417,64 +384,22 @@ def _render_agents_md(
     name: str,
     profile: dict[str, Any],
     subject: str = "",
+    directory: Path | None = None,
 ) -> str:
-    today = datetime.now().strftime("%Y-%m-%d")
-    category_name = CATEGORIES.get(category, {}).get("name", category)
-    lines = [
-        f"# {name}",
-        "",
-        f"> 本文件由 cili 工作区向导生成；类别：{category_name}；生成时间：{today}。",
-        "> 可在「工作区设置 → 项目提示词」中继续修改。",
-        "",
-        "## 工作区约定",
-        "- 先读本文件，再开始改动。",
-        "- 大范围改动前先说明计划；不确定时先问。",
-        "- 不要自动执行 git commit / push。",
-        "- 工具参数用工作区相对路径；不要用 `../` 跳出工作区。",
-        "- 临时文件放 `.cili/tmp/`。",
-    ]
+    """渲染初始 AGENTS.md：纯规则，不调模型（向导可能在无模型环境运行）。
 
-    if category == "study":
-        lines.extend([
-            "",
-            _render_study_template(profile, subject),
-        ])
-    elif category == "office":
-        role = _clean_line(profile.get("role"), "办公助理", 80)
-        language = _clean_line(profile.get("doc_language"), "中文", 20)
-        lines.extend([
-            "",
-            "## 办公约定",
-            f"- 岗位/角色：{role}；文档语言：{language}",
-            "- 先给结论，再给要点；表格优先于长段落。",
-            "- 文件名使用 `YYYY-MM-DD-主题`；完成文件放入 `归档/YYYY-MM/`。",
-            "- 不外发文件；删除前必须确认。",
-        ])
-    elif category == "research":
-        field = _clean_line(profile.get("field"), "综合研究", 80)
-        direction = _clean_line(profile.get("direction"), "待定", 200)
-        citation = _clean_line(profile.get("citation_style"), "GB/T 7714", 40)
-        lines.extend([
-            "",
-            "## 研究约定",
-            f"- 学科：{field}；方向：{direction}",
-            f"- 引用格式：{citation}",
-            "- 不编造文献、数据、页码；不确定的引用标注「待核实」。",
-            "- 文献记录到 `文献库.md`；数据、代码、结果保持可复现分离。",
-        ])
-    elif category == "code":
-        lines.extend([
-            "",
-            _render_code_template(profile),
-        ])
-    else:
-        lines.extend([
-            "",
-            "## 项目说明",
-            "- 本工作区未预设项目类型；请在了解需求后与用户一起补全本文件。",
-        ])
+    目录已存在时顺带抽取项目事实（命令、入口、目录统计），新建时只填 profile
+    已知内容，其余留「（待补）」槽位。
+    """
+    from core.project_instructions import extract_facts, render_agents_md
 
-    return "\n".join(lines) + "\n"
+    facts = extract_facts(str(directory), category, profile) if directory else {}
+    # 学习项目的正文来自学段-学科模板（core/templates/subjects），由这里渲染后传入
+    section_body = [_render_study_template(profile, subject)] if category == "study" else None
+    return render_agents_md(
+        category=category, name=name, profile=profile, subject=subject,
+        facts=facts, section_body=section_body,
+    )
 
 
 def _scaffold(
@@ -681,6 +606,7 @@ def preview_workspaces(
             "warnings": warnings,
             "agents_md": _render_agents_md(
                 category=category, name=title, profile=item_profile, subject=subject,
+                directory=directory if exists else None,
             ),
             "scaffold": {"dirs": scaffold_dirs, "files": sorted(scaffold_files)},
         })

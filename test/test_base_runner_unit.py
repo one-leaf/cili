@@ -469,3 +469,57 @@ class TestBaseSessionRunnerUnitTests:
         assert first_subs[0]["type"] == "text"  # 最早一条已替换为占位符
         last_subs = runner.messages[3]["content"][0]["content"]
         assert last_subs[0]["type"] == "image"  # 最近一条保留
+
+
+class TestUserLayerBlocksShell:
+    """``_build_user_layer_blocks``：注入块一律带 system-reminder 外壳（与记忆同构）。"""
+
+    @staticmethod
+    def _runner(monkeypatch, generators: dict):
+        from types import SimpleNamespace
+
+        from core.session_runner import SessionRunner
+
+        monkeypatch.setattr("core.session_runner.USER_LAYER_GENERATORS", generators)
+        runner = object.__new__(SessionRunner)
+        runner.role_cfg = SimpleNamespace(
+            user_layers=[{"type": kind, "enabled": True} for kind in generators],
+        )
+        return runner
+
+    def test_keeps_existing_shell(self, monkeypatch):
+        """生成器已包壳（项目指令）→ 原样保留，不重复包。"""
+        gen = lambda runner: {
+            "role": "user",
+            "content": "<system-reminder>\n规则\n</system-reminder>",
+        }
+        runner = self._runner(monkeypatch, {"project_instructions": gen})
+        blocks = runner._build_user_layer_blocks()
+        assert [b["text"] for b in blocks] == ["<system-reminder>\n规则\n</system-reminder>"]
+
+    def test_adds_missing_shell(self, monkeypatch):
+        """生成器未包壳（工作流面板）→ 自动补上。"""
+        gen = lambda runner: {"role": "user", "content": "## 当前工作流"}
+        runner = self._runner(monkeypatch, {"workflow_panel": gen})
+        blocks = runner._build_user_layer_blocks()
+        assert blocks[0]["text"] == "<system-reminder>\n## 当前工作流\n</system-reminder>"
+
+    def test_skips_empty_text(self, monkeypatch):
+        """空文本 → 跳过，不产生空 reminder。"""
+        gen = lambda runner: {"role": "user", "content": "   "}
+        runner = self._runner(monkeypatch, {"workflow_panel": gen})
+        assert runner._build_user_layer_blocks() == []
+
+    def test_handles_content_list(self, monkeypatch):
+        """content 为 block 列表时逐块处理，非 text 块丢弃。"""
+        gen = lambda runner: {"role": "user", "content": [
+            {"type": "text", "text": "段落一"},
+            {"type": "image", "source": "x"},
+            {"type": "text", "text": "段落二"},
+        ]}
+        runner = self._runner(monkeypatch, {"project_instructions": gen})
+        texts = [b["text"] for b in runner._build_user_layer_blocks()]
+        assert texts == [
+            "<system-reminder>\n段落一\n</system-reminder>",
+            "<system-reminder>\n段落二\n</system-reminder>",
+        ]

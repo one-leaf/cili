@@ -8,7 +8,9 @@ from core import dynamic_context as dc
 from core.session import SessionStore, read_jsonl
 
 
-def _runner(session):
+def _runner(session, layer_blocks=None):
+    """runner 桩；``gather`` 会被 _stub 替换，这里的 _build_user_layer_blocks 只用于
+    不 monkeypatch gather 的真实路径测试。"""
     return SimpleNamespace(
         session=session,
         context=SimpleNamespace(
@@ -16,9 +18,10 @@ def _runner(session):
         ),
         workspace_uuid="ws",
         cwd=".",
-        _build_user_layer_blocks=lambda: [
-            {"type": "text", "text": "<project_instructions>规则</project_instructions>"}
-        ],
+        _build_user_layer_blocks=lambda: (
+            layer_blocks if layer_blocks is not None
+            else [{"type": "text", "text": "<project_instructions>规则</project_instructions>"}]
+        ),
     )
 
 
@@ -30,10 +33,16 @@ def session(tmp_path):
 
 
 def _stub(monkeypatch, *, user=("<system-reminder>记忆</system-reminder>",),
+          layer=("<project_instructions>规则</project_instructions>",),
           system=("ENV",)):
+    """gather 的桩：形状与真实实现一致（user_blocks / user_layer_blocks / system_blocks）。"""
     monkeypatch.setattr(
         dc, "gather",
-        lambda runner: {"user_blocks": list(user), "system_blocks": list(system)},
+        lambda runner: {
+            "user_blocks": list(user),
+            "user_layer_blocks": list(layer),
+            "system_blocks": list(system),
+        },
     )
     monkeypatch.setattr(dc, "_environment_text", lambda runner: system[0] if system else "")
 
@@ -175,6 +184,128 @@ class TestSyncDiff:
         assert "pending_system_diff" not in session.metadata
         system_msgs = [m for m in session.messages if m.get("role") == "system"]
         assert system_msgs[-1]["content"] == "ENV v2"
+
+
+class TestUserLayerDiff:
+    """P0-2：项目指令/工作流面板的变更走同一条 diff 通路（与记忆同构）。"""
+
+    def test_messages0_untouched_but_diff_appended(self, session, monkeypatch):
+        _stub(monkeypatch)
+        session.add_message("user", "你好")
+        runner = _runner(session)
+        dc.ensure_baseline(runner)
+        baseline = [b["text"] for b in session.messages[0]["content"]]
+        session.add_message("assistant", "好的")
+
+        _stub(monkeypatch, layer=("<system-reminder>\n规则 v2\n</system-reminder>",))
+        dc.sync_diff(runner)
+
+        assert [b["text"] for b in session.messages[0]["content"]] == baseline
+        last = session.messages[-1]
+        assert last["_meta"]["dynamic_kind"] == "user_layer"
+        assert "-<project_instructions>规则</project_instructions>" in last["content"][0]["text"]
+        assert "+<system-reminder>" in last["content"][0]["text"]
+
+    def test_single_line_change_only_plus_minus(self, session, monkeypatch):
+        _stub(monkeypatch, layer=("第一行\n第二行\n第三行",))
+        session.add_message("user", "你好")
+        runner = _runner(session)
+        dc.ensure_baseline(runner)
+        session.add_message("assistant", "好的")
+
+        _stub(monkeypatch, layer=("第一行\n第二行改\n第三行",))
+        dc.sync_diff(runner)
+
+        text = session.messages[-1]["content"][0]["text"]
+        assert "-第二行" in text and "+第二行改" in text
+        assert "第一行" not in text.replace("-第二行", "").replace("+第二行改", "")
+
+    def test_no_change_no_message(self, session, monkeypatch):
+        _stub(monkeypatch)
+        session.add_message("user", "你好")
+        runner = _runner(session)
+        dc.ensure_baseline(runner)
+        session.add_message("assistant", "好的")
+        before = len(session.messages)
+
+        dc.sync_diff(runner)
+
+        assert len(session.messages) == before
+        assert session.messages[-1]["role"] == "assistant"
+
+    def test_removal_uses_explicit_header(self, session, monkeypatch):
+        _stub(monkeypatch)
+        session.add_message("user", "你好")
+        runner = _runner(session)
+        dc.ensure_baseline(runner)
+        session.add_message("assistant", "好的")
+
+        _stub(monkeypatch, layer=())
+        dc.sync_diff(runner)
+
+        text = session.messages[-1]["content"][0]["text"]
+        assert "项目约定已全部移除" in text
+        assert "已移除" in text
+
+    def test_first_turn_has_no_diff(self, session, monkeypatch):
+        """快照已含 project 块 → 首轮 sync_diff 不应再发一次全量。"""
+        _stub(monkeypatch)
+        session.add_message("user", "你好")
+        runner = _runner(session)
+        dc.ensure_baseline(runner)
+        before = len(session.messages)
+
+        dc.sync_diff(runner)
+
+        assert len(session.messages) == before
+
+    def test_missing_snapshot_key_normalizes_to_empty(self, session, monkeypatch):
+        """升级后旧快照没有 user_layer_blocks 键：视为空 → 发一次全量新增。"""
+        _stub(monkeypatch)
+        session.add_message("user", "你好")
+        runner = _runner(session)
+        dc.ensure_baseline(runner)
+        snapshot = session.metadata["dynamic_context"]
+        snapshot.pop("user_layer_blocks", None)
+        session.add_message("assistant", "好的")
+
+        dc.sync_diff(runner)
+
+        text = session.messages[-1]["content"][0]["text"]
+        assert "以下项目约定已生效" in text
+        assert session.metadata["dynamic_context"]["user_layer_blocks"] == [
+            "<project_instructions>规则</project_instructions>"
+        ]
+
+    def test_empty_layer_never_produces_message(self, session, monkeypatch):
+        """无项目指令文件的工作区：user_layer_blocks 恒为空，不产生任何 diff。"""
+        _stub(monkeypatch, layer=())
+        session.add_message("user", "你好")
+        runner = _runner(session)
+        dc.ensure_baseline(runner)
+        session.add_message("assistant", "好的")
+        before = len(session.messages)
+
+        dc.sync_diff(runner)
+
+        assert len(session.messages) == before
+
+    def test_overlay_path_skips_diff(self, session, monkeypatch):
+        """旧会话（overlay）：sync_diff 直接 return，不写快照、不追加消息。"""
+        _stub(monkeypatch)
+        session.add_message("user", "旧输入")
+        session.save(force=True)            # 已落盘 → ensure_baseline 走 overlay 分支
+        runner = _runner(session)
+        dc.ensure_baseline(runner)
+        assert runner._overlay_blocks is not None          # 确认确实在 overlay 路径
+        assert not session.metadata.get("dynamic_context")
+        before = len(session.messages)
+
+        _stub(monkeypatch, layer=("变了",))
+        dc.sync_diff(runner)
+
+        assert len(session.messages) == before
+        assert not session.metadata.get("dynamic_context")
 
 
 class TestEnsureBaselineRecovery:

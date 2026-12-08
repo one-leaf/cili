@@ -308,12 +308,15 @@ def test_preview_code_agents_md(tmp_path):
     )
     item = preview["workspaces"][0]
     agents = item["agents_md"]
-    # 四条编码准则 + 语言约束 + 项目类型约束均已写入，占位符已替换
-    for heading in ("编码前先思考", "简单优先", "外科手术式修改", "目标驱动执行",
-                    "语言约束（Python）", "项目类型约束（命令行工具）"):
-        assert heading in agents
-    assert "pytest" in agents
+    # 新模板：通用准则压成一行引用，不再内联四条全文；概况留「（待补）」槽位
+    assert "工作方式遵循系统提示中的编码准则" in agents
+    assert "编码前先思考" not in agents
+    assert "语言约束（Python）" not in agents
+    assert "开发语言：Python" in agents
+    assert "项目类型：命令行工具" in agents
+    assert "（待补）" in agents
     assert "{{" not in agents
+    assert len(agents.splitlines()) < 40
     assert ".gitignore" in item["scaffold"]["files"]
     assert "src" in item["scaffold"]["dirs"]
 
@@ -325,9 +328,9 @@ def test_preview_code_custom_language_falls_back(tmp_path):
         profile={"language": "Lua", "project_type": "game"},
     )
     agents = preview["workspaces"][0]["agents_md"]
-    assert "语言约束（Lua）" in agents
-    # 未知语言走 other.md 通用约束
-    assert "可复现" in agents
+    # 未知语言按原样显示，不强套模板
+    assert "开发语言：Lua" in agents
+    assert "项目类型：游戏" in agents
 
 
 def test_create_code_workspace_scaffold(tmp_path, monkeypatch):
