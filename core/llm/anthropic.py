@@ -12,6 +12,7 @@ import logging
 from typing import Any, Iterable
 
 from core.llm.adapter import Adapter, merge_consecutive_same_role
+from core.llm.thinking import is_probe_request, resolve_level, thinking_disabled
 from core.llm.types import (
     SERVER_BLOCK_TYPES,
     ContentBlock,
@@ -26,9 +27,6 @@ from core.llm.types import (
 )
 
 logger = logging.getLogger(__name__)
-
-# Anthropic API 对 thinking.budget_tokens 的硬下限
-_MIN_THINKING_BUDGET_TOKENS = 1024
 
 
 class AnthropicAdapter(Adapter):
@@ -118,10 +116,7 @@ class AnthropicAdapter(Adapter):
           但缺思考块（或思考文本为空）的轮次补非空占位 thinking 块——空文本
           同样被判定为未回传（实测 400 "must be passed back"）。
         """
-        drop_thinking = (
-            self.config.reasoning == "off"
-            or getattr(self.config, "model_type", "reasoning") == "chat"
-        )
+        drop_thinking = thinking_disabled(self.config, getattr(self.config, "reasoning", None))
         fill_missing = not drop_thinking and self._accepts_unsigned_thinking()
         anthropic_messages = []
         for msg in messages:
@@ -212,38 +207,28 @@ class AnthropicAdapter(Adapter):
                 block.setdefault("signature", "")
 
     def _apply_thinking_config(self, body: dict[str, Any]) -> None:
-        """Extended thinking：按 reasoning 档位设置思考（anthropic 取值域，§models-provider-design）。
+        """思考档位 → Anthropic 兼容端点请求形态（§thinking-parameter-redesign）。
 
-        - ``default``：不发送 thinking 参数，交给服务端默认
-        - ``off``：显式 ``{"type": "disabled"}``。必须显式发——部分网关（litellm 等）
-          对「不传」的默认是**开**思考，只「不发」等于没关（实测：关掉后单次判定
-          从 ~27s 降到 ~6s）
-        - ``low``/``medium``/``high``：``thinking.budget_tokens`` 1024/4096/10000
+        - ``off``：显式 ``{"type": "disabled"}``，且不附带 ``output_config``。
+          必须显式发——网关（litellm 等）对「不传」的默认是**开**思考；
+          而 ``disabled`` 与 ``output_config`` 同时出现会被重新开启思考（实测）。
+        - 其余档位：只发 ``output_config: {effort}``，不发 ``thinking.type``。
+          兼容端点默认「省略即开思考」，与 OpenAI 的「只有 none 特殊」形态对齐。
+        - 连接探测等极小 ``max_tokens``：不携带思考参数，避免思考挤占全部输出。
+
+        ``model_type == "chat"`` 等价于 off（不携带任何思考参数）。
         """
-        # chat 模型（非推理模型）不携带任何思考参数
+        max_out = body.get("max_tokens")
         if getattr(self.config, "model_type", "reasoning") == "chat":
             return
-        effort = self.config.reasoning
-        if effort == "off":
+        if is_probe_request(max_out):
+            return
+
+        level = resolve_level(self.config, getattr(self.config, "reasoning", None))
+        if level == "off":
             body["thinking"] = {"type": "disabled"}
             return
-        if effort in ("low", "medium", "high"):
-            budget_map = {
-                "low": 1024,
-                "medium": 4096,
-                "high": 10000,
-            }
-            budget_tokens = budget_map[effort]
-            # API 约束 max_tokens > budget_tokens **且** budget_tokens >= 1024：
-            # max_output_tokens 配得很小时（如连接探测 max_tokens=10）按请求上限
-            # 收窄会得到一个必然 400 的预算，此时直接不携带思考参数。
-            max_out = body.get("max_tokens")
-            if isinstance(max_out, int) and max_out > 0:
-                budget_tokens = min(budget_tokens, max_out - 1)
-            if budget_tokens < _MIN_THINKING_BUDGET_TOKENS:
-                return
-            body["thinking"] = {"type": "enabled", "budget_tokens": budget_tokens}
-        # default / 其他值：不发送 thinking 参数，也不发送 temperature（已移除）
+        body["output_config"] = {"effort": level}
 
     def apply_prompt_cache(
         self,

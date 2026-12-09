@@ -27,8 +27,7 @@ logger = logging.getLogger(__name__)
 
 # 判定输出只是一个小 JSON（实测 240–510 token）：给模型上限没有意义，
 # 反而会把 60s 线程超时留给一个可能跑满 32k 的生成，所以单独收窄。
-# low 档例外：adapter 取 min(4096, max_tokens-1) 做思考预算，所以 low 档
-# 直接用模型上限，让思考有空间、JSON 也写得完。
+# 该上限只用于 reasoning="off" 档；低档（有思考）不设上限，让思考有空间。
 _JUDGE_MAX_TOKENS = 2000
 _MAX_CONSECUTIVE_DENIALS = 3
 _MAX_TOTAL_DENIALS = 20
@@ -358,7 +357,7 @@ class PermissionJudge:
             for model_cfg in attempts:
                 client = create_llm_client(model_cfg, sensitive_dir=sensitive_dir)
                 # off 档没有思考开销，收窄到判定所需的量；low 档不传上限，
-                # 让 adapter 的思考预算（min(4096, max_tokens-1)）拿到足够空间。
+                # 让思考与正文共享模型自身上限，避免思考把 JSON 挤出输出空间。
                 try:
                     resp = client.chat_structured(
                         messages, system=_SYSTEM_PROMPT, output_schema=_OUTPUT_SCHEMA,

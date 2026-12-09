@@ -30,9 +30,8 @@ from core.suggest_service import _append_instruction, _select_prefix
 logger = logging.getLogger(__name__)
 
 # 标题本身很短；留余量给少数模型把标题包在代码块或 JSON 里。
-# 小声明的依赖：max_tokens 小于 thinking 最小预算（1024）时，
-# llm/anthropic.py 会自动不携带 thinking 参数，因此推理模型也不会
-# 把预算耗在思考上。
+# 小声明的依赖：max_tokens <= 64 属于探测级请求，各适配器会跳过思考参数
+# （core/llm/thinking.py::is_probe_request），因此推理模型也不会把预算耗在思考上。
 _TITLE_MAX_TOKENS = 64
 
 # 标题上限：CJK 按字符、西文按词（20 个英文字符会把正常标题拦腰砍断）。

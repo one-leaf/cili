@@ -137,7 +137,15 @@ def test_serialize_basic_request():
         "role": "user",
         "content": [{"type": "input_text", "text": "你好"}],
     }]
-    # 默认 reasoning=medium
+    # max_tokens=4 属探测级 → 不携带 reasoning
+    assert "reasoning" not in body
+    assert "include" not in body
+
+
+def test_serialize_default_reasoning_level():
+    """普通请求默认档位 medium，并请求思考摘要 + 加密内容回放。"""
+    adapter = OpenAIResponsesAdapter(make_config())
+    body = adapter.serialize([], "", None, "gpt-5.1", 4096)
     assert body["reasoning"] == {"effort": "medium", "summary": "auto"}
     assert body["include"] == ["reasoning.encrypted_content"]
 
@@ -166,6 +174,14 @@ def test_serialize_reasoning_off_and_chat_model():
 
     chat = OpenAIResponsesAdapter(make_config(reasoning="medium", model_type="chat"))
     body = chat.serialize([], "", None, "gpt-4o", 100)
+    assert "reasoning" not in body
+    assert "include" not in body
+
+
+def test_serialize_reasoning_skipped_for_probe_request():
+    """探测级 max_tokens（连接探测 / 标题生成）不发 reasoning，避免思考挤占输出。"""
+    adapter = OpenAIResponsesAdapter(make_config(reasoning="medium"))
+    body = adapter.serialize([], "", None, "gpt-5.1", 64)
     assert "reasoning" not in body
     assert "include" not in body
 

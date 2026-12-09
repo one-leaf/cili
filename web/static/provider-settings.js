@@ -120,15 +120,51 @@ async function detectProviderModels(btn) {
 
 // ===== Providers 渲染与收集（模型列表 tab）=====
 
-function renderReasoningOptions(interfaceType, selected) {
-    // openai / openai-responses 的 reasoning.effort 取值域相同（含 minimal）
-    const openaiFamily = interfaceType === 'openai' || interfaceType === 'openai-responses';
-    const opts = openaiFamily
-        ? [['default', '跟随服务端（不传）'], ['off', '关闭 (none)'], ['minimal', '最小 (minimal)'], ['low', '低'], ['medium', '中'], ['high', '高']]
-        : [['default', '跟随服务端（不传）'], ['off', '关闭'], ['low', '低'], ['medium', '中'], ['high', '高']];
-    // 默认档位 medium：新建模型行/旧数据缺省字段时选中「中」
-    return opts.map(function (o) {
-        return '<option value="' + o[0] + '"' + (o[0] === (selected || 'medium') ? ' selected' : '') + '>' + o[1] + '</option>';
+const THINKING_LEVEL_LABELS = {
+    off: '关闭', minimal: '最小', low: '低', medium: '中', high: '高', xhigh: '很高', max: '最大',
+};
+// 各协议缺省可用档位（与 core/llm/thinking.py 的 DEFAULT_LEVELS_BY_PROTOCOL 一致）。
+// xhigh / max 需在模型的 thinking_levels 中显式声明才会出现。
+const DEFAULT_THINKING_LEVELS = {
+    anthropic: ['off', 'low', 'medium', 'high'],
+    openai: ['off', 'minimal', 'low', 'medium', 'high'],
+    'openai-responses': ['off', 'low', 'medium', 'high'],
+};
+const THINKING_LEVEL_ORDER = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
+
+function modelThinkingLevels(interfaceType, m) {
+    m = m || {};
+    if ((m.model_type || 'reasoning') === 'chat') return ['off'];
+    if (Array.isArray(m.thinking_levels) && m.thinking_levels.length) {
+        // 按标准顺序过滤，避免配置值顺序混乱；全部无效时回落协议缺省
+        const levels = THINKING_LEVEL_ORDER.filter(function (lv) {
+            return m.thinking_levels.indexOf(lv) !== -1;
+        });
+        if (levels.length) return levels;
+    }
+    return DEFAULT_THINKING_LEVELS[interfaceType] || DEFAULT_THINKING_LEVELS.anthropic;
+}
+
+// 与后端 resolve_level 一致：越界/未知档就近收窄（先向上再向下），空值按 medium
+function resolveThinkingLevel(levels, requested) {
+    const wanted = THINKING_LEVEL_ORDER.indexOf(requested) !== -1 ? requested : 'medium';
+    if (levels.indexOf(wanted) !== -1) return wanted;
+    const start = THINKING_LEVEL_ORDER.indexOf(wanted);
+    for (let i = start + 1; i < THINKING_LEVEL_ORDER.length; i++) {
+        if (levels.indexOf(THINKING_LEVEL_ORDER[i]) !== -1) return THINKING_LEVEL_ORDER[i];
+    }
+    for (let i = start - 1; i >= 0; i--) {
+        if (levels.indexOf(THINKING_LEVEL_ORDER[i]) !== -1) return THINKING_LEVEL_ORDER[i];
+    }
+    return levels[0];
+}
+
+function renderReasoningOptions(interfaceType, selected, m) {
+    const levels = modelThinkingLevels(interfaceType, m);
+    const active = resolveThinkingLevel(levels, selected);
+    return levels.map(function (lv) {
+        return '<option value="' + lv + '"' + (lv === active ? ' selected' : '') + '>'
+            + (THINKING_LEVEL_LABELS[lv] || lv) + '</option>';
     }).join('');
 }
 
@@ -200,12 +236,33 @@ function renderServerOptions(selected) {
     }).join('');
 }
 
+// 行上缓存模型显式声明的档位，供协议 / model_type 切换后重算时复用
+function rowDeclaredLevels(row) {
+    try {
+        const raw = row.dataset.thinkingLevels;
+        return raw ? JSON.parse(raw) : null;
+    } catch (e) {
+        return null;
+    }
+}
+
+function rerenderRowReasoning(row, iface) {
+    const sel = row.querySelector('.p-model-reasoning');
+    if (!sel) return;
+    const typeSel = row.querySelector('.p-model-type');
+    const isChat = typeSel && typeSel.value === 'chat';
+    sel.innerHTML = renderReasoningOptions(iface, sel.value, {
+        model_type: isChat ? 'chat' : 'reasoning',
+        thinking_levels: rowDeclaredLevels(row),
+    });
+    sel.disabled = Boolean(isChat);
+    sel.title = isChat ? 'chat 模型不发送思考参数' : '';
+}
+
 function refreshReasoningOptions(card) {
     const iface = card.querySelector('.p-interface-type').value || 'anthropic';
     card.querySelectorAll('.p-model-row').forEach(function (row) {
-        const sel = row.querySelector('.p-model-reasoning');
-        if (!sel) return;
-        sel.innerHTML = renderReasoningOptions(iface, sel.value);
+        rerenderRowReasoning(row, iface);
     });
 }
 
@@ -291,7 +348,9 @@ function escAttr(s) { return String(s == null ? '' : s).replace(/"/g, '&quot;');
 function renderModelRow(key, m, iface) {
     m = m || {};
     const type = m.model_type || 'reasoning';
-    return '<div class="p-model-row">'
+    const declared = Array.isArray(m.thinking_levels) && m.thinking_levels.length
+        ? ' data-thinking-levels="' + escAttr(JSON.stringify(m.thinking_levels)) + '"' : '';
+    return '<div class="p-model-row"' + declared + '>'
         + '<input type="text" class="p-model-key" data-model-key="' + escAttr(key) + '" value="' + escAttr(key) + '" placeholder="别名" title="别名（agents 引用它）">'
         + '<input type="text" class="p-model-name" data-model-key="' + escAttr(key) + '" value="' + escAttr(m.name) + '" placeholder="API 模型 ID（留空=用别名）">'
         + '<input type="number" class="p-model-max-output" data-model-key="' + escAttr(key) + '" value="' + (m.max_output_tokens || 32768) + '" title="max_output_tokens：单次响应最大输出 token">'
@@ -309,7 +368,7 @@ function renderModelRow(key, m, iface) {
         + '<span class="group">思考'
         + '<select class="p-model-reasoning" data-model-key="' + escAttr(key) + '"'
         + (type === 'chat' ? ' disabled title="chat 模型不发送思考参数"' : '') + '>'
-        + renderReasoningOptions(iface || 'anthropic', m.reasoning) + '</select></span>'
+        + renderReasoningOptions(iface || 'anthropic', m.reasoning, m) + '</select></span>'
         + '<span class="group">输入模态<span class="modality-group">' + renderModalities(m.input) + '</span></span>'
         + '<span class="p-model-result" data-model-key="' + escAttr(key) + '" hidden></span>'
         + '</div>'
@@ -518,6 +577,9 @@ function collectSiwcProviderConfig(card) {
         spec.max_context_tokens = parseInt(row.querySelector('.p-model-max-context').value) || 200000;
         spec.model_type = row.querySelector('.p-model-type').value;
         spec.reasoning = row.querySelector('.p-model-reasoning').value;
+        // 只回存显式声明的档位；未声明的模型保持空，继续按协议缺省集
+        const declaredLevels = rowDeclaredLevels(row);
+        if (declaredLevels) spec.thinking_levels = declaredLevels;
         spec.input = Array.prototype.map.call(row.querySelectorAll('.p-model-input:checked'), function (el) { return el.value; });
         if (spec.input.indexOf('text') === -1) spec.input.unshift('text');
         models[mkey] = spec;
@@ -779,6 +841,9 @@ function collectProviders() {
             spec.max_context_tokens = parseInt(row.querySelector('.p-model-max-context').value) || 200000;
             spec.model_type = row.querySelector('.p-model-type').value;
             spec.reasoning = row.querySelector('.p-model-reasoning').value;
+            // 只回存显式声明的档位；未声明的模型保持空，继续按协议缺省集
+            const declaredLevels = rowDeclaredLevels(row);
+            if (declaredLevels) spec.thinking_levels = declaredLevels;
             spec.input = Array.prototype.map.call(row.querySelectorAll('.p-model-input:checked'), function (el) { return el.value; });
             if (spec.input.indexOf('text') === -1) spec.input.unshift('text');
             models[mkey] = spec;
@@ -939,10 +1004,10 @@ function collectProviders() {
     list.addEventListener('change', function (e) {
         if (!e.target.classList.contains('p-model-type')) return;
         const row = e.target.closest('.p-model-row');
-        const sel = row && row.querySelector('.p-model-reasoning');
-        if (!sel) return;
-        const isChat = e.target.value === 'chat';
-        sel.disabled = isChat;
-        sel.title = isChat ? 'chat 模型不发送思考参数' : '';
+        if (!row) return;
+        const card = row.closest('.provider-card');
+        const iface = card ? (card.querySelector('.p-interface-type').value || 'anthropic') : 'anthropic';
+        // chat ↔ reasoning 切换：重算可用档位（chat 只有「关闭」）
+        rerenderRowReasoning(row, iface);
     });
 })();

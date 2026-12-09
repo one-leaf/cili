@@ -46,6 +46,7 @@ class ModelSpecRequest(BaseModel):
     model_type: str | None = None
     input: list[str] | None = None
     reasoning: str | None = None
+    thinking_levels: list[str] | None = None
     cache_control: str | None = None
 
 

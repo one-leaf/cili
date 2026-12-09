@@ -226,7 +226,8 @@ def _create_example_config() -> None:
                         "max_context_tokens": 256000,  # 上下文工作预算
                         "model_type": "reasoning",  # reasoning（有思考档位）| chat（无思考设置）
                         "input": ["text", "image"],  # 输入模态：text/image/audio/video/pdf，必须含 text
-                        "reasoning": "default",  # default(不传) | off | low | medium | high；openai / openai-responses 另支持 none/minimal
+                        "reasoning": "medium",  # 思考档位：off | minimal | low | medium | high | xhigh | max（越界档按模型可用集就近收窄）
+                        "thinking_levels": ["off", "low", "medium", "high"],  # 可选：该模型实际支持的档位；省略按协议缺省集，xhigh/max 需显式声明
                         "cache_control": "auto",
                     },
                     "cheap": {

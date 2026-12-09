@@ -509,6 +509,41 @@ class TestModelContextDefaults:
         assert _convert_legacy_model_spec({})["max_context_tokens"] == 200000
 
 
+class TestThinkingLevelsConfig:
+    """thinking_levels 与 reasoning 的解析、往返与旧配置迁移。"""
+
+    def test_resolved_model_roundtrip(self):
+        from core.config import ResolvedModel
+
+        model = ResolvedModel.from_dict({"thinking_levels": ["off", "high", "max"]})
+        assert model.thinking_levels == ["off", "high", "max"]
+        assert model.to_dict()["thinking_levels"] == ["off", "high", "max"]
+
+    def test_model_spec_roundtrip(self):
+        from core.config import ModelSpec
+
+        spec = ModelSpec.from_dict({"reasoning": "high", "thinking_levels": ["off", "high"]})
+        assert spec.reasoning == "high"
+        assert spec.to_dict()["thinking_levels"] == ["off", "high"]
+
+    def test_thinking_levels_default_empty(self):
+        from core.config import ModelSpec, ResolvedModel
+
+        assert ResolvedModel.from_dict({}).thinking_levels == []
+        assert ModelSpec.from_dict({}).thinking_levels == []
+
+    def test_legacy_unknown_effort_maps_to_default(self):
+        from core.config_migrations import _convert_legacy_model_spec
+
+        assert _convert_legacy_model_spec({"name": "x", "reasoning_effort": "default"})["reasoning"] == "medium"
+        assert _convert_legacy_model_spec({"name": "x", "reasoning_effort": "none"})["reasoning"] == "medium"
+
+    def test_legacy_valid_effort_kept(self):
+        from core.config_migrations import _convert_legacy_model_spec
+
+        assert _convert_legacy_model_spec({"name": "x", "reasoning_effort": "high"})["reasoning"] == "high"
+
+
 class TestProtocolDefaults:
     """协议感知的缺省 Base URL 与 api_path 读写。"""
 

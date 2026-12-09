@@ -72,7 +72,8 @@ class ResolvedModel:
     max_context_tokens: int = 200000  # 上下文工作预算（压缩阈值基数）
     model_type: str = "reasoning"  # "reasoning" | "chat"：思考选项按此设置
     input: list[str] = field(default_factory=lambda: ["text", "image"])  # 输入模态，必须含 "text"
-    reasoning: str = "medium"  # 思考档位：default/off/low/medium/high（default=不发参数，交给服务端）
+    reasoning: str = "medium"  # 思考档位：off/minimal/low/medium/high/xhigh/max（缺省按协议可用集）
+    thinking_levels: list[str] = field(default_factory=list)  # 模型可用档位；空 = 按协议缺省集
     cache_control: str = "auto"  # Prompt cache: "auto" (protocol default) | "true" (force) | "false" (disable)
 
     @classmethod
@@ -95,6 +96,7 @@ class ResolvedModel:
             model_type=data.get("model_type", "reasoning"),
             input=list(data.get("input") or ["text", "image"]),
             reasoning=data.get("reasoning", "medium"),
+            thinking_levels=list(data.get("thinking_levels") or []),
             cache_control=data.get("cache_control", "auto"),
         )
 
@@ -115,6 +117,7 @@ class ResolvedModel:
             "model_type": self.model_type,
             "input": list(self.input),
             "reasoning": self.reasoning,
+            "thinking_levels": list(self.thinking_levels),
             "cache_control": self.cache_control,
         }
 
@@ -127,7 +130,8 @@ class ModelSpec:
     max_context_tokens: int = 200000  # 上下文工作预算（压缩阈值基数）
     model_type: str = "reasoning"  # "reasoning" | "chat"
     input: list[str] = field(default_factory=lambda: ["text", "image"])
-    reasoning: str = "medium"  # 取值域按 provider 的 protocol 各自定义
+    reasoning: str = "medium"  # 思考档位（取值域见 core/llm/thinking.py）
+    thinking_levels: list[str] = field(default_factory=list)  # 该模型可用档位；空 = 按协议缺省集
     cache_control: str = "auto"
 
     @classmethod
@@ -139,6 +143,7 @@ class ModelSpec:
             model_type=data.get("model_type", "reasoning"),
             input=list(data.get("input") or ["text", "image"]),
             reasoning=data.get("reasoning", "medium"),
+            thinking_levels=list(data.get("thinking_levels") or []),
             cache_control=data.get("cache_control", "auto"),
         )
 
@@ -150,6 +155,7 @@ class ModelSpec:
             "model_type": self.model_type,
             "input": list(self.input),
             "reasoning": self.reasoning,
+            "thinking_levels": list(self.thinking_levels),
             "cache_control": self.cache_control,
         }
 
@@ -499,6 +505,7 @@ class Config:
             model_type=spec.model_type,
             input=list(spec.input),
             reasoning=spec.reasoning,
+            thinking_levels=list(spec.thinking_levels),
             cache_control=spec.cache_control,
         )
 

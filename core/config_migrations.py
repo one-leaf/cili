@@ -16,6 +16,11 @@ _LEGACY_MODEL_SPEC_EXCLUDE = {"name", "protocol", "interface_type", "api_key", "
 
 def _convert_legacy_model_spec(obj: dict) -> dict:
     """旧角色模型对象 → 新 ModelSpec 字段（multimodal/reasoning_effort 转换，temperature 丢弃）。"""
+    from core.llm.thinking import (  # 延迟导入：config 导入期不能拉 llm 包
+        DEFAULT_LEVEL,
+        is_valid_level,
+    )
+
     spec = {k: v for k, v in obj.items() if k not in _LEGACY_MODEL_SPEC_EXCLUDE}
     spec["name"] = obj.get("name", "")
     spec["max_output_tokens"] = int(obj.get("max_tokens", 32768))
@@ -23,7 +28,8 @@ def _convert_legacy_model_spec(obj: dict) -> dict:
     if "multimodal" in obj:
         spec["input"] = ["text", "image"] if obj.get("multimodal") else ["text"]
     effort = obj.get("reasoning_effort", "")
-    spec["reasoning"] = effort if effort else "medium"
+    # 旧值 default/none 等不在统一档位域内，统一映射缺省档
+    spec["reasoning"] = effort if is_valid_level(effort) else DEFAULT_LEVEL
     return spec
 
 

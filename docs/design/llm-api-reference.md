@@ -76,7 +76,37 @@ Base URL 与路径拼接由 `adapter.join_api_url` 处理（base 自带 `/v1` �
 - 识别：`SERVER_TOOL_NAMES`（`core.tools.deepseek_web`）；工具列表中带 `cache_control` 的
   服务端工具不参与本地缓存断点。
 
-## 六、模型清单
+## 六、思考档位
+
+应用层只有一套档位，取值域 `off | minimal | low | medium | high | xhigh | max`，存于模型配置的
+`reasoning`。各协议适配器把它翻译成自己的线上字段（`core/llm/thinking.py`）。
+
+**可用档位**：模型可用 `thinking_levels` 显式声明，省略时按协议缺省集。
+
+| 协议 | 缺省可用档 |
+|---|---|
+| `anthropic` | `off/low/medium/high` |
+| `openai` | `off/minimal/low/medium/high` |
+| `openai-responses` | `off/low/medium/high` |
+
+`xhigh` / `max` 一律需显式声明；`model_type: "chat"` 恒为 `off`。请求档不在可用集时**就近收窄**
+（先向上找、再向下找），不报错。
+
+**线上字段**：只有 `off` 需要显式开关，其余档位只发 effort，不发开关。
+
+| 档位 | Anthropic | OpenAI Chat | OpenAI Responses |
+|---|---|---|---|
+| `off` | `thinking:{type:"disabled"}`（不带 `output_config`） | `reasoning_effort:"none"` | `reasoning:{effort:"none"}` |
+| 其余 | 只有 `output_config:{effort}` | 只有 `reasoning_effort` | `reasoning:{effort,summary:"auto"}` + 回放思考 |
+
+要点：
+
+- `off` 时**不能**同时带 `output_config`——两者并存会重新开启思考（网关实测）。
+- Anthropic 省略 `thinking` 视为开启，因此非 `off` 档不发 `thinking.type`。
+- Anthropic 适配器对探测级请求（`max_tokens` ≤ 64，连接探测 / 标题生成）不发思考参数。
+- 思考与正文共享 `max_tokens`；小上限时注意留足正文空间（不自动抬高）。
+
+## 七、模型清单
 
 - 探测路由 `POST /api/config/detect-models`：
   - anthropic：`GET {base}/v1/models?limit=100`（跟随 `has_more/last_id`）；
@@ -86,7 +116,7 @@ Base URL 与路径拼接由 `adapter.join_api_url` 处理（base 自带 `/v1` �
   ChatGPT 目录 `{models:[{slug,visibility}]}`。
 - 拉取：`discovery.fetch_model_ids`。
 
-## 七、错误与重试要点
+## 八、错误与重试要点
 
 - 429 细分为限流（重试）与配额/余额（不重试）；`retry-after` 头与响应体提示均被识别。
 - 5xx/连接错误按退避重试；`CILI_LLM_TOTAL_RETRY_TIMEOUT` 控制总时长（默认 300s）。

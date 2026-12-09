@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 from typing import Any, Iterable
 
 from core.llm.adapter import Adapter, merge_consecutive_same_role
+from core.llm.thinking import is_probe_request, resolve_level, thinking_disabled
 from core.llm.types import (
     ContentBlock,
     Message,
@@ -246,7 +247,9 @@ class OpenAIAdapter(Adapter):
             b.get("type") == "redacted_thinking" or b.get("signature")
             for b in parts.reasoning
         )
-        if replayable and self.config.reasoning != "off":
+        if replayable and not thinking_disabled(
+            self.config, getattr(self.config, "reasoning", None)
+        ):
             msg_dict["thinking_blocks"] = parts.reasoning
         if parts.tool_calls:
             msg_dict["tool_calls"] = parts.tool_calls
@@ -432,15 +435,14 @@ class OpenAIAdapter(Adapter):
         if sys_list is not None:
             body["system"] = sys_list
 
-        # Reasoning effort for reasoning models（openai 取值域，§models-provider-design）
-        # default：不发送，由 API/网关默认行为决定；off → "none"；其余直传
-        # chat 模型（非推理模型）不携带 reasoning_effort
-        reasoning = self.config.reasoning
+        # 思考档位：只有 off 特殊（"none"），其余直传 effort。
+        # chat 模型（非推理模型）与探测级请求不携带 reasoning_effort。
         if (
-            reasoning and reasoning != "default"
-            and getattr(self.config, "model_type", "reasoning") != "chat"
+            getattr(self.config, "model_type", "reasoning") != "chat"
+            and not is_probe_request(max_tokens)
         ):
-            body["reasoning_effort"] = "none" if reasoning == "off" else reasoning
+            level = resolve_level(self.config, getattr(self.config, "reasoning", None))
+            body["reasoning_effort"] = "none" if level == "off" else level
 
         if tools:
             body["tools"] = self._convert_tools(tools)

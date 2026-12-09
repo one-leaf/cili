@@ -22,6 +22,7 @@ from typing import Any, Iterable
 
 from core.llm.adapter import Adapter, merge_consecutive_same_role
 from core.llm.errors import LLMStreamFailedError
+from core.llm.thinking import is_probe_request, resolve_level
 from core.llm.types import (
     ContentBlock,
     Message,
@@ -104,22 +105,22 @@ class OpenAIResponsesAdapter(Adapter):
             for t in tools
         ]
 
-    def _apply_reasoning(self, body: dict[str, Any]) -> None:
-        """按 reasoning 档位设置 Responses 的 reasoning.effort。
+    def _apply_reasoning(self, body: dict[str, Any], max_tokens: int) -> None:
+        """按思考档位设置 Responses 的 reasoning.effort。
 
-        - default：不发送，交给服务端默认
-        - off：effort="none"
-        - 其余档位直传；同时请求 summary 以便界面展示思考摘要
+        - ``off``：``effort="none"``
+        - 其余档位：直传；同时请求 summary 以便界面展示思考摘要
+        - chat 模型 / 探测级请求：不携带 reasoning
         """
         if getattr(self.config, "model_type", "reasoning") == "chat":
             return
-        effort = self.config.reasoning
-        if not effort or effort == "default":
+        if is_probe_request(max_tokens):
             return
-        if effort == "off":
+        level = resolve_level(self.config, getattr(self.config, "reasoning", None))
+        if level == "off":
             body["reasoning"] = {"effort": "none"}
             return
-        body["reasoning"] = {"effort": effort, "summary": "auto"}
+        body["reasoning"] = {"effort": level, "summary": "auto"}
         # store=false 时必须显式索取加密思考内容，才能在下一轮原样回传
         body["include"] = list(_REASONING_INCLUDE)
 
@@ -335,7 +336,7 @@ class OpenAIResponsesAdapter(Adapter):
         # Responses 对输出上限有下限要求
         body["max_output_tokens"] = max(int(max_tokens or 0), _MIN_OUTPUT_TOKENS)
 
-        self._apply_reasoning(body)
+        self._apply_reasoning(body, max_tokens)
 
         if tools:
             body["tools"] = self._convert_tools(tools)

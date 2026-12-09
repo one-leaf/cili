@@ -47,38 +47,43 @@ class TestAnthropicAdapter:
         )
 
     def test_thinking_disabled_for_off(self):
-        """reasoning='off' 显式发 thinking.disabled。
+        """reasoning='off' 显式发 thinking.disabled，且不附带 output_config。
 
         回归：部分网关（litellm 等）对「不传 thinking」的默认是**开**思考，
-        原先只「不发」等于没关（实测单次判定 ~27s vs 关掉后 ~6s）。
+        只「不发」等于没关；而 disabled 与 output_config 同时出现会被重新开启。
         """
-        assert self._body_with_reasoning("off")["thinking"] == {"type": "disabled"}
+        body = self._body_with_reasoning("off")
+        assert body["thinking"] == {"type": "disabled"}
+        assert "output_config" not in body
 
-    def test_thinking_absent_for_default(self):
-        """reasoning='default' 不发 thinking 参数，交给服务端默认。"""
-        assert "thinking" not in self._body_with_reasoning("default")
+    def test_thinking_effort_for_non_off(self):
+        """其余档位只发 output_config.effort，不发 thinking.type（省略即开思考）。"""
+        body = self._body_with_reasoning("high")
+        assert body["output_config"] == {"effort": "high"}
+        assert "thinking" not in body
 
-    def test_thinking_budget_for_high(self):
-        assert self._body_with_reasoning("high")["thinking"] == {
-            "type": "enabled", "budget_tokens": 10000,
-        }
+    def test_thinking_level_clamped_to_supported(self):
+        """xhigh 不在缺省可用集 → 就近收窄到 high。"""
+        body = self._body_with_reasoning("xhigh")
+        assert body["output_config"] == {"effort": "high"}
 
-    def test_thinking_budget_shrinks_with_max_tokens(self):
+    def test_thinking_levels_declared_expand_options(self):
+        """显式声明 thinking_levels 后，max 可用且原样发送。"""
         config = ResolvedModel(
-            name="m", api_key="key", base_url="https://api.anthropic.com",
-            protocol="anthropic", reasoning="medium",
+            name="m", api_key="key", base_url="https://example.com",
+            protocol="anthropic", reasoning="max",
+            thinking_levels=["off", "low", "high", "max"],
         )
         body = AnthropicAdapter(config).serialize(
             [Message(role="user", content="hi")],
-            system="", tools=None, model="m", max_tokens=2000,
+            system="", tools=None, model="m", max_tokens=32768,
         )
-        assert body["thinking"] == {"type": "enabled", "budget_tokens": 1999}
+        assert body["output_config"] == {"effort": "max"}
 
-    def test_thinking_skipped_when_budget_below_api_minimum(self):
-        """回归：连接探测用 max_tokens=10，预算收窄到 9 会被 API 以 400 拒绝
-        （budget_tokens >= 1024）；此时应不携带 thinking 参数。"""
+    def test_thinking_skipped_for_probe_max_tokens(self):
+        """连接探测这类极小的 max_tokens 不携带思考参数，避免挤占输出。"""
         config = ResolvedModel(
-            name="m", api_key="key", base_url="https://api.anthropic.com",
+            name="m", api_key="key", base_url="https://example.com",
             protocol="anthropic", reasoning="low",
         )
         body = AnthropicAdapter(config).serialize(
@@ -86,9 +91,10 @@ class TestAnthropicAdapter:
             system="", tools=None, model="m", max_tokens=10,
         )
         assert "thinking" not in body
+        assert "output_config" not in body
 
     def test_thinking_skipped_for_chat_model(self):
-        """model_type='chat' 不发送 thinking，即使配置了 medium 档位。"""
+        """model_type='chat' 不发送任何思考参数，即使配置了 medium 档位。"""
         config = ResolvedModel(
             name="chat-model",
             api_key="key",
@@ -102,6 +108,7 @@ class TestAnthropicAdapter:
             system="", tools=None, model="chat-model", max_tokens=100,
         )
         assert "thinking" not in body
+        assert "output_config" not in body
 
     def test_translate_stream_signature_delta(self, adapter):
         """Anthropic 流式 signature_delta 必须转成 StreamChunk，供 thinking 重放。"""
@@ -289,6 +296,18 @@ class TestOpenAIAdapter:
 
     def test_reasoning_effort_skipped_for_chat_model(self):
         assert "reasoning_effort" not in self._body("medium", model_type="chat")
+
+    def test_reasoning_effort_skipped_for_probe_request(self):
+        """探测级 max_tokens（连接探测 / 标题生成）不发 reasoning_effort。"""
+        config = ResolvedModel(
+            name="gpt-5.1", api_key="sk-test-key", base_url="https://api.openai.com",
+            protocol="openai", reasoning="medium",
+        )
+        body = OpenAIAdapter(config).serialize(
+            [Message(role="user", content="hi")],
+            system="", tools=None, model="gpt-5.1", max_tokens=64,
+        )
+        assert "reasoning_effort" not in body
 
     def test_parse_modelscope_null_fields(self, adapter):
         """ModelScope 响应带显式 null 字段（tool_calls/function_calls、空 content），parse 不得崩。"""
