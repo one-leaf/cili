@@ -213,7 +213,7 @@ class TestOffice2PDFConversion:
         result = tool.execute(file_path="a.docx")
 
         assert not result.is_error
-        assert (tmp_path / "a.converted.pdf").exists()
+        assert (tmp_path / "a.docx.converted.pdf").exists()
         assert (tmp_path / "a.pdf").read_bytes() == b"%PDF-1.7 latex output"
 
     def test_converted_name_is_reused_without_registry(self, tmp_path, cache_dir, fake_worker):
@@ -227,8 +227,43 @@ class TestOffice2PDFConversion:
             assert not result.is_error
 
         assert (tmp_path / "a.pdf").read_bytes() == b"%PDF-1.7 latex output"
-        assert (tmp_path / "a.converted.pdf").exists()
-        assert not (tmp_path / "a.converted-2.pdf").exists()
+        assert (tmp_path / "a.docx.converted.pdf").exists()
+        assert not (tmp_path / "a.docx.converted-2.pdf").exists()
+
+    def test_same_stem_different_extensions_do_not_collide(self, tmp_path, cache_dir, fake_worker):
+        """同名不同扩展名（a.xlsx / a.pptx）的回退输出必须落在不同文件，不能互相覆盖。"""
+        (tmp_path / "a.xlsx").write_bytes(b"fake xlsx")
+        (tmp_path / "a.pptx").write_bytes(b"fake pptx")
+        (tmp_path / "a.pdf").write_bytes(b"%PDF-1.7 latex output")
+        tool = Office2PDFTool(cwd=str(tmp_path))
+
+        assert not tool.execute(file_path="a.xlsx").is_error
+        assert not tool.execute(file_path="a.pptx").is_error
+
+        assert (tmp_path / "a.xlsx.converted.pdf").exists()
+        assert (tmp_path / "a.pptx.converted.pdf").exists()
+
+    def test_legacy_converted_name_is_reused_when_registry_owns_it(self, tmp_path):
+        """旧版留下的 <stem>.converted.pdf 若仍是本工具为该源生成，沿用旧路径。"""
+        import hashlib
+
+        from core.tools.office2pdf import _default_output_path, _storage_key
+
+        src = tmp_path / "a.docx"
+        src.write_bytes(b"fake docx")
+        (tmp_path / "a.pdf").write_bytes(b"%PDF-1.7 latex output")
+        legacy = tmp_path / "a.converted.pdf"
+        legacy.write_bytes(b"%PDF-1.7 converted")
+
+        def _entry(path):
+            return {
+                "source": _storage_key(str(src)),
+                "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+            }
+
+        generated = {_storage_key(str(legacy)): _entry(legacy)}
+
+        assert _default_output_path(str(src), generated) == str(legacy)
 
     def test_default_output_replaces_own_previous_pdf(self, tmp_path, cache_dir, fake_worker):
         """自己生成的默认输出在源文件更新后仍写回原路径，不堆 .converted 副本。"""

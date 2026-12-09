@@ -158,6 +158,19 @@ class _ServerToolBase(Tool):
                 "Switch to a supported model, or use the web_search/browser tools instead.",
                 error=True,
             )
+        if "no fallback model group" in lowered:
+            # 网关侧配置问题（上游模型组缺 fallback），不是模型能力缺失：
+            # 不标记 mark_unsupported（那会掩盖「配置没配好」，30 分钟后重探仍是同一错）。
+            logger.warning(
+                f"[{self.name}] 网关未给上游模型组配置 fallback: {text[:300]}"
+            )
+            return ToolResult(
+                "Error: the gateway has no fallback model group configured for this "
+                "model (upstream routing error, not a tool/parameter problem). "
+                "Use web_search/browser instead, or ask the gateway administrator to "
+                f"add a fallback. Details: {text[:400]}",
+                error=True,
+            )
         logger.warning(f"[{self.name}] DeepSeek 联网请求失败: {text[:300]}")
         return ToolResult(f"Error: DeepSeek web request failed: {text[:800]}", error=True)
 

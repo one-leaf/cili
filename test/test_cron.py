@@ -745,6 +745,27 @@ class TestTool:
         assert result.error
         assert "只读" in result.output
 
+    def test_run_receipt_says_async_and_history_reports_running(self, cron_env, monkeypatch):
+        """run 回执说明异步；history 在运行中回执点名 slot，而不是空历史。"""
+        ws = cron_env["workspace_uuid"]
+        job = service.create_job({
+            "name": "异步回执", "workspace_uuid": ws,
+            "schedule": {"type": "interval", "minutes": 10},
+            "content": {"task": "x"},
+        })
+        monkeypatch.setattr(
+            "core.cron.engine.CronEngine._submit", lambda self, dispatch: None)
+        tool = self._tool(ws)
+
+        run = tool.execute(action="run", name=job.id)
+        assert not run.error
+        assert "asynchronously" in run.output
+
+        history = tool.execute(action="history", name=job.id)
+        assert not history.error
+        assert "in progress" in history.output
+        assert job.id in history.output
+
 
 class TestToolOwnership:
     def _tool(self, ws):

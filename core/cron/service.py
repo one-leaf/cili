@@ -271,3 +271,13 @@ def run_now(workspace_uuid: str, job_id: str) -> str:
 def history(workspace_uuid: str, job_id: str, limit: int = 20) -> list[dict[str, Any]]:
     get_job(workspace_uuid, job_id)
     return _engine().history(workspace_uuid, job_id, limit)
+
+
+def running_slot(workspace_uuid: str, job_id: str) -> str:
+    """当前正在跑的那一轮 slot；没在跑返回空串。
+
+    记录在 state.running 里：run_now 写入、_finish 清空。history 立即读为空
+    多半就是这一轮还没跑完，回执可据此说明原因。
+    """
+    running = store.load_state(workspace_uuid, job_id).running
+    return str((running or {}).get("slot") or "")

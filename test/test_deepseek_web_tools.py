@@ -328,6 +328,21 @@ class TestWebSearchTool:
         assert result.error
         assert not is_unsupported(model.name)
 
+    def test_gateway_no_fallback_is_translated_without_disabling(self, install_client):
+        """网关侧 fallback 缺失：翻译成配置问题，不标记 mark_unsupported。"""
+        install_client(exc=_HTTPLikeError(
+            "HTTP 400 No fallback model group found for lookup_groups=deepseek-v4.1"
+        ))
+        model = _model()
+        tool = DeepSeekWebSearchTool(model_provider=lambda: model)
+
+        result = tool.execute(query="q")
+
+        assert result.error
+        assert "fallback" in result.output.lower()
+        assert "gateway" in result.output.lower()
+        assert not is_unsupported(model.name)
+
 
 # ========== 读链接工具 ==========
 

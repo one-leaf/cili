@@ -382,8 +382,10 @@ class BrowserStorageTool(BrowserActionTool):
         "action": {"type": "string", "enum": ["get", "set", "remove", "clear"]},
         "kind": {"type": "string", "enum": ["cookie", "local", "session"]},
         "url": {"type": "string", "description": "Same-site URL for cookie get."},
-        "cookie": {"type": "object", "description": "Cookie object for cookie set."},
-        "key": {"type": "string", "description": "Storage key for local/session."},
+        "cookie": {"type": "object",
+                   "description": "Cookie object for cookie set/remove: {name, value?, domain?, path?}."},
+        "key": {"type": "string",
+                "description": "Storage key for local/session, or cookie name for cookie remove."},
         "value": {"type": "string", "description": "Storage value for local/session set."},
         "tab_index": TAB,
     }, ("action",))
@@ -403,14 +405,16 @@ class BrowserStorageTool(BrowserActionTool):
                 return self._actions.execute(action="set_cookie", cookie=cookie,
                                              tab_index=tab_index)
             if action == "remove":
-                if not key:
+                # 与 set 对称：既接受 cookie 对象（name/domain/path），也接受 key 字符串
+                cookie = cookie or {}
+                name = cookie.get("name") or key
+                if not name:
                     return ToolResult(
-                        "Error: key (cookie name) is required for cookie remove",
+                        "Error: cookie (with name) or key is required for cookie remove",
                         error=True,
                     )
-                cookie = cookie or {}
                 return self._actions.execute(
-                    action="remove_cookie", name=key,
+                    action="remove_cookie", name=name,
                     domain=cookie.get("domain"), path=cookie.get("path"),
                     tab_index=tab_index,
                 )
@@ -530,8 +534,11 @@ class BrowserVerifyTool(BrowserActionTool):
                     "kind": {"type": "string",
                              "enum": ["visible", "text", "value", "count", "url", "status"]},
                     "target": {"type": "string",
-                               "description": "Ref/selector (or URL regex for status)."},
-                    "expected": {"description": "Expected value."},
+                               "description": "Ref/selector for visible/text/value/count; "
+                                              "URL regex to pick a captured request for status; "
+                                              "ignored for url (the current page URL is checked)."},
+                    "expected": {"description": "Expected value. For kind=url: a substring of "
+                                                "the current URL (or exact match with match=equals)."},
                     "match": {"type": "string", "enum": ["contains", "equals"]},
                 },
                 "required": ["kind"],

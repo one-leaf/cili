@@ -50,7 +50,7 @@ PDF 落盘缓存，源文件变更才重转。
 
 | action | 行为 |
 |---|---|
-| `convert`（默认） | 单个文档转 PDF；输出路径缺省为源同目录 `.pdf`（同名文件不是本工具为该源生成的，改用 `<stem>.converted.pdf`，不覆盖既有的同名 PDF）；支持 `timeout` |
+| `convert`（默认） | 单个文档转 PDF；输出路径缺省为源同目录 `.pdf`（同名文件不是本工具为该源生成的，改用 `<stem>.<ext>.converted.pdf`（带源扩展名，避免同名不同扩展名互相覆盖；旧的 `<stem>.converted.pdf` 若仍归本工具生成则沿用），不覆盖既有的同名 PDF）；支持 `timeout` |
 | `sync` | 批量同步一个或全部工作区的预览缓存，清理过期项 |
 | `diagnose` | 报告已注册的 Office/WPS COM ProgID，用于排查转换失败 |
 

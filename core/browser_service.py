@@ -246,6 +246,21 @@ def _url_matches(url: str, pattern: str) -> bool:
         return pattern.lower() in url.lower()
 
 
+def _glob_anchor_note(pattern: str) -> str:
+    """pattern 收尾无通配时提示 glob 锚定整串，含 ? 的 URL 不会被覆盖。
+
+    Playwright 的 URL glob 转成正则后带 ``$``；``**/x.json`` 不匹配
+    ``x.json?query=1``，而回执原本完全一样，调用方无从区分。
+    """
+    p = (pattern or "").strip()
+    if not p or p.endswith("*") or "?" in p:
+        return ""
+    return (
+        "\nNote: Playwright globs are anchored to the full URL, so a query string "
+        "(?key=value) is not covered by this pattern; use `*` at the end to include it."
+    )
+
+
 def _status_matches(status: int, expr: str) -> bool:
     """状态筛选：failed / 4xx / 500 / 200-299。"""
     expr = (expr or "").strip().lower()
@@ -1037,8 +1052,9 @@ class BrowserService:
             with self._recovery_lock:
                 self._recovering = False
         return ToolResult(
-            "Browser reset: Chrome was stopped and all session connections were "
-            "invalidated. The next browser action will restart Chrome automatically."
+            "Browser reset: the browser process (Edge or Chrome) was stopped and all "
+            "session connections were invalidated. The next browser action will restart "
+            "it automatically."
         )
 
     def _ensure_playwright(self) -> bool:
@@ -2478,12 +2494,20 @@ class BrowserService:
         try:
             return self._run_in_worker(_do_navigate_tab, timeout=_NAV_WORKER_TIMEOUT)
         except TimeoutError as e:
+            # worker 超时后不能再跨线程关页（违反 Playwright 单线程约束），
+            # 新建的 tab 可能残留，如实告知并让用户显式 list/close。
+            leftover = (
+                "\nIf tab_index was omitted, a new tab may have been left open; "
+                "call browser_tabs(action=\"list\") to check."
+                if tab_index is None else ""
+            )
             return ToolResult(
                 f"Browser navigate timed out ({e}).\n"
                 "The page may be blocked by a native dialog (print preview, "
                 "certificate/permission prompt) or a frozen renderer.\n"
                 "Recovery was started automatically; if the next call still fails, "
-                "close the blocking dialog and retry, or call browser(action=\"reset\").",
+                "close the blocking dialog and retry, or call browser(action=\"reset\")."
+                + leftover,
                 error=True,
             )
         except Exception as e:
@@ -3471,13 +3495,14 @@ class BrowserService:
                                status=status, headers=headers, body=body)
                     route.fulfill(status=status, body=body, headers=headers or {})
                 page.route(pattern, _mock)
-                return ToolResult(f"Route mocked: {pattern} -> {status}")
+                note = _glob_anchor_note(pattern)
+                return ToolResult(f"Route mocked: {pattern} -> {status}" + note)
             if action == "abort":
                 def _abort(route):
                     _log_route(req_buf, route.request, "abort")
                     route.abort()
                 page.route(pattern, _abort)
-                return ToolResult(f"Route aborted: {pattern}")
+                return ToolResult(f"Route aborted: {pattern}" + _glob_anchor_note(pattern))
             if action == "delay":
                 def _delayed(route):
                     # 不能用 time.sleep：route 回调跑在 Playwright 调度线程上，
@@ -3493,7 +3518,8 @@ class BrowserService:
                     except Exception:  # noqa: BLE001
                         pass
                 page.route(pattern, _delayed)
-                return ToolResult(f"Route delayed {delay_ms}ms: {pattern}")
+                return ToolResult(f"Route delayed {delay_ms}ms: {pattern}"
+                                  + _glob_anchor_note(pattern))
             return ToolResult(f"Error: unknown route action '{action}'", error=True)
 
         return self._execute_operation("route", _do_route, tab_index=tab_index)
@@ -3729,8 +3755,8 @@ class BrowserService:
             if page.url != before:
                 if page.url == "about:blank":
                     return ToolResult(
-                        f"Went back to about:blank; the previous page ({before}) "
-                        "is no longer open.",
+                        f"Went back to about:blank (this tab has no earlier page); "
+                        f"forward returns to {before}.",
                         meta={"url": page.url, "previous_url": before},
                     )
                 return ToolResult(f"Navigated back to {page.url}")

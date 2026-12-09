@@ -356,11 +356,16 @@ class LatexTool(Tool):
 
             # Check result
             if result.returncode != 0:
-                # Extract error from output
+                # 只回报提取到的错误 + 最后一小段上下文；整份 TeX 日志是千行级噪音，
+                # 回吐会给主对话塞进大量无关内容。
                 error_msg = self._extract_error(result.stdout + result.stderr)
+                tail_lines = [
+                    ln for ln in (result.stdout or "").splitlines() if ln.strip()
+                ][-8:]
+                context = ("\n\nLast lines:\n" + "\n".join(tail_lines)
+                           if tail_lines else "")
                 return ToolResult(
-                    f"Compilation failed:\n{error_msg}\n\n"
-                    f"Full output:\n{result.stdout[-2000:] if result.stdout else ''}",
+                    f"Compilation failed:\n{error_msg}{context}",
                     error=True
                 )
 

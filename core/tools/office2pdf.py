@@ -107,14 +107,20 @@ def _owns_output(generated: dict, output_path: str, source_path: str) -> bool:
 def _default_output_path(source_abs: str, generated: dict) -> str:
     """默认输出：<stem>.pdf；同名文件不是本工具为这份源文件生成的，改用 .converted 系列名。
 
-    避免把别处（如同名 latex 输出）的 PDF 静默覆盖掉。`.converted.pdf` 也只占一个
-    固定名字：登记表丢失时最多覆盖上一次的 .converted 副本，不会无限堆 -2/-3。
+    避免把别处（如同名 latex 输出）的 PDF 静默覆盖掉。回退名带源扩展名
+    （``<stem>.<ext>.converted.pdf``）：同名不同扩展名的源（a.xlsx / a.pptx）
+    不再撞到同一个 .converted 文件而互相覆盖。旧的 ``<stem>.converted.pdf``
+    若仍是本工具为该源生成的，继续沿用，避免历史路径跳变。
     """
-    stem = os.path.splitext(source_abs)[0]
-    primary = f"{stem}.pdf"
+    base, suffix = os.path.splitext(source_abs)
+    ext = suffix.lstrip(".").lower()
+    primary = f"{base}.pdf"
     if not os.path.exists(primary) or _owns_output(generated, primary, source_abs):
         return primary
-    return f"{stem}.converted.pdf"
+    legacy = f"{base}.converted.pdf"
+    if os.path.exists(legacy) and _owns_output(generated, legacy, source_abs):
+        return legacy
+    return f"{base}.{ext}.converted.pdf" if ext else legacy
 
 
 class Office2PDFTool(Tool):
@@ -127,7 +133,7 @@ class Office2PDFTool(Tool):
 
 Supported: .doc/.docx/.docm/.rtf, .xls/.xlsx/.xlsm/.xlsb, .ppt/.pptx/.pptm/.ppsx/.ppsm/.potx.
 The source opens read-only (macros and external links disabled); conversion runs in an isolated worker with a timeout. Results are cached by path + mtime + size.
-Default output is <filename>.pdf next to the source file; if that name is taken by a file this tool did not generate, the output goes to <filename>.converted.pdf instead. Use output_path/overwrite to change that.
+Default output is <filename>.pdf next to the source file; if that name is taken by a file this tool did not generate, the output goes to <filename>.<ext>.converted.pdf instead. Use output_path/overwrite to change that.
 
 action="sync" batch-syncs workspace documents into {workspace}/.cili/cache/pdf/ and removes stale cached PDFs (used by the office-pdf-sync cron; never touches user files).
 action="diagnose" reports registered Office/WPS COM ProgIDs; use it for "invalid class string" / "class not registered" failures.
@@ -161,7 +167,7 @@ Use this instead of ad-hoc COM scripts.
                 "type": "string",
                 "description": "Optional output PDF path. Defaults to <filename>.pdf next to the "
                                "source file; if a different file already has that name, the "
-                               "default output becomes <filename>.converted.pdf instead.",
+                               "default output becomes <filename>.<ext>.converted.pdf instead.",
             },
             "overwrite": {
                 "type": "boolean",

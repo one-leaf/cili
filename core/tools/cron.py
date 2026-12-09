@@ -211,7 +211,8 @@ class CronTool(Tool):
                     return ToolResult("Error: 'name' is required for history", error=True)
                 workspace, job = self._resolve(name, workspace_uuid)
                 records = service.history(workspace, job.id, limit)
-                return self._format_history(job, records)
+                return self._format_history(
+                    job, records, running_slot=service.running_slot(workspace, job.id))
             if action == "run":
                 if not name:
                     return ToolResult("Error: 'name' is required for run", error=True)
@@ -219,7 +220,8 @@ class CronTool(Tool):
                 slot = service.run_now(workspace, job.id)
                 return ToolResult(
                     f"Task '{job.name}' triggered (extra run).\n"
-                    f"Slot: {slot} — find this run in action='history'.")
+                    f"Slot: {slot} — it runs asynchronously; call action='history' "
+                    "again in a few seconds to see the result.")
             if action == "delete":
                 if not name:
                     return ToolResult("Error: 'name' is required for delete", error=True)
@@ -411,8 +413,12 @@ class CronTool(Tool):
             lines.append("")
         return ToolResult("\n".join(lines))
 
-    def _format_history(self, job, records: list[dict]) -> ToolResult:
+    def _format_history(self, job, records: list[dict], running_slot: str = "") -> ToolResult:
         if not records:
+            if running_slot:
+                return ToolResult(
+                    f"No run history yet for task '{job.name}' — a run is currently "
+                    f"in progress (slot {running_slot}); it is recorded when it finishes.")
             return ToolResult(f"No run history for task '{job.name}'.")
         lines = [f"Run history for '{job.name}' ({len(records)}):"]
         for record in records:

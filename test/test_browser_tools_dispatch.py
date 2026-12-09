@@ -201,6 +201,15 @@ class TestWrapperMapping:
             action="storage_clear", storage_kind="session", tab_index=None,
         )
 
+    def test_cookie_remove_accepts_cookie_object_without_key(self):
+        """remove 与 set 对称：cookie 对象里的 name 优先，无需再传 key。"""
+        tool = _tool(BrowserStorageTool)
+        tool.execute(action="remove", cookie={"name": "sid", "domain": "x.com"})
+        tool._actions.execute.assert_called_once_with(
+            action="remove_cookie", name="sid", domain="x.com", path=None,
+            tab_index=None,
+        )
+
     def test_api_mapping(self):
         tool = _tool(BrowserApiTool)
         tool.execute(url="https://x/api", method="POST", json={"a": 1}, headers={"h": "v"})

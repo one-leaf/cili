@@ -340,6 +340,8 @@ class TestMessageBusTool:
         result = tool.execute(action="send_to_agent", to_agent="worker-1", message="hello")
         assert not result.error
         assert "sent" in result.output.lower()
+        # 被注入为 background_notification 自动消费，不会再出现在对方 receive 里
+        assert "will not appear" in result.output
         msgs = self.bus.receive("worker-session")
         assert len(msgs) == 1
 

@@ -384,6 +384,19 @@ class TestGlobToolBoundary:
         lines = [line for line in result.output.strip().split('\n') if line.strip() and not line.startswith('(Results')]
         assert len(lines) <= 5
 
+    def test_brace_expansion_matches_each_extension(self, glob_tool, test_workspace):
+        """花括号 pattern（**/*.{js,md}）展开后能命中，不再静默为空。"""
+        for name in ("brace_a.js", "brace_b.md", "brace_c.txt"):
+            with open(os.path.join(test_workspace, name), "w") as f:
+                f.write("x")
+
+        result = glob_tool.execute(path=test_workspace, pattern="*.{js,md}")
+
+        assert result.error is False
+        assert "brace_a.js" in result.output
+        assert "brace_b.md" in result.output
+        assert "brace_c.txt" not in result.output
+
 
 # ========== Read / Write Path Boundary ==========
 

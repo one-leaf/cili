@@ -131,7 +131,11 @@ class MessageBusTool(Tool):
                     "Check available agents (list_agents action) — the message was not sent.",
                     error=True,
                 )
-            return ToolResult(f"Message sent to agent '{to_agent}'")
+            return ToolResult(
+                f"Message sent to agent '{to_agent}'. It is injected into that "
+                "agent's next iteration as a background notification and consumed "
+                "automatically; it will not appear in that agent's `receive` action."
+            )
 
         elif action == "receive":
             messages = bus.receive(current_session_id, mark_read=True)

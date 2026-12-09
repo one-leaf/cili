@@ -22,7 +22,8 @@ class TextbookReadTool(TextbookToolBase):
             "book": {"type": "string",
                      "description": "教材 id（8 位前缀即可）或书名关键词"},
             "chapter": {"type": "string",
-                        "description": "章节序号（如 3）或章节标题关键词（如 勾股）"},
+                        "description": "章节文件序号（textbook_outline 输出里方括号的 [N]，"
+                                       "不等于正文『第N章』的章号）或章节标题关键词（如 勾股）"},
             "max_chars": {"type": "integer", "minimum": 1000, "maximum": 60000,
                           "default": 8000,
                           "description": "正文最大字符数（1000–60000，默认 8000，超出按上限钳制；"
@@ -58,10 +59,13 @@ class TextbookReadTool(TextbookToolBase):
                 and (title in heading
                      or (heading.startswith("第") and "章" in heading[:10]))
             )
+            # 数字是章节文件序号，不是正文章号；looks_like_chapter 显示正文标题时
+            # 也要带上文件序号，避免「chapter=3 → 第 11 章」被当成读错了章。
+            file_no = f"（文件 #{chapter_text}）" if chapter_text.isdigit() else ""
             if looks_like_chapter:
-                display = heading
+                display = f"{heading}{file_no}"
             elif chapter_text.isdigit():
-                display = f"章节 {chapter_text} · {title}"
+                display = f"章节文件 #{chapter_text} · {title}"
             else:
                 display = title
             return ToolResult(
