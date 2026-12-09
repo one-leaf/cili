@@ -597,6 +597,19 @@ class TestWorkerTimeoutMessaging:
         assert result.error
         assert "reset" in result.output
 
+    def test_navigate_worker_budget_follows_timeout_ms(self):
+        """显式传入的 timeout_ms 必须放大 worker 预算，否则在默认 80s 就被截断。"""
+        from core.browser_service import BrowserService
+
+        service = BrowserService()
+        with patch.object(service, "_run_in_worker",
+                          return_value=None) as run_mock:
+            service.navigate("https://example.com")
+            assert run_mock.call_args.kwargs["timeout"] == pytest.approx(80)
+
+            service.navigate("https://example.com", timeout_ms=180000)
+            assert run_mock.call_args.kwargs["timeout"] == pytest.approx(200)
+
 
 class TestWorkerRecovery:
     """超时自愈：只复位超时会话的 worker，共享 Chrome 与其他会话不受影响。"""

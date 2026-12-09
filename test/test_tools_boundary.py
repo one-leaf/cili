@@ -293,6 +293,22 @@ class TestGrepToolBoundary:
         assert "b.py" in result.output
         assert "c.txt" not in result.output
 
+    def test_grep_glob_multiple_brace_groups(self, grep_tool, test_workspace):
+        """两组花括号（**/{sub,doc}/*.{js,md}）也要展开，不能只展开第一组。"""
+        for sub, name in (("sub", "mg_a.js"), ("sub", "mg_b.md"),
+                          ("doc", "mg_c.js"), ("doc", "mg_d.txt")):
+            os.makedirs(os.path.join(test_workspace, sub), exist_ok=True)
+            with open(os.path.join(test_workspace, sub, name), "w") as f:
+                f.write("hello")
+
+        result = grep_tool.execute(
+            pattern="hello", path=".", glob="**/{sub,doc}/*.{js,md}",
+            output_mode="files_with_matches")
+        assert result.error is False
+        for name in ("mg_a.js", "mg_b.md", "mg_c.js"):
+            assert name in result.output
+        assert "mg_d.txt" not in result.output
+
     def test_grep_output_path_separator(self, grep_tool, test_workspace):
         r"""输出路径统一为 / 分隔符（单文件 \ 与目录遍历 / 混用的问题）。"""
         test_file = os.path.join(test_workspace, "sep.txt")
@@ -396,6 +412,22 @@ class TestGlobToolBoundary:
         assert "brace_a.js" in result.output
         assert "brace_b.md" in result.output
         assert "brace_c.txt" not in result.output
+
+    def test_brace_expansion_multiple_groups(self, glob_tool, test_workspace):
+        """两组及以上花括号（**/{sub,doc}/*.{js,md}）也要展开，不能只展开第一组。"""
+        for sub, name in (("sub", "m_a.js"), ("sub", "m_b.md"),
+                          ("doc", "m_c.js"), ("doc", "m_d.txt")):
+            os.makedirs(os.path.join(test_workspace, sub), exist_ok=True)
+            with open(os.path.join(test_workspace, sub, name), "w") as f:
+                f.write("x")
+
+        result = glob_tool.execute(
+            path=test_workspace, pattern="**/{sub,doc}/*.{js,md}")
+
+        assert result.error is False
+        for name in ("m_a.js", "m_b.md", "m_c.js"):
+            assert name in result.output
+        assert "m_d.txt" not in result.output
 
 
 # ========== Read / Write Path Boundary ==========

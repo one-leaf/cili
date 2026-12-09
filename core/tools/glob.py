@@ -21,22 +21,51 @@ from core.tools.git_visible import (
 
 
 def _expand_braces(pattern: str) -> list[str]:
-    """展开单层花括号组（**/*.{js,md} → ["**/*.js", "**/*.md"]），无嵌套。
+    """展开花括号组（**/{a,b}/*.{js,md} → ["**/a/*.js", ...]），支持嵌套。
 
     pathlib 的 glob 不认花括号；不展开时 `**/*.{js,md}` 只会静默返回空结果。
-    与 grep 的 `_expand_glob` 同规则（各自保持独立，避免工具间横向依赖）。
+    只展开第一组会漏掉 `**/{a,b}/*.{js,md}`（展开后仍带一组花括号 → 仍为空），
+    所以按配对括号递归展开，与 grep 的 `_expand_glob` 同规则（各自保持独立，
+    避免工具间横向依赖）。
     """
     start = pattern.find("{")
     if start == -1:
         return [pattern]
-    end = pattern.find("}", start)
-    if end == -1:
+    depth, end = 0, -1
+    for i in range(start, len(pattern)):
+        if pattern[i] == "{":
+            depth += 1
+        elif pattern[i] == "}":
+            depth -= 1
+            if depth == 0:
+                end = i
+                break
+    if end == -1:  # 未闭合的花括号：原样保留
         return [pattern]
-    parts = [p for p in pattern[start + 1:end].split(",") if p]
+
+    parts: list[str] = []
+    buf: list[str] = []
+    depth = 0
+    for ch in pattern[start + 1:end]:
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+        if ch == "," and depth == 0:
+            parts.append("".join(buf))
+            buf = []
+        else:
+            buf.append(ch)
+    parts.append("".join(buf))
+    parts = [p for p in parts if p]
     if not parts:
         return [pattern]
+
     prefix, suffix = pattern[:start], pattern[end + 1:]
-    return [prefix + p + suffix for p in parts]
+    expanded: list[str] = []
+    for part in parts:
+        expanded.extend(_expand_braces(prefix + part + suffix))
+    return expanded
 
 
 class GlobTool(Tool):

@@ -467,6 +467,9 @@ class TestUpgradeInboxNotification:
 
     def test_apply_success_writes_notification(self, tmp_path, monkeypatch, inbox_store):
         """应用成功：写一条 system 通知，标题带新版本，正文不含自动重启文案"""
+        # 显式模拟「非启动脚本托管」：继承自 start.ps1 的环境里
+        # CILI_LAUNCHER=ps1 会让正文不含「重启服务后生效」，用例失去意义。
+        monkeypatch.delenv(restart_mod.LAUNCHER_ENV, raising=False)
         project_root = _make_project(tmp_path, monkeypatch, "v20260911")
         zip_path = _make_remote_zip(tmp_path, "v20260912", "new main")
         shutil.copy(zip_path, project_root / updater.UPGRADE_ZIP_NAME)

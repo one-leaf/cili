@@ -393,18 +393,51 @@ class GrepTool(Tool):
 
     @staticmethod
     def _expand_glob(glob_pattern: str) -> list[str]:
-        """展开 glob 中的单层花括号组（*.{js,py} → ["*.js", "*.py"]），无嵌套支持。"""
+        """展开 glob 中的花括号组（*.{js,py} → ["*.js", "*.py"]），支持嵌套。
+
+        与 glob 工具同规则（各自保持独立）：只展开第一组会漏掉
+        ``**/{a,b}/*.{js,md}`` 这种多组 pattern。
+        """
         start = glob_pattern.find("{")
         if start == -1:
             return [glob_pattern]
-        end = glob_pattern.find("}", start)
+        depth, end = 0, -1
+        for i in range(start, len(glob_pattern)):
+            if glob_pattern[i] == "{":
+                depth += 1
+            elif glob_pattern[i] == "}":
+                depth -= 1
+                if depth == 0:
+                    end = i
+                    break
         if end == -1:
             return [glob_pattern]
-        parts = [p for p in glob_pattern[start + 1:end].split(",") if p]
+
+        parts: list[str] = []
+        buf: list[str] = []
+        depth = 0
+        for ch in glob_pattern[start + 1:end]:
+            if ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth -= 1
+            if ch == "," and depth == 0:
+                parts.append("".join(buf))
+                buf = []
+            else:
+                buf.append(ch)
+        parts.append("".join(buf))
+        parts = [p for p in parts if p]
         if not parts:
             return [glob_pattern]
+
         prefix, suffix = glob_pattern[:start], glob_pattern[end + 1:]
-        return [prefix + p + suffix for p in parts]
+        expanded: list[str] = []
+        for part in parts:
+            expanded.extend(
+                GrepTool._expand_glob(prefix + part + suffix)
+            )
+        return expanded
 
     def _count_mode(
         self,

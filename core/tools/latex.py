@@ -359,8 +359,24 @@ class LatexTool(Tool):
                 # 只回报提取到的错误 + 最后一小段上下文；整份 TeX 日志是千行级噪音，
                 # 回吐会给主对话塞进大量无关内容。
                 error_msg = self._extract_error(result.stdout + result.stderr)
+                # TeX 自己打印的 "Output written on ..." 会让人误以为产出了 PDF，
+                # 实际上失败时 work_dir 已被 finally 清掉；这两行无害，过滤掉。
+                # TeX 日志按 79 列硬换行，先拼回逻辑行再判断，否则折断后的
+                # 续行（"...pdf (1 page...)"）会漏出来。79 是 TeX 默认
+                # max_print_line：整行满 79 列说明下一条是它的续行。
+                logical: list[str] = []
+                prev_full = False
+                for ln in (result.stdout or "").replace("\r\n", "\n").split("\n"):
+                    if prev_full and logical:
+                        logical[-1] += ln
+                    else:
+                        logical.append(ln)
+                    prev_full = len(ln) >= 79
                 tail_lines = [
-                    ln for ln in (result.stdout or "").splitlines() if ln.strip()
+                    ln for ln in logical
+                    if ln.strip()
+                    and not ln.lstrip().startswith(
+                        ("Output written on", "Transcript written on"))
                 ][-8:]
                 context = ("\n\nLast lines:\n" + "\n".join(tail_lines)
                            if tail_lines else "")

@@ -694,6 +694,15 @@ _SESSION_ATTR_MAP = {
 }
 
 
+def _nav_worker_timeout(timeout_ms: int) -> float:
+    """navigate 的 worker 预算：随调用方 timeout_ms 放大，至少保留默认值。
+
+    固定预算会让显式传入的大 timeout_ms（如 180s）在 80s 就被 worker 截断，
+    用户请求的等待时间从未生效。
+    """
+    return max(_NAV_WORKER_TIMEOUT, timeout_ms / 1000 + 20)
+
+
 class BrowserService:
     """全局浏览器服务 — 管理唯一的 Playwright 实例和 Chrome 进程。
 
@@ -2492,7 +2501,7 @@ class BrowserService:
                 raise
 
         try:
-            return self._run_in_worker(_do_navigate_tab, timeout=_NAV_WORKER_TIMEOUT)
+            return self._run_in_worker(_do_navigate_tab, timeout=_nav_worker_timeout(timeout_ms))
         except TimeoutError as e:
             # worker 超时后不能再跨线程关页（违反 Playwright 单线程约束），
             # 新建的 tab 可能残留，如实告知并让用户显式 list/close。

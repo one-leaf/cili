@@ -127,6 +127,38 @@ class TestSearchTools:
         result = grep_tool.execute(pattern="needle", path="ignored")
         assert "hidden.txt" in result.output
 
+    @pytest.mark.skipif(shutil.which("git") is None, reason="git not available")
+    def test_grep_respects_gitignore_in_nested_repo(self, tmp_path):
+        """被外层仓库忽略的目录里，自身是 git 仓库的工作区仍按自己的 .gitignore 过滤。
+
+        回归：is_git_ignored 用 path.parent 查外层仓库，工作区在
+        workspaces/（被 .gitignore 覆盖）时整个目录被误判为忽略 → grep
+        回退到无过滤的 grep -r，泄漏 ignored/ 下的文件。
+        """
+        from core.tools import create_tools, get_tool_by_name
+
+        outer = tmp_path / "outer"
+        outer.mkdir()
+        (outer / ".gitignore").write_text("workspaces/\n")
+        subprocess.run(["git", "init", "-q"], cwd=outer, check=True,
+                       capture_output=True)
+
+        ws = outer / "workspaces" / "proj"
+        ws.mkdir(parents=True)
+        subprocess.run(["git", "init", "-q"], cwd=ws, check=True,
+                       capture_output=True)
+        (ws / ".gitignore").write_text("ignored/\n")
+        (ws / "visible.txt").write_text("needle")
+        (ws / "ignored").mkdir()
+        (ws / "ignored" / "hidden.txt").write_text("needle")
+
+        tools = create_tools(cwd=str(ws), workspace_uuid="test-workspace")
+        grep_tool = get_tool_by_name(tools, "grep")
+
+        result = grep_tool.execute(pattern="needle", path=".")
+        assert "visible.txt" in result.output
+        assert "hidden.txt" not in result.output
+
 
 class TestSessionSearch:
     """session_search 只索引真实用户文本。"""

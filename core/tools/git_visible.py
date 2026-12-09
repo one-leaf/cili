@@ -65,16 +65,12 @@ def git_visible_paths(root: str) -> set[str] | None:
 
 
 def is_git_ignored(path: str) -> bool:
-    """path 是否被 git 忽略（用于显式点名忽略目录的覆盖逻辑）。"""
-    p = Path(path).resolve()
-    try:
-        proc = subprocess.run(
-            ["git", "-C", str(p.parent), "check-ignore", "-q", "--", p.name],
-            capture_output=True, timeout=10,
-        )
-    except Exception:
-        return False
-    return proc.returncode == 0
+    """path 是否被『管辖它的那个仓库』忽略（用于显式点名忽略目录的覆盖逻辑）。
+
+    必须从 path 自身做仓库发现：工作区本身是 git 仓库、而上层目录被外层
+    仓库忽略时，查 ``path.parent`` 会把整个工作区误判成忽略目录。
+    """
+    return _ignored_in_own_repo(Path(path).resolve())
 
 
 def add_ignored_dir_files(paths: set[str], search_dir: Path,

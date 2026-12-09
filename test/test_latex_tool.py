@@ -162,6 +162,30 @@ class TestRunCompiler:
         assert "Compilation failed" in result.output
         assert "Missing" in result.output
 
+    def test_failure_filters_misleading_output_written(self, tool, monkeypatch, tmp_path):
+        """失败日志里的 "Output written on …" 不能被回吐（实际产物已被清理）。
+
+        TeX 按 79 列硬换行，这条消息常被折成两行；续行也要一起过滤。
+        """
+        tex = tmp_path / "a.tex"
+        tex.write_text("x", encoding="utf-8")
+        long_path = "/very/long/output/directory/" + "x" * 70 + "/a.pdf"
+        stdout = (
+            "! Undefined control sequence.\n"
+            f"Output written on {long_path} (1 page, 1234 bytes).\n"
+            "Transcript written on C:/tmp/work/a.log.\n"
+        )
+        monkeypatch.setattr(
+            "core.tools.latex.subprocess.run",
+            lambda *a, **k: _fake_process(returncode=1, stdout=stdout),
+        )
+        result = tool._run_compiler(
+            "pdflatex", "/fake/pdflatex", str(tex), str(tmp_path / "a.pdf"))
+        assert result.error
+        assert "Undefined control sequence" in result.output
+        assert "Output written" not in result.output
+        assert "Transcript written" not in result.output
+
     def test_pdf_not_created(self, tool, monkeypatch, tmp_path):
         tex = tmp_path / "a.tex"
         tex.write_text("x", encoding="utf-8")
