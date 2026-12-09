@@ -176,7 +176,7 @@ def browse_directory(request: Request, path: str = ""):
     # 注意（P1-25）：反代部署下此守卫会失效——request.client.host 是代理
     # IP（通常为本机回环），所有经代理的请求都会被视为 localhost。
     # 勿把 /api/fs/browse 暴露到反代公网侧；远程使用需在反代层单独封禁该路径
-    # （见 docs/design/web-api-design.md「八、安全考虑」）。
+    # （见 workspaces/default/docs/design/web-api-design.md「八、安全考虑」）。
     require_localhost(request, "Access denied: browse_directory is localhost-only")
 
     # 青少年模式：浏览范围限制到允许的工作区目录（§3.13）；

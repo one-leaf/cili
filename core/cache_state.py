@@ -4,7 +4,7 @@
 提供累计命中率统计。与三层压缩协同：压缩触发时记录事件，
 下一轮 LLM 响应后检测缓存是否被打破。
 
-设计文档：docs/design/prompt-cache-design.md（Phase 2）。
+设计文档：workspaces/default/docs/design/prompt-cache-design.md（Phase 2）。
 """
 
 from __future__ import annotations
