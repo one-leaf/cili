@@ -26,6 +26,7 @@ from typing import Any
 from core.compression import count_prompt_overhead
 from core.llm.types import Message
 from core.suggest_service import _append_instruction, _select_prefix
+from core.usage import format_usage_summary
 
 logger = logging.getLogger(__name__)
 
@@ -242,11 +243,9 @@ def generate_title(runner, *, current_title: str = "") -> str | None:
 
         usage = getattr(response, "usage", None)
         if usage is not None:
-            logger.info(
-                "[title] route=%s in=%s out=%s cache_read=%s",
-                route, usage.input_tokens, usage.output_tokens,
-                usage.cache_read_tokens,
-            )
+            protocol = getattr(getattr(runner, "model", None), "protocol", "") or ""
+            logger.info("[title] route=%s %s", route,
+                        format_usage_summary(usage.to_dict(), protocol))
         stop_reason = str(getattr(response, "stop_reason", "") or "")
         if stop_reason in ("length", "max_tokens"):
             logger.warning("[title] 输出被截断（stop_reason=%s）", stop_reason)

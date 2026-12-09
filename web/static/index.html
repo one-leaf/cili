@@ -224,6 +224,9 @@
                     <p>请先选择工作区，再新建会话开始</p>
                 </div>
             </div>
+            <div id="chat-user-anchor" class="chat-user-anchor" hidden>
+                <span class="chat-user-anchor-text"></span>
+            </div>
 
             <div class="input-resize-handle" title="拖拽调整输入框大小（双击重置）"></div>
             <div class="chat-input-area">
@@ -317,6 +320,22 @@
                         <tr><td>拖放文件</td><td>拖到任意窗口即上传到工作区，成功后文件名自动插入输入框</td></tr>
                     </table>
                 </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- 工具输出全文查看 Modal -->
+    <div id="tool-output-modal" class="modal" style="display:none;">
+        <div class="modal-backdrop" data-modal="tool-output-modal"></div>
+        <div class="modal-content tool-output-modal">
+            <div class="modal-header">
+                <h2 id="tool-output-modal-title">工具输出</h2>
+                <div class="modal-header-right">
+                    <button class="modal-close" data-modal="tool-output-modal">&times;</button>
+                </div>
+            </div>
+            <div class="modal-body">
+                <pre id="tool-output-modal-body"></pre>
             </div>
         </div>
     </div>
@@ -1782,6 +1801,7 @@
     <script src="/static/utils.js"></script>
     <script src="/static/tool-display.js"></script>
     <script src="/static/chat-scroll.js"></script>
+    <script src="/static/chat-user-anchor.js"></script>
     <script src="/static/voice-input.js"></script>
     <script src="/static/tts.js"></script>
     <script src="/static/file-tree.js"></script>

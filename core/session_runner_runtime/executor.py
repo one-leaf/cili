@@ -55,8 +55,28 @@ from core.time_utils import now_str
 from core.tool_limits import LARGE_OUTPUT_EXTERNALIZE_BYTES
 from core.tools.base import Tool, ToolResult
 from core.tools.permission import META_KEY as PERMISSION_META_KEY
+from core.usage import format_usage_summary
 
 logger = logging.getLogger(__name__)
+
+
+def _log_call_usage(runner, usage, protocol: str, model: str) -> None:
+    """每次主 LLM 调用后打一行 token/缓存日志，便于跟踪缓存命中与异常。
+
+    口径与 suggest / 标题日志一致（core.usage.format_usage_summary）：
+    ``in`` 是完整输入（协议感知，缓存不重复计），命中率 = 缓存读取 / 完整输入。
+    """
+    try:
+        summary = format_usage_summary(usage.to_dict(), protocol)
+        logger.info(
+            "[LLM] role=%s iter=%d model=%s %s",
+            getattr(runner, "role", ""), getattr(runner, "_turn_iterations", 0),
+            model or getattr(getattr(runner, "client", None), "model_name", ""),
+            summary,
+        )
+    except Exception:  # noqa: BLE001 —— 日志失败不影响主流程
+        pass
+
 
 # 兜底锁：仅用于不继承 Tool 基类的鸭子类型工具（如测试替身），真实工具均有 _exec_lock
 _FALLBACK_EXEC_LOCK = threading.Lock()
@@ -1520,14 +1540,13 @@ class TurnExecutor:
                     model=response.model,
                     kind="compact",
                 )
-                # 记录 cache 效率（仅日志）
-                total_input = response.usage.input_tokens or 0
-                cache_read = response.usage.cache_read_tokens or 0
-                if total_input > 0:
-                    logger.info(
-                        f"[上下文] cache-aware 摘要: cache_read={cache_read:,} / "
-                        f"total_input={total_input:,} ({cache_read/total_input:.0%} 命中)"
-                    )
+                logger.info(
+                    "[上下文] cache-aware 摘要: %s",
+                    format_usage_summary(
+                        response.usage.to_dict(),
+                        getattr(self.runner.model, "protocol", "") or "",
+                    ),
+                )
 
             text = response.get_text() or ""
             stop_reason = str(getattr(response, "stop_reason", "") or "")
@@ -1973,6 +1992,8 @@ class TurnExecutor:
             if usage:
                 protocol = getattr(self.runner.model, "protocol", "")
                 prompt_tokens = usage.prompt_tokens_total(protocol)
+                _log_call_usage(self.runner, usage, protocol,
+                                getattr(response, "model", ""))
                 output_tokens = int(usage.output_tokens or 0)
                 # assistant 消息稍后由 loop 写入；先挂 pending，add_message 落定锚点。
                 self.runner._pending_usage_anchor = {

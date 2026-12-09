@@ -579,7 +579,7 @@ function renderMessages(messages) {
                 ToolDisplay.renderResult(
                     contentDiv,
                     (block._meta && block._meta.tool_name) || callNames.get(block.tool_use_id),
-                    text.length > 2000 ? text.substring(0, 2000) + '\n... (内容过长已截断)' : text,
+                    text,
                     block._meta,
                     block.is_error,
                 );
@@ -872,7 +872,7 @@ function prependMessages(messages) {
                 ToolDisplay.renderResult(
                     contentDiv,
                     (block._meta && block._meta.tool_name) || callNames.get(block.tool_use_id),
-                    text.length > 2000 ? text.substring(0, 2000) + '\n... (内容过长已截断)' : text,
+                    text,
                     block._meta,
                     block.is_error,
                 );

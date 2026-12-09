@@ -120,8 +120,6 @@ let modelSelectBusy = false;         // 模型列表加载/切换请求进行中
 let suggestItems = [];
 let suggestLoading = false;
 let suggestRequestSeq = 0;
-// 最近一批建议的文本：草稿命中说明是误触（如重复点击），不再请求
-let suggestHistory = new Set();
 // 最近一批是否是「改写草稿」模式：点击建议时替换而不是追加
 let suggestDraftMode = false;
 
@@ -213,7 +211,6 @@ function initInputResize() {
         const h = parseInt(saved);
         if (h >= INPUT_MIN_HEIGHT && h <= INPUT_MAX_HEIGHT) {
             chatInputArea.style.height = h + 'px';
-            chatInput.style.height = (h - 40) + 'px'; // 减去 padding
         }
     }
 
@@ -234,7 +231,6 @@ function initInputResize() {
         const delta = startY - e.clientY;
         const newH = Math.min(INPUT_MAX_HEIGHT, Math.max(INPUT_MIN_HEIGHT, startH + delta));
         chatInputArea.style.height = newH + 'px';
-        chatInput.style.height = (newH - 40) + 'px'; // 减去上下 padding
         localStorage.setItem(STORAGE_KEY, newH);
     });
 

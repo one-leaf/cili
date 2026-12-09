@@ -1388,6 +1388,8 @@ body {
     flex-direction: column;
     background-color: var(--bg-color);
     min-width: 0;
+    /* 定位上下文：用户发言定位气泡锚定在消息区右侧 */
+    position: relative;
 }
 
 .chat-messages {
@@ -1493,6 +1495,9 @@ body {
 .message.assistant {
     background-color: var(--assistant-message-bg);
     border: 1px solid var(--border-color);
+    /* 助手正文整行撑满消息区，右边缘与工具/思考卡对齐 */
+    width: 100%;
+    max-width: 100%;
 }
 
 /* 包含图片或 mermaid 图表的助手消息，最小宽度和工具气泡一致 */
@@ -1506,18 +1511,18 @@ body {
     border: 1px solid #f0e6c8;
     /* 工具气泡隐藏了底部操作条，不再需要为它预留 28px 底部空间 */
     padding-bottom: 15px;
-    width: 80% !important;
-    max-width: 80% !important;
+    width: 100% !important;
+    max-width: 100% !important;
     max-height: 20em;
     overflow-x: hidden;
     overflow-y: auto;
 }
 
-/* 思考气泡与工具气泡同宽（固定 80%）、同样限制高度；
+/* 思考气泡与工具气泡同宽（撑满消息区）、同样限制高度；
    标题固定，正文在卡内滚动；无操作条，不预留 28px 底部空间 */
 .message.thinking {
-    width: 80% !important;
-    max-width: 80% !important;
+    width: 100% !important;
+    max-width: 100% !important;
     max-height: 20em;
     display: flex;
     flex-direction: column;
@@ -1563,10 +1568,64 @@ body {
 
 .message.tool:not(:has(.ask-user-card)) .message-content > pre,
 .message.tool:not(:has(.ask-user-card)) .todo-result-card,
-.message.tool:not(:has(.ask-user-card)) .tool-args > pre {
+.message.tool:not(:has(.ask-user-card)) .tool-args > pre,
+.message.tool:not(:has(.ask-user-card)) .tool-output > pre {
     flex: 1 1 auto;
     min-height: 0;
     overflow: auto;
+}
+
+/* ── 工具输出预览：5.5 行裁切，点击打开全文弹框（见 tool-display.js） ── */
+.tool-output {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    flex: 1 1 auto;
+}
+
+.tool-output > pre {
+    margin: 10px 0 0;
+}
+
+/* 裁切态：只显示 5.5 行，不出滚动条；底部渐隐提示还有内容 */
+.tool-output.collapsed {
+    cursor: pointer;
+}
+
+.tool-output.collapsed:hover > pre {
+    color: var(--text-color);
+}
+
+/* 选择器与上面的 .message.tool ... .tool-output > pre 同权重，靠位置靠后生效 */
+.tool-output.collapsed > pre,
+.message.tool:not(:has(.ask-user-card)) .tool-output.collapsed > pre {
+    max-height: calc(5.5 * 1.55em);
+    overflow: hidden;
+    -webkit-mask-image: linear-gradient(to bottom, #000 60%, transparent 100%);
+    mask-image: linear-gradient(to bottom, #000 60%, transparent 100%);
+}
+
+/* ── 工具输出全文弹框 ── */
+.tool-output-modal {
+    width: 900px;
+    height: 80vh;
+}
+
+.tool-output-modal .modal-body {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow: auto;
+    padding: 16px 24px;
+}
+
+.tool-output-modal .modal-body > pre {
+    margin: 0;
+    white-space: pre-wrap;
+    word-break: break-word;
+    font-family: Consolas, 'Courier New', monospace;
+    font-size: 12px;
+    line-height: 1.55;
+    background: transparent;
 }
 
 .message.tool:has(.ask-user-card) {
@@ -2170,6 +2229,9 @@ html:not([data-theme="dark"]) .message.thinking {
 
 .chat-input-wrap {
     flex: 1;
+    /* 允许被上方的建议列表压缩（否则 min-height:auto 会按 textarea 内容撑高，
+       把固定高度的输入区顶出视口） */
+    min-height: 0;
     position: relative;
     display: flex;
     align-items: stretch;
@@ -2524,15 +2586,17 @@ html:not([data-theme="dark"]) .message.thinking {
 }
 
 
-/* 推荐输入：输入框上方气泡条。宽度按内容自适应、不撑满，溢出横向滚动 */
+/* 推荐输入：输入框上方纵列表。每条占一行、左对齐，按内容换行 */
 .suggest-bar {
     display: flex;
-    flex-wrap: nowrap;
-    align-items: center;
-    gap: 6px;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 4px;
     padding: 2px 0;
-    overflow-x: auto;
-    scrollbar-width: thin;
+    /* 输入区高度固定时，建议列表最多占一半，超出部分内部滚动 */
+    max-height: 50%;
+    overflow-y: auto;
+    flex-shrink: 0;
 }
 
 .suggest-bar[hidden] {
@@ -2541,18 +2605,17 @@ html:not([data-theme="dark"]) .message.thinking {
 
 .suggest-pill {
     flex: 0 0 auto;
-    max-width: 320px;
-    padding: 4px 10px;
+    padding: 5px 10px;
     border: 1px solid var(--border-color);
-    border-radius: 999px;
+    border-radius: 8px;
     background: transparent;
     color: var(--text-color);
     font-size: 12px;
     font-family: inherit;
-    line-height: 1.4;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
+    line-height: 1.5;
+    text-align: left;
+    white-space: normal;
+    word-break: break-word;
     cursor: pointer;
     transition: all 0.15s;
 }
@@ -2561,11 +2624,6 @@ html:not([data-theme="dark"]) .message.thinking {
     border-color: var(--primary-color);
     color: var(--primary-color);
     background: var(--bg-color);
-}
-
-.suggest-refresh {
-    color: var(--text-light);
-    border-style: dashed;
 }
 
 /* 推荐输入按钮：输入框左下角（独立于右下角工具条） */
@@ -2599,6 +2657,9 @@ html:not([data-theme="dark"]) .message.thinking {
 
 .chat-input-area textarea {
     width: 100%;
+    /* 高度随 .chat-input-wrap 伸缩，不写死像素：建议列表出现时让出空间 */
+    height: 100%;
+    min-height: 0;
     padding: 12px;
     /* 右侧：模型下拉最大 120px + 三个 24px 图标（附件/帮助/发送）+ 上下文胶囊（≈60px）
        + 间距 + 8px 右边距 ≈ 272px */
@@ -2872,6 +2933,8 @@ html:not([data-theme="dark"]) .message.thinking {
    否则收起后头部文字下方会多一截空白。 */
 .message.assistant.session-card:not(.tool):not(.thinking) {
     padding: 0;
+    /* 子代理卡保持按内容收缩，不跟随正文撑满整行 */
+    width: fit-content;
 }
 
 .session-header {
@@ -4144,6 +4207,62 @@ details.p-headers-panel .p-headers {
 }
 
 /* ─── 青少年模式 ─────────────────────────────────────────── */
+
+/* ─── 用户发言定位气泡（右侧悬浮，仿微信气泡，点击回跳） ─────── */
+.chat-user-anchor {
+    position: absolute;
+    right: 18px;
+    top: 12px;
+    z-index: 6;
+    max-width: 220px;
+    padding: 7px 12px;
+    /* 浅底绿字：与用户自己的绿色消息气泡区分开 */
+    background: var(--surface-raised);
+    color: #15914a;
+    border: 1px solid var(--border-user);
+    border-radius: 10px;
+    font-size: 12px;
+    line-height: 1.45;
+    text-align: left;
+    cursor: pointer;
+    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.1);
+    opacity: 0.94;
+    transition: opacity 0.15s;
+}
+
+.chat-user-anchor:hover {
+    opacity: 1;
+}
+
+[data-theme="dark"] .chat-user-anchor {
+    color: #6ee79b;
+}
+
+.chat-user-anchor[hidden] {
+    display: none;
+}
+
+/* 小尾巴，靠右指向下方消息区（微信式） */
+.chat-user-anchor::before {
+    content: '';
+    position: absolute;
+    right: 16px;
+    bottom: -5px;
+    width: 8px;
+    height: 8px;
+    transform: rotate(45deg);
+    background: var(--surface-raised);
+    border-right: 1px solid var(--border-user);
+    border-bottom: 1px solid var(--border-user);
+}
+
+.chat-user-anchor-text {
+    display: -webkit-box;
+    -webkit-line-clamp: 3;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    word-break: break-word;
+}
 
 .teen-badge {
     position: absolute;

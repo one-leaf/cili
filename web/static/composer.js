@@ -86,7 +86,6 @@ function updateComposerButtons() {
 function hideSuggestBar({ invalidate = false } = {}) {
     if (invalidate) {
         suggestRequestSeq++;  // 丢弃在途/过期响应
-        suggestHistory.clear();
         suggestDraftMode = false;
     }
     suggestItems = [];
@@ -102,7 +101,8 @@ function hideSuggestBar({ invalidate = false } = {}) {
 async function handleSuggest() {
     if (suggestLoading) return;
     if (suggestBar && !suggestBar.hidden) {
-        hideSuggestBar();  // 已弹出则收起
+        // 已弹出：再按一次直接换一批（不保留「换一批」按钮）
+        await requestSuggestions(true);
         return;
     }
     await requestSuggestions(false);
@@ -110,9 +110,8 @@ async function handleSuggest() {
 
 async function requestSuggestions(refresh) {
     if (!currentWorkspace || !currentSession) return;
-    // 输入框有草稿：带上它生成「改写/美化」建议；草稿已在最近一批里则视为误触，不执行
+    // 输入框有草稿：带上它生成「改写」建议（只一条，长度不限）；再次点击即换新版
     const draft = (chatInput && chatInput.value ? chatInput.value : '').trim();
-    if (draft && suggestHistory.has(draft)) return;
     const workspaceUuid = currentWorkspace.uuid;
     const sessionId = currentSession.session_id;
     const seq = ++suggestRequestSeq;
@@ -171,8 +170,6 @@ async function requestSuggestions(refresh) {
 function renderSuggestBar(items, { fromDraft = false } = {}) {
     if (!suggestBar) return;
     suggestItems = items.slice();
-    // 记住整批（收起气泡后仍生效）：再次以同一条草稿请求视为误触
-    suggestHistory = new Set(items);
     suggestDraftMode = !!fromDraft;
     suggestBar.innerHTML = '';
     items.forEach((text) => {
@@ -184,15 +181,6 @@ function renderSuggestBar(items, { fromDraft = false } = {}) {
         pill.addEventListener('click', () => fillSuggestion(text));
         suggestBar.appendChild(pill);
     });
-    const refreshChip = document.createElement('button');
-    refreshChip.type = 'button';
-    refreshChip.className = 'suggest-pill suggest-refresh';
-    refreshChip.textContent = '换一批';
-    refreshChip.addEventListener('click', (e) => {
-        e.stopPropagation();
-        if (!suggestLoading) requestSuggestions(true);
-    });
-    suggestBar.appendChild(refreshChip);
     suggestBar.hidden = false;
 }
 

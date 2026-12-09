@@ -7,6 +7,8 @@
 
     const MAX_DETAIL = 120;
     const MAX_ARGS_CHARS = 20000;
+    // 结果卡正文的裁切高度写在 style.css 的 .tool-output.collapsed 上（5.5 行）；
+    // 是否裁切由 JS 按文本估算行数判断（不能用 scrollHeight，见 wrapCollapsible）。
 
     function text(v) {
         return typeof v === 'string' ? v.trim() : '';
@@ -701,7 +703,8 @@
 
     // 结果卡：摘要标题行 + 原有正文
     function renderResult(contentDiv, name, content, meta, isError) {
-        contentDiv.appendChild(titleEl(result(name, content, meta, isError)));
+        const display = result(name, content, meta, isError);
+        contentDiv.appendChild(titleEl(display));
         // todo_write 成功：标题显示「任务清单设置成功 + 进度」，正文改成
         // 当前任务清单卡片，不再展示工具的英文回执。
         if (name === 'todo_write' && !isError) {
@@ -718,7 +721,61 @@
         }
         const pre = document.createElement('pre');
         pre.textContent = typeof content === 'string' ? content : JSON.stringify(content, null, 2);
-        contentDiv.appendChild(pre);
+        const title = [display.label, display.detail].filter(Boolean).join(' · ');
+        contentDiv.appendChild(wrapCollapsible(pre, title));
+    }
+
+    // 输出预览：超过 5.5 行时裁切显示、不出现滚动条，点击整块打开弹框看全文。
+    // 全文来自 pre.textContent（裁切只是 CSS，文本始终完整在 DOM 里）。
+    //
+    // 行数判定不能依赖布局量：消息气泡带 content-visibility: auto，离屏时内部
+    // pre 的 scrollHeight/clientHeight 会被压成同一个估算值（实测内容 30 行
+    // 也报 sh===ch）。这里按纯文本估算行数，与是否已渲染无关。
+    function wrapCollapsible(pre, title) {
+        const wrap = document.createElement('div');
+        wrap.className = 'tool-output';
+        wrap.appendChild(pre);
+
+        const text = pre.textContent || '';
+        // 调用时元素尚未挂载，量不到真实宽度：按工具卡常见可用宽度估算。
+        // 工具卡撑满消息区，正文可用宽度约等于消息区宽减两侧 padding 与滚动条。
+        const chatBox = document.getElementById('chat-messages');
+        const boxWidth = chatBox ? chatBox.clientWidth : 0;
+        const avail = Math.max(200, (boxWidth || 800) - 90);
+        // 等宽字体 12px：半角约 7.2px，全角（CJK）约 12px。按字符权重累加，
+        // 否则中文输出会被低估行数而不裁切。
+        const perLine = Math.max(16, Math.floor(avail / 7.2));
+        let lines = 0;
+        for (const raw of text.split('\n')) {
+            let width = 0;
+            for (const ch of raw) {
+                width += /[⺀-鿿가-힯豈-﫿︰-﹏＀-｠￠-￦　-〿぀-ヿ]/.test(ch)
+                    ? 1.67   // 全角 ≈ 12px / 7.2px
+                    : 1;
+            }
+            lines += Math.max(1, Math.ceil(width / perLine));
+        }
+
+        if (lines <= 5.5) return wrap;
+
+        wrap.classList.add('collapsed');
+        wrap.title = '点击查看完整输出';
+        wrap.addEventListener('click', () => {
+            openToolOutputModal(text, title);
+        });
+        return wrap;
+    }
+
+    // 全文弹框：内容直接取自已渲染的 pre，不重新请求。
+    function openToolOutputModal(text, title) {
+        const modal = document.getElementById('tool-output-modal');
+        const body = document.getElementById('tool-output-modal-body');
+        const heading = document.getElementById('tool-output-modal-title');
+        if (!modal || !body) return;
+        if (heading) heading.textContent = title || '工具输出';
+        body.textContent = text;
+        modal.style.display = 'flex';
+        body.scrollTop = 0;
     }
 
     window.ToolDisplay = {

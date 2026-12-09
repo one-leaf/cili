@@ -15,14 +15,14 @@ import logging
 from core.compression import count_tokens_approx
 from core.llm.client import _extract_json_dict
 from core.llm.types import Message, TextBlock, ToolCallBlock, ToolResultBlock
+from core.usage import format_usage_summary
 
 logger = logging.getLogger(__name__)
 
 _MAX_ITEMS = 4
 _MIN_ITEMS = 2
-_MAX_ITEM_CHARS = 30
-# 草稿改写建议允许更长（用户想美化一整句输入）
-_MAX_DRAFT_ITEM_CHARS = 80
+_MAX_ITEM_CHARS = 90
+# 草稿改写只出一条，长度由模型决定（用户想美化一整句输入）
 _MAX_DRAFT_INPUT_CHARS = 500
 _MIN_ITEM_CHARS = 4
 
@@ -220,7 +220,6 @@ def _request_suggestions(runner, system, tools, session_id, *, is_empty: bool,
     if route == "fresh":
         _guard_context_size(runner, messages)
         _guard_dangling_tool_use(messages)
-    max_chars = _MAX_DRAFT_ITEM_CHARS if draft else _MAX_ITEM_CHARS
     _append_instruction(messages, _instruction(is_empty, exclude, draft, workflow_ctx))
 
     client = runner.client
@@ -230,21 +229,26 @@ def _request_suggestions(runner, system, tools, session_id, *, is_empty: bool,
         tools=tools,
         session_id=session_id,
     )
-    _log_usage(route, response)
+    _log_usage(route, response, client)
 
     items, response = _parse_or_retry(
         client, messages, response, system, tools, session_id, route,
     )
 
-    filtered = _filter_items(items, exclude, max_chars)
-    if len(filtered) < _MIN_ITEMS and exclude:
+    # 草稿改写：只要一条，不做长度过滤（长度交给模型）
+    need = 1 if draft else _MIN_ITEMS
+    filtered = _filter_items(items, exclude, limit=1 if draft else _MAX_ITEMS,
+                             max_chars=None if draft else _MAX_ITEM_CHARS,
+                             rewrite=bool(draft))
+    if len(filtered) < need and exclude:
         # 换一批时模型常给出与上一批几乎相同的建议，被 exclude 全数滤掉；
         # 带着明确的负例再要一次（硬上限一轮）
         filtered = _refresh_retry(
             client, messages, response, system, tools, session_id, route,
-            exclude, max_chars,
+            exclude, limit=1 if draft else _MAX_ITEMS,
+            max_chars=None if draft else _MAX_ITEM_CHARS, rewrite=bool(draft),
         )
-    if len(filtered) < _MIN_ITEMS:
+    if len(filtered) < need:
         logger.info("[suggest] 条数不足：raw=%r exclude=%r", items, exclude)
         raise SuggestError("没有更多新建议，请稍后再试")
     return filtered
@@ -274,7 +278,7 @@ def _parse_or_retry(client, messages, response, system, tools, session_id, route
         tools=tools,
         session_id=session_id,
     )
-    _log_usage(route + "+retry", response)
+    _log_usage(route + "+retry", response, client)
     items = _parse_items(response)
     if items is None:
         raise SuggestError(error_msg)
@@ -282,12 +286,14 @@ def _parse_or_retry(client, messages, response, system, tools, session_id, route
 
 
 def _refresh_retry(client, messages, response, system, tools, session_id,
-                   route, exclude, max_chars=_MAX_ITEM_CHARS):
+                   route, exclude, limit=_MAX_ITEMS, max_chars=_MAX_ITEM_CHARS,
+                   rewrite=False):
     """换一批时若新建议全被去重，带负例再要一轮；返回过滤后的结果（可能仍不足）。"""
     previous = "；".join(f"“{x}”" for x in exclude[:4])
+    count = "1 条新的改写" if limit == 1 else "3–4 条新建议"
     reminder = (
         f"你给出的建议与上一批重复（{previous}）。请换完全不同的方向和说法，"
-        "输出 3–4 条新建议，不要与上一批相同或近义。"
+        f"输出{count}，不要与上一批相同或近义。"
         '只输出 JSON：{"suggestions": ["..."]}，不要输出任何其他文字。'
     )
     followup = [Message(role="assistant", content=response.content),
@@ -298,9 +304,10 @@ def _refresh_retry(client, messages, response, system, tools, session_id,
         tools=tools,
         session_id=session_id,
     )
-    _log_usage(route + "+refresh", response)
+    _log_usage(route + "+refresh", response, client)
     items = _parse_items(response)
-    return _filter_items(items or [], exclude, max_chars)
+    return _filter_items(items or [], exclude, limit=limit, max_chars=max_chars,
+                         rewrite=rewrite)
 
 
 def _append_instruction(messages: list[Message], text: str) -> None:
@@ -323,15 +330,13 @@ def _append_instruction(messages: list[Message], text: str) -> None:
         messages.append(Message(role="user", content=blocks))
 
 
-def _log_usage(route: str, response) -> None:
+def _log_usage(route: str, response, client) -> None:
     usage = getattr(response, "usage", None)
     if usage is None:
         return
-    logger.info(
-        "[suggest] route=%s in=%s out=%s cache_read=%s cache_write=%s",
-        route, usage.input_tokens, usage.output_tokens,
-        usage.cache_read_tokens, usage.cache_write_tokens,
-    )
+    protocol = getattr(getattr(client, "config", None), "protocol", "") or ""
+    logger.info("[suggest] route=%s %s", route,
+                format_usage_summary(usage.to_dict(), protocol))
 
 
 def _instruction(is_empty: bool, exclude: list[str] | None = None,
@@ -340,18 +345,19 @@ def _instruction(is_empty: bool, exclude: list[str] | None = None,
         lines = [
             "[SUGGESTION MODE]",
             "你是这个编码会话的助手本身。用户在输入框里已经有草稿，"
-            "请把这条草稿改写成 3–4 条更好、可直接发送的版本："
+            "请把这条草稿改写成一个更好、可直接发送的版本："
             "更具体、更明确、保留原意。",
             f"用户草稿：{draft}",
-            "要求：中文；每条 4–80 字；覆盖不同侧重；不要复述已完成的内容；"
-            "不要提问；不要评价；不要调用任何工具。",
+            "要求：中文；只输出 1 条；长度按内容需要决定，不要为了简短而丢信息；"
+            "不要复述已完成的内容；不要提问；不要评价；不要调用任何工具。",
         ]
     else:
         lines = [
             "[SUGGESTION MODE]",
             "你是这个编码会话的助手本身。请推测用户接下来最可能输入什么，"
             "给出 3–4 条可直接发送的候选消息。",
-            "要求：中文；口语化、具体；每条 4–30 字；覆盖不同意图"
+            "要求：中文；口语化、具体；每条 15–60 字，写成一句完整的话"
+            "（带上要做的事和对象，不要只说「继续」这类空话）；覆盖不同意图"
             "（继续推进 / 追问细节 / 换个方向）；不要复述已完成的内容；"
             "不要提问；不要评价；不要调用任何工具。",
         ]
@@ -414,32 +420,38 @@ def _parse_items(response) -> list[str] | None:
 
 
 def _filter_items(items: list[str], exclude: list[str] | None,
-                  max_chars: int = _MAX_ITEM_CHARS) -> list[str]:
-    """输出后置过滤（代码层，不只靠 prompt）。"""
+                  limit: int = _MAX_ITEMS, max_chars: int | None = _MAX_ITEM_CHARS,
+                  rewrite: bool = False) -> list[str]:
+    """输出后置过滤（代码层，不只靠 prompt）。
+
+    max_chars=None 表示不限长度；rewrite=True（草稿改写）只保留最小字数与
+    问句/空话检查，长度和句式交给模型。
+    """
     excluded = {_norm_key(x) for x in (exclude or []) if isinstance(x, str)}
     result: list[str] = []
     seen: set[str] = set()
     for raw in items:
         text = " ".join(str(raw).split())
-        if not (_MIN_ITEM_CHARS <= len(text) <= max_chars):
+        if len(text) < _MIN_ITEM_CHARS or (max_chars is not None and len(text) > max_chars):
             continue
-        if "？" in text or "?" in text:
-            continue
+        if not rewrite and ("？" in text or "?" in text):
+            continue  # 草稿改写保留原草稿的问句形态
         if any(text.startswith(p) for p in _ASSISTANT_PREFIXES):
             continue
         if text.rstrip("。！!") in _EVALUATIVE_EXACT:
             continue
-        # 单句：句号/感叹号只允许出现在末尾，分号一律拒绝
-        if "；" in text or "\n" in text:
-            continue
-        if "。" in text[:-1] or "！" in text[:-1] or "!" in text[:-1]:
-            continue
+        if not rewrite:
+            # 单句：句号/感叹号只允许出现在末尾，分号一律拒绝
+            if "；" in text or "\n" in text:
+                continue
+            if "。" in text[:-1] or "！" in text[:-1] or "!" in text[:-1]:
+                continue
         key = _norm_key(text)
         if key in excluded or key in seen:
             continue
         seen.add(key)
         result.append(text)
-        if len(result) >= _MAX_ITEMS:
+        if len(result) >= limit:
             break
     return result
 

@@ -296,6 +296,18 @@ class TestOutputFilter:
         result = generate_suggestions(runner)
         assert result["suggestions"] == ["继续修复测试", "总结一下改动", "换个方向试试"]
 
+    def test_long_item_kept_without_draft(self):
+        """普通模式放宽到 90 字：一句完整的 15–60 字建议不再被丢弃。"""
+        from core.suggest_service import generate_suggestions
+
+        item = "把刚才的改动整理成提交说明并检查有没有漏掉的测试用例"
+        runner = _StubRunner(
+            responses=[_json_response(item, "继续修复测试")],
+            session_messages=_USER_MSG,
+        )
+        result = generate_suggestions(runner)
+        assert item in result["suggestions"]
+
 
 class TestRefresh:
     """换一批：上批写进指令；全被去重时补一轮负例重试。"""
@@ -460,28 +472,41 @@ class TestContextGuard:
 
 
 class TestDraftInput:
-    """输入框草稿：带草稿时生成改写建议，允许更长的条目。"""
+    """输入框草稿：带草稿时只改写出一条，长度不限。"""
 
-    def test_draft_rewrite_instruction_and_longer_items(self):
+    def test_draft_rewrite_only_one_item(self):
         from core.suggest_service import generate_suggestions
 
         long_item = ("帮我把北京未来三天的天气、穿衣建议、周末景点人流和交通拥堵情况"
-                     "都查清楚并汇总成一份出行清单")
+                     "都查清楚并汇总成一份出行清单，再按天列成表格发给我")
         runner = _StubRunner(responses=[_json_response(
             long_item, "查北京周末天气和穿衣建议", "整理北京三天行程和交通方案",
         )], session_messages=_USER_MSG)
         result = generate_suggestions(runner, user_input="帮我查下北京天气")
-        assert long_item in result["suggestions"]
+        assert result["suggestions"] == [long_item]  # 只出一条，且不截断
         instruction = runner.client.calls[0]["messages"][-1].content[-1].text
         assert "用户草稿：帮我查下北京天气" in instruction
         assert "改写" in instruction
+        assert "只输出 1 条" in instruction
+
+    def test_draft_rewrite_allows_multiple_clauses(self):
+        """改写只由模型控制：多分句、带问句的长改写不被单句/问句过滤丢弃。"""
+        from core.suggest_service import generate_suggestions
+
+        rewritten = ("帮我查一下北京未来三天的天气；再看看周末哪些景点人多，"
+                     "顺便把交通拥堵的时间段标出来，最后汇总成一份出行清单")
+        runner = _StubRunner(
+            responses=[_json_response(rewritten)], session_messages=_USER_MSG,
+        )
+        result = generate_suggestions(runner, user_input="查天气")
+        assert result["suggestions"] == [rewritten]
 
     def test_draft_too_long_is_truncated(self):
         from core.suggest_service import _MAX_DRAFT_INPUT_CHARS, generate_suggestions
 
         draft = "啊" * (_MAX_DRAFT_INPUT_CHARS + 50)
         runner = _StubRunner(responses=[_json_response(
-            "继续修复测试", "总结一下改动",
+            "继续修复测试",
         )], session_messages=_USER_MSG)
         generate_suggestions(runner, user_input=draft)
         instruction = runner.client.calls[0]["messages"][-1].content[-1].text
@@ -491,8 +516,7 @@ class TestDraftInput:
     def test_long_item_rejected_without_draft(self):
         from core.suggest_service import SuggestError, generate_suggestions
 
-        long_item = ("帮我把北京未来三天的天气、穿衣建议、周末景点人流和交通拥堵情况"
-                     "都查清楚并汇总成一份出行清单")
+        long_item = "请" * 100  # 超过普通模式硬上限（90 字）
         runner = _StubRunner(responses=[_json_response(long_item, "继续修复测试")],
                              session_messages=_USER_MSG)
         with pytest.raises(SuggestError):

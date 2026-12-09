@@ -12,7 +12,7 @@ from unittest.mock import MagicMock, patch
 
 from core.session import SessionStore, usage_total_for_session_dir
 from core.session_runner import SessionRunner
-from core.usage import add_usage
+from core.usage import add_usage, format_usage_summary
 
 
 class TestAddUsage:
@@ -40,6 +40,27 @@ class TestAddUsage:
         add_usage(target, {"input_tokens": "12", "output_tokens": None})
         assert target["input_tokens"] == 12
         assert target["output_tokens"] == 0
+
+
+class TestFormatUsageSummary:
+    """日志摘要口径：in 是完整输入（协议感知），命中率与 cache_hit_ratio 同分母。"""
+
+    def test_anthropic_input_excludes_cache(self):
+        usage = {"input_tokens": 114, "output_tokens": 115,
+                 "cache_read_tokens": 35712, "cache_creation_tokens": 0}
+        assert format_usage_summary(usage, "anthropic") == (
+            "in=35,826 cache=35,712(100%) cw=0 out=115"
+        )
+
+    def test_openai_input_already_includes_cache(self):
+        usage = {"input_tokens": 35826, "output_tokens": 115,
+                 "cache_read_tokens": 35712, "cache_creation_tokens": 0}
+        assert format_usage_summary(usage, "openai-responses") == (
+            "in=35,826 cache=35,712(100%) cw=0 out=115"
+        )
+
+    def test_empty_usage(self):
+        assert format_usage_summary({}, "anthropic") == "in=0 cache=0(0%) cw=0 out=0"
 
 
 def _write_exec(session_dir: Path, exec_id: str, usage: dict | None) -> None:

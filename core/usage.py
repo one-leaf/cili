@@ -46,6 +46,26 @@ def cache_hit_ratio(usage: dict[str, Any], protocol: str) -> float:
     return round(read / total, 4) if total > 0 else 0.0
 
 
+def format_usage_summary(usage: dict[str, Any], protocol: str) -> str:
+    """一行日志用的用量摘要：``in=完整输入 cache=命中(命中率) cw=写入 out=输出``。
+
+    三处调用（主回合 / suggest / 标题）共用，保证日志口径一致：
+    ``in`` 是协议感知的完整输入（缓存不重复计），命中率与 :func:`cache_hit_ratio` 同分母。
+    """
+    counters = {key: _int(usage.get(key)) for key in COUNTER_KEYS}
+    read = counters["cache_read_tokens"]
+    inp = counters["input_tokens"]
+    if protocol in ("openai", "openai-compatible", "openai-responses"):
+        total = inp
+    else:
+        total = inp + read + counters["cache_creation_tokens"]
+    hit = cache_hit_ratio(usage, protocol)
+    return (
+        f"in={total:,} cache={read:,}({hit:.0%}) cw={counters['cache_creation_tokens']:,} "
+        f"out={counters['output_tokens']:,}"
+    )
+
+
 def add_usage(target: dict[str, Any], extra: dict[str, Any] | None) -> dict[str, Any]:
     """把 ``extra`` 并入 ``target``（原地），返回 target。"""
     if not isinstance(extra, dict):
