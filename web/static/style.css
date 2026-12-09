@@ -3278,7 +3278,8 @@ html:not([data-theme="dark"]) .message.thinking {
     opacity: 0.8;
 }
 
-.approval-card.aborted {
+/* 卡内已无边：终止态改由外壳回复状态条显示 */
+:root .message.tool:has(.approval-card.aborted) {
     border-left-color: #dc3545;
 }
 
@@ -6499,18 +6500,26 @@ details.p-headers-panel .p-headers {
     color: var(--text-secondary-card);
 }
 
-/* ---- 提问 / 审批卡：卡内卡片浮起，强调色统一为低饱和钢蓝 ---- */
-:root .message.tool:has(.ask-user-card) {
-    border-left: 1px solid var(--border-card);
-    padding-left: 15px;
-}
-[data-theme="dark"] .message.tool:has(.ask-user-card) {
-    border-left-color: var(--border-card);
-}
-:root .ask-user-card {
-    background: var(--surface-ask);
+/* ---- 提问 / 审批卡：气泡与普通回复同款，卡内不再二次加壳 ---- */
+:root .message.tool:has(.ask-user-card),
+:root .message.tool:has(.approval-settled) {
+    background-color: var(--assistant-message-bg);
     border: 1px solid var(--border-card);
-    border-radius: 6px;
+    border-left: 2px solid var(--accent-reply);
+    padding-left: 14px;
+}
+[data-theme="dark"] .message.tool:has(.ask-user-card),
+[data-theme="dark"] .message.tool:has(.approval-settled) {
+    background-color: var(--assistant-message-bg);
+    border-color: var(--border-card);
+    border-left-color: var(--accent-reply);
+}
+/* 内层卡片退化为普通容器：无底色、无边框、无内边距 */
+:root .ask-user-card {
+    background: transparent;
+    border: none;
+    border-radius: 0;
+    padding: 0;
 }
 :root .ask-title,
 :root .ask-question-text { color: var(--text-strong); }
@@ -6553,9 +6562,9 @@ details.p-headers-panel .p-headers {
 }
 :root .ask-submit:hover { background: var(--btn-soft-hover); }
 
-/* ---- 审批卡 ---- */
+/* ---- 审批卡（外壳继承上方 :has(.ask-user-card) 的普通回复样式） ---- */
 :root .approval-card {
-    border-left: 2px solid var(--accent-warn);
+    border-left: none; /* 外层已用回复状态条，卡内不再叠一条 */
 }
 :root .approval-body { color: var(--text-strong); }
 :root .approval-body pre {
