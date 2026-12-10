@@ -44,7 +44,7 @@ class WriteTool(Tool):
     MAX_RESULT_SIZE_CHARS = WRITE_RESULT_MAX_CHARS  # 工具结果上限
 
     def execute(self, file_path: str, content: str) -> ToolResult:
-        file_path, blocked = self._write_gate(file_path, "write")
+        file_path, blocked = self._write_intent(file_path, "write")
         if blocked is not None:
             return blocked
 

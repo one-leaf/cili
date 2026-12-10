@@ -161,11 +161,10 @@ class GrepTool(Tool):
 
         # Resolve to absolute path
         if path:
-            escape = self._relative_escape_guard(path)
-            if escape is not None:
-                return escape
-        path = self._resolve_path(path) if path else self.cwd
-        gate = self._read_gate([path])
+            path, gate = self._read_intent(path)
+        else:
+            path = self.cwd
+            gate = self._read_gate([path])
         if gate is not None:
             return gate
         # 统一为 / 分隔符：git bash 下目录遍历输出 /、单文件会原样回显 \，归一化避免混用

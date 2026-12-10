@@ -68,7 +68,7 @@ class EditTool(Tool):
         occurrence: int | None = None,
         line_hint: int | None = None,
     ) -> ToolResult:
-        file_path, blocked = self._write_gate(file_path, "edit")
+        file_path, blocked = self._write_intent(file_path, "edit")
         if blocked is not None:
             return blocked
 

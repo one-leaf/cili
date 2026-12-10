@@ -15,7 +15,6 @@ import os
 import re
 from urllib.parse import quote
 
-from core.security.path_target import OP_WRITE, PathTarget
 from core.tools.base import Tool, ToolResult
 from core.tools.permission import (
     permission_decision_id,
@@ -326,15 +325,7 @@ Use web_search for simple lookups; use browser when results are insufficient or 
             if depth is not None:
                 depth = max(1, min(int(depth), 20))
             if save_path:
-                escape = self._relative_escape_guard(str(save_path))
-                if escape is not None:
-                    return escape
-                path = str(save_path)
-                if not os.path.isabs(path):
-                    path = os.path.join(self.cwd, path)
-                gate = self._path_gate(
-                    [PathTarget(OP_WRITE, path, "browser.snapshot",
-                                resolved=os.path.realpath(path))])
+                path, gate = self._write_intent(str(save_path), "browser.snapshot")
                 if gate is not None:
                     return gate
             else:
@@ -494,8 +485,7 @@ Use web_search for simple lookups; use browser when results are insufficient or 
                 return ToolResult("Error: 青少年模式已开启：浏览器上传需要家长授权。", error=True)
             # P1-23：upload 把本地文件内容交给网页（外传向量），与其他写工具
             # 一样接入路径审批门：工作区内放行，越界需审批/拒绝
-            resolved = self._path_policy().resolve(path)
-            gate = self._path_gate([PathTarget(OP_WRITE, path, "browser.upload", resolved=resolved)])
+            _, gate = self._write_intent(path, "browser.upload")
             if gate:
                 return gate
             return service.upload(ref, path, frame=frame, tab_index=tab_index)
@@ -563,17 +553,12 @@ Use web_search for simple lookups; use browser when results are insufficient or 
             # P1-23：download 落盘路径接入审批门。未提供 save_path 时默认写入
             # 工作区临时目录，避免落到项目根触发越界审批。
             if save_path:
-                target = PathTarget(
-                    OP_WRITE, save_path, "browser.download",
-                    resolved=self._path_policy().resolve(save_path),
-                )
+                _, gate = self._write_intent(save_path, "browser.download")
             else:
                 default_dir = os.path.join(self.cwd, "downloads")
-                target = PathTarget(
-                    OP_WRITE, default_dir, "browser.download(默认临时目录)",
-                    resolved=self._path_policy().resolve(default_dir),
+                _, gate = self._write_intent(
+                    default_dir, "browser.download(默认临时目录)",
                 )
-            gate = self._path_gate([target])
             if gate:
                 return gate
             if not save_path:
@@ -738,9 +723,7 @@ Use web_search for simple lookups; use browser when results are insufficient or 
                 return ToolResult("Error: 'path' is required for context export", error=True)
             if not os.path.isabs(path):
                 path = os.path.join(self.cwd, path)
-            gate = self._path_gate(
-                [PathTarget(OP_WRITE, path, "browser.context.export",
-                            resolved=os.path.realpath(path))])
+            _, gate = self._write_intent(path, "browser.context.export")
             if gate is not None:
                 return gate
             return service.context_export_storage(path, tab_index=tab_index)
@@ -753,11 +736,7 @@ Use web_search for simple lookups; use browser when results are insufficient or 
             path = screenshot_path or os.path.join(self.cwd, "screenshot.png")
             if not os.path.isabs(path):
                 path = os.path.join(self.cwd, path)
-            target = PathTarget(
-                OP_WRITE, path, "browser.screenshot",
-                resolved=self._path_policy().resolve(path),
-            )
-            gate = self._path_gate([target])
+            _, gate = self._write_intent(path, "browser.screenshot")
             if gate:
                 return gate
             # 前端按 workspace 相对路径取图；只拼 basename 会在子目录截图时 404。
@@ -780,11 +759,7 @@ Use web_search for simple lookups; use browser when results are insufficient or 
             path = pdf_path or os.path.join(self.cwd, "page.pdf")
             if not os.path.isabs(path):
                 path = os.path.join(self.cwd, path)
-            target = PathTarget(
-                OP_WRITE, path, "browser.save_pdf",
-                resolved=self._path_policy().resolve(path),
-            )
-            gate = self._path_gate([target])
+            _, gate = self._write_intent(path, "browser.save_pdf")
             if gate:
                 return gate
             return service.save_pdf(path, tab_index=tab_index)

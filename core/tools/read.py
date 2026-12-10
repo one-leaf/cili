@@ -65,11 +65,7 @@ class ReadTool(Tool):
         limit: int | None = None,
         pages: str | None = None,
     ) -> ToolResult:
-        escape = self._relative_escape_guard(file_path)
-        if escape is not None:
-            return escape
-        file_path = self._resolve_path(file_path)
-        gate = self._read_gate([file_path])
+        file_path, gate = self._read_intent(file_path)
         if gate is not None:
             return gate
         # Windows 上读目录抛 PermissionError，会落进下面的泛化分支报成权限问题

@@ -26,7 +26,6 @@ from core.office_pdf.cache import (
 )
 from core.office_pdf.sync import sync_workspace_pdf_cache
 from core.paths import to_storage_path
-from core.security.path_target import OP_WRITE, PathTarget
 from core.tools.base import Tool, ToolResult
 
 __all__ = [
@@ -232,7 +231,7 @@ Use this instead of ad-hoc COM scripts.
             # 默认与源文件同目录，避免批量转换把同名 PDF 堆到工作区根。
             output_path = _default_output_path(abs_path, generated)
 
-        gate = self._path_gate([PathTarget(OP_WRITE, output_path, "output", resolved=output_path)])
+        _, gate = self._write_intent(output_arg or output_path, "output", resolved=output_path)
         if gate:
             return gate
 

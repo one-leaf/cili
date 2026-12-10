@@ -15,7 +15,6 @@ import subprocess
 import tempfile
 
 from core.config import PROJECT_ROOT
-from core.security.path_target import OP_WRITE, PathTarget
 from core.tools.base import Tool, ToolResult
 
 # Tectonic directory under data/deps/
@@ -230,7 +229,7 @@ class LatexTool(Tool):
             pdf_path = tex_path[:-4] + ".pdf"
 
         # 路径权限门：输出 PDF 写入工作区外需审批/拒绝
-        gate = self._path_gate([PathTarget(OP_WRITE, pdf_path, "output", resolved=pdf_path)])
+        _, gate = self._write_intent(output or pdf_path, "output", resolved=pdf_path)
         if gate:
             return gate
 

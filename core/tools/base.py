@@ -207,6 +207,19 @@ class Tool(ShellMixin, BackgroundMixin):
         """统一写/删路径审批门。返回 None 表示放行；否则返回拒绝/占位结果。"""
         return self._gate().path(targets)
 
+    def _read_intent(self, path: str) -> tuple[str, ToolResult | None]:
+        """读意图：越界检查 + 解析 + 读侧裁决，返回 ``(resolved, 门禁结果)``。"""
+        return self._gate().read_intent(path)
+
+    def _write_intent(
+        self, path: str, action: str, *, resolved: str | None = None
+    ) -> tuple[str, ToolResult | None]:
+        """写意图：越界检查 + 解析 + 写侧裁决，返回 ``(resolved, 门禁结果)``。
+
+        ``resolved`` 由调用方预先解析好时传入（保持各工具原有解析口径）。
+        """
+        return self._gate().write_intent(path, action, resolved=resolved)
+
     def _read_gate(self, paths: list[str]) -> ToolResult | None:
         """统一读侧门：工作区外读取按 outside.read 裁决（allow/ai/ask/deny）。"""
         return self._gate().read(paths)

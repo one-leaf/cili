@@ -16,7 +16,7 @@ import os
 from core.fs_utils import is_path_within, normalize_bash_path
 from core.permission_settings import PermissionConfig
 from core.security.path_policy import PathPolicy
-from core.security.path_target import OP_DELETE, OP_READ, PathTarget
+from core.security.path_target import OP_DELETE, OP_READ, OP_WRITE, PathTarget
 from core.security.permission_policy import PermissionResolver
 from core.teen_mode import guard_tool_command, guard_tool_read
 from core.tools.permission import (
@@ -105,15 +105,45 @@ class ToolGate:
         """写文件的统一门禁：越界检查 → 解析绝对路径 → 写入权限门。
 
         放行时返回 ``(解析后的路径, None)``；被拦截时返回 ``(None, 拦截结果)``。
+        实现在 ``write_intent``，两处共用同一路径。
         """
-        escape = self.relative_escape(path)
-        if escape is not None:
-            return None, escape
-        resolved = self.path_policy().resolve(path)
-        gate = self.path([PathTarget("write", path, action, resolved=resolved)])
-        if gate:
-            return None, gate
+        resolved, blocked = self.write_intent(path, action)
+        if blocked is not None:
+            return None, blocked
         return resolved, None
+
+    def write_intent(
+        self, raw: str, action: str, *, resolved: str | None = None
+    ) -> tuple[str, ToolResult | None]:
+        """构造一个写意图：越界检查 → 解析 → 写门，返回 ``(resolved, 门禁结果)``。
+
+        ``resolved`` 已由调用方算好时直接传入（latex/office2pdf 等先解析再做
+        存在性检查的工具），保持它们原有的解析口径不变；不传则按
+        ``PathPolicy.resolve`` 解析（write/edit 口径）。
+
+        存在的意义是收掉各工具手工拼的 ``PathTarget(OP_WRITE, ...)``——
+        那是「工具自己调用门禁」的残留形态。
+        """
+        escape = self.relative_escape(raw)
+        if escape is not None:
+            return "", escape
+        target_resolved = resolved if resolved is not None else self.path_policy().resolve(raw)
+        gate = self.path([PathTarget(OP_WRITE, raw, action, resolved=target_resolved)])
+        if gate is not None:
+            return "", gate
+        return target_resolved, None
+
+    def read_intent(self, raw: str) -> tuple[str, ToolResult | None]:
+        """构造一个读意图并解析目标：返回 ``(resolved, 门禁结果或 None)``。
+
+        相对越界（``..``）与读侧裁决一并完成，顺序与 ``read`` 工具一致：
+        先越界，再读门。返回的 resolved 供调用方继续做存在性/格式检查。
+        """
+        escape = self.relative_escape(raw)
+        if escape is not None:
+            return "", escape
+        resolved = self.path_policy().resolve(raw)
+        return resolved, self.read([resolved])
 
     def path(self, targets: list) -> ToolResult | None:
         """统一写/删路径审批门。返回 None 表示放行；否则返回拒绝/占位结果。

@@ -49,7 +49,6 @@ from core.mineru_client import (
     _AuthError,
     _QuotaExceededError,
 )
-from core.security.path_target import OP_WRITE, PathTarget
 from core.tool_limits import PDF2MD_RESULT_MAX_CHARS
 from core.tools.base import UNTRUSTED_DATA_BEGIN, UNTRUSTED_DATA_END, Tool, ToolResult
 
@@ -364,7 +363,8 @@ class PDF2MarkdownTool(Tool):
             output_path = self._resolve_path(output_path)
 
         # 路径权限门：输出 .md 写入工作区外需审批/拒绝
-        gate = self._path_gate([PathTarget(OP_WRITE, output_path, "output", resolved=output_path)])
+        _, gate = self._write_intent(output_path or str(output_path), "output",
+                                     resolved=output_path)
         if gate:
             return gate
 

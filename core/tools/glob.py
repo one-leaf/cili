@@ -125,15 +125,17 @@ class GlobTool(Tool):
 
         # Resolve to absolute path
         if path:
-            escape = self._relative_escape_guard(path)
-            if escape is not None:
-                return escape
-        search_dir = Path(self._resolve_path(path)) if path else Path(self.cwd)
+            resolved, gate = self._read_intent(path)
+            if gate is not None:
+                return gate
+            search_dir = Path(resolved)
+        else:
+            search_dir = Path(self.cwd)
+            gate = self._read_gate([str(search_dir)])
+            if gate is not None:
+                return gate
         if not search_dir.is_dir():
             return ToolResult(f"Error: path is not a directory: {search_dir}", error=True)
-        gate = self._read_gate([str(search_dir)])
-        if gate is not None:
-            return gate
 
         # Build glob patterns
         required_exts: set[str] | None = None
