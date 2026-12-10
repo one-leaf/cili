@@ -152,5 +152,8 @@ def register(bus: HookBus) -> None:
     def on_pre_step(state, loop_state=None, **kw):
         if loop_state is not None:
             check(state, loop_state)
+        else:
+            # 载荷缺 loop_state（新入口忘了传）：不炸，但重复检测会静默失效
+            logger.debug("[loop_guard] agent/pre-step 未带 loop_state，跳过重复检测")
 
     bus.on("agent/pre-step", on_pre_step, priority=10)

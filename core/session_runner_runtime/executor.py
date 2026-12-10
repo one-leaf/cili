@@ -267,10 +267,6 @@ class TurnExecutor:
             messages = self._apply_image_budget(messages, latch=latch_budget)
         return self._strip_meta_from_messages(messages)
 
-    def _image_budget_limits(self) -> dict[str, int]:
-        """读取请求预算参数（委托 image_budget 提供者）。"""
-        return image_budget.budget_limits(self.runner)
-
     def _apply_image_budget(
         self,
         messages: list[dict],
@@ -282,11 +278,6 @@ class TurnExecutor:
         return image_budget.apply_budget(
             self.runner, messages, latch=latch, retired_ids=retired_ids,
         )
-
-    @staticmethod
-    def _append_budget_notice(messages: list[dict], result) -> None:
-        """把退役提示追加到最后一条 user 消息（委托 image_budget 提供者）。"""
-        image_budget.append_budget_notice(messages, result)
 
     def _collect_current_turn_image_keys(self, messages: list[dict]) -> list[str]:
         """收集投影消息中属于当前回合、仍为图片的稳定 key，按出现顺序。"""
@@ -1659,9 +1650,9 @@ class TurnExecutor:
 
         message_objects = self._prepare_messages_for_llm()
 
-        # 重试配置：3次重试，退避 5/10/20 秒
-        max_retries = 3
-        retry_delays = [5, 10, 20]
+        # 重试配置（常量归 llm_retry 提供者，避免两处漂移）
+        max_retries = llm_retry.MAX_RETRIES
+        retry_delays = list(llm_retry.RETRY_DELAYS)
         images_stripped = False
         attempt_start = time.monotonic()
 

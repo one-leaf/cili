@@ -45,9 +45,15 @@ class PathPolicy:
 
     # ── 解析 ─────────────────────────────────────────────────────
 
-    def resolve(self, path: str) -> str:
+    def resolve(self, path: str, *, expand_user: bool = True) -> str:
+        """解析为绝对 realpath。
+
+        ``expand_user=False`` 保持读工具的历史口径：``~`` 不展开成家目录，
+        而是当作相对路径拼到 cwd 下。读门用它，避免 ``read("~/x")`` 在
+        ``outside.read=allow`` 时静默读到工作区外的家目录文件。
+        """
         path = normalize_bash_path(path)
-        p = os.path.expanduser(path)
+        p = os.path.expanduser(path) if expand_user else path
         if not os.path.isabs(p):
             p = os.path.join(self.cwd, p)
         return os.path.realpath(p)

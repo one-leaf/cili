@@ -20,9 +20,6 @@ from __future__ import annotations
 
 from core.image_pipeline import apply_image_budget as _apply_budget
 
-# 软线：图片降级 + 用户发言压缩；硬线（100%）在 compaction 提供者处理
-IMAGE_DEMOTE_RATIO = 0.80
-
 
 def budget_limits(runner) -> dict[str, int]:
     """读取 ``setting.json -> images`` 的请求预算参数。"""

@@ -54,11 +54,6 @@ def demote_images(runner) -> None:
         runner.runner._mark_all_images_invalid()
 
 
-def blank_retry_text(runner) -> None:
-    """重试前清空已渲染的流式文本，并通知前端复位。"""
-    runner.runner.emit_retry_clear()
-
-
 def format_error(runner, e: Exception, info=None) -> str:
     """统一错误文案；不支持中途 system 时补上模型引用（设计 5.10.11）。"""
     client = runner.client

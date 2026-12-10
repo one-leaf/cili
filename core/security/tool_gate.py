@@ -138,11 +138,12 @@ class ToolGate:
 
         相对越界（``..``）与读侧裁决一并完成，顺序与 ``read`` 工具一致：
         先越界，再读门。返回的 resolved 供调用方继续做存在性/格式检查。
+        ``~`` 不展开（保持读工具历史口径），避免静默改为读家目录。
         """
         escape = self.relative_escape(raw)
         if escape is not None:
             return "", escape
-        resolved = self.path_policy().resolve(raw)
+        resolved = self.path_policy().resolve(raw, expand_user=False)
         return resolved, self.read([resolved])
 
     def path(self, targets: list) -> ToolResult | None:

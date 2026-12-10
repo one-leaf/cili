@@ -117,3 +117,16 @@ def test_read_intent_escape_wins_over_read_policy(tmp_path):
     gate = _gate(tmp_path, cfg={"outside": {"read": "ask"}}, store=store)
     _, result = gate.read_intent("../outside.txt")
     assert _kind(result) == "deny"
+
+
+def test_read_intent_does_not_expand_tilde(tmp_path):
+    """``~`` 不展开成家目录：保持读工具历史口径，避免静默读工作区外文件。
+
+    回归：read_intent 曾走 PathPolicy.resolve（含 expanduser），``read("~/x")``
+    在 outside.read=allow 时会读到用户家目录，而不是报「文件不存在」。
+    """
+    gate = _gate(tmp_path)
+    resolved, result = gate.read_intent("~/notes.txt")
+    assert _kind(result) == "allow"
+    assert resolved.startswith(str(tmp_path))
+    assert "~" in resolved

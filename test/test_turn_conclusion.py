@@ -175,7 +175,8 @@ def test_batch_emits_turn_stopping_with_conclusions():
     assert recorder.calls[0]["conclusions"] == [Await(kind="ask_user")]
 
 
-def test_batch_without_conclusions_still_emits():
+def test_batch_without_conclusions_does_not_emit():
+    """普通工具批不结束回合，不发 turn/stopping（否则同一回合触发两次）。"""
     from core.kernel import HookBus
     from core.session_runner_runtime.loop import Loop, LoopPolicy
 
@@ -208,13 +209,67 @@ def test_batch_without_conclusions_still_emits():
         loop_mod.execute_tool_calls = original
 
     assert waiting is False
-    assert recorder.calls[0]["conclusions"] == []
+    assert recorder.calls == [], "普通工具批不应发 turn/stopping"
 
 
 def _state():
     from core.session_runner_runtime.loop import LoopTurnState
 
     return LoopTurnState()
+
+
+def test_permission_placeholder_does_not_suppress_card_synthesis():
+    """回归：审批占位带的 Await(approval) 必须在解析时被消费掉。
+
+    否则批循环把它当「模型自发占位」置 external_already，合成审批卡被短路，
+    verdict=ask 的越界操作永远不会弹卡（回合静默结束）。
+    """
+    from core.session_runner_runtime.loop import Loop, LoopPolicy
+    from core.tools.permission import META_KEY
+
+    synthesized = []
+    runner = SimpleNamespace(
+        _hook_bus=None,
+        role="master",
+        _turn_iterations=1,
+        config=SimpleNamespace(system=SimpleNamespace(parallel_tools=False)),
+        # has_channel=True：verdict=ask 且有通道时必须能合成卡
+        role_cfg=SimpleNamespace(approval=True),
+        _save_progress=lambda *a, **kw: None,
+        _stopped=False,
+        messages=[],
+        session=SimpleNamespace(flush=lambda: None),
+        add_message=lambda *a, **kw: None,
+        _sync_to_session=lambda: None,
+        _handle_permission_required=lambda p: synthesized.append(p),
+    )
+    loop = Loop(runner, LoopPolicy(runner))
+
+    permission = {
+        "decision_id": "d1", "tool": "write", "kind": "path:write",
+        "command": "C:/outside/a.txt", "verdict": "ask", "reason": "越界写入",
+    }
+    results = [{
+        "type": "tool_result", "tool_use_id": "tu-1", "is_error": False,
+        "content": "placeholder",
+        "_meta": {META_KEY: dict(permission), "ask_user_completed": False,
+                  "conclusion": Await(kind="approval")},
+    }]
+
+    import core.session_runner_runtime.loop as loop_mod
+
+    original = loop_mod.execute_tool_calls
+    loop_mod.execute_tool_calls = lambda *a, **kw: results
+    try:
+        loop._emit_resolved_permission_result = lambda *a, **kw: None
+        state = _state()
+        waiting = loop._interactive_tool_batch([], state)
+    finally:
+        loop_mod.execute_tool_calls = original
+
+    assert synthesized, "verdict=ask 的权限占位必须合成审批卡"
+    assert waiting is True
+    assert "conclusion" not in results[0]["_meta"], "审批占位的 conclusion 应已消费"
 
 
 if __name__ == "__main__":

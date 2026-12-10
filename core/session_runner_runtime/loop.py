@@ -566,6 +566,10 @@ class Loop:
             permission = meta.pop(META_KEY)
             meta.pop("completed", None)
             meta.pop("ask_user_completed", None)
+            # 权限占位带的 Await(approval) 在这里已经被消费（下面按 verdict 重新裁决，
+            # 需问人的走 ask_permission → 合成审批卡）。若留在 _meta，批循环会把
+            # 它当成「模型自发占位」置 external_already，反而短路掉卡片合成。
+            meta.pop("conclusion", None)
             if not first:
                 result["is_error"] = True
                 result["content"] = "该操作需要权限判定，本批仅处理一条，请稍后重试其余操作。"
@@ -777,17 +781,19 @@ class Loop:
         # 已由 _handle_permission_required 的 save() 落盘时此处为幂等 no-op。
         runner.session.flush()
 
-        # turn/stopping：工具批之后的收口钩子点（§4.2 #12）。
-        # 无工具调用时的那一处只覆盖「模型不再欠响应」；工具返回 Await/Conclude
-        # 同样会结束本回合，必须在这里也让监听器看到。默认无监听器 = 空操作，
-        # 「要不要继续」仍由上面算出的 state.wait_for_external 决定。
+        # turn/stopping：工具返回 Await/Conclude 时本回合在此收口，而「无工具调用」
+        # 那处的触发（loop.py:365）到不了这里——补一个落点（§4.2 #12）。
+        # 只在批里真带了结论时发：普通工具批之后会继续下一轮，回合尚未结束，
+        # 无条件发会让同一回合触发两次（无工具调用分支还会再发一次）。
         conclusions = [
             (r.get("_meta") or {}).get("conclusion") for r in results
         ]
-        hooks_bridge.serial(
-            runner, "turn/stopping", state=runner, n=runner._turn_iterations,
-            conclusions=[c for c in conclusions if c is not None],
-        )
+        conclusions = [c for c in conclusions if c is not None]
+        if conclusions:
+            hooks_bridge.serial(
+                runner, "turn/stopping", state=runner, n=runner._turn_iterations,
+                conclusions=conclusions,
+            )
         return state.wait_for_external
 
     # ─── 辅助 ───────────────────────────────────────────────────────
