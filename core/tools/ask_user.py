@@ -9,7 +9,8 @@ from __future__ import annotations
 
 from typing import Any
 
-from core.tools.base import Tool, ToolResult
+from core.tools.base import Tool
+from core.tools.result import Await, ToolResult
 
 
 class AskUserTool(Tool):
@@ -84,10 +85,12 @@ class AskUserTool(Tool):
         if not questions:
             return ToolResult("Error: at least one question is required", error=True)
 
-        # Return with completed=False to exit agent loop
-        # Frontend will render question card, user submits as new message
+        # 问卷式等待：前端渲染问题卡，用户提交后作为新消息进来。
+        # kind=ask_user 与审批占位（approval）区分开——两者都让回合挂起，
+        # 但一个由用户答题恢复、一个由审批决定恢复。
         return ToolResult(
             output="Waiting for user input...",
             completed=False,
+            conclusion=Await(kind="ask_user"),
         )
 

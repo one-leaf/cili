@@ -2,6 +2,28 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class Conclude:
+    """工具提议结束本回合：本步之后不再发起请求。"""
+
+    reason: str
+
+
+@dataclass(frozen=True)
+class Await:
+    """工具提议结束并等待外部输入。
+
+    ``kind``：ask_user（提问卡）/ approval（审批占位）/ agent_wait（预留）。
+    """
+
+    kind: str
+
+
+Conclusion = Conclude | Await | None
+
 
 class ToolResult:
     """Result of a tool execution.
@@ -42,9 +64,16 @@ class ToolResult:
         is_error: bool = False,
         meta: dict | None = None,
         completed: bool | None = None,
+        conclusion: Conclusion = None,
     ):
         # Normalize error flags
         self.is_error = is_error or error
+        # 兼容层：completed=False 映射成 Await(approval)。
+        # 六个构造点仍写 completed=False，落盘 _meta 协议也不变；
+        # 循环改读 conclusion，不再从布尔值推断控制流。
+        if conclusion is None and completed is False:
+            conclusion = Await(kind="approval")
+        self.conclusion = conclusion
         self.completed = completed
 
         # Convert old interface to new interface

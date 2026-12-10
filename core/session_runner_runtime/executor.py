@@ -55,6 +55,7 @@ from core.time_utils import now_str
 from core.tool_limits import LARGE_OUTPUT_EXTERNALIZE_BYTES
 from core.tools.base import Tool, ToolResult
 from core.tools.permission import META_KEY as PERMISSION_META_KEY
+from core.tools.result import Await
 from core.usage import format_usage_summary
 
 logger = logging.getLogger(__name__)
@@ -525,8 +526,10 @@ class TurnExecutor:
 
         # Notify callback。权限门占位不在这里发：此刻判定结果未知，循环在
         # _resolve_permission_results 之后补发最终结果（ask 由审批卡代表）。
+        # 权限门占位：结论是 Await(approval) 且带审批 meta（awaiting 判定留给循环）
         permission_placeholder = (
-            result.completed is False
+            isinstance(result.conclusion, Await)
+            and result.conclusion.kind == "approval"
             and result.meta is not None
             and PERMISSION_META_KEY in result.meta
         )
@@ -588,11 +591,14 @@ class TurnExecutor:
         if image_refs:
             result_dict["_meta"]["image_refs"] = image_refs
 
-        # 占位工具（ask_user/审批）待答标记：专用键，不再与工具完成态混用
-        if result.completed is False:
-            if "_meta" not in result_dict:
-                result_dict["_meta"] = {}
-            result_dict["_meta"]["ask_user_completed"] = False
+        # 占位工具（ask_user/审批）待答标记：专用键，落盘协议不变。
+        # 读取侧（approval_cards）在重启后靠它判定卡片是否待答，所以
+        # 内存里改用 conclusion 后，这里仍照写。
+        if result.conclusion is not None:
+            result_dict.setdefault("_meta", {})["ask_user_completed"] = False
+            # 结论随 _meta 出派发层：循环读它判控制流；INTERNAL_META_FIELDS
+            # 保证它不会被下发给模型
+            result_dict["_meta"]["conclusion"] = result.conclusion
 
         # Add _meta if it has content
         if meta:

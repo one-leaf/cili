@@ -90,11 +90,17 @@ INTERNAL_META_FIELDS = frozenset({
     "awaiting_approval",
     # 权限占位解析标记（批循环补发结果后即消费）
     "permission_resolved",
+    # 工具结论（Conclude / Await）：派发层 → 循环的控制流信号。
+    # 既不能下发模型（这里），也不能落盘（见 _MEMORY_ONLY_META）。
+    "conclusion",
     # 本回合思考耗时（UI 展示，不下发模型）
     "thinking_duration_ms",
 })
 # 兼容旧名（模块内引用）
 _INTERNAL_META_FIELDS = INTERNAL_META_FIELDS
+
+# 只在内存消息里存在、永不落盘的 _meta 键（值不是 JSON 原生类型）。
+_MEMORY_ONLY_META = frozenset({"conclusion"})
 
 # 只属于 messages.jsonl 行、不写入 index.json commits 的压缩元数据。
 # 重载时由 message_from_line 从 jsonl 行恢复，避免两处存储漂移。
@@ -471,7 +477,11 @@ def _extract_block_meta(content: Any) -> dict:
             continue
         key = block.get("tool_use_id") or block.get("tool_call_id") or block.get("id")
         if key:
-            blocks[key] = dict(bm)
+            # conclusion 是内存控制流信号（dataclass 实例），不可 JSON 序列化，
+            # 也不该跨重启存活：恢复后的回合由审批卡/待答标记驱动。
+            blocks[key] = {
+                k: v for k, v in bm.items() if k not in _MEMORY_ONLY_META
+            }
     return blocks
 
 

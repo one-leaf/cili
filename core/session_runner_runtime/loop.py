@@ -33,6 +33,7 @@ from core.tools.permission import (
     judge_unavailable_text,
     no_channel_text,
 )
+from core.tools.result import Await
 
 logger = logging.getLogger(__name__)
 
@@ -757,12 +758,9 @@ class Loop:
         )
 
         for result in results:
-            rmeta = result.get("_meta") or {}
-            placeholder = (
-                rmeta.get("ask_user_completed") is False
-                or ("ask_user_completed" not in rmeta and rmeta.get("completed") is False)
-            )
-            if placeholder:
+            # 占位判定改读结论：_meta 只承担「卡片是否待答」的落盘状态，
+            # 不再兼作循环控制流信号。Await 的三种 kind 都表示「等外部输入」。
+            if isinstance((result.get("_meta") or {}).get("conclusion"), Await):
                 # 模型自发的 ask_user/session 占位：正常等待，不叠加审批卡
                 state.wait_for_external = True
                 state.external_already = True
@@ -778,6 +776,18 @@ class Loop:
         # 迭代边界批量落盘一次：本批工具结果已入内存，一次性追加 jsonl + fsync（非逐条）。
         # 已由 _handle_permission_required 的 save() 落盘时此处为幂等 no-op。
         runner.session.flush()
+
+        # turn/stopping：工具批之后的收口钩子点（§4.2 #12）。
+        # 无工具调用时的那一处只覆盖「模型不再欠响应」；工具返回 Await/Conclude
+        # 同样会结束本回合，必须在这里也让监听器看到。默认无监听器 = 空操作，
+        # 「要不要继续」仍由上面算出的 state.wait_for_external 决定。
+        conclusions = [
+            (r.get("_meta") or {}).get("conclusion") for r in results
+        ]
+        hooks_bridge.serial(
+            runner, "turn/stopping", state=runner, n=runner._turn_iterations,
+            conclusions=[c for c in conclusions if c is not None],
+        )
         return state.wait_for_external
 
     # ─── 辅助 ───────────────────────────────────────────────────────
