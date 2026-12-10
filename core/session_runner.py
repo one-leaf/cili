@@ -30,7 +30,7 @@ from core.config import (
     get_workspace_data_dir,
     get_workspace_sessions_dir,
 )
-from core.exec_state import TERMINAL, ExecStatus, is_terminal
+from core.exec_state import TERMINAL, ExecPhase, ExecStatus, is_terminal
 from core.handoff import user_input_text
 from core.interface_profile import resolve_profile
 from core.llm import create_llm_client
@@ -63,7 +63,7 @@ from core.tools.permission import (
 from core.tools.registry import create_tools, get_tool_by_name
 
 # 状态词表：status 只表达生命周期，终态之外一律 running。
-# 阶段（phase：running/check/handoff/finalizing）只用于展示，绝不写进 status。
+# 阶段（phase：running/check/finalizing/done）只用于展示，绝不写进 status。
 # 与 ``core.exec_state.TERMINAL`` 同源：之前这里漏了 wrapup，后端词表与
 # 前端 TERMINAL_STATUSES 不一致（前端早已把 wrapup 当终态）。
 TERMINAL_STATUSES = frozenset(s.value for s in TERMINAL)
@@ -1558,7 +1558,7 @@ class SessionRunner(BaseSessionRunner):
 
         Args:
             iterations: LLM 调用轮次数
-            phase: 当前阶段（running/check/finalizing/handoff）；
+            phase: 当前阶段（running/check/finalizing/done）；
                 **不要**把阶段传给 status —— status 在整个执行期恒为 running
             current_tool: 正在执行的工具名
             tool_calls: 本批新增的工具调用数（累加到 _tool_call_count）
@@ -1609,8 +1609,8 @@ class SessionRunner(BaseSessionRunner):
     def is_terminal(self) -> bool:
         """本次执行是否已终结（``_finalize`` 写过终态）。
 
-        ``wrapup`` 是终态（90% 收尾交付）；``handoff`` 不是。
-        子代理状态汇总用它取代手写的状态集合比较。
+        ``wrapup`` 是终态（90% 收尾交付）。子代理状态汇总用它取代
+        手写的状态集合比较。
         """
         return bool(self._finalized) and is_terminal(
             getattr(self, "_final_status", "") or ""
@@ -1619,31 +1619,25 @@ class SessionRunner(BaseSessionRunner):
     def _finalize(self, status: str, summary: str, iterations: int) -> None:
         """写入最终执行日志，幂等；同一个 runner 只写一次。
 
-        ``handoff`` 不是终态：迭代耗尽但 AgentRun 会由续任 epoch 接管，
-        对外仍记 running + phase=handoff（exit_reason 保留 handoff）。
+        ``status`` 必须是 ``ExecStatus`` 取值（终态）。原来的 ``handoff`` 例外
+        已删除：它表示「未终结、由续任 epoch 接管」，而续任机制早已移除，
+        没有任何调用方再传它。停机原因需要区分时用 ``exit_reason`` 表达。
         """
         from core.runtime.providers import persistence
 
         if self._finalized:
             return
-        # 词表校验：接受的全部 status 必在 ExecStatus 取值内（handoff 是唯一的
-        # 非终态例外——它表示「未终结、等续任」，不是生命周期状态）。
-        # 之前任意字符串都能进 _finalize，某处漏拼的状态会静默落盘。
-        if status != "handoff" and status not in {e.value for e in ExecStatus}:
+        if status not in {e.value for e in ExecStatus}:
             raise ValueError(
                 f"_finalize 收到未知 status={status!r}；"
-                f"合法值：{sorted(e.value for e in ExecStatus)} 或 'handoff'"
+                f"合法值：{sorted(e.value for e in ExecStatus)}"
             )
         self._finalized = True
         self._final_status = status
         if not self.session_dir:
             return
-        if status == "handoff":
-            log_status, phase = "running", "handoff"
-        else:
-            log_status, phase = status, "done"
         log_data = persistence.snapshot(
-            self, iterations, log_status, phase=phase, current_tool="",
+            self, iterations, status, phase=ExecPhase.DONE.value, current_tool="",
             summary=summary, exit_reason=status, final=True,
         )
         try:

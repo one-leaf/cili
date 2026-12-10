@@ -246,8 +246,7 @@ class BackgroundTaskManager:
                         task.exit_code = task.process.returncode
                 elif task.kind == "agent" and task.result is not None:
                     # 终态以 run() 的结果为准：stopped 不能被误写成 completed
-                    result_status = task.result.get("status") or "completed"
-                    task.status = "timeout" if result_status == "handoff" else result_status
+                    task.status = task.result.get("status") or "completed"
 
                 result.append({
                     "task_id": task_id,

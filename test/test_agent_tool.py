@@ -299,11 +299,11 @@ def test_invalid_action_rejected():
         assert "invalid action" in result.output
 
 
-def test_handoff_result_reported_as_timeout_without_chain(agent_tool):
-    """旧版 handoff 不再续任：按 timeout 终态返回，不启动续任链（设计 5.9.1）。"""
+def test_no_continuation_chain_in_result(agent_tool):
+    """续任链已移除：结果透传执行状态，不再携带 continuation / max_epochs。"""
     mock_agent = MagicMock()
     mock_agent.run.return_value = {
-        "status": "handoff",
+        "status": "timeout",
         "summary": "exhausted",
         "iterations": 200,
         "usage": {},

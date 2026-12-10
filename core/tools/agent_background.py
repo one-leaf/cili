@@ -126,11 +126,7 @@ class AgentBackgroundMixin:
             try:
                 result = runner.run()
                 task.result = result
-                result_status = (result or {}).get("status", "completed")
-                # handoff 是内部续任信号；无续任走到这里说明任务未完成
-                if result_status == "handoff":
-                    result_status = "timeout"
-                task.status = result_status
+                task.status = (result or {}).get("status", "completed")
 
                 # 执行日志由 SessionRunner._finalize 单写；这里只保存主会话状态。
                 if session and hasattr(session, "save"):
@@ -179,9 +175,6 @@ class AgentBackgroundMixin:
                 # 用量不在这里转发：runner 已把累计用量写进 exec 日志
                 # metadata.usage，会话总量由读取端聚合。
                 status = (task.result or {}).get("status", "completed")
-                # handoff 是内部续任信号；无续任走到这里说明任务未完成
-                if status == "handoff":
-                    status = "timeout"
                 defer_completion = False
                 if on_complete is not None:
                     try:

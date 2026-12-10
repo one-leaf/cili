@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from core.agent_stats import AgentStats
+from core.exec_state import is_terminal
 from core.fs_utils import atomic_write_json, atomic_write_text
 from core.time_utils import now_str
 
@@ -239,11 +240,12 @@ class AgentRunStore:
         if run is not None:
             run.epochs = [e for e in run.epochs if e.epoch != epoch] + [record]
             run.epochs.sort(key=lambda e: e.epoch)
-            run.status = "running" if status == "handoff" else status
+            run.status = status
             run.exit_reason = exit_reason
             run.truncated = truncated
             run.summary = summary
-            if status != "handoff":
+            # 只有终态才记结束时间：running 表示还有 epoch 在跑
+            if is_terminal(status):
                 run.ended_at = record.ended_at
             atomic_write_json(self.run_path(exec_id), run.to_dict())
         return epoch

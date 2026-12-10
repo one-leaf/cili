@@ -126,13 +126,17 @@ class TestSessionRunnerLifecycleBroadcast:
         assert complete["exec_id"] == "exec_123"
         assert complete["session_id"] == "sess-1"
 
-    def test_orphan_handoff_reported_as_timeout(self, agent_tool):
-        """handoff 但没有续任文档：任务未完成，终态按 timeout 广播（不得显示完成）。"""
+    def test_status_is_broadcast_verbatim(self, agent_tool):
+        """子代理终态原样广播。
+
+        续任机制移除后 status 就是 ExecStatus 取值，不再有 handoff → timeout
+        的翻译层；这一条守住「不要重新引入隐式映射」。
+        """
         agent_tool.session.session_id = "sess-h"
 
         mock_agent = MagicMock()
         mock_agent.run.return_value = {
-            "status": "handoff", "summary": "迭代耗尽", "iterations": 1, "usage": {},
+            "status": "timeout", "summary": "迭代耗尽", "iterations": 1, "usage": {},
         }
         mock_agent.close.return_value = None
         mock_agent.messages = []

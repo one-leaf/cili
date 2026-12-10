@@ -33,7 +33,8 @@ class ExecStatus(str, Enum):
 class ExecPhase(str, Enum):
     """落盘 ``phase`` 的唯一词表，仅供展示。
 
-    ``handoff`` 不在此列：它是「执行未终结、等待续任」的原因，记在 ``exit_reason``。
+    阶段只描述「执行到了哪一步」。停机原因不在这里——需要区分的场景记在
+    ``exit_reason``（例如 ``timeout`` 与 ``wrapup`` 都收在 ``status`` 里）。
     """
 
     RUNNING = "running"
@@ -42,7 +43,7 @@ class ExecPhase(str, Enum):
     DONE = "done"
 
 
-#: 终态集合。``running`` 不在此列；``handoff`` 也不是状态（见 ExecPhase 文档）。
+#: 终态集合。``running`` 不在此列。
 TERMINAL: frozenset[ExecStatus] = frozenset({
     ExecStatus.COMPLETED,
     ExecStatus.FAILED,

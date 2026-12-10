@@ -453,9 +453,8 @@ class AgentTool(AgentBackgroundMixin, Tool):
     def _terminal_status(result: dict) -> str:
         """执行结果 → 终态。
 
-        ``handoff`` 是旧版续任信号；新执行不再续任（90% 收尾 / 100% hard-stop），
-        遇到它说明任务未完成，按 ``timeout`` 对外呈现。
+        续任机制已移除，结果里的 status 就是落盘的 ExecStatus 取值
+        （``wrapup`` 表示 90% 收尾交付，``timeout`` 表示 hard-stop）。
         """
-        status = (result or {}).get("status", "completed")
-        return "timeout" if status == "handoff" else status
+        return (result or {}).get("status", "completed")
 

@@ -79,12 +79,14 @@ def test_finalize_rejects_unknown_status(tmp_path):
         SessionRunner._finalize(stub, "boom", "x", 1)
 
 
-def test_finalize_accepts_handoff(tmp_path):
+def test_finalize_rejects_handoff(tmp_path):
+    """handoff 曾是非终态例外；续任机制移除后它不再是合法 status。"""
     from core.session_runner import SessionRunner
 
     stub = _stub_for_finalize(tmp_path, "_finalized", "_final_status")
-    SessionRunner._finalize(stub, "handoff", "x", 1)
-    assert stub._final_status == "handoff"
+    with pytest.raises(ValueError, match="未知 status"):
+        SessionRunner._finalize(stub, "handoff", "x", 1)
+    assert stub._finalized is False
 
 
 def _stub_for_finalize(tmp_path, *attrs):

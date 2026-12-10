@@ -71,15 +71,12 @@ class TestProgressSnapshot:
 
 
 class TestFinalize:
-    def test_handoff_is_not_terminal(self, tmp_path):
-        """handoff 落盘为 running + phase=handoff + exit_reason=handoff。"""
+    def test_handoff_status_is_rejected(self, tmp_path):
+        """handoff 不再是合法 status：续任机制已移除，没有调用方再传它。"""
         runner = _make_runner(tmp_path)
-        runner._finalize("handoff", "迭代耗尽", 5)
-
-        meta = _read_meta(tmp_path)
-        assert meta["status"] == "running"
-        assert meta["phase"] == "handoff"
-        assert meta["exit_reason"] == "handoff"
+        with pytest.raises(ValueError, match="未知 status"):
+            runner._finalize("handoff", "迭代耗尽", 5)
+        assert not runner._finalized   # 校验失败不标已收尾，避免吞掉真正的收尾
 
     @pytest.mark.parametrize("status", sorted(TERMINAL_STATUSES))
     def test_terminal_statuses_written_as_is(self, tmp_path, status):
