@@ -53,14 +53,7 @@ from core.session import (
     generate_short_id,
     set_turn_user_intent,
 )
-from core.session_runner_runtime.loop import (
-    BUDGET_FINAL_PROMPT,
-    BUDGET_FINAL_RATIO,
-    BUDGET_WARN_PROMPT,
-    BUDGET_WARN_RATIO,
-    Loop,
-    LoopPolicy,
-)
+from core.session_runner_runtime.loop import Loop, LoopPolicy
 from core.time_utils import now_str
 from core.tools.deepseek_web import SERVER_TOOL_NAMES
 from core.tools.permission import (
@@ -1516,25 +1509,6 @@ class SessionRunner(BaseSessionRunner):
             lines.append(approved_section)
 
         return "\n".join(lines)
-
-    def _inject_budget_notice(self, i: int) -> None:
-        """迭代额度临近耗尽时注入预警 system 事件（final 优先，各只触发一次）。"""
-        from core.session_runner_runtime.events import add_system_event
-
-        if not self._budget_final_triggered and i >= int(self.max_iterations * BUDGET_FINAL_RATIO):
-            self._budget_final_triggered = True
-            add_system_event(
-                self,
-                BUDGET_FINAL_PROMPT.format(used=i, total=self.max_iterations),
-                {"budget": "final", "scope": "turn"},
-            )
-        elif not self._budget_warn_triggered and i >= int(self.max_iterations * BUDGET_WARN_RATIO):
-            self._budget_warn_triggered = True
-            add_system_event(
-                self,
-                BUDGET_WARN_PROMPT.format(used=i, total=self.max_iterations),
-                {"budget": "warn", "scope": "turn"},
-            )
 
     @staticmethod
     def _downgrade_permission_result(result: dict) -> None:

@@ -44,25 +44,6 @@ logger = logging.getLogger(__name__)
 
 # ─── autonomous 运行时常量（原 core/session_runner.py 模块级，迁移至此避免循环导入）───
 
-BUDGET_WARN_RATIO = 0.8  # 迭代额度使用率达到 80% 时注入一次预警提示
-BUDGET_FINAL_RATIO = 0.95  # 达到 95% 时跳过检查阶段，直接兜底总结交付
-
-BUDGET_WARN_PROMPT = (
-    "## 额度预警\n\n"
-    "迭代额度已使用 {used}/{total}。请评估当前进度：\n"
-    "- 不要再扩展新的工作面\n"
-    "- 已开始的工作尽快完成，准备收尾总结"
-)
-
-BUDGET_FINAL_PROMPT = (
-    "## 额度即将耗尽\n\n"
-    "迭代额度即将用尽（{used}/{total}）。**立即停止发起新的工具调用**，"
-    "直接输出最终总结报告，必须包含：\n"
-    "1. 已完成的工作与产出位置\n"
-    "2. 未完成/未验证的部分及原因\n"
-    "3. 供父代理继续的后续建议"
-)
-
 SUBAGENT_WRAPUP_PROMPT = (
     "## 收尾交接\n\n"
     "本次执行的额度即将用尽。**不要再发起新的工具调用**，直接在最终回复里输出"
@@ -342,17 +323,13 @@ class Loop:
                 # 绝不在工具批执行中间投递（保住 tool_use → tool_result 配对）。
                 runner._drain_queued_user_messages()
 
-            # ── 额度预警（autonomous，stop 已排除）──
-            if autonomous and policy.budget_notice:
-                runner._inject_budget_notice(n)
-
             n += 1
             runner._turn_iterations = n  # 同步计数（resume 保留累计；子代理收尾比例要用）
 
             # pre-step：消息入上下文前。loop_guard 等提供者在这里注入警告（§4.2 #2）
             hooks_bridge.waterfall(
                 runner, "agent/pre-step",
-                state=runner, pending=[], loop_state=state,
+                state=runner, pending=[], loop_state=state, n=n,
             )
 
             # ── LLM 调用 ──

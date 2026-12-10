@@ -292,20 +292,22 @@ class TestLoopUnifiedSkeleton:
         m.assert_called_once_with(autonomous=True)
 
     def test_budget_injection_only_autonomous(self, runner):
-        """预算注入是 autonomous 专属槽：interactive 循环不调用 _inject_budget_notice。"""
-        with patch.object(runner, "_call_llm", return_value=_make_text_response("hi")), \
-             patch.object(runner, "_inject_budget_notice") as spy:
+        """预算注入是 autonomous 专属：interactive 回合不产生 budget 事件。"""
+        runner.max_iterations = 1   # 阈值极低，若被误触发必然可见
+        with patch.object(runner, "_call_llm", return_value=_make_text_response("hi")):
             runner.run("hello")
-        spy.assert_not_called()
+        budgets = [m.get("_meta", {}).get("budget") for m in runner.messages]
+        assert "warn" not in budgets and "final" not in budgets
 
     def test_worker_budget_injection_happens(self):
-        """worker（autonomous + budget_notice）每轮调用预算注入槽。"""
+        """worker（autonomous + budget_notice）注入预算预警事件。"""
         worker = _make_agent(role="worker", task="t")
+        worker.max_iterations = 2
         with patch.object(worker, "_check_and_compress"), \
-             patch.object(worker, "_call_llm", return_value=_make_text_response("done")), \
-             patch.object(worker, "_inject_budget_notice") as spy:
+             patch.object(worker, "_call_llm", return_value=_make_text_response("done")):
             worker.run()
-        assert spy.call_count >= 1
+        budgets = [m.get("_meta", {}).get("budget") for m in worker.messages]
+        assert "warn" in budgets or "final" in budgets
 
     def test_interactive_phase_machine_is_single_phase(self, runner):
         """interactive 模式 PhaseMachine 恒返回 complete，无检查阶段转移。"""
