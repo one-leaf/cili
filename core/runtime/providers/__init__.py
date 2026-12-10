@@ -11,7 +11,7 @@ from core.kernel import HookBus
 def active_names() -> tuple[str, ...]:
     """已接入 hook 总线的提供者名（P1 逐个增加）。"""
     return ("loop_guard", "budget_phase", "notifications", "user_queue", "persistence",
-            "llm_retry", "image_budget", "compaction")
+            "llm_retry", "image_budget", "compaction", "tool_output")
 
 
 def register_all(bus: HookBus) -> None:
@@ -24,6 +24,7 @@ def register_all(bus: HookBus) -> None:
         loop_guard,
         notifications,
         persistence,
+        tool_output,
         user_queue,
     )
 
@@ -35,3 +36,4 @@ def register_all(bus: HookBus) -> None:
     llm_retry.register(bus)
     image_budget.register(bus)
     compaction.register(bus)
+    tool_output.register(bus)

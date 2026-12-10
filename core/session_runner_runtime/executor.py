@@ -19,7 +19,6 @@ import os
 import re
 import threading
 import time
-from pathlib import Path
 from typing import Any
 
 from core.compression import (
@@ -29,13 +28,10 @@ from core.compression import (
 )
 from core.handoff import build_handoff_document
 from core.image_pipeline import (
-    DEFAULT_MAX_BYTES,
     collect_current_turn_image_keys,
     collect_image_keys,
     image_ref_text,
-    normalize_image_block,
     project_images_for_request,
-    write_tool_image_sidecar,
 )
 from core.llm import (
     LLMResponse,
@@ -45,7 +41,8 @@ from core.llm import (
     ToolResultBlock,
     classify_llm_error,
 )
-from core.runtime.providers import compaction, image_budget, llm_retry
+from core.llm.types import ImageBlock
+from core.runtime.providers import compaction, image_budget, llm_retry, tool_output
 from core.session import INTERNAL_META_FIELDS as INTERNAL_META
 from core.session import USER_TEXT_SKIP_META, generate_short_id
 from core.text_extract import real_user_text
@@ -535,118 +532,10 @@ class TurnExecutor:
         file_size = len(result.output.encode('utf-8', errors='replace'))
         truncated = file_size > _LARGE_OUTPUT_THRESHOLD
 
-        # Check if multimodal (has image blocks)
-        from core.llm.types import ImageBlock
-        is_multimodal = any(isinstance(block, ImageBlock) for block in result.blocks)
-
-        image_cfg = getattr(getattr(self.runner, "config", None), "images", None)
-        max_dimension = int(getattr(image_cfg, "max_dimension", 4096) or 4096)
-        request_target = int(
-            getattr(image_cfg, "request_image_max_bytes", DEFAULT_MAX_BYTES)
-            or DEFAULT_MAX_BYTES
+        # 图片归一化 / 重读去重 / 单批上限 / sidecar（委托 tool_output 提供者）
+        image_refs = tool_output.process_result_images(
+            self.runner, result, output_dir=output_dir, tool_use_id=tool_use_id,
         )
-        # DeepSeek 单图编码目标 2 MiB；不允许超过 image_pipeline 的默认目标
-        raw_target = max(1, min(request_target, DEFAULT_MAX_BYTES))
-        jpeg_quality = int(getattr(image_cfg, "jpeg_quality", 85) or 85)
-        per_result_limit = max(
-            1, int(getattr(image_cfg, "max_images_per_tool_result", 8) or 8)
-        )
-        dedupe_enabled = bool(getattr(image_cfg, "dedupe_inline_images", True))
-
-        # 工具图归一化（单一收口点）：read/PDF 渲染等返回的 ImageBlock
-        # 可能带着原始分辨率与体积。必须在这里就地改写，否则写进 .json 的
-        # 原图会在下一轮请求里原样发给服务端（多图/大图直接 400）。
-        normalized_images: dict[int, tuple[bytes, str, int | None, int | None]] = {}
-        image_digests: dict[int, str] = {}
-        if is_multimodal:
-            for block_idx, result_block in enumerate(result.blocks):
-                if not isinstance(result_block, ImageBlock):
-                    continue
-                info = normalize_image_block(
-                    result_block,
-                    max_dimension=max_dimension,
-                    max_bytes=raw_target,
-                    jpeg_quality=jpeg_quality,
-                )
-                if info is not None:
-                    normalized_images[block_idx] = info
-                    image_digests[block_idx] = hashlib.sha256(info[0]).hexdigest()
-
-        notes: list[str] = []
-
-        # 重读去重：同一内容已内联且未退役 → 不再新增图片块
-        image_index_map = getattr(self.runner, "_turn_image_index", None)
-        retired_carriers = getattr(self.runner, "_retired_image_carriers", set())
-        if dedupe_enabled and isinstance(image_index_map, dict):
-            for block_idx, result_block in enumerate(result.blocks):
-                if not isinstance(result_block, ImageBlock):
-                    continue
-                digest = image_digests.get(block_idx)
-                if not digest:
-                    continue
-                existing = image_index_map.get(digest)
-                if existing and existing not in retired_carriers:
-                    result.blocks[block_idx] = TextBlock(
-                        text="[image already in context; identical image not re-attached]"
-                    )
-                    normalized_images.pop(block_idx, None)
-                    image_digests.pop(block_idx, None)
-                    notes.append("[image already in context]")
-
-        # 单批工具结果上限：保留前 N 张，其余写 sidecar 后转引用
-        image_blocks = [
-            idx for idx, block in enumerate(result.blocks)
-            if isinstance(block, ImageBlock)
-        ]
-        image_refs: list[dict] = []
-        kept_indices: set[int] = set()
-        if image_blocks:
-            for image_index, block_idx in enumerate(image_blocks):
-                result_block = result.blocks[block_idx]
-                info = normalized_images.get(block_idx)
-                ref = None
-                if output_dir:
-                    ref = write_tool_image_sidecar(
-                        output_dir,
-                        Path(self.runner.cwd),
-                        tool_use_id,
-                        image_index,
-                        result_block,
-                        payload=info[0] if info else None,
-                        mime=info[1] if info else None,
-                        width=info[2] if info else None,
-                        height=info[3] if info else None,
-                    )
-                if image_index < per_result_limit:
-                    kept_indices.add(block_idx)
-                    if ref:
-                        image_refs.append({"index": len(image_refs), **ref})
-                else:
-                    path = ref["path"] if ref else ""
-                    if path:
-                        text = (
-                            f'[image omitted from this tool result: {path}; '
-                            f'use read("{path}") to view]'
-                        )
-                    else:
-                        text = "[image omitted from this tool result]"
-                    result.blocks[block_idx] = TextBlock(text=text)
-                    notes.append(text)
-
-        # 登记本回合内联图片摘要，供重读去重
-        if dedupe_enabled:
-            if not isinstance(image_index_map, dict):
-                image_index_map = {}
-                setattr(self.runner, "_turn_image_index", image_index_map)
-            for block_idx in kept_indices:
-                digest = image_digests.get(block_idx)
-                if digest:
-                    image_index_map[digest] = tool_use_id
-
-        if notes:
-            # 多模态路径发送 blocks（含 TextBlock）；纯文本路径发送 output，两处都补。
-            # output 是只读 property（由 blocks 推导），只能追加块，不能赋值。
-            result.blocks.append(TextBlock(text="\n".join(notes)))
 
         is_multimodal = any(isinstance(block, ImageBlock) for block in result.blocks)
 
