@@ -1,4 +1,4 @@
-"""工具结果的图片处理：归一化、重读去重、单批上限、sidecar 落盘。
+"""工具结果里的图片整形：归一化、重读去重、单批上限、sidecar 落盘。
 
 原实现是 ``TurnExecutor._execute_tool_impl`` 中段约 110 行（P2 第 4 步）。
 这一段只操作 ``result.blocks``，不碰输出文件与 meta 组装，边界很干净。

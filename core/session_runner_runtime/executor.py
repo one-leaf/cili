@@ -42,7 +42,12 @@ from core.llm import (
     classify_llm_error,
 )
 from core.llm.types import ImageBlock
-from core.runtime.providers import compaction, image_budget, llm_retry, tool_output
+from core.runtime.providers import (
+    compaction,
+    image_budget,
+    llm_retry,
+    tool_result_images,
+)
 from core.session import INTERNAL_META_FIELDS as INTERNAL_META
 from core.session import USER_TEXT_SKIP_META, generate_short_id
 from core.text_extract import real_user_text
@@ -532,8 +537,8 @@ class TurnExecutor:
         file_size = len(result.output.encode('utf-8', errors='replace'))
         truncated = file_size > _LARGE_OUTPUT_THRESHOLD
 
-        # 图片归一化 / 重读去重 / 单批上限 / sidecar（委托 tool_output 提供者）
-        image_refs = tool_output.process_result_images(
+        # 图片归一化 / 重读去重 / 单批上限 / sidecar（委托 tool_result_images 提供者）
+        image_refs = tool_result_images.process_result_images(
             self.runner, result, output_dir=output_dir, tool_use_id=tool_use_id,
         )
 

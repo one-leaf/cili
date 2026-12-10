@@ -1,4 +1,4 @@
-"""tool_output 提供者：工具结果图片的归一化、去重、单批上限、sidecar。
+"""tool_result_images 提供者：工具结果图片的归一化、去重、单批上限、sidecar。
 
 原实现是 TurnExecutor._execute_tool_impl 中段约 110 行（P2 第 4 步）。
 这里用真实的 ImageBlock 构造结果，不 mock 底层 image_pipeline。
@@ -11,7 +11,7 @@ import pytest
 from core.image_pipeline import DEFAULT_MAX_BYTES
 from core.llm import TextBlock
 from core.llm.types import ImageBlock
-from core.runtime.providers import tool_output
+from core.runtime.providers import tool_result_images as tool_output
 from core.tools.base import ToolResult
 
 
