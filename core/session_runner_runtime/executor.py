@@ -30,7 +30,6 @@ from core.compression import (
 from core.handoff import build_handoff_document
 from core.image_pipeline import (
     DEFAULT_MAX_BYTES,
-    apply_image_budget,
     collect_current_turn_image_keys,
     collect_image_keys,
     image_ref_text,
@@ -46,7 +45,7 @@ from core.llm import (
     ToolResultBlock,
     classify_llm_error,
 )
-from core.runtime.providers import llm_retry
+from core.runtime.providers import image_budget, llm_retry
 from core.session import INTERNAL_META_FIELDS as INTERNAL_META
 from core.session import USER_TEXT_SKIP_META, generate_short_id
 from core.text_extract import real_user_text
@@ -266,22 +265,8 @@ class TurnExecutor:
         return self._strip_meta_from_messages(messages)
 
     def _image_budget_limits(self) -> dict[str, int]:
-        """读取 ``setting.json -> images`` 的请求预算参数。"""
-        cfg = getattr(getattr(self.runner, "config", None), "images", None)
-
-        def _int(name: str, default: int) -> int:
-            try:
-                return max(0, int(getattr(cfg, name, default)))
-            except (TypeError, ValueError):
-                return default
-
-        return {
-            "max_images": _int("max_images_per_request", 100) or 100,
-            "hard_limit": _int("outbound_image_hard_limit", 100) or 100,
-            "max_bytes": _int("max_request_image_bytes", 20 * 1024 * 1024),
-            "eviction_batch": _int("eviction_batch", 4) or 4,
-            "eviction_floor": _int("eviction_floor", 3),
-        }
+        """读取请求预算参数（委托 image_budget 提供者）。"""
+        return image_budget.budget_limits(self.runner)
 
     def _apply_image_budget(
         self,
@@ -290,53 +275,15 @@ class TurnExecutor:
         latch: bool,
         retired_ids: set[str] | None = None,
     ) -> list[dict]:
-        """请求级图片预算：退役最旧的含图 tool_result（用户上传图保留）。"""
-        limits = self._image_budget_limits()
-        retired = retired_ids
-        if retired is None:
-            retired = getattr(self.runner, "_retired_image_carriers", None)
-            if not isinstance(retired, set):
-                retired = set()
-                setattr(self.runner, "_retired_image_carriers", retired)
-        result = apply_image_budget(
-            messages,
-            max_images=limits["max_images"],
-            hard_limit=limits["hard_limit"],
-            max_bytes=limits["max_bytes"],
-            eviction_batch=limits["eviction_batch"],
-            eviction_floor=limits["eviction_floor"],
-            retired_ids=retired,
+        """请求级图片预算（委托 image_budget 提供者）。"""
+        return image_budget.apply_budget(
+            self.runner, messages, latch=latch, retired_ids=retired_ids,
         )
-        if latch:
-            retired.update(result.newly_retired_ids)
-            if result.removed_images:
-                self._append_budget_notice(messages, result)
-        return messages
 
     @staticmethod
     def _append_budget_notice(messages: list[dict], result) -> None:
-        """把本次退役的提示追加到最后一条 user 消息（请求副本，不落盘）。"""
-        paths = result.removed_paths[:3]
-        shown = ", ".join(f'"{p}"' for p in paths)
-        more = f" (+{len(result.removed_paths) - len(paths)} more)" if len(result.removed_paths) > len(paths) else ""
-        detail = f": {shown}{more}" if shown else ""
-        notice = (
-            f"[image budget] {result.removed_images} earlier image(s) were removed "
-            f"from this request to stay within provider limits{detail}. "
-            'Use read("<path>") to view one again.'
-        )
-        for msg in reversed(messages):
-            if msg.get("role") != "user":
-                continue
-            content = msg.get("content")
-            if isinstance(content, list):
-                content.append({"type": "text", "text": notice})
-            elif isinstance(content, str):
-                msg["content"] = [
-                    {"type": "text", "text": content},
-                    {"type": "text", "text": notice},
-                ]
-            return
+        """把退役提示追加到最后一条 user 消息（委托 image_budget 提供者）。"""
+        image_budget.append_budget_notice(messages, result)
 
     def _collect_current_turn_image_keys(self, messages: list[dict]) -> list[str]:
         """收集投影消息中属于当前回合、仍为图片的稳定 key，按出现顺序。"""
