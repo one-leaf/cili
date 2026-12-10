@@ -130,11 +130,49 @@ def estimate_request_body_size(messages: list[dict]) -> int:
     return size
 
 
+TOOL_RESULT_PREVIEW_LIMIT = 500
+
+
+def emit_tool_result(
+    sink, name: str, text: str, is_error: bool, tool_use_id: str
+) -> None:
+    """工具结果预览（截 500 字符）。
+
+    执行路径与权限补发路径共用同一格式。模块级函数：loop 手里只有 sink、
+    没有 TurnExecutor（伪造 runner 的测试也只有 sink），不必为此穿透两层。
+    """
+    if len(text) > TOOL_RESULT_PREVIEW_LIMIT:
+        text = text[:TOOL_RESULT_PREVIEW_LIMIT] + f"\n... ({len(text)} chars total)"
+    sink.on_tool_result(name, text, is_error, tool_use_id)
+
+
 class TurnExecutor:
     """单回合执行层：压缩 → LLM 调用 → 工具执行。"""
 
     def __init__(self, runner: Any) -> None:
         self.runner = runner
+
+    # ========== 输出（收口 sink 调用点） ==========
+    #
+    # 三个方法承载流式输出的三种语义；其它 sink 回调（on_tool_call /
+    # on_tool_result / on_tool_output）各自只有一个调用点，保留就地调用。
+    # OutputSink 的签名由接入端约定（§九），这里不做抽象层。
+
+    def emit_text_delta(self, text: str) -> None:
+        """流式文本增量。非法字节替换后再下发，避免前端解码失败。"""
+        self.runner.sink.on_text(text.encode("utf-8", errors="replace").decode("utf-8"))
+
+    def emit_thinking_delta(self, thinking: str) -> None:
+        """流式思考增量。"""
+        self.runner.sink.on_thinking(thinking)
+
+    def emit_retry_clear(self) -> None:
+        """通知前端清空已渲染的流式文本（重试前复位）。"""
+        self.runner.sink.on_text(RETRY_CLEAR_SENTINEL)
+
+    def emit_tool_result(self, name: str, text: str, is_error: bool, tool_use_id: str) -> None:
+        """工具结果预览；格式见模块级 ``emit_tool_result``。"""
+        emit_tool_result(self.runner.sink, name, text, is_error, tool_use_id)
 
     # ========== 回合单位 ==========
 
@@ -534,9 +572,6 @@ class TurnExecutor:
         elapsed = time.perf_counter() - start_time
 
         # Log result
-        output_preview = result.output
-        if len(output_preview) > 500:
-            output_preview = output_preview[:500] + f"\n... ({len(result.output)} chars total)"
         status = "失败" if result.error else "完成"
         logger.debug(f"[工具结果] {name} {status} ({elapsed:.2f}s)")
 
@@ -548,7 +583,7 @@ class TurnExecutor:
             and PERMISSION_META_KEY in result.meta
         )
         if not permission_placeholder:
-            self.runner.sink.on_tool_result(name, output_preview, result.error, tool_use_id)
+            self.emit_tool_result(name, result.output, result.error, tool_use_id)
 
         # Build _meta with internal fields
         file_size = len(result.output.encode('utf-8', errors='replace'))
@@ -2131,8 +2166,7 @@ class TurnExecutor:
                 thinking_end_at[0] = time.monotonic()
             text_parts.append(text)
             if text:
-                safe = text.encode("utf-8", errors="replace").decode("utf-8")
-                self.runner.sink.on_text(safe)
+                self.emit_text_delta(text)
 
         def on_thinking_delta(thinking: str):
             if first_delta_at[0] is None:
@@ -2140,7 +2174,7 @@ class TurnExecutor:
             if first_thinking_at[0] is None:
                 first_thinking_at[0] = time.monotonic()
             thinking_end_at[0] = time.monotonic()
-            self.runner.sink.on_thinking(thinking)
+            self.emit_thinking_delta(thinking)
 
         message_objects = self._prepare_messages_for_llm()
 
@@ -2193,7 +2227,7 @@ class TurnExecutor:
                     else:
                         self._mark_all_images_invalid()
                     self._persist_before_retry()
-                    self.runner.sink.on_text(RETRY_CLEAR_SENTINEL)
+                    self.emit_retry_clear()
                     text_parts.clear()
                     images_stripped = True
 
@@ -2219,7 +2253,7 @@ class TurnExecutor:
                             )
                         time.sleep(0.1)
                     text_parts.clear()
-                    self.runner.sink.on_text(RETRY_CLEAR_SENTINEL)
+                    self.emit_retry_clear()
 
         # Track usage (UsageData object)
         if response.usage:

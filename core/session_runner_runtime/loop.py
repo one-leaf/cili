@@ -730,12 +730,13 @@ class Loop:
         if meta.get("awaiting_approval"):
             return
         content = result.get("content")
-        text = content if isinstance(content, str) else ""
-        if len(text) > 500:
-            text = text[:500] + f"\n... ({len(text)} chars total)"
-        runner.sink.on_tool_result(
+        # 与执行路径同一格式（截断 + 参数顺序），共用 executor 模块的函数
+        from core.session_runner_runtime.executor import emit_tool_result
+
+        emit_tool_result(
+            runner.sink,
             str(meta.get("tool_name") or ""),
-            text,
+            content if isinstance(content, str) else "",
             bool(result.get("is_error")),
             str(result.get("tool_use_id") or ""),
         )
