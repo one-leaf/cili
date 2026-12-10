@@ -15,10 +15,19 @@ import time
 from dataclasses import dataclass, field
 from typing import Any
 
+from core.exec_state import is_terminal
 from core.tools.result import ToolResult
 from core.tools.shell import _GIT_BASH_PATH, _PWSH_PATH, _VENV_DIR, _VENV_SCRIPTS
 
 logger = logging.getLogger(__name__)
+
+# 后台任务的终结状态：进程任务另有 killed；执行状态词表里 running 不是终态。
+_TASK_TERMINAL = {"killed"}
+
+
+def _is_terminal_task_status(status: str) -> bool:
+    """后台任务 status 是否终结（执行词表 + 进程专属的 killed）。"""
+    return status in _TASK_TERMINAL or is_terminal(status)
 
 
 def owner_session_id(session: Any) -> str:
@@ -122,7 +131,7 @@ class BackgroundTaskManager:
     @staticmethod
     def _is_finished(task: BackgroundTask) -> bool:
         """任务是否已结束（不依赖 list_tasks 的轮询刷新）。"""
-        if task.status in ("completed", "killed", "stopped", "error"):
+        if _is_terminal_task_status(task.status):
             return True
         if task.kind in _PROCESS_KINDS and task.process is not None:
             return task.process.poll() is not None
@@ -136,7 +145,7 @@ class BackgroundTaskManager:
 
         不修改任务状态；供 /status 与 stop_background 做只读快照。
         """
-        if task.status in ("completed", "killed", "stopped", "error"):
+        if _is_terminal_task_status(task.status):
             return False
         if task.kind in _PROCESS_KINDS and task.process is not None:
             return task.process.poll() is None

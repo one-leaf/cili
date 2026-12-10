@@ -30,6 +30,7 @@ from core.config import (
     get_workspace_data_dir,
     get_workspace_sessions_dir,
 )
+from core.exec_state import TERMINAL, ExecStatus, is_terminal
 from core.handoff import user_input_text
 from core.interface_profile import resolve_profile
 from core.llm import create_llm_client
@@ -63,9 +64,9 @@ from core.tools.registry import create_tools, get_tool_by_name
 
 # 状态词表：status 只表达生命周期，终态之外一律 running。
 # 阶段（phase：running/check/handoff/finalizing）只用于展示，绝不写进 status。
-TERMINAL_STATUSES = frozenset({
-    "completed", "failed", "error", "timeout", "stopped",
-})
+# 与 ``core.exec_state.TERMINAL`` 同源：之前这里漏了 wrapup，后端词表与
+# 前端 TERMINAL_STATUSES 不一致（前端早已把 wrapup 当终态）。
+TERMINAL_STATUSES = frozenset(s.value for s in TERMINAL)
 
 logger = logging.getLogger(__name__)
 
@@ -1605,6 +1606,16 @@ class SessionRunner(BaseSessionRunner):
                 except Exception:
                     pass
 
+    def is_terminal(self) -> bool:
+        """本次执行是否已终结（``_finalize`` 写过终态）。
+
+        ``wrapup`` 是终态（90% 收尾交付）；``handoff`` 不是。
+        子代理状态汇总用它取代手写的状态集合比较。
+        """
+        return bool(self._finalized) and is_terminal(
+            getattr(self, "_final_status", "") or ""
+        )
+
     def _finalize(self, status: str, summary: str, iterations: int) -> None:
         """写入最终执行日志，幂等；同一个 runner 只写一次。
 
@@ -1615,7 +1626,16 @@ class SessionRunner(BaseSessionRunner):
 
         if self._finalized:
             return
+        # 词表校验：接受的全部 status 必在 ExecStatus 取值内（handoff 是唯一的
+        # 非终态例外——它表示「未终结、等续任」，不是生命周期状态）。
+        # 之前任意字符串都能进 _finalize，某处漏拼的状态会静默落盘。
+        if status != "handoff" and status not in {e.value for e in ExecStatus}:
+            raise ValueError(
+                f"_finalize 收到未知 status={status!r}；"
+                f"合法值：{sorted(e.value for e in ExecStatus)} 或 'handoff'"
+            )
         self._finalized = True
+        self._final_status = status
         if not self.session_dir:
             return
         if status == "handoff":
