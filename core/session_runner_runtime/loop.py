@@ -307,13 +307,6 @@ class Loop:
                 runner.sink.on_text("\n\n[已停止]")
                 return None
 
-            if not autonomous:
-                # ── 排队用户消息投递（安全边界①：迭代顶部）──
-                # stop 检查与后台通知之后、压缩与 LLM 调用之前：把运行中
-                # 用户追加的消息合并成一条 user 消息插入，本轮 LLM 即可见。
-                # 绝不在工具批执行中间投递（保住 tool_use → tool_result 配对）。
-                runner._drain_queued_user_messages()
-
             n += 1
             runner._turn_iterations = n  # 同步计数（resume 保留累计；子代理收尾比例要用）
 
@@ -384,7 +377,10 @@ class Loop:
                     # ── 排队用户消息投递（安全边界②：自然结束出口）──
                     # 模型本来要结束回合，但此时有排队输入：合并投递并继续，
                     # 不必等用户再发一次（否则排队消息只能靠下次任意回合带走）。
-                    if runner._drain_queued_user_messages():
+                    # 返回值决定「是否继续」——钩子表达不了，由 loop 直接调。
+                    from core.runtime.providers import user_queue
+
+                    if user_queue.drain(runner):
                         continue
                     return None
 

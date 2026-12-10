@@ -10,13 +10,19 @@ from core.kernel import HookBus
 
 def active_names() -> tuple[str, ...]:
     """已接入 hook 总线的提供者名（P1 逐个增加）。"""
-    return ("loop_guard", "budget_phase", "notifications")
+    return ("loop_guard", "budget_phase", "notifications", "user_queue")
 
 
 def register_all(bus: HookBus) -> None:
     """把已接入的提供者注册到总线。"""
-    from core.runtime.providers import budget_phase, loop_guard, notifications
+    from core.runtime.providers import (
+        budget_phase,
+        loop_guard,
+        notifications,
+        user_queue,
+    )
 
     loop_guard.register(bus)
     budget_phase.register(bus)
     notifications.register(bus)
+    user_queue.register(bus)

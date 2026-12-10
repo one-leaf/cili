@@ -123,10 +123,10 @@ class TestQueueDeliveryBoundaries:
 
 class TestAutonomousDoesNotDrain:
     def test_autonomous_runner_returns_zero(self):
-        from core.base_session_runner import BaseSessionRunner
+        from core.runtime.providers import user_queue
 
         fake = SimpleNamespace(
             _mode="autonomous", workspace_uuid="ws",
             current_session_id="sess", _session_id="sess",
         )
-        assert BaseSessionRunner._drain_queued_user_messages(fake) == 0
+        assert user_queue.drain(fake) == 0
