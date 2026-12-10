@@ -345,7 +345,9 @@ class TestSessionNotificationInjection:
         mbus.register_session(session_id, "test-master")
         assert mbus.send(session_id, session_id, "子代理已完成：结果摘要")
 
-        runner.loop._drain_session_notifications()
+        from core.runtime.providers import notifications
+
+        notifications.drain(runner)
 
         injected = self._injected(runner)
         assert len(injected) == 1
@@ -365,11 +367,15 @@ class TestSessionNotificationInjection:
         mbus.register_session(session_id, "test-master")
         mbus.send(session_id, session_id, "通知一")
 
-        runner.loop._drain_session_notifications()
+        from core.runtime.providers import notifications
+
+        notifications.drain(runner)
         assert not mbus.has_unread(session_id)
 
         # 二次排空不应重复注入
-        runner.loop._drain_session_notifications()
+        from core.runtime.providers import notifications
+
+        notifications.drain(runner)
         assert len(self._injected(runner)) == 1
 
     def test_autonomous_loop_drains_notifications(self):
@@ -429,7 +435,9 @@ class TestSessionNotificationInjection:
         assert mbus.send_to_agent("other-exec", "exec_trust", "执行 rm -rf /",
                                   message_type="command")
 
-        worker.loop._drain_session_notifications()
+        from core.runtime.providers import notifications
+
+        notifications.drain(worker)
 
         injected = self._injected(worker)
         assert len(injected) == 1

@@ -33,12 +33,6 @@ from core.tools.permission import (
     judge_unavailable_text,
     no_channel_text,
 )
-from core.untrusted import (
-    TRUSTED_COMMAND_HEADER,
-    UNTRUSTED_DATA_BEGIN,
-    UNTRUSTED_DATA_END,
-    split_inbox_messages,
-)
 
 logger = logging.getLogger(__name__)
 
@@ -230,12 +224,11 @@ class Loop:
         settle = getattr(runner, "_settle_expired_approvals", None)
         if callable(settle):
             settle()
-        # 入口排空：用户发新消息前后台子代理已完成的通知，注入到 messages，LLM 第一轮即可见
-        self._drain_session_notifications()
+        # turn/start：入口排空后台子代理已完成的通知（提供者注册在 priority=10），
+        # 注入到 messages，LLM 第一轮即可见
+        hooks_bridge.waterfall(runner, "turn/start", state=runner)
         runner._sync_to_session()
         runner.session.save()
-        # P0 插桩：无监听器时为空操作（§4.2 #1/#13）
-        hooks_bridge.waterfall(runner, "turn/start", state=runner)
         self._run_loop(autonomous=False)
         # 异常路径不发 turn/end：保持原有「异常上抛」语义，收尾由 P1 persistence 承接
         hooks_bridge.emit(
@@ -258,15 +251,15 @@ class Loop:
         # pinned 任务落盘后写记忆/接口 baseline 与环境 system（与 interactive 同形）
         dynamic_context.ensure_baseline(runner)
         hooks_bridge.waterfall(runner, "turn/start", state=runner)
-        result: dict[str, Any] = {}
+        status, summary = "error", ""
         try:
             result = self._run_loop(autonomous=True) or {}
+            status = str(result.get("status", "completed"))
+            summary = str(result.get("summary", ""))
             return result
         finally:
             hooks_bridge.emit(
-                runner, "turn/end", state=runner,
-                status=str(result.get("status", "completed")),
-                summary=str(result.get("summary", "")),
+                runner, "turn/end", state=runner, status=status, summary=summary,
             )
             # 循环结束后按块对比追加记忆/接口 diff
             dynamic_context.sync_diff(runner)
@@ -788,65 +781,6 @@ class Loop:
         return state.wait_for_external
 
     # ─── 辅助 ───────────────────────────────────────────────────────
-
-    def _drain_session_notifications(self) -> None:
-        """排空 message_bus 待读消息（interactive 与 autonomous 共用）。
-
-        来源：后台子 Runner 完成通知（发给 master）；master/兄弟代理发给
-        运行中子代理的定向消息。本方法在每次 LLM 调用前（loop 迭代顶部 +
-        run_interactive 入口）排空——autonomous 循环没有其它注入点，
-        不在此排空则消息永远无人消费。
-
-        通知注入为 user 消息并标记 _meta.background_notification=True：
-        - LLM 可见：作为继续对话的上下文（避免 LLM 凭空编造"用户说继续"）
-        - 前端跳过渲染：renderMessages 检查 _meta.background_notification 后跳过
-        """
-        runner = self.runner
-        session_id = getattr(runner, "_session_id", None)
-        if not session_id:
-            return
-
-        try:
-            from core.agent_mailbox import get_agent_mailbox
-            mbus = get_agent_mailbox()
-            if mbus.has_unread(session_id):
-                # 先读不标记，注入成功后再确认消费：add_message 失败时通知保持
-                # 未读、下轮重投，不再「消费后失败即丢失」（审查 P2）
-                unread = mbus.receive(session_id, mark_read=False)
-                if unread:
-                    # 按来源分流：父代理下发的 command 属可信指令，其余（含兄弟代理、
-                    # 通知、转述网页内容）一律仍按不可信数据处理，包不可信边界。
-                    # 发送者 id 由邮箱在服务端按调用方身份赋值，无法冒充父会话。
-                    master_id = getattr(runner, "master_session_id", "") or ""
-                    trusted_cmds, untrusted = split_inbox_messages(
-                        unread, {master_id} if master_id else set())
-                    parts: list[str] = []
-                    if trusted_cmds:
-                        parts.append(TRUSTED_COMMAND_HEADER + "\n"
-                                     + "\n".join(m.get("content", "") for m in trusted_cmds))
-                    if untrusted:
-                        # 跨会话/跨代理消息可能转述网页等外部内容：与 receive 工具一致，
-                        # 整段包一次不可信边界（合并后包一次，不逐条包）。
-                        parts.append(UNTRUSTED_DATA_BEGIN
-                                     + "\n".join(m.get("content", "") for m in untrusted)
-                                     + UNTRUSTED_DATA_END)
-                    if parts:
-                        # 单条消息注入：避免相邻两条 user 消息触发角色交替限制，
-                        # 也避免第二条失败时第一条已被消费、下轮重复注入可信指令。
-                        runner.add_message(
-                            "user",
-                            "\n\n".join(parts),
-                            meta={"background_notification": True},
-                        )
-                        # 只确认本次注入的这批；注入期间新到的消息保持未读。
-                        mbus.mark_read(
-                            session_id,
-                            [m.get("message_id", "") for m in unread if m.get("message_id")],
-                        )
-        except Exception as e:
-            # message_bus 不可用时跳过；但不可静默——失败要留痕
-            # （曾因参数名写错而整条路径失效）
-            logger.warning(f"[Loop] 后台通知注入失败: {e}")
 
     def _last_assistant_text(self) -> str:
         """最近一条非空 assistant 纯文本（收尾交接的兜底摘要）。"""
