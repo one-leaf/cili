@@ -273,8 +273,12 @@ class TestLoopHookSequence:
         assert "turn/stopping" in seen
         assert "llm/pre-call" in seen
 
-    def test_turn_stopping_only_when_no_tool_calls(self, runner):
-        """有工具调用的轮次不触发 turn/stopping（模型仍欠响应）。"""
+    def test_turn_stopping_fires_after_tool_batch_too(self, runner):
+        """工具批之后也触发 turn/stopping（P3.5 起工具可以写结论结束回合）。
+
+        回归：此前 turn/stopping 只在「无工具调用」分支触发，工具返回
+        Await/Conclude 时控制流直接从批执行返回，监听器永远看不到。
+        """
         bus, seen = _recording_bus()
         bus.freeze()
         runner._hook_bus = bus
@@ -285,7 +289,8 @@ class TestLoopHookSequence:
                                   "content": "ok", "_meta": {}}]):
             runner.run("执行")
         assert "step/end" in seen
-        assert seen.count("turn/stopping") == 1
+        # 第二轮无工具调用 → 一次；第一轮工具批之后 → 一次
+        assert seen.count("turn/stopping") == 2
 
     def test_runner_always_has_frozen_bus(self, runner):
         """每个 runner 装配后都带冻结的总线（P1 起提供者从这里接入）。"""
