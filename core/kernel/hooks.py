@@ -1,0 +1,128 @@
+"""HookBus：钩子注册与分发。
+
+四种语义（§4.1）：
+
+- ``emit``：全部调用，忽略返回值，异常记日志后吞掉（观察点不能拖垮主流程）。
+- ``waterfall``：顺序调用；监听器返回非 ``None`` 即短路，值为最终结果。
+  安全类钩子（``tools/pre-execute``）在监听器抛异常时 fail-closed，见 ``fail_closed`` 参数。
+- ``around``：中间件链，每层拿到 ``call_next`` 可包装执行。
+- ``serial``：顺序调用，异常传播（收口决策不允许被静默吞掉）。
+
+注册时按 ``priority``（小者先，步长 10）排序并编译成元组；分发期不排序。
+"""
+
+from __future__ import annotations
+
+import logging
+import threading
+from dataclasses import dataclass, field
+from typing import Any, Callable
+
+from core.kernel.contracts import HOOK_POINTS
+
+logger = logging.getLogger(__name__)
+
+Listener = Callable[..., Any]
+
+
+class HookRegistrationError(Exception):
+    """注册了未声明的钩子点，或语义不匹配。"""
+
+
+@dataclass(order=True)
+class _Entry:
+    priority: int
+    seq: int
+    listener: Listener = field(compare=False)
+
+
+class HookBus:
+    """按钩子点注册监听器并分发。
+
+    线程安全：注册发生在装配期（单线程），分发发生在回合线程。注册完成后
+    ``freeze()`` 把监听器编译成只读元组，分发期无锁。
+    """
+
+    def __init__(self) -> None:
+        self._entries: dict[str, list[_Entry]] = {}
+        self._compiled: dict[str, tuple[Listener, ...]] = {}
+        self._seq = 0
+        self._lock = threading.Lock()
+        self._frozen = False
+
+    def on(self, hook: str, listener: Listener, *, priority: int = 50) -> None:
+        """注册监听器。``priority`` 小者先执行；同值按注册顺序。"""
+        if hook not in HOOK_POINTS:
+            raise HookRegistrationError(f"未声明的钩子点: {hook}")
+        if self._frozen:
+            raise HookRegistrationError("HookBus 已冻结，不能再注册监听器")
+        with self._lock:
+            self._seq += 1
+            self._entries.setdefault(hook, []).append(
+                _Entry(priority=priority, seq=self._seq, listener=listener)
+            )
+
+    def freeze(self) -> None:
+        """编译监听器元组，之后分发无锁。装配结束后必须调用一次。"""
+        with self._lock:
+            self._compiled = {
+                hook: tuple(e.listener for e in sorted(entries))
+                for hook, entries in self._entries.items()
+            }
+            self._frozen = True
+
+    def _listeners(self, hook: str) -> tuple[Listener, ...]:
+        if not self._frozen:
+            raise RuntimeError("HookBus 未冻结：装配结束后必须调用 freeze()")
+        return self._compiled.get(hook, ())
+
+    def has(self, hook: str) -> bool:
+        """该钩子点是否有监听器。热路径据此跳过分发调用。"""
+        return bool(self._compiled.get(hook, ()))
+
+    # ─── 四种分发 ───────────────────────────────────────────────────
+
+    def emit(self, hook: str, **payload: Any) -> None:
+        """全部调用，忽略返回值；异常只记日志。"""
+        for listener in self._listeners(hook):
+            try:
+                listener(**payload)
+            except Exception:  # noqa: BLE001 —— 观察点异常不得影响主流程
+                logger.exception("[hook] %s 监听器异常（已忽略）", hook)
+
+    def waterfall(
+        self, hook: str, *, fail_closed: bool = False, default: Any = None, **payload: Any
+    ) -> Any:
+        """顺序调用，首个非 ``None`` 返回值即短路结果；全交棒时返回 ``default``。
+
+        ``fail_closed``：监听器抛异常时直接抛出（安全类钩子用），否则记日志跳过。
+        """
+        for listener in self._listeners(hook):
+            try:
+                result = listener(**payload)
+            except Exception:
+                if fail_closed:
+                    logger.exception("[hook] %s 监听器异常（fail-closed 抛出）", hook)
+                    raise
+                logger.exception("[hook] %s 监听器异常（已跳过）", hook)
+                continue
+            if result is not None:
+                return result
+        return default
+
+    def around(self, hook: str, call: Callable[[], Any], **payload: Any) -> Any:
+        """中间件链：最内层是 ``call``，每层监听器接收 ``call_next``。"""
+        listeners = self._listeners(hook)
+
+        def build(index: int) -> Callable[[], Any]:
+            if index >= len(listeners):
+                return call
+            nxt = build(index + 1)
+            return lambda: listeners[index](**payload, call_next=nxt)
+
+        return build(0)()
+
+    def serial(self, hook: str, **payload: Any) -> None:
+        """顺序调用，异常传播（收口决策不允许被静默吞掉）。"""
+        for listener in self._listeners(hook):
+            listener(**payload)

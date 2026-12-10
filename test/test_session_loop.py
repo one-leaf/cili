@@ -9,7 +9,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 from core.session_runner import SessionRunner
-from core.session_runner_runtime.loop import Loop, PhaseMachine
+from core.session_runner_runtime.loop import Loop, LoopTurnState, PhaseMachine
 from core.untrusted import TRUSTED_COMMAND_HEADER, split_inbox_messages
 
 
@@ -25,7 +25,7 @@ class TestLoopRepetitionExempt:
         messages = []
         loop = self._loop(messages)
         sig = (("clock", '{"action": "sleep", "seconds": 1}'),)
-        state = {"loop_history": [("", sig)] * 3}
+        state = LoopTurnState(loop_history=[("", sig)] * 3)
         loop._check_loop_repetition(state)
         assert messages == []
 
@@ -33,7 +33,7 @@ class TestLoopRepetitionExempt:
         messages = []
         loop = self._loop(messages)
         sig = (("bash", '{"command": "ls"}'),)
-        state = {"loop_history": [("", sig)] * 3}
+        state = LoopTurnState(loop_history=[("", sig)] * 3)
         loop._check_loop_repetition(state)
         assert messages and "操作重复警告" in messages[0]
 
@@ -41,7 +41,7 @@ class TestLoopRepetitionExempt:
         messages = []
         loop = self._loop(messages)
         sig = (("clock", '{"action": "now"}'),)
-        loop._check_loop_repetition({"loop_history": [("", sig)] * 3})
+        loop._check_loop_repetition(LoopTurnState(loop_history=[("", sig)] * 3))
         assert messages
 
     def test_wait_actions_are_exempt(self):
@@ -57,7 +57,7 @@ class TestLoopRepetitionExempt:
             messages = []
             loop = self._loop(messages)
             sig = ((name, args),)
-            loop._check_loop_repetition({"loop_history": [("", sig)] * 3})
+            loop._check_loop_repetition(LoopTurnState(loop_history=[("", sig)] * 3))
             assert messages == [], f"{name} should be exempt"
 
 

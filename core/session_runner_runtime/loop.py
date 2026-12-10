@@ -17,6 +17,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
@@ -25,6 +26,7 @@ from core.security.permission_judge import JudgeDecision
 from core.security.permission_rules import build_granted_rule, implied_path_rules
 from core.security.permission_state import append_permission_audit
 from core.session import get_turn_user_intent, recent_user_texts
+from core.session_runner_runtime import hooks_bridge
 from core.session_runner_runtime.tool_batch import execute_tool_calls
 from core.tools.permission import (
     META_KEY,
@@ -211,6 +213,21 @@ class LoopPolicy:
         return self.runner.role_cfg.streaming
 
 
+@dataclass
+class LoopTurnState:
+    """循环内的跨轮临时状态（不落盘，每次 _run_loop 重建）。
+
+    与 ``core.exec_state.ExecStatus`` 无关：后者是落盘的执行生命周期，
+    这里是熔断计数、审批待答等循环局部量。
+    """
+
+    consecutive_failures: int = 0
+    wait_for_external: bool = False
+    external_already: bool = False
+    loop_history: list[tuple[str, tuple]] = field(default_factory=list)
+    loop_warned_at: int = 0
+
+
 class NoToolCallOutcome:
     """无工具调用轮的后续动作决定（差异点①）。"""
 
@@ -289,7 +306,15 @@ class Loop:
         self._drain_session_notifications()
         runner._sync_to_session()
         runner.session.save()
+        # P0 插桩：无监听器时为空操作（§4.2 #1/#13）
+        hooks_bridge.waterfall(runner, "turn/start", state=runner)
         self._run_loop(autonomous=False)
+        # 异常路径不发 turn/end：保持原有「异常上抛」语义，收尾由 P1 persistence 承接
+        hooks_bridge.emit(
+            runner, "turn/end", state=runner,
+            status="stopped" if runner._stopped else "completed",
+            summary=self._last_assistant_text(),
+        )
 
     def run_autonomous(self) -> dict[str, Any]:
         """自主执行循环，返回结构化结果。"""
@@ -304,9 +329,17 @@ class Loop:
         from core import dynamic_context
         # pinned 任务落盘后写记忆/接口 baseline 与环境 system（与 interactive 同形）
         dynamic_context.ensure_baseline(runner)
+        hooks_bridge.waterfall(runner, "turn/start", state=runner)
+        result: dict[str, Any] = {}
         try:
-            return self._run_loop(autonomous=True) or {}
+            result = self._run_loop(autonomous=True) or {}
+            return result
         finally:
+            hooks_bridge.emit(
+                runner, "turn/end", state=runner,
+                status=str(result.get("status", "completed")),
+                summary=str(result.get("summary", "")),
+            )
             # 循环结束后按块对比追加记忆/接口 diff
             dynamic_context.sync_diff(runner)
             runner._running = False
@@ -328,13 +361,9 @@ class Loop:
         n = 0 if autonomous else runner._turn_iterations
 
         # 批处理跨轮状态（熔断计数跨轮累计；审批/等待每轮重置）
-        state: dict[str, Any] = {
-            "consecutive_failures": 0,
-            "wait_for_external": False,
-            "external_already": False,
-            "loop_history": [],      # 循环重复检测：[(text_sig, tool_sig), ...]
-            "loop_warned_at": 0,     # 上次警告时的重复次数（避免同一阈值重复警告）
-        }
+        # 循环重复检测：loop_history 为 [(text_sig, tool_sig), ...]，
+        # loop_warned_at 为上次警告时的重复次数（避免同一阈值重复警告）
+        state = LoopTurnState()
 
         max_iterations = policy.max_iterations
 
@@ -373,12 +402,17 @@ class Loop:
             n += 1
             runner._turn_iterations = n  # 同步计数（resume 保留累计；子代理收尾比例要用）
 
+            # P0 插桩：pre-step 在消息入上下文前（§4.2 #2）；无监听器时为空操作
+            hooks_bridge.waterfall(runner, "agent/pre-step", state=runner, pending=[])
+
             # ── 循环重复检测（在 LLM 调用前注入警告，使 LLM 可见）──
             self._check_loop_repetition(state)
 
             # ── LLM 调用 ──
             if autonomous:
                 try:
+                    # P0 插桩：请求定型前（§4.2 #4，waterfall；无监听器返回 None）
+                    hooks_bridge.waterfall(runner, "llm/pre-call", state=runner, spec=None)
                     response = runner._call_llm(
                         streaming=policy.streaming,
                         system_prompt=runner._system_prompt,
@@ -399,6 +433,8 @@ class Loop:
                     return self.autonomous_result("stopped", "Stopped by user", n - 1)
             else:
                 system_prompt = runner._build_system_prompt()
+                # P0 插桩：请求定型前（§4.2 #4，waterfall）
+                hooks_bridge.waterfall(runner, "llm/pre-call", state=runner, spec=None)
                 response = runner._call_llm(
                     streaming=policy.streaming,
                     system_prompt=system_prompt,
@@ -420,9 +456,11 @@ class Loop:
                     (getattr(b, "name", ""), getattr(b, "arguments", ""))
                     for b in tool_calls
                 )
-                state.setdefault("loop_history", []).append((text_sig, tool_sig))
+                state.loop_history.append((text_sig, tool_sig))
 
             if not tool_calls:
+                # P0 插桩：模型不再欠响应，回合即将关闭（§4.2 #12）
+                hooks_bridge.serial(runner, "turn/stopping", state=runner, n=n)
                 # 差异点①：无工具调用 → 交付/转检查（autonomous）或回合完成（interactive）
                 if not autonomous:
                     runner.add_message("assistant", response.content_as_dicts(), meta=_response_message_meta(response))
@@ -513,6 +551,9 @@ class Loop:
                     runner.session.save()
                     return None
 
+            # P0 插桩：一步结束（一轮 LLM + 其工具），§4.2 #11
+            hooks_bridge.emit(runner, "step/end", state=runner, n=n, had_tools=True)
+
         # 迭代额度耗尽 → on_max_iterations
         if not autonomous:
             logger.warning(f"[SessionRunner:{runner.role}] 达到最大调用次数 ({max_iterations})")
@@ -542,7 +583,7 @@ class Loop:
         tool_calls: list,
         n: int,
         phase: str,
-        state: dict[str, Any],
+        state: LoopTurnState,
     ) -> bool:
         """autonomous 工具批：降级审批 + 实时进度 + 连续失败熔断。
 
@@ -577,14 +618,14 @@ class Loop:
             if tripped:
                 continue
             if result.get("is_error"):
-                state["consecutive_failures"] += 1
+                state.consecutive_failures += 1
                 if (
                     policy.max_consecutive_failures is not None
-                    and state["consecutive_failures"] >= policy.max_consecutive_failures
+                    and state.consecutive_failures >= policy.max_consecutive_failures
                 ):
                     tripped = True
             else:
-                state["consecutive_failures"] = 0
+                state.consecutive_failures = 0
         runner._save_progress(n, phase=phase)
         return tripped
 
@@ -788,7 +829,7 @@ class Loop:
             str(result.get("tool_use_id") or ""),
         )
 
-    def _interactive_tool_batch(self, tool_calls: list, state: dict[str, Any]) -> bool:
+    def _interactive_tool_batch(self, tool_calls: list, state: LoopTurnState) -> bool:
         """interactive 工具批：判定分派 + 占位标注 + 批后合成 ask_user 卡。
 
         返回 True 表示需等待外部输入（ask_user/session 占位或审批卡）。
@@ -818,21 +859,21 @@ class Loop:
             )
             if placeholder:
                 # 模型自发的 ask_user/session 占位：正常等待，不叠加审批卡
-                state["wait_for_external"] = True
-                state["external_already"] = True
+                state.wait_for_external = True
+                state.external_already = True
             self._emit_resolved_permission_result(runner, result)
             runner.add_message("user", [result])
             runner._sync_to_session()
 
         # 合成确认卡（放在所有工具结果之后，保持消息配对正确；本批已有模型自发的
         # 占位时顺延不合成——判定结论已缓存，模型下轮重发该命令零判定开销）
-        if ask_permission and not state["external_already"] and not runner._stopped:
+        if ask_permission and not state.external_already and not runner._stopped:
             runner._handle_permission_required(ask_permission)
-            state["wait_for_external"] = True
+            state.wait_for_external = True
         # 迭代边界批量落盘一次：本批工具结果已入内存，一次性追加 jsonl + fsync（非逐条）。
         # 已由 _handle_permission_required 的 save() 落盘时此处为幂等 no-op。
         runner.session.flush()
-        return state["wait_for_external"]
+        return state.wait_for_external
 
     # ─── 辅助 ───────────────────────────────────────────────────────
 
@@ -863,7 +904,7 @@ class Loop:
 
         return "、".join(fmt_one(n, a) for n, a in tool_sig)
 
-    def _check_loop_repetition(self, state: dict[str, Any]) -> None:
+    def _check_loop_repetition(self, state: LoopTurnState) -> None:
         """检测连续相同操作并注入警告。
 
         检测逻辑：比较最近若干轮的 (text_sig, tool_sig) 签名，若连续 N 轮完全相同
@@ -875,7 +916,7 @@ class Loop:
         因此 Grep("foo") 与 Grep("bar") 产生不同签名，不会误判为重复。
         警告消息中包含具体的重复工具及参数，便于 LLM 识别并更换策略。
         """
-        history = state.get("loop_history", [])
+        history = state.loop_history
         if len(history) < 3:
             return
         last = history[-1]
@@ -891,12 +932,12 @@ class Loop:
         if count < 3:
             return
         # 按阈值警告，避免每轮都注入（阈值：3 / 6 / 10）
-        last_warned = state.get("loop_warned_at", 0)
+        last_warned = state.loop_warned_at
         thresholds = [3, 6, 10]
         next_threshold = next((t for t in thresholds if t > last_warned), None)
         if next_threshold is None or count < next_threshold:
             return
-        state["loop_warned_at"] = count
+        state.loop_warned_at = count
         # 构造重复操作的具體描述（last[1] 为 tool_sig）
         detail = self._format_tool_sig(last[1])
         # 根据严重程度选择不同警告文案
