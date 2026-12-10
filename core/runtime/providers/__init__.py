@@ -1,0 +1,20 @@
+"""内置提供者集合。
+
+新增提供者 = 新建模块 + 在 ``active`` 里加一行注册，不改内核。
+"""
+
+from __future__ import annotations
+
+from core.kernel import HookBus
+
+
+def active_names() -> tuple[str, ...]:
+    """已接入 hook 总线的提供者名（P1 逐个增加）。"""
+    return ("loop_guard",)
+
+
+def register_all(bus: HookBus) -> None:
+    """把已接入的提供者注册到总线。"""
+    from core.runtime.providers import loop_guard
+
+    loop_guard.register(bus)

@@ -271,6 +271,11 @@ class SessionRunner(BaseSessionRunner):
         else:
             self.model = config.model_for_role(role)
 
+        # 钩子总线：装配期注册提供者并冻结，分发期无锁。
+        # P1 起内联关注点逐个搬进 core/runtime/providers，由这里统一装配。
+        # 先赋 None：__init__ 后半段（工具装配等）出错时 loop 仍可干净退出。
+        self._hook_bus = None
+
         # 统一循环编排层（Step 4）：交互/自主共用同一骨架，参数实时读 runner/role_cfg
         self.loop = Loop(
             self,
@@ -601,6 +606,21 @@ class SessionRunner(BaseSessionRunner):
                 tool.on_background_complete = self._handle_background_session_complete
 
         self._sync_workflow_tool()
+        self._build_hook_bus()
+
+    def _build_hook_bus(self) -> None:
+        """装配钩子总线：注册提供者后冻结。
+
+        放在 ``__init__`` 末尾，确保提供者注册时 runner 已完全可用
+        （工具、会话、权限三件套都就位）。
+        """
+        from core.kernel import HookBus
+        from core.runtime.providers import register_all
+
+        bus = HookBus()
+        register_all(bus)
+        bus.freeze()
+        self._hook_bus = bus
 
     def _sync_workflow_tool(self) -> None:
         """工作流工具只注入工作流面板会话；普通 master/worker/lite 不加载。

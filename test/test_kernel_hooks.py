@@ -287,11 +287,17 @@ class TestLoopHookSequence:
         assert "step/end" in seen
         assert seen.count("turn/stopping") == 1
 
-    def test_no_bus_is_noop(self, runner):
-        """未装配总线时循环照常运行（P0 兼容：进程内还没有装配器）。"""
-        assert getattr(runner, "_hook_bus", None) is None
+    def test_runner_always_has_frozen_bus(self, runner):
+        """每个 runner 装配后都带冻结的总线（P1 起提供者从这里接入）。"""
+        bus = getattr(runner, "_hook_bus", None)
+        assert bus is not None
+        assert bus.has("agent/pre-step")   # loop_guard 已注册
+
+    def test_bus_can_be_removed_without_breaking_turn(self, runner):
+        """总线缺失时循环照常运行（bridge 必须容忍 None）。"""
+        runner._hook_bus = None
         with patch.object(runner, "_call_llm", return_value=_text_response()):
-            runner.run("你好")   # 不应抛出
+            runner.run("你好")
 
     def test_hook_exception_in_emit_does_not_break_turn(self, runner):
         """观察者抛异常不得打断回合。"""

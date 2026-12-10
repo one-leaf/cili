@@ -14,9 +14,7 @@ LoopPolicy 携带行为参数，PhaseMachine 管理 autonomous 的执行/检查�
 
 from __future__ import annotations
 
-import json
 import logging
-import re
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
@@ -97,57 +95,6 @@ CHECK_PROMPT = (
 # 循环重复警告（检测到连续相同操作时注入）
 # 等待/轮询类调用重复是合理的，不计入「相同操作」死循环。
 # 按 action 收窄：clock 只有 sleep 合理，clock now 连续重复仍应警告。
-LOOP_REPEAT_EXEMPT_ACTIONS: dict[str, frozenset[str]] = {
-    "clock": frozenset({"sleep"}),
-    "agent": frozenset({"status", "list"}),
-    "message_bus": frozenset({"check", "receive"}),
-    "workflow": frozenset({"status", "runs", "get_run"}),
-    "cron": frozenset({"history"}),
-}
-_BASH_SLEEP_RE = re.compile(r"^\s*sleep\s+\d+(?:\.\d+)?\s*$")
-
-
-def _is_wait_call(name: str, args_json: str) -> bool:
-    """单个工具调用是否是合理等待/轮询。"""
-    try:
-        args = json.loads(args_json) if args_json else {}
-    except (json.JSONDecodeError, TypeError):
-        args = {}
-    if not isinstance(args, dict):
-        args = {}
-    if name == "bash":
-        return bool(_BASH_SLEEP_RE.match(str(args.get("command") or "")))
-    if name == "browser_wait_for":
-        return True
-    exempt = LOOP_REPEAT_EXEMPT_ACTIONS.get(name)
-    if not exempt:
-        return False
-    return str(args.get("action") or "") in exempt
-
-
-def _is_wait_signature(tool_sig: tuple) -> bool:
-    return bool(tool_sig) and all(_is_wait_call(name, args) for name, args in tool_sig)
-
-LOOP_REPEAT_WARNING = (
-    "## ⚠️ 操作重复警告\n\n"
-    "检测到你在最近 **{count} 次**连续迭代中重复执行了以下操作，但未能取得实质进展：\n\n"
-    "> {detail}\n\n"
-    "**请立即改变策略**：\n"
-    "- 反复调用同一工具结果相同 → 换一种查询方式或完全不同的工具\n"
-    "- 确实无法继续 → 直接输出当前已知内容的总结报告，**不要继续重复**\n"
-)
-
-LOOP_REPEAT_STRONG_WARNING = (
-    "## 🛑 严重重复警告（第 {strong_count} 次）\n\n"
-    "你已连续 **{count} 次**重复执行以下操作，系统已多次警告但未见改善：\n\n"
-    "> {detail}\n\n"
-    "**必须立即停止当前策略，重新评估任务**：\n"
-    "1. 停止当前方法，回顾任务目标和已有进展\n"
-    "2. 采用完全不同的工具或方法（例如：用 browser 替代 web_search）\n"
-    "3. 如果判断无法继续，直接输出总结报告，不要再次重复\n"
-)
-
-
 def should_persist_judge_decision(decision, cfg, teen_unlocked: bool) -> bool:
     """判定器放行后是否允许自动落盘规则：只接受低风险 + 显式建议。"""
     return bool(
@@ -402,11 +349,11 @@ class Loop:
             n += 1
             runner._turn_iterations = n  # 同步计数（resume 保留累计；子代理收尾比例要用）
 
-            # P0 插桩：pre-step 在消息入上下文前（§4.2 #2）；无监听器时为空操作
-            hooks_bridge.waterfall(runner, "agent/pre-step", state=runner, pending=[])
-
-            # ── 循环重复检测（在 LLM 调用前注入警告，使 LLM 可见）──
-            self._check_loop_repetition(state)
+            # pre-step：消息入上下文前。loop_guard 等提供者在这里注入警告（§4.2 #2）
+            hooks_bridge.waterfall(
+                runner, "agent/pre-step",
+                state=runner, pending=[], loop_state=state,
+            )
 
             # ── LLM 调用 ──
             if autonomous:
@@ -876,85 +823,6 @@ class Loop:
         return state.wait_for_external
 
     # ─── 辅助 ───────────────────────────────────────────────────────
-
-    @staticmethod
-    def _format_tool_sig(tool_sig: tuple) -> str:
-        """把 tool_sig 格式化为可读描述，用于警告消息。
-
-        tool_sig 格式：((name, args_json), ...) 有序元组。
-        输出示例：`Grep`(pattern="foo", path="src/")
-        """
-        def fmt_one(name: str, args_json: str) -> str:
-            try:
-                args = json.loads(args_json) if args_json else {}
-            except (json.JSONDecodeError, TypeError):
-                args = {}
-            if not args:
-                return f"`{name}`"
-            # 格式化每个参数，截断过长值
-            parts = []
-            for k, v in list(args.items())[:5]:
-                vstr = str(v)
-                if len(vstr) > 40:
-                    vstr = vstr[:37] + "..."
-                parts.append(f'{k}="{vstr}"')
-            arg_str = ", ".join(parts)
-            suffix = ", ..." if len(args) > 5 else ""
-            return f"`{name}`({arg_str}{suffix})"
-
-        return "、".join(fmt_one(n, a) for n, a in tool_sig)
-
-    def _check_loop_repetition(self, state: LoopTurnState) -> None:
-        """检测连续相同操作并注入警告。
-
-        检测逻辑：比较最近若干轮的 (text_sig, tool_sig) 签名，若连续 N 轮完全相同
-        则认为陷入死循环。在阈值 3/6/10 处分别注入警告，警告信息会作为 user 消息
-        出现在 LLM 下一轮的上下文里，让 LLM 感知并调整策略。
-
-        text_sig 取 assistant 输出文字的前 80 字符；
-        tool_sig 为 (工具名, 参数JSON) 的有序元组——顺序敏感且参数纳入比较，
-        因此 Grep("foo") 与 Grep("bar") 产生不同签名，不会误判为重复。
-        警告消息中包含具体的重复工具及参数，便于 LLM 识别并更换策略。
-        """
-        history = state.loop_history
-        if len(history) < 3:
-            return
-        last = history[-1]
-        if _is_wait_signature(last[1]):
-            return  # clock sleep / agent status / message_bus check 等合理等待
-        # 末尾「连续」相同签名的次数：中途夹了其他操作即中断计数
-        # （此前统计的是历史中等于 last 的全部出现次数，会误报死循环）
-        count = 0
-        for sig in reversed(history):
-            if sig != last:
-                break
-            count += 1
-        if count < 3:
-            return
-        # 按阈值警告，避免每轮都注入（阈值：3 / 6 / 10）
-        last_warned = state.loop_warned_at
-        thresholds = [3, 6, 10]
-        next_threshold = next((t for t in thresholds if t > last_warned), None)
-        if next_threshold is None or count < next_threshold:
-            return
-        state.loop_warned_at = count
-        # 构造重复操作的具體描述（last[1] 为 tool_sig）
-        detail = self._format_tool_sig(last[1])
-        # 根据严重程度选择不同警告文案
-        if count >= 10:
-            strong_count = count // 5  # 大约第几次强警告
-            warning = LOOP_REPEAT_STRONG_WARNING.format(
-                count=count, strong_count=strong_count, detail=detail
-            )
-        else:
-            warning = LOOP_REPEAT_WARNING.format(count=count, detail=detail)
-        from core.session_runner_runtime.events import add_system_event
-
-        add_system_event(self.runner, warning, {"loop_warning": True, "scope": "turn"})
-        logger.warning(
-            f"[SessionRunner:{self.runner.role}] 循环重复检测: 连续 {count} 次相同操作 "
-            f"({detail}, exec={getattr(self.runner, '_exec_id', '?')})"
-        )
 
     def _drain_session_notifications(self) -> None:
         """排空 message_bus 待读消息（interactive 与 autonomous 共用）。

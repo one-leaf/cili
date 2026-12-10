@@ -9,39 +9,42 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 from core.session_runner import SessionRunner
-from core.session_runner_runtime.loop import Loop, LoopTurnState, PhaseMachine
+from core.session_runner_runtime.loop import LoopTurnState, PhaseMachine
 from core.untrusted import TRUSTED_COMMAND_HEADER, split_inbox_messages
 
 
 class TestLoopRepetitionExempt:
-    def _loop(self, messages):
+    """循环重复检测已搬进 core.runtime.providers.loop_guard（P1 第 1 步）。
+
+    这里只留「等待类调用豁免」的语义回归；完整阈值/警告测试见
+    test/test_loop_guard.py。
+    """
+
+    def _check(self, messages, sig):
+        from core.runtime.providers import loop_guard
+
         runner = SimpleNamespace(
             role="master",
             add_message=lambda role, text, meta=None: messages.append(text),
         )
-        return Loop(runner, None)
+        state = LoopTurnState(loop_history=[("", sig)] * 3)
+        with patch("core.session_runner_runtime.events.add_system_event",
+                   side_effect=lambda r, text, meta: messages.append(text)):
+            loop_guard.check(runner, state)
 
     def test_clock_sleep_is_not_treated_as_loop(self):
         messages = []
-        loop = self._loop(messages)
-        sig = (("clock", '{"action": "sleep", "seconds": 1}'),)
-        state = LoopTurnState(loop_history=[("", sig)] * 3)
-        loop._check_loop_repetition(state)
+        self._check(messages, (("clock", '{"action": "sleep", "seconds": 1}'),))
         assert messages == []
 
     def test_repeated_bash_still_warns(self):
         messages = []
-        loop = self._loop(messages)
-        sig = (("bash", '{"command": "ls"}'),)
-        state = LoopTurnState(loop_history=[("", sig)] * 3)
-        loop._check_loop_repetition(state)
+        self._check(messages, (("bash", '{"command": "ls"}'),))
         assert messages and "操作重复警告" in messages[0]
 
     def test_clock_now_still_warns(self):
         messages = []
-        loop = self._loop(messages)
-        sig = (("clock", '{"action": "now"}'),)
-        loop._check_loop_repetition(LoopTurnState(loop_history=[("", sig)] * 3))
+        self._check(messages, (("clock", '{"action": "now"}'),))
         assert messages
 
     def test_wait_actions_are_exempt(self):
@@ -55,9 +58,7 @@ class TestLoopRepetitionExempt:
         )
         for name, args in cases:
             messages = []
-            loop = self._loop(messages)
-            sig = ((name, args),)
-            loop._check_loop_repetition(LoopTurnState(loop_history=[("", sig)] * 3))
+            self._check(messages, ((name, args),))
             assert messages == [], f"{name} should be exempt"
 
 
