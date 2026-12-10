@@ -14,14 +14,11 @@ import tempfile
 import time
 from typing import Any
 
+from core.security.permission_policy import PermissionVerdict
 from core.security.python_targets import collect_python_targets
 from core.tools.base import Tool, ToolResult
 from core.tools.permission import (
-    META_KEY,
-    denied_rule_text,
-    no_channel_text,
     permission_decision_id,
-    permission_placeholder_text,
 )
 from core.tools.shell import _VENV_DIR
 
@@ -441,27 +438,15 @@ class PythonTool(Tool):
                     mode=verdict.action, rule=verdict.rule,
                     reason=verdict.reason or "代码命中安全证据，需要权限判定",
                 )
-                if not self._permission_has_channel():
-                    if verdict.action == "deny":
-                        return ToolResult(denied_rule_text(approval, verdict.rule), error=True)
-                    return ToolResult(no_channel_text(approval), error=True)
-                return ToolResult(
-                    permission_placeholder_text(approval),
-                    completed=False,
-                    meta={META_KEY: approval},
-                )
+                return self._decision_result(verdict, approval)
             return None
         # 无证据/无越界目标：ai 不白等一次 LLM；ask 按权限设置出卡；allow 执行
         if policy.config.default_mode == "ask":
             approval = self._python_approval(
                 code, targets, findings, mode="ask", reason="默认策略：人工询问",
             )
-            if not self._permission_has_channel():
-                return ToolResult(no_channel_text(approval), error=True)
-            return ToolResult(
-                permission_placeholder_text(approval),
-                completed=False,
-                meta={META_KEY: approval},
+            return self._decision_result(
+                PermissionVerdict(action="ask"), approval,
             )
         return None
 

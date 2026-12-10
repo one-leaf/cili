@@ -18,11 +18,7 @@ from urllib.parse import quote
 from core.security.path_target import OP_WRITE, PathTarget
 from core.tools.base import Tool, ToolResult
 from core.tools.permission import (
-    META_KEY,
-    denied_rule_text,
-    no_channel_text,
     permission_decision_id,
-    permission_placeholder_text,
 )
 
 
@@ -321,15 +317,7 @@ Use web_search for simple lookups; use browser when results are insufficient or 
                     kind="browser:navigate", reason=block_reason,
                     mode=verdict.action, rule=verdict.rule,
                 )
-                if not self._permission_has_channel():
-                    if verdict.action == "deny":
-                        return ToolResult(denied_rule_text(approval, verdict.rule), error=True)
-                    return ToolResult(no_channel_text(approval), error=True)
-                return ToolResult(
-                    permission_placeholder_text(approval),
-                    completed=False,
-                    meta={META_KEY: approval},
-                )
+                return self._decision_result(verdict, approval)
             return service.navigate(url, tab_index=tab_index, **nav_kwargs)
 
         elif action == "snapshot":
@@ -565,16 +553,7 @@ Use web_search for simple lookups; use browser when results are insufficient or 
                             kind="browser:navigate", reason=block,
                             mode=verdict.action, rule=verdict.rule,
                         )
-                        if not self._permission_has_channel():
-                            if verdict.action == "deny":
-                                return ToolResult(
-                                    denied_rule_text(approval, verdict.rule), error=True)
-                            return ToolResult(no_channel_text(approval), error=True)
-                        return ToolResult(
-                            permission_placeholder_text(approval),
-                            completed=False,
-                            meta={META_KEY: approval},
-                        )
+                        return self._decision_result(verdict, approval)
             if save_path:
                 escape = self._relative_escape_guard(save_path)
                 if escape is not None:
@@ -683,16 +662,7 @@ Use web_search for simple lookups; use browser when results are insufficient or 
                         kind="browser:navigate", reason=block_reason,
                         mode=verdict.action, rule=verdict.rule,
                     )
-                    if not self._permission_has_channel():
-                        if verdict.action == "deny":
-                            return ToolResult(
-                                denied_rule_text(approval, verdict.rule), error=True)
-                        return ToolResult(no_channel_text(approval), error=True)
-                    return ToolResult(
-                        permission_placeholder_text(approval),
-                        completed=False,
-                        meta={META_KEY: approval},
-                    )
+                    return self._decision_result(verdict, approval)
             return service.api_request(
                 url,
                 method=str(kwargs.get("method") or "GET"),

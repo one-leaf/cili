@@ -16,12 +16,9 @@ from core.compression import (
 from core.compression import (
     truncate_result as _truncate_result,
 )
-from core.fs_utils import is_path_within, normalize_bash_path
-from core.permission_settings import PermissionConfig
+from core.fs_utils import normalize_bash_path
 from core.security.path_policy import PathPolicy
-from core.security.path_target import OP_DELETE, OP_READ, OP_WRITE, PathTarget
-from core.security.permission_policy import PermissionResolver
-from core.teen_mode import guard_tool_command, guard_tool_read
+from core.security.tool_gate import ToolGate
 from core.tool_limits import (
     BASH_MAX_OUTPUT_LINES,
     BASH_RESULT_MAX_CHARS,
@@ -29,11 +26,6 @@ from core.tool_limits import (
 )
 from core.tool_output import save_tool_output
 from core.tools.background import BackgroundMixin
-from core.tools.permission import (
-    META_KEY,
-    permission_placeholder_text,
-    relative_escape_text,
-)
 from core.tools.result import ToolResult
 from core.tools.shell import ShellMixin
 
@@ -178,34 +170,20 @@ class Tool(ShellMixin, BackgroundMixin):
             path = os.path.join(self.cwd, path)
         return os.path.realpath(path)
 
+    def _gate(self) -> ToolGate:
+        """本工具的权限门（cwd 即工作区根；store/rules/policy 由 runner 注入）。"""
+        return ToolGate(
+            tool=self.name, cwd=self.cwd, store=self.permission_store,
+            rules=self.permission_rules, resolver=self.permission_policy,
+        )
+
     def _relative_escape_guard(self, path: str) -> ToolResult | None:
         """相对路径不得用 ``..`` 跳出工作区；越界请改用绝对路径走权限审批。"""
-        if not isinstance(path, str) or not path.strip():
-            return None
-        raw = normalize_bash_path(path)
-        if os.path.isabs(raw):
-            return None
-        if ".." not in raw.replace("\\", "/").split("/"):
-            return None
-        root = os.path.realpath(self.cwd)
-        resolved = os.path.realpath(os.path.join(root, raw))
-        if is_path_within(resolved, root):
-            return None
-        return ToolResult(relative_escape_text([path]), error=True)
+        return self._gate().relative_escape(path)
 
     def _write_gate(self, path: str, action: str) -> tuple[str, None] | tuple[None, ToolResult]:
-        """写文件的统一门禁：越界检查 → 解析绝对路径 → 写入权限门。
-
-        放行时返回 ``(解析后的路径, None)``；被拦截时返回 ``(None, 拦截结果)``。
-        """
-        escape = self._relative_escape_guard(path)
-        if escape is not None:
-            return None, escape
-        resolved = self._path_policy().resolve(path)
-        gate = self._path_gate([PathTarget(OP_WRITE, path, action, resolved=resolved)])
-        if gate:
-            return None, gate
-        return resolved, None
+        """写文件的统一门禁：越界检查 → 解析绝对路径 → 写入权限门。"""
+        return self._gate().write_target(path, action)
 
     def _workflow_definition_guard(self, resolved: str) -> ToolResult | None:
         """禁止直接用 write/edit 改工作流定义（实现在 core.workflows.guards）。"""
@@ -214,11 +192,7 @@ class Tool(ShellMixin, BackgroundMixin):
 
     def _permission_policy(self):
         """取本次注入的裁决器；独立工具场景构造默认策略。"""
-        if self.permission_policy is None:
-            self.permission_policy = PermissionResolver(
-                PermissionConfig(), self.permission_rules, self.permission_store,
-                workspace_root=self.cwd, cwd=self.cwd,
-            )
+        self.permission_policy = self._gate().policy()
         return self.permission_policy
 
     def _permission_has_channel(self) -> bool:
@@ -226,113 +200,38 @@ class Tool(ShellMixin, BackgroundMixin):
         return self.permission_store is not None
 
     def _path_policy(self) -> PathPolicy:
-        """构造本工具工作区（= cwd）的路径权限判定器。
-
-        各工具 cwd 即其 workspace 目录；子代理继承 master 的 cwd，
-        因此 master/worker/lite 的 workspace 边界天然统一。
-        """
-        return PathPolicy(
-            workspace_root=self.cwd, cwd=self.cwd,
-            permission_policy=self._permission_policy(),
-            permission_store=self.permission_store,
-            permission_rules=self.permission_rules,
-        )
+        """构造本工具工作区（= cwd）的路径权限判定器。"""
+        return self._gate().path_policy()
 
     def _path_gate(self, targets: list) -> ToolResult | None:
-        """统一写/删路径审批门。返回 None 表示放行；否则返回拒绝/占位结果。
-
-        - 任一目标越界且无审批通道（store 与 rules 均为 None）→ 硬拒绝（fail-closed）
-        - 否则按序返回第一个未批准越界目标的审批占位符（pending 单槽，一次一卡），
-          占位符携带全部目标的判定证据（供 lite 判定与审计）
-        - 已批准目标（会话级或命中规则）自动放行
-        """
-        if not targets:
-            return None
-        policy = self._path_policy()
-        denied = policy.any_denied(targets)
-        if denied is not None:
-            verb = "删除" if denied.op == OP_DELETE else "写入"
-            return ToolResult(
-                f"Error: {verb}目标不在工作区 {policy.workspace_root!r} 内，且无审批通道：{denied.raw}",
-                error=True,
-            )
-        pending = policy.first_pending(targets, tool=self.name)
-        if pending is not None:
-            approval = policy.permission_meta(pending, tool=self.name)
-            approval["targets"] = [policy.target_evidence(t) for t in targets]
-            approval["findings"] = []
-            return ToolResult(
-                permission_placeholder_text(approval),
-                completed=False,
-                meta={META_KEY: approval},
-            )
-        return None
+        """统一写/删路径审批门。返回 None 表示放行；否则返回拒绝/占位结果。"""
+        return self._gate().path(targets)
 
     def _read_gate(self, paths: list[str]) -> ToolResult | None:
         """统一读侧门：工作区外读取按 outside.read 裁决（allow/ai/ask/deny）。"""
-        if not paths:
-            return None
-        for path in paths:
-            teen_block = self._teen_read_guard(path)
-            if teen_block is not None:
-                return teen_block
-        targets = [
-            PathTarget(OP_READ, p, "read", resolved=p)
-            for p in paths
-        ]
-        policy = self._path_policy()
-
-        def _status(target: PathTarget) -> str:
-            return policy.read_status(target.resolved, tool=self.name, raw=target.raw)
-
-        denied = next((t for t in targets if _status(t) == "deny"), None)
-        if denied is not None:
-            return ToolResult(
-                f"Error: 读取目标不在工作区 {policy.workspace_root!r} 内，且无审批通道：{denied.raw}",
-                error=True,
-            )
-        pending = next((t for t in targets if _status(t) == "needs_approval"), None)
-        if pending is not None:
-            approval = policy.permission_meta(pending, tool=self.name)
-            approval["targets"] = [policy.target_evidence(t) for t in targets]
-            approval["findings"] = []
-            return ToolResult(
-                permission_placeholder_text(approval),
-                completed=False,
-                meta={META_KEY: approval},
-            )
-        return None
+        return self._gate().read(paths)
 
     def _pending_permission(self, command: str, decision_id: str, targets: list, findings: list,
                             kind: str = "command",
                             reason: str = "未命中允许规则，需要权限判定",
                             mode: str = "ai", rule: dict | None = None) -> dict:
         """构造判定占位 meta：证据齐全（目标 / 静态发现），供判定/审批/审计。"""
-        policy = self._path_policy()
-        return {
-            "decision_id": decision_id,
-            "command": command,
-            "kind": kind,
-            "tool": self.name,
-            "reason": reason,
-            "targets": [policy.target_evidence(t) for t in targets],
-            "findings": findings,
-            "mode": mode,
-            "verdict": mode,
-            "rule": rule,
-        }
+        return self._gate().pending_meta(
+            command, decision_id, targets, findings,
+            kind=kind, reason=reason, mode=mode, rule=rule,
+        )
+
+    def _decision_result(self, verdict, approval: dict) -> ToolResult:
+        """把一次非 allow 裁决落成工具结果（deny/无通道/审批占位）。"""
+        return self._gate().decision_result(verdict, approval)
 
     def _teen_command_guard(self, command: str) -> ToolResult | None:
         """青少年模式：回退类命令硬拒（实现在 core.teen_mode）。"""
-        message = guard_tool_command(self.name, command)
-        return ToolResult(message, error=True) if message else None
+        return self._gate().teen_command(command)
 
     def _teen_read_guard(self, resolved: str) -> ToolResult | None:
         """青少年模式读侧门（实现在 core.teen_mode）。"""
-        message = guard_tool_read(
-            resolved, is_inside=lambda p: self._path_policy().is_inside(p)
-        )
-        return ToolResult(message, error=True) if message else None
+        return self._gate().teen_read(resolved)
 
     def _emit_output(self, chunk: str, written_bytes: int) -> None:
         """调用 on_output 钩子，异常不影响工具执行（钩子失败静默忽略）。"""

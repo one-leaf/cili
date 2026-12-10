@@ -16,11 +16,7 @@ from core.security.permission_rules import is_readonly_command
 from core.security.shell_targets import collect_shell_targets, find_relative_escapes
 from core.tools.base import Tool, ToolResult
 from core.tools.permission import (
-    META_KEY,
-    denied_rule_text,
-    no_channel_text,
     permission_decision_id,
-    permission_placeholder_text,
     relative_escape_text,
 )
 from core.tools.shell import _strip_shell_strings
@@ -210,15 +206,7 @@ class ShellToolBase(Tool):
                 reason=verdict.reason or "未命中允许规则，需要权限判定",
                 mode=verdict.action, rule=verdict.rule,
             )
-            if not self._permission_has_channel():
-                if verdict.action == "deny":
-                    return ToolResult(denied_rule_text(approval, verdict.rule), error=True)
-                return ToolResult(no_channel_text(approval), error=True)
-            return ToolResult(
-                permission_placeholder_text(approval),
-                completed=False,
-                meta={META_KEY: approval},
-            )
+            return self._decision_result(verdict, approval)
 
         if working_dir:
             command = self._apply_cwd_prefix(command, initial_dir)
