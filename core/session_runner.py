@@ -30,7 +30,6 @@ from core.config import (
     get_workspace_data_dir,
     get_workspace_sessions_dir,
 )
-from core.fs_utils import atomic_write_json
 from core.handoff import user_input_text
 from core.interface_profile import resolve_profile
 from core.llm import create_llm_client
@@ -47,7 +46,6 @@ from core.security.runtime import build_permission_stack, build_permission_store
 from core.session import (
     SessionIdentity,
     SessionStore,
-    build_exec_log_data,
     clear_turn_user_intent,
     default_branch_name,
     generate_short_id,
@@ -1543,37 +1541,13 @@ class SessionRunner(BaseSessionRunner):
     def _snapshot(self, iterations: int, status: str, *,
                   phase: str = "", current_tool: str = "", summary: str = "",
                   exit_reason: str = "", final: bool = False) -> dict:
-        """构造完整的执行日志快照；进度与收尾共用同一 schema。
+        """构造执行日志快照（委托 persistence 提供者，见 §五）。"""
+        from core.runtime.providers import persistence
 
-        ``status`` 只表达生命周期（running + 终态集合）；``phase`` 表达当前阶段
-        （initializing/running/check/handoff/finalizing），仅供展示。
-        """
-        metadata = {
-            "parent_session_id": getattr(self, "master_session_id", ""),
-            "session_id": self._session_id,
-            "started_at": self._started_at.strftime("%Y-%m-%d %H:%M:%S") if self._started_at else "",
-            "ended_at": now_str() if final else None,
-            "duration_seconds": self._elapsed_seconds(),
-            "status": status,
-            "phase": phase,
-            "exit_reason": exit_reason,
-            "epoch": self.epoch,
-            "max_epochs": self.max_epochs,
-            "stats": self.stats(iterations).to_dict(),
-            # 每个 runner 只记自己的（含 epoch 播种后的累计）用量；
-            # 会话总量在读取时聚合子执行记录，工具层不做任何转发
-            "usage": self.context.get_usage(),
-            "max_iterations": self.max_iterations,
-            "current_tool": current_tool,
-            "model": getattr(self.model, "name", ""),
-        }
-        return build_exec_log_data(
-            exec_id=self._exec_id,
-            session_id=self._session_id,
-            task=self.task,
-            metadata=metadata,
-            summary=summary,
-            messages=self.messages,
+        return persistence.snapshot(
+            self, iterations, status,
+            phase=phase, current_tool=current_tool, summary=summary,
+            exit_reason=exit_reason, final=final,
         )
 
     def _save_progress(self, iterations: int, *, phase: str = "running",
@@ -1583,12 +1557,14 @@ class SessionRunner(BaseSessionRunner):
 
         Args:
             iterations: LLM 调用轮次数
-            phase: 当前阶段（initializing/running/check/handoff/finalizing）；
+            phase: 当前阶段（running/check/finalizing/handoff）；
                 **不要**把阶段传给 status —— status 在整个执行期恒为 running
             current_tool: 正在执行的工具名
             tool_calls: 本批新增的工具调用数（累加到 _tool_call_count）
             force: 绕过 0.5s 事件节流（检查阶段进出等需要立即反馈的切换）
         """
+        from core.runtime.providers import persistence
+
         # 累加工具调用计数：interactive 模式没有 exec_id 也要计数（fork 步骤统计要用）
         if tool_calls is not None and tool_calls > 0:
             self._tool_call_count += tool_calls
@@ -1601,30 +1577,20 @@ class SessionRunner(BaseSessionRunner):
         # 供 agent 工具的 status/list 读取（此前该属性从未赋值，状态永远显示 none）
         self._current_tool = current_tool
 
-        log_data = self._snapshot(
-            iterations, "running", phase=phase, current_tool=current_tool
+        log_data = persistence.snapshot(
+            self, iterations, "running", phase=phase, current_tool=current_tool,
         )
-
         try:
-            if getattr(self, "session", None) is not None:
-                # 新格式：状态写 exec 会话 metadata，三件套随 session.save() 落盘
-                self.session.metadata.update(log_data.get("metadata") or {})
-                self.session.metadata["task"] = self.task or ""
-                # metadata 是就地修改，必须标脏否则 save() 版本比对短路
-                self.session.mark_dirty()
-                self.session.save()
-            else:
-                log_file = self.session_dir / "index.json"
-                log_data.pop("messages", None)
-                self._persist_exec_messages()
-                atomic_write_json(log_file, log_data)
+            persistence.write_snapshot(self, log_data)
         except Exception as e:
             logger.warning(f"[SessionRunner:{self.role}] Failed to save progress: {e}")
 
         # 发布进度事件供前端实时更新 header（节流：每 0.5s 最多一次）
         if self._event_publisher:
             now = time.monotonic()
-            if force or now - self._last_progress_event_time >= 0.5:
+            if persistence.should_emit_progress(
+                self._last_progress_event_time, now, force=force
+            ):
                 self._last_progress_event_time = now
                 try:
                     self._event_publisher(
@@ -1645,6 +1611,8 @@ class SessionRunner(BaseSessionRunner):
         ``handoff`` 不是终态：迭代耗尽但 AgentRun 会由续任 epoch 接管，
         对外仍记 running + phase=handoff（exit_reason 保留 handoff）。
         """
+        from core.runtime.providers import persistence
+
         if self._finalized:
             return
         self._finalized = True
@@ -1654,24 +1622,13 @@ class SessionRunner(BaseSessionRunner):
             log_status, phase = "running", "handoff"
         else:
             log_status, phase = status, "done"
-        log_data = self._snapshot(
-            iterations, log_status, phase=phase, current_tool="", summary=summary,
-            exit_reason=status, final=True,
+        log_data = persistence.snapshot(
+            self, iterations, log_status, phase=phase, current_tool="",
+            summary=summary, exit_reason=status, final=True,
         )
         try:
             self.session_dir.mkdir(parents=True, exist_ok=True)
-            if getattr(self, "session", None) is not None:
-                self.session.metadata.update(log_data.get("metadata") or {})
-                self.session.metadata["task"] = self.task or ""
-                self.session.metadata["summary"] = summary
-                # 同上：就地改 metadata 后标脏，保证终态/摘要一定落盘
-                self.session.mark_dirty()
-                self.session.save()
-            else:
-                log_file = self.session_dir / "index.json"
-                log_data.pop("messages", None)
-                self._persist_exec_messages()
-                atomic_write_json(log_file, log_data)
+            persistence.write_snapshot(self, log_data, summary=summary)
         except Exception as e:
             logger.warning(f"[SessionRunner:{self.role}] Failed to finalize: {e}")
 

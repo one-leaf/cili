@@ -10,7 +10,7 @@ from core.kernel import HookBus
 
 def active_names() -> tuple[str, ...]:
     """已接入 hook 总线的提供者名（P1 逐个增加）。"""
-    return ("loop_guard", "budget_phase", "notifications", "user_queue")
+    return ("loop_guard", "budget_phase", "notifications", "user_queue", "persistence")
 
 
 def register_all(bus: HookBus) -> None:
@@ -19,6 +19,7 @@ def register_all(bus: HookBus) -> None:
         budget_phase,
         loop_guard,
         notifications,
+        persistence,
         user_queue,
     )
 
@@ -26,3 +27,4 @@ def register_all(bus: HookBus) -> None:
     budget_phase.register(bus)
     notifications.register(bus)
     user_queue.register(bus)
+    persistence.register(bus)
