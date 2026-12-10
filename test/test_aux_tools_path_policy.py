@@ -9,6 +9,7 @@ from pathlib import Path
 from core.tools.latex import LatexTool
 from core.tools.pdf2markdown import PDF2MarkdownTool
 from core.tools.permission import META_KEY, PermissionStore
+from core.tools.result import Await
 
 _TEX = "\\documentclass{article}\n\\begin{document}hi\\end{document}\n"
 
@@ -22,7 +23,7 @@ class TestLatexGate:
         tool = self._tool(test_workspace, PermissionStore())
         outside = tmp_path / "out.pdf"
         result = tool.execute(action="compile", tex_file="doc.tex", output=str(outside))
-        assert result.completed is False
+        assert result.conclusion == Await(kind="approval")
         assert not result.error
         assert result.meta[META_KEY]["kind"] == "path:write"
         assert result.meta[META_KEY]["command"] == str(outside)
@@ -32,7 +33,7 @@ class TestLatexGate:
         tool = self._tool(test_workspace, PermissionStore())
         result = tool.execute(action="compile", tex_file="doc.tex", output="out.pdf")
         # 门放行后进入编译逻辑（无编译器报错），不应返回审批占位
-        assert result.completed is not False
+        assert result.conclusion is None
 
     def test_no_store_outside_deny(self, test_workspace, tmp_path):
         (Path(test_workspace) / "doc.tex").write_text(_TEX, encoding="utf-8")
@@ -51,7 +52,7 @@ class TestPDF2MarkdownGate:
         tool = self._tool(test_workspace, PermissionStore())
         outside = tmp_path / "out.md"
         result = tool.execute(file_path="doc.pdf", output_path=str(outside))
-        assert result.completed is False
+        assert result.conclusion == Await(kind="approval")
         assert not result.error
         assert result.meta[META_KEY]["kind"] == "path:write"
 

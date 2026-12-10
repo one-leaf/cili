@@ -348,12 +348,13 @@ class TestEnhancedDispatch:
         """非公网下载 URL 与 navigate 一致：走审批而不是硬拒。"""
         from core.tools.browser_actions import BrowserTool
         from core.tools.permission import META_KEY, PermissionStore
+        from core.tools.result import Await
         url = "http://127.0.0.1:8885/f.bin"
         svc = self._service()
         with patch("core.browser_service.get_service", return_value=svc):
             result = BrowserTool(permission_store=PermissionStore()).execute(
                 action="download", url=url)
-        assert result.completed is False
+        assert result.conclusion == Await(kind="approval")
         assert not result.error
         assert result.meta[META_KEY]["kind"] == "browser:navigate"
         svc.download.assert_not_called()
@@ -417,11 +418,12 @@ class TestEnhancedDispatch:
     def test_navigate_private_url_placeholder(self):
         from core.tools.browser_actions import BrowserTool
         from core.tools.permission import META_KEY, PermissionStore
+        from core.tools.result import Await
         svc = self._service()
         with patch("core.browser_service.get_service", return_value=svc):
             result = BrowserTool(permission_store=PermissionStore()).execute(
                 action="navigate", url="http://127.0.0.1:8885/tcmp-war/")
-        assert result.completed is False
+        assert result.conclusion == Await(kind="approval")
         assert not result.error
         assert META_KEY in result.meta
         assert result.meta[META_KEY]["kind"] == "browser:navigate"
@@ -449,12 +451,13 @@ class TestEnhancedDispatch:
     def test_api_private_url_requires_approval(self):
         from core.tools.browser_actions import BrowserTool
         from core.tools.permission import META_KEY, PermissionStore
+        from core.tools.result import Await
 
         svc = self._service()
         with patch("core.browser_service.get_service", return_value=svc):
             result = BrowserTool(permission_store=PermissionStore()).execute(
                 action="api_request", url="http://127.0.0.1:8885/api")
-        assert result.completed is False
+        assert result.conclusion == Await(kind="approval")
         assert META_KEY in result.meta
         svc.api_request.assert_not_called()
 

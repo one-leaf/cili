@@ -212,7 +212,7 @@ def _pending_result(command="git push"):
         "_meta": {META_KEY: {
             "decision_id": "d1", "command": command, "kind": "command",
             "tool": "bash", "reason": "test",
-        }, "completed": False},
+        }, "ask_user_completed": False},
         "tool_use_id": "tu1",
     }
 

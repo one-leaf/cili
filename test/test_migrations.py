@@ -83,6 +83,113 @@ def test_migrate_placeholder_meta_rewrites_session(tmp_path):
     assert migrate_placeholder_meta(workspaces_json, lambda uuid: workspace) == 0
 
 
+def _write_session(tmp_path, blocks, *, jsonl_blocks=None):
+    """落一个最小会话目录，返回 (workspaces_json, session_dir)。"""
+    workspace = tmp_path / "ws"
+    session_dir = workspace / "sessions" / "abc12345"
+    session_dir.mkdir(parents=True)
+    (session_dir / "messages.jsonl").write_text(
+        json.dumps({"role": "user", "content": jsonl_blocks or []}) + "\n",
+        encoding="utf-8",
+    )
+    (session_dir / "index.json").write_text(json.dumps({
+        "schema_version": 2, "next_seq": 2,
+        "commits": [{"seq": 1, "msg_meta": {}, "blocks": blocks}],
+    }), encoding="utf-8")
+    workspaces_json = tmp_path / "workspaces.json"
+    workspaces_json.write_text(json.dumps([{"uuid": "w1"}]), encoding="utf-8")
+    return workspaces_json, session_dir
+
+
+def test_meta_completed_exec_card_becomes_status(tmp_path):
+    """exec 卡片：completed 表示「调用已返回」，落成 status。"""
+    from core.migrations.steps import migrate_session_meta_completed
+
+    workspaces_json, session_dir = _write_session(tmp_path, {
+        "t1": {"exec_id": "exec_1", "tool_name": "agent", "completed": True},
+        "t2": {"exec_id": "exec_2", "tool_name": "agent", "completed": False},
+    })
+    migrate_session_meta_completed(workspaces_json, lambda uuid: session_dir.parent.parent)
+
+    blocks = json.loads((session_dir / "index.json").read_text(encoding="utf-8"))["commits"][0]["blocks"]
+    assert blocks["t1"]["status"] == "completed"
+    assert blocks["t2"]["status"] == "running"
+    assert "completed" not in blocks["t1"]
+    assert "completed" not in blocks["t2"]
+
+
+def test_meta_completed_exec_card_status_not_overwritten(tmp_path):
+    """已有 status 的卡片不被兜底值覆盖。"""
+    from core.migrations.steps import migrate_session_meta_completed
+
+    workspaces_json, session_dir = _write_session(tmp_path, {
+        "t1": {"exec_id": "exec_1", "completed": True, "status": "stopped"},
+    })
+    migrate_session_meta_completed(workspaces_json, lambda uuid: session_dir.parent.parent)
+
+    blocks = json.loads((session_dir / "index.json").read_text(encoding="utf-8"))["commits"][0]["blocks"]
+    assert blocks["t1"]["status"] == "stopped"
+    assert "completed" not in blocks["t1"]
+
+
+def test_meta_completed_placeholder_becomes_ask_user_completed(tmp_path):
+    """占位 tool_result：completed 是旧名，落成 ask_user_completed。"""
+    from core.migrations.steps import migrate_session_meta_completed
+
+    workspaces_json, session_dir = _write_session(tmp_path, {
+        "t1": {"tool_name": "ask_user", "completed": False},
+    })
+    migrate_session_meta_completed(workspaces_json, lambda uuid: session_dir.parent.parent)
+
+    meta = json.loads((session_dir / "index.json").read_text(encoding="utf-8"))["commits"][0]["blocks"]["t1"]
+    assert meta["ask_user_completed"] is False
+    assert "completed" not in meta
+
+
+def test_meta_completed_strips_misapplied_placeholder_key(tmp_path):
+    """旧迁移给 exec 卡片误加的 ask_user_completed 会让它被当成待答卡片，清掉。"""
+    from core.migrations.steps import migrate_session_meta_completed
+
+    workspaces_json, session_dir = _write_session(tmp_path, {
+        "t1": {"exec_id": "exec_1", "completed": False, "ask_user_completed": False},
+    })
+    migrate_session_meta_completed(workspaces_json, lambda uuid: session_dir.parent.parent)
+
+    meta = json.loads((session_dir / "index.json").read_text(encoding="utf-8"))["commits"][0]["blocks"]["t1"]
+    assert "ask_user_completed" not in meta
+    assert meta["status"] == "running"
+
+
+def test_meta_completed_reaches_messages_jsonl(tmp_path):
+    """messages.jsonl 也扫：块级 _meta 两处都有。"""
+    from core.migrations.steps import migrate_session_meta_completed
+
+    workspaces_json, session_dir = _write_session(
+        tmp_path, {}, jsonl_blocks=[{
+            "type": "tool_result", "tool_use_id": "t1",
+            "_meta": {"tool_name": "ask_user", "completed": False},
+        }],
+    )
+    migrate_session_meta_completed(workspaces_json, lambda uuid: session_dir.parent.parent)
+
+    line = json.loads((session_dir / "messages.jsonl").read_text(encoding="utf-8").splitlines()[0])
+    meta = line["content"][0]["_meta"]
+    assert meta["ask_user_completed"] is False
+    assert "completed" not in meta
+
+
+def test_meta_completed_is_idempotent(tmp_path):
+    from core.migrations.steps import migrate_session_meta_completed
+
+    workspaces_json, session_dir = _write_session(tmp_path, {
+        "t1": {"exec_id": "exec_1", "completed": True},
+        "t2": {"tool_name": "ask_user", "completed": False},
+    })
+    get_dir = lambda uuid: session_dir.parent.parent  # noqa: E731
+    assert migrate_session_meta_completed(workspaces_json, get_dir) == 1  # 只有 index.json
+    assert migrate_session_meta_completed(workspaces_json, get_dir) == 0
+
+
 def test_migrate_provider_interface_type(tmp_path):
     from core.migrations.steps import migrate_provider_interface_type
 

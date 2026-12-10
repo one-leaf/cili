@@ -44,6 +44,7 @@ from core.tools.permission import (
     permission_decision_id,
     permission_placeholder_text,
 )
+from core.tools.result import Await
 from core.untrusted import UNTRUSTED_DATA_BEGIN, UNTRUSTED_DATA_END
 
 # 单次 list/search 的最大返回条数
@@ -623,7 +624,7 @@ class MailTool(Tool):
         approval["dynamic_kind"] = "opaque"
         return ToolResult(
             permission_placeholder_text(approval),
-            completed=False,
+            conclusion=Await(kind="approval"),
             meta={META_KEY: approval},
         )
 

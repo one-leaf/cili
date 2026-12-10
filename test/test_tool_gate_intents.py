@@ -27,7 +27,7 @@ def _gate(tmp_path, *, cfg=None, store=None):
 def _kind(result) -> str:
     if result is None:
         return "allow"
-    if result.completed is False:
+    if result.conclusion is not None:
         return "ask"
     return "deny"
 

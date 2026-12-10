@@ -332,7 +332,7 @@ class TestWorkerEventCallbacks:
         tool = MagicMock()
         tool.name = name
         tool.coerce_input.side_effect = lambda x: x
-        tool.execute.return_value = ToolResult("ok", completed=True, meta={})
+        tool.execute.return_value = ToolResult("ok", meta={})
         return tool
 
     def test_text_and_thinking_deltas(self):
@@ -409,7 +409,7 @@ class TestWorkerEventCallbacks:
         tool = self._make_tool()
         from core.tools.base import ToolResult
         big_output = "x" * 1000
-        tool.execute.return_value = ToolResult(big_output, completed=True, meta={})
+        tool.execute.return_value = ToolResult(big_output, meta={})
         runner = _make_runner(task="test task", tools=[tool])
         results = []
         runner.sink = OutputSink(on_tool_result=lambda name, content, is_error, tid: results.append(content))

@@ -1,6 +1,6 @@
 """AskUserQuestion tool — Agent 主动向用户提问，收集决策信息。
 
-设计：工具返回 completed=False 的 ToolResult，Agent 循环退出。
+设计：工具返回 ``conclusion=Await(kind="ask_user")`` 的 ToolResult，循环据此挂起。
 前端检测到 ask_user 后渲染选择面板，用户提交后作为新 user message 继续循环。
 占位符与审批卡流程在 ``core/approval_cards.py``。
 """
@@ -90,7 +90,6 @@ class AskUserTool(Tool):
         # 但一个由用户答题恢复、一个由审批决定恢复。
         return ToolResult(
             output="Waiting for user input...",
-            completed=False,
             conclusion=Await(kind="ask_user"),
         )
 

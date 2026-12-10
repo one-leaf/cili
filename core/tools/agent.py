@@ -441,13 +441,13 @@ class AgentTool(AgentBackgroundMixin, Tool):
         }
 
         result_json = json.dumps(result, ensure_ascii=False, indent=2)
-        meta = {"exec_id": exec_id, "completed": True,
+        meta = {"exec_id": exec_id,
                 "stats": self._result_stats(result).to_dict(), "background": False}
         meta["status"] = self._terminal_status(result)
         meta["phase"] = "done"
         if label:
             meta["label"] = label[:64]
-        return ToolResult(result_json, completed=True, meta=meta)
+        return ToolResult(result_json, meta=meta)
 
     @staticmethod
     def _terminal_status(result: dict) -> str:

@@ -65,7 +65,7 @@ def _policy(tmp_path, cfg=None, rules=None, store=None):
 
 def verdict(result) -> str:
     """把工具结果归到四种裁决之一。"""
-    if result.completed is False:
+    if result.conclusion is not None:
         return "ask"
     if result.error:
         return "deny"

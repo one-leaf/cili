@@ -3,9 +3,9 @@
 
 P3.5 后半。要点：
 
-- `ToolResult.conclusion` 是控制流信号，`completed` 只作兼容输入；
-- `completed=False` 映射成 `Await(kind="approval")`，`ask_user` 显式给
-  `Await(kind="ask_user")`（两者都挂起回合，但恢复方式不同）；
+- `ToolResult.conclusion` 是唯一的控制流信号；旧布尔参数 `completed` 已删除；
+- `ask_user` 给 `Await(kind="ask_user")`，权限门给 `Await(kind="approval")`
+  （两者都挂起回合，但恢复方式不同）；
 - 结论经 `_meta.conclusion` 出派发层，且**永不落盘**（不是 JSON 原生类型）。
 """
 
@@ -25,19 +25,12 @@ def test_default_result_has_no_conclusion():
     assert ToolResult("ok").conclusion is None
 
 
-def test_completed_false_maps_to_await_approval():
-    result = ToolResult("placeholder", completed=False)
-    assert result.conclusion == Await(kind="approval")
-    assert result.completed is False   # 兼容字段保留
+def test_no_completed_parameter():
+    """``completed`` 已彻底删除；带它构造必须报错，不能悄悄退回兼容层。"""
+    import pytest
 
-
-def test_completed_true_does_not_produce_conclusion():
-    assert ToolResult("done", completed=True).conclusion is None
-
-
-def test_explicit_conclusion_wins_over_completed():
-    result = ToolResult("x", completed=False, conclusion=Await(kind="ask_user"))
-    assert result.conclusion.kind == "ask_user"
+    with pytest.raises(TypeError):
+        ToolResult("x", completed=False)
 
 
 def test_conclude_is_distinct_from_await():
@@ -57,7 +50,6 @@ def test_ask_user_produces_ask_user_kind():
         "options": [{"label": "是", "description": ""}],
     }])
     assert result.conclusion == Await(kind="ask_user")
-    assert result.completed is False   # 兼容字段仍在
 
 
 def test_permission_gate_produces_approval_kind(tmp_path):

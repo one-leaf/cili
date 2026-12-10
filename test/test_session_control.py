@@ -168,10 +168,10 @@ def test_stop_route_turn_scope(monkeypatch):
 
 
 def test_background_status_is_not_placeholder():
-    """agent action=status 的 tool meta 不能带 completed=False。
+    """agent action=status 不带 conclusion。
 
-    completed=False 是 ask_user/审批占位协议；后台仍在跑时带它会让主循环
-    误判为等待外部输入，直接结束回合、不产生回复正文。
+    ``Await`` 是 ask_user/审批的挂起协议；后台仍在跑时给它会主循环误判为
+    等待外部输入，直接结束回合、不产生回复正文。
     """
     runner = MagicMock()
     runner.messages = []
@@ -182,7 +182,7 @@ def test_background_status_is_not_placeholder():
         SimpleNamespace(), "agent-1"
     )
 
-    assert result.meta["completed"] is True
+    assert result.conclusion is None
     assert result.meta["background_running"] is True
 
 
@@ -209,7 +209,7 @@ def test_kill_runner_is_not_placeholder():
         SimpleNamespace(_publish=None), "agent-1"
     )
 
-    assert result.meta["completed"] is True
+    assert result.meta["background"] is True
     assert result.meta["status"] == "stopping"
     assert task.stop_requested is True
     assert BackgroundTaskManager.get("agent-1") is task

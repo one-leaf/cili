@@ -72,7 +72,10 @@ _TASK_BRIEF_MAX = 100
 # ConversationStore（runner 消息层）从此处导入，避免两处白名单各自演化而漏剥字段。
 INTERNAL_META_FIELDS = frozenset({
     "valid", "output_path", "file_size", "truncated",
-    "tool_name", "multimodal", "completed", "answered", "exec_id",
+    "tool_name", "multimodal", "answered", "exec_id",
+    # 遗留：_meta.completed 已由启动迁移拆成 status / ask_user_completed，
+    # 但迁移前落盘的会话仍可能带它，留在这里免得漏给模型
+    "completed",
     "id", "seq", "summary", "error_notice", "background_notification",
     "compacted", "file_card", "model",
     "persist_history", "compaction", "compaction_event",
@@ -609,8 +612,8 @@ def _apply_model_content_rules(msg: dict) -> None:
         if block.get("type") != "tool_result":
             continue
         bm = block.get("_meta") or {}
-        # completed（已回答的 ask_user）需 output_path 才读答案文件
-        if bm.get("output_path") and bm.get("completed"):
+        # 已回答的 ask_user 需 output_path 才读答案文件
+        if bm.get("output_path") and bm.get("ask_user_completed"):
             block["content"] = None
 
 

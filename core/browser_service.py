@@ -2332,7 +2332,7 @@ class BrowserService:
             result = self._run_in_worker(_do_operation, timeout=timeout)
             if getattr(result, "is_error", False):
                 outcome = "error"
-            elif getattr(result, "completed", True) is False:
+            elif getattr(result, "conclusion", None) is not None:
                 outcome = "pending"
             self._log_browser_action(key, operation_name, started, outcome, result)
             return result

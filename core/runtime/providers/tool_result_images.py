@@ -18,7 +18,6 @@ from core.image_pipeline import (
     normalize_image_block,
     write_tool_image_sidecar,
 )
-from core.kernel import HookBus
 from core.llm import TextBlock
 from core.llm.types import ImageBlock
 
@@ -147,6 +146,3 @@ def process_result_images(
 
     return image_refs
 
-
-def register(bus: HookBus) -> None:
-    """本模块暂不挂钩子：图片整形由工具执行路径同步调用。"""

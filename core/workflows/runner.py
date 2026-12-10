@@ -641,7 +641,6 @@ class WorkflowRunner:
         self._executing = False
         card_meta = {
             "exec_id": session.session_id,
-            "completed": True,
             "status": terminal,
             "task_summary": f"第 {index + 1} 步：{step_def.name}",
             "stats": state_step.stats,

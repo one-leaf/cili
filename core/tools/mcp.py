@@ -22,6 +22,7 @@ from core.tools.permission import (
     permission_decision_id,
     permission_placeholder_text,
 )
+from core.tools.result import Await
 
 # MCP 工具没有统一的能力声明：拆成 token 判断，读类只有在没有破坏性动词时放行。
 _READ_TOKENS = frozenset({
@@ -135,7 +136,7 @@ class MCPToolWrapper(Tool):
             )
         return ToolResult(
             permission_placeholder_text(approval),
-            completed=False,
+            conclusion=Await(kind="approval"),
             meta={META_KEY: approval},
         )
 

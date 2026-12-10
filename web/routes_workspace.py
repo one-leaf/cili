@@ -859,8 +859,8 @@ def _resolve_tool_results_for_session(messages: list[dict], session_dir: Path,
         if not isinstance(content, list):
             continue
         for block in content:
-            # 已回答 = completed == True（用户已提交答案）
-            if block.get("type") == "tool_result" and block.get("_meta", {}).get("completed") is True:
+            # 已回答 = ask_user_completed == True（用户已提交答案）
+            if block.get("type") == "tool_result" and block.get("_meta", {}).get("ask_user_completed") is True:
                 tool_use_id = block.get("tool_use_id") or block.get("tool_call_id")
                 if tool_use_id:
                     answered_ask_user_ids.add(tool_use_id)
@@ -893,7 +893,7 @@ def _resolve_tool_results_for_session(messages: list[dict], session_dir: Path,
 
                 # 已有内容（如错误信息）跳过；例外：已回答的 ask_user
                 # （jsonl 保留占位、答案在外部文件，必须读文件恢复）
-                answered = block_meta.get("completed") is True and bool(output_path)
+                answered = block_meta.get("ask_user_completed") is True and bool(output_path)
                 if block.get("content") and not answered:
                     # 内联内容同样按显示上限截断：历史里堆积的大结果不该整段进 DOM
                     inline = block["content"]

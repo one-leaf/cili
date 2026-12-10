@@ -1,6 +1,14 @@
-"""内置提供者集合。
+"""运行时提供者集合。
 
-新增提供者 = 新建模块 + 在 ``active`` 里加一行注册，不改内核。
+两类模块：
+
+- **挂钩子的提供者**（``loop_guard`` / ``budget_phase`` / ``notifications`` /
+  ``user_queue``）：通过 ``register(bus)`` 向 ``core.kernel.HookBus`` 注册监听器。
+- **纯函数提供者**（``llm_retry`` / ``image_budget`` / ``compaction`` /
+  ``persistence`` / ``tool_result_images``）：被 loop / executor 按需直接调用。
+  它们没有注册函数——不挂钩子的模块不该为了「形态统一」留一个空壳。
+
+新增挂钩子的提供者 = 新建模块 + 在 ``register_all`` 里加一行。
 """
 
 from __future__ import annotations
@@ -8,23 +16,12 @@ from __future__ import annotations
 from core.kernel import HookBus
 
 
-def active_names() -> tuple[str, ...]:
-    """已接入 hook 总线的提供者名（P1 逐个增加）。"""
-    return ("loop_guard", "budget_phase", "notifications", "user_queue", "persistence",
-            "llm_retry", "image_budget", "compaction", "tool_result_images")
-
-
 def register_all(bus: HookBus) -> None:
-    """把已接入的提供者注册到总线。"""
+    """把挂了钩子的提供者注册到总线。"""
     from core.runtime.providers import (
         budget_phase,
-        compaction,
-        image_budget,
-        llm_retry,
         loop_guard,
         notifications,
-        persistence,
-        tool_result_images,
         user_queue,
     )
 
@@ -32,8 +29,3 @@ def register_all(bus: HookBus) -> None:
     budget_phase.register(bus)
     notifications.register(bus)
     user_queue.register(bus)
-    persistence.register(bus)
-    llm_retry.register(bus)
-    image_budget.register(bus)
-    compaction.register(bus)
-    tool_result_images.register(bus)

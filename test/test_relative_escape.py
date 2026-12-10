@@ -180,9 +180,9 @@ class TestBrowserDownloadDefault:
         tool = BrowserTool(cwd=test_workspace, workspace_uuid="test-workspace")
 
         snap = tool.execute(action="snapshot", save_path=outside)
-        assert snap.error or snap.completed is False
+        assert snap.error or snap.conclusion is not None
         assert not os.path.exists(outside)
 
         export = tool.execute(action="context_export", path=outside)
-        assert export.error or export.completed is False
+        assert export.error or export.conclusion is not None
         assert not os.path.exists(outside)

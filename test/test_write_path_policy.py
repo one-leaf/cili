@@ -11,6 +11,7 @@ import os
 from core.security.path_policy import OP_WRITE, PathPolicy, PathTarget
 from core.tools.edit import EditTool
 from core.tools.permission import META_KEY, PermissionStore
+from core.tools.result import Await
 from core.tools.write import WriteTool
 
 
@@ -30,7 +31,7 @@ class TestWriteGate:
         tool = self._tool(test_workspace, PermissionStore())
         outside = tmp_path / "x.txt"
         result = tool.execute(file_path=str(outside), content="hi")
-        assert result.completed is False
+        assert result.conclusion == Await(kind="approval")
         assert not result.error
         meta = result.meta[META_KEY]
         assert meta["kind"] == "path:write"
@@ -76,7 +77,7 @@ class TestEditGate:
         outside.write_text("hello world", encoding="utf-8")
         tool = self._tool(test_workspace, PermissionStore())
         result = tool.execute(file_path=str(outside), old_text="hello", new_text="goodbye")
-        assert result.completed is False
+        assert result.conclusion == Await(kind="approval")
         assert result.meta[META_KEY]["kind"] == "path:write"
         assert outside.read_text(encoding="utf-8") == "hello world"  # 未修改
 

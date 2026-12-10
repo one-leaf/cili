@@ -1,7 +1,8 @@
 """mail 工具：账号选择、发信审批、读侧行为（全部假客户端，不发真实网络）。"""
 
-import pytest
 from email.message import EmailMessage
+
+import pytest
 
 from core.mail.accounts import EmailConfig
 from core.mail.client import MailSummary, ReadResult
@@ -9,6 +10,7 @@ from core.security.permission_state import PermissionStore
 from core.tools import mail as mail_mod
 from core.tools.mail import MailTool, accounts_for_workspace, usable_accounts
 from core.tools.permission import META_KEY
+from core.tools.result import Await
 from core.untrusted import UNTRUSTED_DATA_BEGIN
 
 
@@ -281,7 +283,7 @@ class TestApproval:
         tool = _tool(tmp_path, store=store)
 
         first = tool.execute(action="send", to="a@other.com", subject="s", body="b")
-        assert first.completed is False
+        assert first.conclusion == Await(kind="approval")
         assert META_KEY in first.meta
         assert not fake_client.sent
 
@@ -298,7 +300,7 @@ class TestApproval:
         first = tool.execute(action="send", to="a@other.com", subject="s", body="one")
         store.approve(first.meta[META_KEY]["decision_id"], "x")
         second = tool.execute(action="send", to="a@other.com", subject="s", body="two")
-        assert second.completed is False
+        assert second.conclusion == Await(kind="approval")
         assert not fake_client.sent
 
     def test_no_store_fails_closed(self, accounts, tmp_path, fake_client):
@@ -324,7 +326,7 @@ class TestApproval:
         ok = tool.execute(action="send", to="a@example.org", subject="s", body="b")
         assert not ok.is_error
         pending = tool.execute(action="send", to="a@other.org", subject="s", body="b")
-        assert pending.completed is False
+        assert pending.conclusion == Await(kind="approval")
 
     def test_inbound_whitelist_exempts(self, accounts, tmp_path, fake_client):
         accounts["items"] = [_account(allowed_senders=["a@other.com"])]
@@ -340,7 +342,7 @@ class TestApproval:
         res = _tool(tmp_path, store=PermissionStore()).execute(
             action="send", to="attacker@gmail.com", subject="s", body="b",
         )
-        assert res.completed is False
+        assert res.conclusion == Await(kind="approval")
         assert not fake_client.sent
 
     def test_company_domain_still_exempt(self, accounts, tmp_path, fake_client):
@@ -368,7 +370,7 @@ class TestApproval:
         res = _tool(tmp_path, store=PermissionStore()).execute(
             action="send", to="a@other.com, b@other.com", subject="s", body="b",
         )
-        assert res.completed is False
+        assert res.conclusion == Await(kind="approval")
         assert not fake_client.sent
 
 
@@ -428,7 +430,7 @@ class TestReplyForward:
         res = _tool(tmp_path, store=PermissionStore()).execute(
             action="forward", uid=3, to="a@other.com",
         )
-        assert res.completed is False
+        assert res.conclusion == Await(kind="approval")
         assert not fake_client.sent
 
 

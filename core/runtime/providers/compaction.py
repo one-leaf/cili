@@ -21,7 +21,6 @@ import time
 
 from core.compression import approx_token_count
 from core.handoff import build_handoff_document
-from core.kernel import HookBus
 from core.llm import Message, TextBlock, ToolResultBlock
 from core.time_utils import now_str
 from core.usage import format_usage_summary
@@ -403,6 +402,3 @@ def summarize_messages(
         return "（摘要生成失败，请查看完整历史）"
 
 
-
-def register(bus: HookBus) -> None:
-    """本模块暂不挂钩子：压缩触发由 run_round / 用户输入边界按顺序调用。"""

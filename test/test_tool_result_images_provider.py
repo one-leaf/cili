@@ -169,12 +169,6 @@ def test_no_output_dir_skips_sidecar(tmp_path):
     assert any(isinstance(b, ImageBlock) for b in result.blocks)
 
 
-def test_register_is_noop():
-    from unittest.mock import MagicMock
-    bus = MagicMock()
-    tool_output.register(bus)
-    bus.on.assert_not_called()
-
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])

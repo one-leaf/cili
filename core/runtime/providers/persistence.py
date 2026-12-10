@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import logging
 
-from core.kernel import HookBus
 from core.session import build_exec_log_data
 
 logger = logging.getLogger(__name__)
@@ -98,13 +97,4 @@ def write_snapshot(runner, log_data: dict, *, summary: str = "") -> None:
 def should_emit_progress(last_at: float, now: float, *, force: bool) -> bool:
     """进度事件节流判断（纯逻辑，便于测试）。"""
     return force or now - last_at >= PROGRESS_EVENT_INTERVAL
-
-
-def register(bus: HookBus) -> None:
-    """本模块不挂钩子。
-
-    写进度的时机由 loop/executor 各自决定（18 个调用点各带不同参数），
-    不是单一钩子点能表达的。这里保留函数只是为了让 ``register_all`` 的
-    形态统一——未来若 P5 把视图派生收口，再由 ``turn/end`` 驱动终态写入。
-    """
 

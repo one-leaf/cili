@@ -268,7 +268,7 @@ class TestAskUserDirectInput:
 
     @staticmethod
     def _placeholder_session(tmp_path):
-        """构造带待回答 ask_user 占位符的假 session（工具结果 completed=False）。"""
+        """构造带待回答 ask_user 占位符的假 session（ask_user_completed=False）。"""
         tool_use_id = "call_ask_1"
         messages = [
             {"role": "user", "content": "最初的用户消息", "_meta": {"id": "m1"}},
@@ -284,7 +284,7 @@ class TestAskUserDirectInput:
             {"role": "user", "content": [{
                 "type": "tool_result", "tool_use_id": tool_use_id,
                 "content": "Waiting for user input...", "is_error": False,
-                "_meta": {"tool_name": "ask_user", "completed": False},
+                "_meta": {"tool_name": "ask_user", "ask_user_completed": False},
             }], "_meta": {"id": "m3"}},
         ]
         session_dir = tmp_path / "sessions" / "sess-ask"
@@ -303,7 +303,7 @@ class TestAskUserDirectInput:
     def test_find_pending_ask_user_none_when_answered(self, tmp_path):
         from core.approval_cards import find_pending_ask_user
         sm, tool_use_id = self._placeholder_session(tmp_path)
-        sm.messages[-1]["content"][0]["_meta"]["completed"] = True
+        sm.messages[-1]["content"][0]["_meta"]["ask_user_completed"] = True
         assert find_pending_ask_user(sm) is None
 
     def test_build_other_answer_formats_questions(self, tmp_path):
@@ -319,7 +319,7 @@ class TestAskUserDirectInput:
         assert ok is True
         placeholder = sm.messages[-1]["content"][0]
         assert placeholder["content"] == "你喜欢哪种语言？ Python"
-        assert placeholder["_meta"]["completed"] is True
+        assert placeholder["_meta"]["ask_user_completed"] is True
         # 答案文件已写盘
         out = sm.session_dir / placeholder["_meta"]["output_path"]
         assert out.read_text(encoding="utf-8") == "你喜欢哪种语言？ Python"
@@ -669,7 +669,7 @@ class TestAnswerAskUserApprovalRoute:
             "auto_resume": "web",
             "profile": "web",
         }
-        meta = {"tool_name": "ask_user", "completed": False, "kind": "approval"}
+        meta = {"tool_name": "ask_user", "ask_user_completed": False, "kind": "approval"}
         if payload:
             meta["pending_approval"] = permission
         messages = [
@@ -791,7 +791,7 @@ class TestAnswerAskUserApprovalRoute:
         assert runner.resume_calls == [], "终止后不应恢复循环（否则模型会继续执行）"
         block = sm.messages[1]["content"][0]
         assert block["_meta"]["outcome"] == "aborted"
-        assert block["_meta"]["completed"] is True
+        assert block["_meta"]["ask_user_completed"] is True
         assert not store.is_approved(permission["decision_id"])
         assert store.pending is None
         assert released == ["ws-approval:sess-approval"]
@@ -884,7 +884,7 @@ class TestAnswerAskUserApprovalRoute:
                 answers=[{"id": "0", "selected": ["允许本次会话"]}]))
         assert exc.value.status_code == 400
         # 拦截后卡片仍待决、未产生副作用
-        assert sm.messages[1]["content"][0]["_meta"]["completed"] is False
+        assert sm.messages[1]["content"][0]["_meta"]["ask_user_completed"] is False
 
 
 class TestAnswerAskUserQuestionRoute:

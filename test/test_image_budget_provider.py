@@ -6,7 +6,6 @@ _append_budget_notice（P2 第 2 步）。底层 apply_image_budget 自身的算
 """
 
 from types import SimpleNamespace
-from unittest.mock import MagicMock
 
 from core.runtime.providers import image_budget
 
@@ -156,8 +155,3 @@ def test_apply_budget_creates_set_when_missing(monkeypatch):
     assert isinstance(seen["retired"], set)
     assert runner._retired_image_carriers is seen["retired"]
 
-
-def test_register_is_noop():
-    bus = MagicMock()
-    image_budget.register(bus)
-    bus.on.assert_not_called()

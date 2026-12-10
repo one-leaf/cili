@@ -1,4 +1,4 @@
-/** 占位符是否待用户应答（新键优先，旧会话回退 completed===false）。 */
+/** 占位符是否待用户应答（旧键 completed 只在迁移前的会话里存在）。 */
 function _isPendingPlaceholder(meta) {
     if (!meta) return false;
     if (meta.ask_user_completed !== undefined) return meta.ask_user_completed === false;
@@ -544,11 +544,10 @@ function renderMessages(messages) {
                     // 已依附在 tool_use 位置的卡片：不再在 tool_result 位置重复
                     if (anchoredCalls.has(block.tool_use_id)) return;
                     const execId = block._meta.exec_id;
-                    const isCompleted = block._meta.completed === true;
                     const saMsg = {
                         exec_id: execId,
                         task_summary: block._meta.task_summary || '',
-                        status: block._meta.status || (isCompleted ? 'completed' : 'running'),
+                        status: block._meta.status || 'running',
                         phase: block._meta.phase || '',
                         stats: block._meta.stats || null,
                         background: block._meta.background || false,
@@ -629,7 +628,7 @@ function renderMessages(messages) {
                             exec_id: meta.exec_id,
                             task_summary: meta.task_summary
                                 || (workflowCall ? `第 ${stepNo} 步` : (input.task || '')),
-                            status: meta.status || (meta.completed ? 'completed' : 'running'),
+                            status: meta.status || 'running',
                             workflow_step: workflowCall ? true : !!meta.workflow_step,
                             step_index: meta.step_index || (workflowCall ? stepNo : 0),
                             step_name: meta.step_name || '',
@@ -841,11 +840,10 @@ function prependMessages(messages) {
                     // 所以这里要照常渲染子代理卡片（renderMessages 的
                     // anchoredCalls 去重只属于整段重渲染路径）。
                     const execId = block._meta.exec_id;
-                    const isCompleted = block._meta.completed === true;
                     const saMsg = {
                         exec_id: execId,
                         task_summary: block._meta.task_summary || '',
-                        status: block._meta.status || (isCompleted ? 'completed' : 'running'),
+                        status: block._meta.status || 'running',
                         phase: block._meta.phase || '',
                         stats: block._meta.stats || null,
                         background: block._meta.background || false,

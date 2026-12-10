@@ -133,7 +133,7 @@ def build_permission_question(permission: dict[str, Any]) -> str:
 
 
 def permission_placeholder_text(permission: dict[str, Any]) -> str:
-    """工具返回给 LLM 的占位文本（completed=False）。"""
+    """工具返回给 LLM 的占位文本（配合 ``conclusion=Await(kind="approval")``）。"""
     kind = permission.get("kind", "command")
     target_label = _target_label(kind)
     target = str(permission.get("display") or permission.get("command") or "")

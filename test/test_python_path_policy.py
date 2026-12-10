@@ -15,6 +15,7 @@ from core.security.python_targets import collect_python_targets
 from core.tools.base import ToolResult
 from core.tools.permission import META_KEY, PermissionStore
 from core.tools.python import PythonTool
+from core.tools.result import Await
 
 # ─── 单元：AST 收集 ──────────────────────────────────────────────
 
@@ -118,7 +119,7 @@ class TestPythonExecuteGate:
         tool = self._tool(test_workspace, PermissionStore())
         outside = tmp_path / "o.txt"
         result = tool.execute(action="execute", code=f'open(r"{outside}", "w")')
-        assert result.completed is False
+        assert result.conclusion == Await(kind="approval")
         assert not result.error
         assert result.meta[META_KEY]["kind"] == "path:write"
         assert str(outside) in result.meta[META_KEY]["command"]
@@ -159,7 +160,7 @@ class TestPythonExecuteGate:
         """eval 证据命令：不再硬拒绝，返回判定占位（证据 python-dynamic-exec）。"""
         tool = self._tool(test_workspace, PermissionStore())
         result = tool.execute(action="execute", code='eval("1+1")')
-        assert result.completed is False
+        assert result.conclusion == Await(kind="approval")
         assert not result.error
         findings = result.meta[META_KEY]["findings"]
         assert any(f["id"] == "python-dynamic-exec" for f in findings)
@@ -209,7 +210,7 @@ class TestBuiltinSkillScriptBypass:
 
         tool = self._tool(test_workspace, PermissionStore())
         result = tool.execute(action="execute_file", script_file=str(script))
-        assert result.completed is False
+        assert result.conclusion == Await(kind="approval")
         assert not result.error
         assert result.meta[META_KEY]["kind"] == "path:write"
 
@@ -223,7 +224,7 @@ class TestBuiltinSkillScriptBypass:
         tool = self._tool(test_workspace, PermissionStore())
         monkeypatch.setattr(tool, "_teen_mode_active", lambda: True)
         result = tool.execute(action="execute_file", script_file=str(script))
-        assert result.completed is False
+        assert result.conclusion == Await(kind="approval")
         assert result.meta[META_KEY]["kind"] == "path:write"
 
     def test_teen_mode_allows_inside_write(self, test_workspace, tmp_path, monkeypatch):

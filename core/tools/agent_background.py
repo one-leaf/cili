@@ -281,9 +281,9 @@ class AgentBackgroundMixin:
             f"You will receive an automatic notification when it completes — do NOT poll with "
             f"action=\"status\" or sleep to wait. Continue your other work in the meantime.\n"
             f"Use action=\"stop\", agent_id=\"{task_id}\" only if you need to terminate it early.",
-            # 工具调用本身已完成；completed=False 是 ask_user/审批占位协议，
-            # 后台任务仍在运行不能用它，否则主循环会误判为等待外部输入。
-            meta={"exec_id": exec_id, "completed": True, "task_id": task_id,
+            # 工具调用本身已完成，不设 conclusion：后台任务仍在运行，
+            # 若给 Await，主循环会误判为等待外部输入而挂起。
+            meta={"exec_id": exec_id, "task_id": task_id,
                   "background": True, "background_running": True},
         )
 
@@ -311,7 +311,8 @@ class AgentBackgroundMixin:
 
             # 保留任务直到显式 stop 或进程退出：否则 status 刚读完，
             # 紧接着 stop 会误报 not found，和 status 的 completed 自相矛盾。
-            meta = {"exec_id": task.exec_id, "completed": True, "stats": stats, "background": True}
+            meta = {"exec_id": task.exec_id, "stats": stats, "background": True,
+                    "status": status}
             if summary:
                 return ToolResult(
                     f"Runner {task_id} completed.\n"
@@ -331,7 +332,7 @@ class AgentBackgroundMixin:
             # 仍在运行，或已请求停止但线程尚未收尾
             stopping = task.status == "stopping" or task.stop_requested
             iterations = len(runner.messages) // 2  # Rough estimate
-            meta = {"exec_id": task.exec_id, "completed": True,
+            meta = {"exec_id": task.exec_id,
                     "background": True, "background_running": not stopping}
             if stopping:
                 meta["status"] = "stopping"
@@ -361,7 +362,7 @@ class AgentBackgroundMixin:
             BackgroundTaskManager.remove(task_id)
             return ToolResult(
                 f"Runner {task_id} already completed (status={status}); removed from list.",
-                meta={"exec_id": task.exec_id, "completed": True,
+                meta={"exec_id": task.exec_id,
                       "background": True, "status": status},
             )
 
@@ -386,7 +387,7 @@ class AgentBackgroundMixin:
 
             return ToolResult(
                 f"Runner {task_id} stop requested",
-                meta={"exec_id": task.exec_id, "completed": True,
+                meta={"exec_id": task.exec_id,
                       "status": "stopping", "background": True},
             )
 

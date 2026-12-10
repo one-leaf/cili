@@ -3,6 +3,7 @@
 覆盖旧数据的全部已知形态：
 - setting.json：provider 键 `chatgpt-siwc`、协议键 `interface_type`、凭证前缀 `siwc:`
 - workspaces.json + 会话目录：metadata 通道 `tui`、旧文件 URL、block 级 `completed`
+  （先由 session_placeholder_meta 补新键，再由 session_meta_completed 拆掉旧键）
 断言：一次 run_pending 全部改写完成、schema_version 记录齐全、配置备份存在、二次运行无变化。
 """
 
@@ -17,6 +18,7 @@ from core.migrations.steps import (
     migrate_legacy_file_urls,
     migrate_placeholder_meta,
     migrate_provider_interface_type,
+    migrate_session_meta_completed,
     migrate_tui_channel,
 )
 
@@ -73,6 +75,8 @@ def test_full_migration_chain_on_old_snapshot(tmp_path):
         ("chatgpt_oauth_naming", lambda: migrate_chatgpt_oauth_naming(setting)),
         ("session_placeholder_meta",
          lambda: migrate_placeholder_meta(data_dir / "workspaces.json", data_dir_for)),
+        ("session_meta_completed",
+         lambda: migrate_session_meta_completed(data_dir / "workspaces.json", data_dir_for)),
         ("tui_channel_to_cli",
          lambda: migrate_tui_channel(data_dir / "workspaces.json", data_dir_for)),
         ("cli_channel_to_web",
@@ -100,6 +104,7 @@ def test_full_migration_chain_on_old_snapshot(tmp_path):
     index = json.loads((session_dir / "index.json").read_text(encoding="utf-8"))
     block_meta = index["commits"][0]["blocks"]["tu1"]
     assert block_meta["ask_user_completed"] is False
+    assert "completed" not in block_meta  # 新步骤把旧键拆干净
 
     # 备份存在，且二次运行无步骤可执行
     assert list((data_dir / "backup" / "migrations").iterdir())

@@ -197,7 +197,7 @@ class TestRestartRoundTrip:
         # 再重启：结算结果（outcome + 答案文件）已落盘
         again = self._reload(runner.session)
         settled = _find_tool_result_block(again, pending["tool_use_id"])
-        assert settled["_meta"]["completed"] is True
+        assert settled["_meta"]["ask_user_completed"] is True
         assert settled["_meta"]["outcome"] == "approved"
         answer_file = again.session_dir / settled["_meta"]["output_path"]
         assert answer_file.exists()

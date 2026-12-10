@@ -1516,7 +1516,6 @@ class SessionRunner(BaseSessionRunner):
             result["is_error"] = True
             result["content"] = "该操作需要用户（主代理会话）批准，子代理无法执行，请换用非拦截方式或告知主代理。"
             result["_meta"].pop(META_KEY, None)
-            result["_meta"].pop("completed", None)
             result["_meta"].pop("ask_user_completed", None)
             # executor 已抑制该占位的 on_tool_result，批循环据此补发最终结果
             result["_meta"]["permission_resolved"] = True

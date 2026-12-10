@@ -41,6 +41,7 @@ from core.tools.permission import (
     user_reject_hint,
 )
 from core.tools.read import ReadTool
+from core.tools.result import Await
 
 
 def _rule(decision="allow", match_type="prefix", value="git status",
@@ -244,7 +245,7 @@ class TestReadonlyWhitelist:
             {"role": "user", "content": [{
                 "type": "tool_result", "tool_use_id": tool_use_id,
                 "content": "Waiting", "is_error": False,
-                "_meta": {"tool_name": "ask_user", "completed": False,
+                "_meta": {"tool_name": "ask_user", "ask_user_completed": False,
                           "kind": "approval", "pending_approval": card_permission},
             }]},
         ]
@@ -316,7 +317,7 @@ class TestToolIntegration:
         policy = _policy(tmp_path, {"default_mode": "ai"}, store=store)
         tool = BashTool(cwd=str(tmp_path), permission_store=store, permission_policy=policy)
         result = tool.execute(command="node server.js", timeout=5)
-        assert result.completed is False
+        assert result.conclusion == Await(kind="approval")
         meta = result.meta[META_KEY]
         assert meta["verdict"] == "ai"
         assert meta["command"] == "node server.js"
@@ -344,7 +345,7 @@ class TestToolIntegration:
         tool = ReadTool(cwd=str(tmp_path), permission_policy=policy,
                         permission_store=store)
         result = tool.execute(file_path=str(outside))
-        assert result.completed is False
+        assert result.conclusion == Await(kind="approval")
         assert result.meta[META_KEY]["kind"] == "path:read"
 
     def test_browser_no_store_fail_closed(self):
@@ -364,7 +365,7 @@ class TestToolIntegration:
         with patch("core.browser_service.get_service", return_value=svc):
             result = BrowserTool(permission_store=store).execute(
                 action="navigate", url="http://127.0.0.1:8000/")
-        assert result.completed is False
+        assert result.conclusion == Await(kind="approval")
         assert result.meta[META_KEY]["kind"] == "browser:navigate"
         svc.navigate.assert_not_called()
 

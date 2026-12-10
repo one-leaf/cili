@@ -1,7 +1,9 @@
 """ask_user / 审批卡占位符流程（接口无关：Web / QQ / 微信共用）。
 
-占位符由 ``AskUserTool.execute`` 返回 ``completed=False`` 的 ToolResult 生成；
-接入端渲染问题卡，用户提交后经 ``apply_answer`` 注入答案并恢复 runner 循环。
+占位符由 ``AskUserTool.execute`` 返回带 ``conclusion=Await(kind="ask_user")`` 的
+ToolResult 生成；接入端渲染问题卡，用户提交后经 ``apply_answer`` 注入答案并恢复
+runner 循环。落盘的 ``_meta.ask_user_completed`` 是重启后判定「卡片是否待答」的
+唯一依据。
 本模块只处理状态与文本，不放工具类。
 """
 
@@ -92,7 +94,11 @@ def _iter_tool_result_blocks(
 
 
 def _is_pending_placeholder(meta: dict) -> bool:
-    """占位符是否待用户应答（新键优先，旧会话回退 completed==False）。"""
+    """占位符是否待用户应答。
+
+    旧键 ``completed`` 只可能出现在迁移前的会话里（启动迁移会把它们拆成
+    ``status`` / ``ask_user_completed``），保留回退是为了迁移未跑完的进程也能工作。
+    """
     if "ask_user_completed" in meta:
         return meta.get("ask_user_completed") is False
     return meta.get("completed") is False
@@ -181,7 +187,8 @@ def find_pending_ask_user(session) -> str | None:
     """查找最后一个待回答的 ask_user/审批占位 tool_result，返回其 tool_use_id。
 
     占位符由 _execute_tool 生成：user 消息中的 tool_result 块带
-    ``_meta.completed=False`` 且 ``_meta.tool_name="ask_user"``。
+    ``_meta.ask_user_completed=False`` 且 ``_meta.tool_name="ask_user"``
+    （旧会话回退读 ``_meta.completed=False``）。
     """
     block = _find_pending_block(session)
     if block is None:
@@ -357,7 +364,6 @@ def settle_placeholder(
     meta = block.setdefault("_meta", {})
     meta.update({
         "ask_user_completed": True,
-        "completed": True,  # 兼容镜像：旧前端与历史断言仍读 completed
         "outcome": outcome,
         "settled_at": now_str(),
         **_write_answer_file(session, tool_use_id, text),

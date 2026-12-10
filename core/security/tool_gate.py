@@ -26,7 +26,7 @@ from core.tools.permission import (
     permission_placeholder_text,
     relative_escape_text,
 )
-from core.tools.result import ToolResult
+from core.tools.result import Await, ToolResult
 
 
 class ToolGate:
@@ -170,7 +170,7 @@ class ToolGate:
             approval["findings"] = []
             return ToolResult(
                 permission_placeholder_text(approval),
-                completed=False,
+                conclusion=Await(kind="approval"),
                 meta={META_KEY: approval},
             )
         return None
@@ -202,7 +202,7 @@ class ToolGate:
             approval["findings"] = []
             return ToolResult(
                 permission_placeholder_text(approval),
-                completed=False,
+                conclusion=Await(kind="approval"),
                 meta={META_KEY: approval},
             )
         return None
@@ -248,7 +248,7 @@ class ToolGate:
             return ToolResult(no_channel_text(approval), error=True)
         return ToolResult(
             permission_placeholder_text(approval),
-            completed=False,
+            conclusion=Await(kind="approval"),
             meta={META_KEY: approval},
         )
 

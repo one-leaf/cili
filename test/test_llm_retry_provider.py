@@ -154,11 +154,6 @@ def test_retry_policy_constants():
     assert llm_retry.RETRY_DELAYS == (5, 10, 20)
 
 
-def test_register_is_noop():
-    bus = MagicMock()
-    llm_retry.register(bus)
-    bus.on.assert_not_called()
-
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])

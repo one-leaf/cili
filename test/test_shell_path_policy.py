@@ -14,6 +14,7 @@ from core.tools.base import ToolResult
 from core.tools.bash import BashTool
 from core.tools.permission import META_KEY, PermissionStore, permission_decision_id
 from core.tools.pwsh import PwshTool
+from core.tools.result import Await
 
 # ─── 单元：bash 提取 ─────────────────────────────────────────────
 
@@ -177,7 +178,7 @@ class TestBashExecuteGate:
         tool = self._tool(test_workspace, PermissionStore())
         outside = tmp_path / "o.txt"
         result = tool.execute(command=f"touch {outside}", timeout=5)
-        assert result.completed is False
+        assert result.conclusion == Await(kind="approval")
         assert not result.error
         # 统一占位：命令级卡片携带完整命令，越界目标在 targets 证据里
         assert result.meta[META_KEY]["kind"] == "command"
@@ -189,7 +190,7 @@ class TestBashExecuteGate:
         tool = self._tool(test_workspace, PermissionStore())
         outside = tmp_path / "o.txt"
         result = tool.execute(command=f"rm {outside}", timeout=5)
-        assert result.completed is False
+        assert result.conclusion == Await(kind="approval")
         assert result.meta[META_KEY]["kind"] == "command"
         targets = result.meta[META_KEY]["targets"]
         assert any(not t["inside_workspace"] and t["decision_id"] for t in targets)
@@ -230,7 +231,7 @@ class TestBashExecuteGate:
     def test_deny_keyword_first(self, test_workspace):
         tool = self._tool(test_workspace, PermissionStore())
         result = tool.execute(command="rm -rf /", timeout=5)
-        assert result.completed is False
+        assert result.conclusion == Await(kind="approval")
         assert "rm -rf /" in result.meta[META_KEY]["command"]
 
     def test_working_dir_outside_gate(self, test_workspace, tmp_path):
@@ -238,7 +239,7 @@ class TestBashExecuteGate:
         outside = tmp_path / "odir"
         outside.mkdir()
         result = tool.execute(command="ls", working_dir=str(outside), timeout=5)
-        assert result.completed is False
+        assert result.conclusion == Await(kind="approval")
         # working_dir 目标折叠进统一命令级占位
         assert result.meta[META_KEY]["kind"] == "command"
         targets = result.meta[META_KEY]["targets"]
@@ -257,7 +258,7 @@ class TestPwshExecuteGate:
         tool = PwshTool(cwd=test_workspace, permission_store=PermissionStore())
         outside = tmp_path / "o.txt"
         result = tool.execute(command=f"Remove-Item {outside}", timeout=5)
-        assert result.completed is False
+        assert result.conclusion == Await(kind="approval")
         assert result.meta[META_KEY]["kind"] == "command"
         targets = result.meta[META_KEY]["targets"]
         assert any(not t["inside_workspace"] and t["decision_id"] for t in targets)

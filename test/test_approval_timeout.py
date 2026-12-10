@@ -101,7 +101,7 @@ def _approval_messages(
                 "content": "等待用户确认",
                 "is_error": True,
                 "_meta": {
-                    "completed": False,
+                    "ask_user_completed": False,
                     "tool_name": "ask_user",
                     "kind": "approval",
                     APPROVAL_META_KEY: permission,
@@ -151,7 +151,7 @@ class TestApplyAnswer:
         assert outcome == "answered"
         assert store.is_approved(permission["decision_id"])
         block = session.messages[1]["content"][0]
-        assert block["_meta"]["completed"] is True
+        assert block["_meta"]["ask_user_completed"] is True
         assert block["_meta"]["outcome"] == "approved"
         assert session.messages[0]["content"][0]["_meta"]["answered"] is True
         assert session.saved
@@ -199,7 +199,7 @@ class TestApplyAnswer:
             {"role": "user", "content": [{
                 "type": "tool_result", "tool_use_id": "call_q1",
                 "content": "等待用户输入", "is_error": False,
-                "_meta": {"completed": False, "tool_name": "ask_user"},
+                "_meta": {"ask_user_completed": False, "tool_name": "ask_user"},
             }]},
         ]
         session = FakeSession(messages, tmp_path)
@@ -359,7 +359,7 @@ class TestWatchdog:
         assert registry.claim("ws:sid")  # 用户答复已抢到执行权
         watchdog = ApprovalWatchdog()
         assert watchdog.sweep_once(now=now, registry_obj=registry) == 0
-        assert session.messages[1]["content"][0]["_meta"]["completed"] is False
+        assert session.messages[1]["content"][0]["_meta"]["ask_user_completed"] is False
 
     def test_unexpired_untouched(self, tmp_path):
         messages, _permission = _approval_messages(deadline_ts=time.time() + 3600)
@@ -471,7 +471,7 @@ class TestDeadlineEdges:
         assert not store.is_approved(permission["decision_id"])
         assert not (tmp_path / "permission_rules.json").exists()
         block = session.messages[1]["content"][0]
-        assert block["_meta"]["completed"] is True
+        assert block["_meta"]["ask_user_completed"] is True
         assert block["_meta"]["outcome"] == "answered"  # 未被当成审批结算
 
 

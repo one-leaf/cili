@@ -1664,6 +1664,7 @@ def _prepare_environment() -> None:
             migrate_mcp_servers_to_workspace,
             migrate_placeholder_meta,
             migrate_provider_interface_type,
+            migrate_session_meta_completed,
             migrate_tui_channel,
             migrate_workspace_paths_relative,
         )
@@ -1678,6 +1679,9 @@ def _prepare_environment() -> None:
                  lambda: migrate_chatgpt_oauth_naming(GLOBAL_CONFIG_PATH)),
                 ("session_placeholder_meta",
                  lambda: migrate_placeholder_meta(WORKSPACES_JSON, get_workspace_data_dir)),
+                # 必须在 session_placeholder_meta 之后：先补新键，再把 completed 拆干净
+                ("session_meta_completed",
+                 lambda: migrate_session_meta_completed(WORKSPACES_JSON, get_workspace_data_dir)),
                 ("tui_channel_to_cli",
                  lambda: migrate_tui_channel(WORKSPACES_JSON, get_workspace_data_dir)),
                 ("cli_channel_to_web",

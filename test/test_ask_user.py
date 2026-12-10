@@ -1,7 +1,7 @@
 """ask_user 工具完整生命周期测试。
 
 测试流程：
-1. AskUserTool.execute() 返回 completed=False 的 ToolResult
+1. AskUserTool.execute() 返回 conclusion=Await(kind="ask_user") 的 ToolResult
 2. _execute_tool() 生成带 _meta.ask_user_completed=False 标记的 dict
 3. Agent loop 检测到 _meta.ask_user_completed=False 后退出（content 为占位符文本）
 4. 用户提交答案 → 后端设置 _meta.ask_user_completed=True（并镜像 completed=True），注入 tool_result content
@@ -26,6 +26,7 @@ from core.llm.types import LLMResponse, TextBlock, ToolCallBlock
 from core.session_runner import SessionRunner
 from core.tools import get_tool_by_name
 from core.tools.base import ToolResult
+from core.tools.result import Await
 
 # ── Fixtures ──
 
@@ -78,8 +79,8 @@ def make_test_questions():
 class TestAskUserToolExecution:
     """AskUserTool 工具执行测试"""
 
-    def test_execute_returns_not_completed(self, runner):
-        """execute() 返回 ToolResult，completed=False"""
+    def test_execute_returns_await(self, runner):
+        """execute() 返回 ToolResult，结论是等待用户输入。"""
         ask_user_tool = get_tool_by_name(runner.tools, "ask_user")
         assert ask_user_tool is not None, "ask_user 工具必须存在"
 
@@ -87,7 +88,7 @@ class TestAskUserToolExecution:
         result = ask_user_tool.execute(questions=questions)
 
         assert isinstance(result, ToolResult)
-        assert result.completed is False
+        assert result.conclusion == Await(kind="ask_user")
         # 不再在 _meta 中重复存储 questions（已在 tool_use input 中）
 
     def test_execute_output_is_placeholder(self, runner):
@@ -517,9 +518,9 @@ class TestResumeAfterAskUser:
 class TestResolveToolResultsForSession:
     """web_api.py 中 _resolve_tool_results_for_session 的 _meta.answered 标记逻辑
 
-    预扫描逻辑：当 tool_result 的 _meta.completed == True（用户已提交答案）时，
+    预扫描逻辑：当 tool_result 的 _meta.ask_user_completed == True（用户已提交答案）时，
     才将对应 tool_call 标记为 _meta.answered=True。
-    如果 _meta.completed == False（占位符状态，content 是 "Waiting for user input..."），则不标记。
+    如果为 False（占位符状态，content 是 "Waiting for user input..."），则不标记。
     """
 
     def _simulate_pre_scan(self, messages):
@@ -532,8 +533,8 @@ class TestResolveToolResultsForSession:
             if not isinstance(content, list):
                 continue
             for block in content:
-                # 新格式：completed == True 表示用户已回答
-                if block.get("type") == "tool_result" and block.get("_meta", {}).get("completed") is True:
+                # 新格式：ask_user_completed == True 表示用户已回答
+                if block.get("type") == "tool_result" and block.get("_meta", {}).get("ask_user_completed") is True:
                     tool_id = block.get("tool_use_id") or block.get("tool_call_id")
                     if tool_id:
                         answered_ids.add(tool_id)
@@ -554,7 +555,7 @@ class TestResolveToolResultsForSession:
                     block["_meta"]["answered"] = True
 
     def test_pre_scan_marks_answered_when_completed_true(self, runner):
-        """预扫描：_meta.completed=True 且有 content → 对应 tool_call 标记 _answered"""
+        """预扫描：_meta.ask_user_completed=True 且有 content → 对应 tool_call 标记 _answered"""
         tool_use_id = "test_toolu_prescan_001"
         questions = make_test_questions()
 
@@ -573,7 +574,7 @@ class TestResolveToolResultsForSession:
         with patch.object(runner, '_call_llm', return_value=mock_response):
             runner.run("测试")
 
-        # 模拟用户已回答：设置 _meta.completed=True + 实际答案 content
+        # 模拟用户已回答：设置 _meta.ask_user_completed=True + 实际答案 content
         for msg in reversed(runner.messages):
             if msg["role"] != "user":
                 continue
@@ -586,13 +587,13 @@ class TestResolveToolResultsForSession:
                     block["content"] = "红色"  # 注入实际答案
                     if "_meta" not in block:
                         block["_meta"] = {}
-                    block["_meta"]["completed"] = True  # 表示用户已回答
+                    block["_meta"]["ask_user_completed"] = True  # 表示用户已回答
                     break
 
         # 执行预扫描
         answered_ids = self._simulate_pre_scan(runner.messages)
         assert tool_use_id in answered_ids, \
-            f"completed=True 时应被收集。收集到: {answered_ids}"
+            f"ask_user_completed=True 时应被收集。收集到: {answered_ids}"
 
         # 执行标记
         self._simulate_mark_answered(runner.messages, answered_ids)
@@ -606,7 +607,7 @@ class TestResolveToolResultsForSession:
                     assert block["_meta"]["answered"] is True, "已回答的 tool_call 应标记 _meta.answered=True"
 
     def test_pre_scan_does_not_mark_when_not_completed(self, runner):
-        """预扫描：_meta.completed=False（占位符状态）→ 不标记 _answered"""
+        """预扫描：_meta.ask_user_completed=False（占位符状态）→ 不标记 _answered"""
         tool_use_id = "test_toolu_prescan_002"
         questions = make_test_questions()
 
@@ -624,13 +625,13 @@ class TestResolveToolResultsForSession:
         with patch.object(runner, '_call_llm', return_value=mock_response):
             runner.run("测试")
 
-        # ask_user 执行后 _meta.completed=False，content="Waiting for user input..."
+        # ask_user 执行后 _meta.ask_user_completed=False，content="Waiting for user input..."
         # 这是占位符状态，不应被标记为已回答
 
         # 执行预扫描
         answered_ids = self._simulate_pre_scan(runner.messages)
         assert tool_use_id not in answered_ids, \
-            f"completed=False（占位符）不应被收集。收集到: {answered_ids}"
+            f"ask_user_completed=False（占位符）不应被收集。收集到: {answered_ids}"
 
         # 验证 tool_call 没有被标记 _meta.answered
         for msg in runner.messages:
@@ -679,7 +680,7 @@ class TestAskUserContract:
         tool = get_tool_by_name(runner.tools, "ask_user")
         result = tool.execute(questions=[])
         assert result.error is True
-        assert result.completed is not False
+        assert result.conclusion is None
 
     def test_empty_questions_via_execute_tool(self, runner):
         result = runner._execute_tool("ask_user", {"questions": []}, "tu_empty")
@@ -712,7 +713,7 @@ def _question_session(tmp_path, questions, tool_use_id="tu_q1"):
         {"role": "user", "content": [{
             "type": "tool_result", "tool_use_id": tool_use_id,
             "content": "Waiting for user input...", "is_error": False,
-            "_meta": {"tool_name": "ask_user", "completed": False},
+            "_meta": {"tool_name": "ask_user", "ask_user_completed": False},
         }]},
     ]
     session_dir = tmp_path / "sessions" / "sess-q"
@@ -786,7 +787,7 @@ class TestStructuredAnswers:
         expected = format_structured_answers(sm, tu, answers)
         block = sm.messages[1]["content"][0]
         assert block["content"] == expected
-        assert block["_meta"]["completed"] is True
+        assert block["_meta"]["ask_user_completed"] is True
         assert block["_meta"]["outcome"] == "answered"
         assert sm.messages[0]["content"][0]["_meta"]["answered"] is True
         path = sm.session_dir / block["_meta"]["output_path"]
@@ -937,7 +938,7 @@ class TestAnswerReachesModel:
                      if m.get("role") == "user" and isinstance(m.get("content"), list)
                      for b in m["content"]
                      if b.get("type") == "tool_result" and b.get("tool_use_id") == tool_use_id)
-        assert block["_meta"]["completed"] is True
+        assert block["_meta"]["ask_user_completed"] is True
         assert block["_meta"]["outcome"] == "answered"
         answer_file = runner.session.session_dir / block["_meta"]["output_path"]
         assert answer_file.read_text(encoding="utf-8") == "你喜欢的颜色？ 红色"

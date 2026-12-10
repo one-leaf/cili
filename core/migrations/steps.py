@@ -104,7 +104,70 @@ def _rewrite_block_meta(meta: dict) -> bool:
     return True
 
 
-def _rewrite_index_json(path: Path) -> bool:
+def migrate_session_meta_completed(workspaces_json: Path, get_data_dir) -> int:
+    """块级 ``_meta.completed`` 退役：按语义拆到 ``status`` / ``ask_user_completed``。
+
+    这个键历史上兼了两种语义，读法互相矛盾：
+
+    - **exec 卡片**（带 ``exec_id``）：表示「这次调用已返回」。前端拿它兜底推导
+      卡片状态，缺失时退回运行中。→ 落成 ``status``。
+    - **占位 tool_result**：是 ``ask_user_completed`` 的旧名。→ 落成新键。
+
+    旧迁移 ``migrate_placeholder_meta`` 不区分两种，给所有带 ``completed`` 的块
+    都补了 ``ask_user_completed``，于是后台 agent 卡（``completed: False``）被
+    ``approval_cards._find_pending_block`` 当成待答占位符，遮蔽真正的 ask_user。
+    本步骤顺带清掉 exec 卡片上的 ``ask_user_completed``。
+
+    幂等：第二次运行已无 ``completed`` 键，返回 0。
+    """
+    changed = 0
+    try:
+        entries = json.loads(Path(workspaces_json).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return 0
+    if not isinstance(entries, list):
+        return 0
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        sessions_dir = Path(get_data_dir(entry.get("uuid", ""))) / "sessions"
+        if not sessions_dir.is_dir():
+            continue
+        for session_dir in sessions_dir.iterdir():
+            if not session_dir.is_dir():
+                continue
+            if _rewrite_index_json(session_dir / "index.json", _retire_completed):
+                changed += 1
+            if _rewrite_messages_jsonl(session_dir / "messages.jsonl", _retire_completed):
+                changed += 1
+    return changed
+
+
+def _retire_completed(meta: dict) -> bool:
+    """单个 block 级 _meta：把 completed 拆成 status / ask_user_completed 后删除。"""
+    if not isinstance(meta, dict):
+        return False
+    is_exec_card = bool(meta.get("exec_id"))
+    changed = False
+
+    if "completed" in meta:
+        if is_exec_card:
+            if "status" not in meta:
+                meta["status"] = "completed" if meta["completed"] else "running"
+        elif "ask_user_completed" not in meta:
+            meta["ask_user_completed"] = bool(meta["completed"])
+        del meta["completed"]
+        changed = True
+
+    # exec 卡片从不携带占位语义；旧迁移误加的键会让它被当成待答卡片
+    if is_exec_card and "ask_user_completed" in meta:
+        del meta["ask_user_completed"]
+        changed = True
+
+    return changed
+
+
+def _rewrite_index_json(path: Path, rewrite=_rewrite_block_meta) -> bool:
     if not path.is_file():
         return False
     try:
@@ -122,19 +185,19 @@ def _rewrite_index_json(path: Path) -> bool:
         if not isinstance(blocks, dict):
             continue
         for meta in blocks.values():
-            if _rewrite_block_meta(meta):
+            if rewrite(meta):
                 touched = True
     if touched:
         atomic_write_text(path, json.dumps(data, ensure_ascii=False, indent=2))
     return touched
 
 
-def _rewrite_messages_jsonl(path: Path) -> bool:
+def _rewrite_messages_jsonl(path: Path, rewrite=_rewrite_block_meta) -> bool:
     if not path.is_file():
         return False
     try:
         lines = path.read_text(encoding="utf-8").splitlines()
-    except OSError:
+    except (OSError, ValueError):
         return False
     out: list[str] = []
     touched = False
@@ -150,7 +213,7 @@ def _rewrite_messages_jsonl(path: Path) -> bool:
             continue
         record_touched = False
         for block in content:
-            if isinstance(block, dict) and _rewrite_block_meta(block.get("_meta")):
+            if isinstance(block, dict) and rewrite(block.get("_meta")):
                 record_touched = True
         if record_touched:
             touched = True

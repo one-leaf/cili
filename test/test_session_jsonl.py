@@ -38,7 +38,7 @@ class TestRoundTrip:
             {"role": "assistant", "content": "hi there"},
             {"role": "user", "content": [
                 {"type": "tool_result", "tool_use_id": "toolu_1", "content": "result text",
-                 "_meta": {"tool_name": "bash", "completed": False}},
+                 "_meta": {"tool_name": "bash", "ask_user_completed": False}},
             ]},
         ]:
             sm.add_message(m["role"], m["content"], meta=m.get("_meta"))
@@ -57,7 +57,7 @@ class TestRoundTrip:
         block = hist[2]["content"][0]
         assert block["tool_use_id"] == "toolu_1"
         assert block["_meta"]["tool_name"] == "bash"
-        assert block["_meta"]["completed"] is False
+        assert block["_meta"]["ask_user_completed"] is False
 
         # jsonl 行不含 block _meta（只存内容历史）
         lines = read_jsonl(sdir / MESSAGES_FILE)
@@ -141,7 +141,7 @@ class TestAskUserAnswer:
         answer = "答案是 42"
         block["content"] = answer
         block["_meta"] = {
-            "completed": True,
+            "ask_user_completed": True,
             "output_path": "toolu_q.txt",
             "file_size": len(answer.encode("utf-8")),
         }
@@ -153,14 +153,14 @@ class TestAskUserAnswer:
         loaded = SessionStore.load_session(sm.session_id, sessions_dir)
         b = loaded.messages[-1]["content"][0]
         assert b["content"] is None
-        assert b["_meta"]["completed"] is True
+        assert b["_meta"]["ask_user_completed"] is True
         assert (loaded.session_dir / b["_meta"]["output_path"]).read_text(encoding="utf-8") == answer
 
         # UI 全历史：jsonl 占位保留 + completed 标记（web_api 据 completed+output_path 读文件）
         hist = load_history_messages(sdir)
         b2 = hist[-1]["content"][0]
         assert b2["content"] == "等待用户回答..."
-        assert b2["_meta"]["completed"] is True
+        assert b2["_meta"]["ask_user_completed"] is True
         assert b2["_meta"]["output_path"] == "toolu_q.txt"
 
 

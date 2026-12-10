@@ -242,8 +242,7 @@ class WorkflowTool(Tool):
                 "steps": len(wf.get("steps") or []),
                 "owner_mine": (wf.get("owner") or {}).get("owner_mine"),
             })
-        return ToolResult(json.dumps({"workflows": out}, ensure_ascii=False),
-                          completed=True)
+        return ToolResult(json.dumps({"workflows": out}, ensure_ascii=False))
 
     def _get(self, workflow_id: str, compact: bool = False) -> ToolResult:
         service, store = _svc()
@@ -275,7 +274,7 @@ class WorkflowTool(Tool):
                 "run_inputs": dict(state.run_inputs),
                 "items": items,
             },
-        }, ensure_ascii=False), completed=True)
+        }, ensure_ascii=False))
 
     def _update(self, workflow_id: str, name, description, steps,
                 input_schema=None) -> ToolResult:
@@ -308,7 +307,7 @@ class WorkflowTool(Tool):
             "ok": True,
             "workflow": workflow.to_dict(),
             "diff": _diff(old, workflow),
-        }, ensure_ascii=False), completed=True)
+        }, ensure_ascii=False))
 
     def _run(self, workflow_id: str, inputs: Any = None) -> ToolResult:
         service, _store = _svc()
@@ -320,7 +319,7 @@ class WorkflowTool(Tool):
         return ToolResult(json.dumps({
             "ok": True, "status": "running",
             "conversation_session_id": state.panel_session_id,
-        }, ensure_ascii=False), completed=True)
+        }, ensure_ascii=False))
 
     def _run_step(self, workflow_id: str, step: Any) -> ToolResult:
         service, _store = _svc()
@@ -332,14 +331,13 @@ class WorkflowTool(Tool):
             "ok": True, "status": state.status,
             "conversation_session_id": state.panel_session_id,
             "note": "只重跑了该步骤，下游步骤与汇总未重跑",
-        }, ensure_ascii=False), completed=True)
+        }, ensure_ascii=False))
 
     def _stop(self, workflow_id: str) -> ToolResult:
         service, _store = _svc()
         self._teen_guard()
         stopped = service.stop_workflow(self.workspace_uuid, workflow_id)
-        return ToolResult(json.dumps({"ok": True, "stopped": stopped}, ensure_ascii=False),
-                          completed=True)
+        return ToolResult(json.dumps({"ok": True, "stopped": stopped}, ensure_ascii=False))
 
     def _status(self, workflow_id: str, compact: bool = False) -> ToolResult:
         service, store = _svc()
@@ -369,7 +367,7 @@ class WorkflowTool(Tool):
             "conversation_session_id": state.panel_session_id,
             "run_inputs": dict(state.run_inputs),
             "items": items,
-        }, ensure_ascii=False), completed=True)
+        }, ensure_ascii=False))
 
     def _send_to_user(self, workflow_id: str) -> ToolResult:
         service, _store = _svc()
@@ -398,7 +396,7 @@ class WorkflowTool(Tool):
         return ToolResult(json.dumps({
             "ok": True, "count": len(result.accepted), "files": rels,
             "note": "文件会在本回合结束后自动出现在会话中",
-        }, ensure_ascii=False), completed=True)
+        }, ensure_ascii=False))
 
     def _fork(self, workflow_id: str) -> ToolResult:
         service, _store = _svc()
@@ -409,7 +407,7 @@ class WorkflowTool(Tool):
             "workflow_id": workflow.id,
             "name": workflow.name,
             "note": "已复制到你名下；后续修改请针对新工作流 id。",
-        }, ensure_ascii=False), completed=True)
+        }, ensure_ascii=False))
 
     def _delete(self, workflow_id: str) -> ToolResult:
         service, _store = _svc()
@@ -430,7 +428,7 @@ class WorkflowTool(Tool):
                 except Exception as exc:  # noqa: BLE001
                     logger.warning("[workflow] 清理面板绑定失败: %s", exc)
         return ToolResult(json.dumps({"ok": True, "deleted": workflow_id},
-                                     ensure_ascii=False), completed=True)
+                                     ensure_ascii=False))
 
     # ── 辅助 ───────────────────────────────────────────────
 

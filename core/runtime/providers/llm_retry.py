@@ -21,7 +21,6 @@ import re
 
 import httpx
 
-from core.kernel import HookBus
 from core.llm import classify_llm_error
 
 logger = logging.getLogger(__name__)
@@ -98,6 +97,3 @@ def track_usage(runner, response, *, duration: float, ttft: float | None = None)
         input_tokens=usage.input_tokens,
     )
 
-
-def register(bus: HookBus) -> None:
-    """本模块暂不挂钩子（见模块文档）。"""

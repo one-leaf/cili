@@ -19,7 +19,6 @@
 from __future__ import annotations
 
 from core.image_pipeline import apply_image_budget as _apply_budget
-from core.kernel import HookBus
 
 # 软线：图片降级 + 用户发言压缩；硬线（100%）在 compaction 提供者处理
 IMAGE_DEMOTE_RATIO = 0.80
@@ -102,6 +101,3 @@ def append_budget_notice(messages: list[dict], result) -> None:
             ]
         return
 
-
-def register(bus: HookBus) -> None:
-    """本模块暂不挂钩子：降级时机由 compression 流程按顺序调用。"""

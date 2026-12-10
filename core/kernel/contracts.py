@@ -1,11 +1,13 @@
-"""钩子点契约：常量、载荷与决策类型、回合结论。
+"""钩子点契约：钩子点名与调度语义。
 
-纯数据，无 IO，只依赖 stdlib。设计见设计文档 §4.1–§4.4。
+纯数据，无 IO，只依赖 stdlib。设计见设计文档 §4.1–§4.2。
+
+回合结论（``Conclude`` / ``Await``）定义在 ``core.tools.result``——它是工具
+与循环共享的载体，不依赖内核；内核只认识钩子点，不解释结论。
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
 from enum import Enum
 
 
@@ -35,52 +37,3 @@ HOOK_POINTS: dict[str, HookSemantics] = {
     "turn/end": HookSemantics.EMIT,
     "turn/resume": HookSemantics.WATERFALL,
 }
-
-
-# ─── 回合结论 ────────────────────────────────────────────────────────
-
-
-@dataclass(frozen=True)
-class Conclude:
-    """工具提议结束本回合：本步之后不再发起请求（§2.13）。"""
-
-    reason: str
-
-
-@dataclass(frozen=True)
-class Await:
-    """工具提议结束并等待外部输入。``kind`` ∈ ask_user / approval / agent_wait。"""
-
-    kind: str
-
-
-Conclusion = Conclude | Await | None
-
-
-# ─── 内核返回类型 ────────────────────────────────────────────────────
-
-
-@dataclass
-class TurnOutcome:
-    """一次 ``run_turn`` / ``run_resume`` 的结果（§4.4）。
-
-    ``status`` 的取值见 ``core.exec_state.ExecStatus``；interactive 只用 ``status``，
-    autonomous 用全部字段。
-    """
-
-    status: str
-    summary: str = ""
-    stats: dict | None = None
-    usage: dict | None = None
-    extra: dict = field(default_factory=dict)
-
-
-@dataclass(frozen=True)
-class HookOutcome:
-    """waterfall 监听器的返回值。``None``（未设置值）表示交棒给下一个监听器。"""
-
-    value: object = None
-
-    @property
-    def set(self) -> bool:
-        return self.value is not None

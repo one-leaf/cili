@@ -34,24 +34,23 @@ class ToolResult:
         blocks: list[ContentBlock] - typed content blocks
         is_error: bool - whether this is an error result
         meta: dict - optional structured metadata for UI
-        completed: bool | None - placeholder lifecycle:
-            None (default): normal tool result, no loop pause
-            False: placeholder mode, agent loop exits (waiting for external input)
-            True: placeholder completed (result written back)
+        conclusion: Conclude | Await | None - 工具对回合的控制建议：
+            None（默认）：正常结果，回合继续
+            Await(kind)：本回合等外部输入（ask_user / approval）
+            Conclude(reason)：本回合到此为止
 
     Old interface (backward compat):
         output: str - plain text output (converted to [TextBlock(text=output)])
         error: bool - alias for is_error
-        content: list[dict] - legacy multimodal content (deprecated)
-        wait_for_user: bool - deprecated alias for completed=False
+        content: list[dict] - legacy multimodal content
 
     Examples:
         # Normal tool result
         ToolResult(output="some text")
         ToolResult(output="error", error=True)
 
-        # Placeholder mode (ask_user, agent)
-        ToolResult(output="执行中...", completed=False, meta={"exec_id": "..."})
+        # 等待用户输入
+        ToolResult(output="Waiting for user input...", conclusion=Await(kind="ask_user"))
     """
 
     def __init__(
@@ -63,18 +62,11 @@ class ToolResult:
         blocks: list | None = None,
         is_error: bool = False,
         meta: dict | None = None,
-        completed: bool | None = None,
         conclusion: Conclusion = None,
     ):
         # Normalize error flags
         self.is_error = is_error or error
-        # 兼容层：completed=False 映射成 Await(approval)。
-        # 六个构造点仍写 completed=False，落盘 _meta 协议也不变；
-        # 循环改读 conclusion，不再从布尔值推断控制流。
-        if conclusion is None and completed is False:
-            conclusion = Await(kind="approval")
         self.conclusion = conclusion
-        self.completed = completed
 
         # Convert old interface to new interface
         if blocks is not None:

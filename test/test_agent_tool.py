@@ -36,7 +36,7 @@ class TestAgentToolExecute:
             result = agent_tool.execute(task="test task")
 
         # Should return completed result directly (no placeholder)
-        assert result.completed is True
+        assert result.conclusion is None
         assert result.meta.get("exec_id") == "exec_123"
         # Result should be JSON with the agent result
         result_data = json.loads(result.output)
@@ -54,7 +54,7 @@ class TestAgentToolExecute:
             result = agent_tool.execute(task="test")
 
         # Should return error result directly
-        assert result.completed is True
+        assert result.conclusion is None
         result_data = json.loads(result.output)
         assert result_data["status"] == "error"
         assert "crashed" in result_data["summary"].lower() or "SessionRunner crashed" in result_data["summary"]

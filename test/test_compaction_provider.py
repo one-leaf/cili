@@ -235,11 +235,6 @@ def test_summarize_handoff_closes_pending_tool_use(monkeypatch):
     assert padded.call_args.kwargs["exclude_ids"] == {"tu-1"}
 
 
-def test_register_is_noop():
-    bus = MagicMock()
-    compaction.register(bus)
-    bus.on.assert_not_called()
-
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
