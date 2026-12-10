@@ -307,15 +307,6 @@ class Loop:
                 runner.sink.on_text("\n\n[已停止]")
                 return None
 
-            # ── message_bus 待读消息排空（两种模式）──
-            # interactive：后台子代理完成通知（子 Runner → master）；
-            # autonomous：master/兄弟代理发来的定向消息——子代理只在这里能
-            # 看到消息（此前只有 interactive 排空，发给运行中子代理的消息
-            # 无人消费，终态后随注册一起消失）。
-            # 注入为 user 消息并标记 _meta.background_notification=True
-            # （LLM 可见但前端跳过渲染）。仍在迭代顶部投递，绝不在工具批
-            # 中间插入（保住 tool_use → tool_result 配对）。
-            self._drain_session_notifications()
             if not autonomous:
                 # ── 排队用户消息投递（安全边界①：迭代顶部）──
                 # stop 检查与后台通知之后、压缩与 LLM 调用之前：把运行中
