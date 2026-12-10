@@ -9,7 +9,18 @@ const AgentCardStore = (() => {
     let _sessionKey = null;
     let _seen = new Set();
 
-    const TERMINAL_STATUSES = new Set(['completed', 'failed', 'error', 'timeout', 'stopped', 'interrupted', 'wrapup', 'deprecated']);
+    // 卡片状态词表。三个域曾经混在一个 Set 里，任一方加词都不会同步，遂拆分：
+    //
+    // - EXEC_TERMINAL：`core/exec_state.py::TERMINAL` 的前端镜像，执行生命周期的终态。
+    //   后端 `_finalize` 只写这六个值（`killed` 是进程任务的专属终态，见下）。
+    // - `killed`：进程任务被杀，只出现在后台 shell 任务的记录里，不走 ExecStatus。
+    // - `deprecated`：旧格式执行日志（无 exec_id），后端 `SessionStore.load_execution`
+    //   直接返回这个状态。
+    //
+    // 卡片的运行/终态判定应当用这张表；`interrupted` 是 cron 与工作流的运行状态，
+    // 它们不经 AgentCardStore 渲染，故不在此列。
+    const EXEC_TERMINAL = ['completed', 'failed', 'error', 'timeout', 'stopped', 'wrapup'];
+    const CARD_TERMINAL = new Set([...EXEC_TERMINAL, 'killed', 'deprecated']);
     const STATUS_ICONS = {
         completed: '✅',
         error: '❌',
@@ -17,13 +28,13 @@ const AgentCardStore = (() => {
         timeout: '⏱️',
         running: '🔄',
         stopped: '⏹️',
-        interrupted: '⚠️',
+        killed: '⏹️',
         wrapup: '📝',
         deprecated: '🗑️',
+        queued: '⏳',
+        // 以下是 phase 的图标（图表同时按 status 与 phase 查），不是状态
         check: '🔍',
         handoff: '🔄',
-        continuation: '🔄',
-        queued: '⏳',
     };
     const PHASE_TITLES = {
         check: '任务检查中',
@@ -37,9 +48,11 @@ const AgentCardStore = (() => {
     const MAX_BLOCK_CHARS = 2 * 1024 * 1024;
 
     function isTerminalStatus(status) {
-        return TERMINAL_STATUSES.has(status);
+        return CARD_TERMINAL.has(status);
     }
 
+    // 历史值归一化：handoff / continuation / check 后端只写进 phase，不写进 status；
+    // 若旧执行日志的 metadata 里残留，仍是阶段而非生命周期，折回 running。
     function _normalizeStatus(seed) {
         let status = seed && seed.status ? seed.status : 'running';
         let phase = (seed && seed.phase) || '';
@@ -144,10 +157,9 @@ const AgentCardStore = (() => {
             ? (model.currentTool ? `正在: ${model.currentTool}`
                 : (PHASE_TITLES[model.phase] || '运行中'))
             : (model.status === 'failed' ? '失败'
-                : model.status === 'stopped' ? '已停止'
+                : model.status === 'stopped' || model.status === 'killed' ? '已停止'
                 : model.status === 'wrapup' ? '已收尾'
-                : model.status === 'deprecated' ? '已作废'
-                : model.status === 'interrupted' ? '已中断' : '完成');
+                : model.status === 'deprecated' ? '已作废' : '完成');
         let meta = stats
             ? `${stats.iterations} 轮 · ${stats.tool_call_count} 次工具`
             : '统计中…';
@@ -170,13 +182,12 @@ const AgentCardStore = (() => {
         const active = !isTerminalStatus(model.status);
         const statusText = active ? '运行中'
             : model.status === 'failed' ? '失败'
-            : model.status === 'stopped' ? '已停止'
+            : model.status === 'stopped' || model.status === 'killed' ? '已停止'
             : model.status === 'wrapup' ? '已收尾'
             : model.status === 'deprecated' ? '已作废' : '完成';
         const icon = active ? '🔄' : (model.status === 'failed' ? '❌'
-            : model.status === 'stopped' ? '⏹️'
-            : model.status === 'deprecated' ? '🗑️'
-            : model.status === 'interrupted' ? '⚠️' : '✅');
+            : model.status === 'stopped' || model.status === 'killed' ? '⏹️'
+            : model.status === 'deprecated' ? '🗑️' : '✅');
         const name = model.stepName || model.taskSummary || '步骤';
         const prefix = model.stepIndex ? `${model.stepIndex}. ` : '';
         const mode = model.background
@@ -636,7 +647,9 @@ const AgentCardStore = (() => {
         if (e.executor) model.executor = e.executor;
         // 只有终态才能写 finished：非终态（如 running/handoff）一律忽略
         if (isTerminalStatus(e.status)) {
-            const rank = { completed: 0, stopped: 1, error: 2, failed: 2, timeout: 2 };
+            // 数字越大越优先：同一 exec 多次收到终态时保留「更严重」的那个
+            const rank = { completed: 0, deprecated: 0, stopped: 1, killed: 1,
+                           error: 2, failed: 2, timeout: 2 };
             const cur = rank[model.status] !== undefined ? rank[model.status] : -1;
             const next = rank[e.status];
             if (next > cur || !isTerminalStatus(model.status)) {
