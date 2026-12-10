@@ -22,8 +22,6 @@ import time
 from pathlib import Path
 from typing import Any
 
-import httpx
-
 from core.compression import (
     approx_token_count,
     truncate_middle_with_offset,
@@ -48,6 +46,7 @@ from core.llm import (
     ToolResultBlock,
     classify_llm_error,
 )
+from core.runtime.providers import llm_retry
 from core.session import INTERNAL_META_FIELDS as INTERNAL_META
 from core.session import USER_TEXT_SKIP_META, generate_short_id
 from core.text_extract import real_user_text
@@ -2070,32 +2069,16 @@ class TurnExecutor:
                 tools=self.runner.tool_schemas,
                 session_id=self.runner.master_session_id,
             )
-            # Track usage (UsageData object)
-            if response.usage:
-                self.runner._update_usage(
-                    input_tokens=response.usage.input_tokens,
-                    output_tokens=response.usage.output_tokens,
-                    api_calls=1,
-                    cache_read_tokens=response.usage.cache_read_tokens,
-                    cache_creation_tokens=response.usage.cache_write_tokens,
-                    duration=time.monotonic() - call_start,
-                    model=response.model,
-                )
-                self.runner.cache_state.on_llm_response(
-                    cache_read=response.usage.cache_read_tokens,
-                    cache_write=response.usage.cache_write_tokens,
-                    input_tokens=response.usage.input_tokens,
-                )
+            llm_retry.track_usage(
+                self.runner, response, duration=time.monotonic() - call_start,
+            )
             self._capture_request_prefix(system_prompt, response)
             return response
         except Exception as e:
             # 413（请求体过大）应急去图重试；图片类 400 由请求预算提前避免
-            if self._is_413_error(e):
+            if llm_retry.is_413_error(e):
                 logger.warning("[LLM] 请求体过大，正在去图重试...")
-                if self._image_mode() == "current_turn":
-                    self._demote_all_current_turn_images()
-                else:
-                    self._mark_all_images_invalid()
+                llm_retry.demote_images(self.runner)
                 self._persist_before_retry()
 
                 # 重新解析并按需降级当前回合图片；禁止发送 content=None。
@@ -2110,21 +2093,10 @@ class TurnExecutor:
                         tools=self.runner.tool_schemas,
                         session_id=self.runner.master_session_id,
                     )
-                    if response.usage:
-                        self.runner._update_usage(
-                            input_tokens=response.usage.input_tokens,
-                            output_tokens=response.usage.output_tokens,
-                            api_calls=1,
-                            cache_read_tokens=response.usage.cache_read_tokens,
-                            cache_creation_tokens=response.usage.cache_write_tokens,
-                            duration=time.monotonic() - retry_start,
-                            model=response.model,
-                        )
-                        self.runner.cache_state.on_llm_response(
-                            cache_read=response.usage.cache_read_tokens,
-                            cache_write=response.usage.cache_write_tokens,
-                            input_tokens=response.usage.input_tokens,
-                        )
+                    llm_retry.track_usage(
+                        self.runner, response,
+                        duration=time.monotonic() - retry_start,
+                    )
                     self._capture_request_prefix(system_prompt, response)
                     return response
                 except Exception as retry_e:
@@ -2137,17 +2109,8 @@ class TurnExecutor:
             raise RuntimeError(err_msg) from e
 
     def _format_llm_error(self, e: Exception, info=None) -> str:
-        """统一错误文案；不支持中途 system 时补上模型引用（设计 5.10.11）。"""
-        client = self.runner.client
-        base_url = client.base_url if client else ""
-        if info is None:
-            info = classify_llm_error(e, base_url)
-        if info.error_type != "mid_system_unsupported":
-            return info.message
-        ref = getattr(self.runner, "model_ref", "") or ""
-        if not ref and client is not None:
-            ref = str(getattr(client, "model_name", "") or "")
-        return f"{info.message}（模型：{ref}）" if ref else info.message
+        """统一错误文案（委托 llm_retry 提供者）。"""
+        return llm_retry.format_error(self.runner, e, info)
 
     def _call_llm_streaming(self, system_prompt: str | list[str]) -> LLMResponse:
         """Streaming LLM call. Think content passes through as-is."""
@@ -2220,12 +2183,9 @@ class TurnExecutor:
                     raise RuntimeError(err_msg) from e
 
                 # 413：去掉图片后重试（只做一次）
-                if self._is_413_error(e) and not images_stripped:
+                if llm_retry.is_413_error(e) and not images_stripped:
                     logger.warning("[LLM] 请求体过大，正在去掉图片重试...")
-                    if self._image_mode() == "current_turn":
-                        self._demote_all_current_turn_images()
-                    else:
-                        self._mark_all_images_invalid()
+                    llm_retry.demote_images(self.runner)
                     self._persist_before_retry()
                     self.emit_retry_clear()
                     text_parts.clear()
@@ -2255,36 +2215,18 @@ class TurnExecutor:
                     text_parts.clear()
                     self.emit_retry_clear()
 
-        # Track usage (UsageData object)
-        if response.usage:
-            call_duration = time.monotonic() - attempt_start
-            ttft = None
-            if first_delta_at[0] is not None:
-                ttft = first_delta_at[0] - attempt_start
-            self.runner._update_usage(
-                input_tokens=response.usage.input_tokens,
-                output_tokens=response.usage.output_tokens,
-                api_calls=1,
-                cache_read_tokens=response.usage.cache_read_tokens,
-                cache_creation_tokens=response.usage.cache_write_tokens,
-                duration=call_duration,
-                ttft=ttft,
-            )
-            self.runner.cache_state.on_llm_response(
-                cache_read=response.usage.cache_read_tokens,
-                cache_write=response.usage.cache_write_tokens,
-                input_tokens=response.usage.input_tokens,
-            )
+        ttft = None
+        if first_delta_at[0] is not None:
+            ttft = first_delta_at[0] - attempt_start
+        llm_retry.track_usage(
+            self.runner, response,
+            duration=time.monotonic() - attempt_start, ttft=ttft,
+        )
 
         self._capture_request_prefix(system_prompt, response)
         return response
 
     @staticmethod
     def _is_413_error(e: Exception) -> bool:
-        """Check if exception is a 413 Entity Too Large error."""
-        if isinstance(e, httpx.HTTPStatusError) and e.response.status_code == 413:
-            return True
-        # Fallback for wrapped exceptions。用词边界匹配，避免 "toolu_413..." 之类
-        # 的 id 子串被误判成 413（会触发无谓的去图压缩）
-        text = str(e)
-        return re.search(r"\b413\b", text) is not None or "Entity Too Large" in text
+        """判断是否 413 请求体过大（委托 llm_retry 提供者）。"""
+        return llm_retry.is_413_error(e)
