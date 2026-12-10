@@ -159,6 +159,39 @@ class TestSearchTools:
         assert "visible.txt" in result.output
         assert "hidden.txt" not in result.output
 
+    def test_grep_glob_with_dir_component_non_git(self, tmp_path):
+        """非 git 目录下带目录成分的 glob 也要命中。
+
+        回归：回退路径把 glob 交给 grep 的 --include，而 --include 只匹配
+        basename，`**/sub/*.js` / `sub/*.js` 永不命中，静默返回空。
+        """
+        from core.tools import create_tools, get_tool_by_name
+
+        (tmp_path / "sub").mkdir()
+        (tmp_path / "doc").mkdir()
+        (tmp_path / "sub" / "a.js").write_text("needle")
+        (tmp_path / "sub" / "b.md").write_text("needle")
+        (tmp_path / "doc" / "c.js").write_text("needle")
+        (tmp_path / "doc" / "d.txt").write_text("needle")
+
+        grep_tool = get_tool_by_name(
+            create_tools(cwd=str(tmp_path), workspace_uuid="test-workspace"), "grep"
+        )
+        result = grep_tool.execute(
+            pattern="needle", path=".", glob="**/{sub,doc}/*.{js,md}",
+            output_mode="files_with_matches")
+        assert result.error is False
+        for name in ("a.js", "b.md", "c.js"):
+            assert name in result.output
+        assert "d.txt" not in result.output
+
+        # 单组 + 目录成分（不走花括号展开的路径）同样命中
+        result = grep_tool.execute(
+            pattern="needle", path=".", glob="sub/*.js",
+            output_mode="files_with_matches")
+        assert "a.js" in result.output
+        assert "b.md" not in result.output
+
 
 class TestSessionSearch:
     """session_search 只索引真实用户文本。"""

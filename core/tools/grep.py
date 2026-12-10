@@ -247,7 +247,6 @@ class GrepTool(Tool):
         explicit_prefix = literal_dir_prefix(glob) if glob else None
         if explicit_prefix:
             add_ignored_dir_files(visible, path_obj, [explicit_prefix])
-        explicit_dirs = set(Path(explicit_prefix).parts) if explicit_prefix else set()
 
         if file_type:
             patterns = TYPE_EXTENSIONS.get(file_type.lower())
@@ -258,6 +257,25 @@ class GrepTool(Tool):
         else:
             patterns = ["*"]
 
+        candidates = self._glob_candidates(path_obj, patterns, glob, visible)
+        if not candidates:
+            return []
+        return self._grep_files(
+            pattern, candidates, case_insensitive, fixed_strings, timeout
+        )
+
+    def _glob_candidates(
+        self,
+        path_obj: Path,
+        patterns: list[str],
+        glob: str | None,
+        visible: set[str] | None,
+    ) -> list[str]:
+        """按 glob pattern 枚举候选文件（visible=None 表示不做 git 可见性过滤）。"""
+        explicit_prefix = literal_dir_prefix(glob) if glob else None
+        explicit_dirs = set(Path(explicit_prefix).parts) if explicit_prefix else set()
+
+        root = path_obj.resolve()
         candidates: list[str] = []
         seen: set[str] = set()
         for gp in patterns:
@@ -265,8 +283,12 @@ class GrepTool(Tool):
                 for p in path_obj.rglob(gp):
                     if not p.is_file():
                         continue
-                    resolved = os.path.normcase(str(p.resolve()))
-                    if resolved not in visible or resolved in seen:
+                    resolved_path = p.resolve()
+                    # rglob 会跟随符号链接目录，grep -r 不会：解析后越出搜索根的跳过
+                    if not resolved_path.is_relative_to(root):
+                        continue
+                    resolved = os.path.normcase(str(resolved_path))
+                    if (visible is not None and resolved not in visible) or resolved in seen:
                         continue
                     rel_parts = p.relative_to(path_obj).parts[:-1]
                     if any(
@@ -279,12 +301,19 @@ class GrepTool(Tool):
                     candidates.append(str(p))
             except Exception:
                 continue
+        return candidates
 
-        if not candidates:
-            return []
-
+    def _grep_files(
+        self,
+        pattern: str,
+        files: list[str],
+        case_insensitive: bool,
+        fixed_strings: bool,
+        timeout: int,
+    ) -> list[str]:
+        """把已知文件列表批量交给 grep -l，返回内容命中的文件。"""
         matched: list[str] = []
-        for chunk in self._chunked(candidates, self._GREP_BATCH_SIZE):
+        for chunk in self._chunked(files, self._GREP_BATCH_SIZE):
             cmd_parts = ["grep", "-l"]
             cmd_parts.append("-F" if fixed_strings else "-E")
             if case_insensitive:
@@ -325,6 +354,26 @@ class GrepTool(Tool):
         if git_files is not None:
             return git_files
 
+        # grep 的 --include 只匹配 basename：带目录成分的 glob（**/sub/*.js）
+        # 不论怎么写都永不命中。这类 pattern 改走 rglob 枚举 + 批量 grep -l
+        # （非 git 目录无 .gitignore 可过滤，visible=None）。
+        patterns: list[str] | None = None
+        if file_type:
+            patterns = TYPE_EXTENSIONS.get(file_type.lower())
+            if not patterns:
+                return []
+        elif glob:
+            patterns = self._expand_glob(glob)
+        if patterns is not None and Path(path).is_dir() and any(
+            "/" in g or "\\" in g for g in patterns
+        ):
+            candidates = self._glob_candidates(Path(path), patterns, glob, None)
+            if not candidates:
+                return []
+            return self._grep_files(
+                pattern, candidates, case_insensitive, fixed_strings, timeout
+            )
+
         cmd_parts = ["grep", "-r", "-l"]
 
         if fixed_strings:
@@ -336,16 +385,10 @@ class GrepTool(Tool):
             cmd_parts.append("-i")
 
         # File filtering
-        if file_type:
-            exts = TYPE_EXTENSIONS.get(file_type.lower())
-            if not exts:
-                return []
-            for ext in exts:
-                cmd_parts.extend(["--include", ext])
-        elif glob:
+        if patterns is not None:
             # 花括号展开：*.{js,py} → --include "*.js" --include "*.py"
             # （grep 的 --include 不做 shell 式花括号展开，多个 --include 是 OR 关系）
-            for g in self._expand_glob(glob):
+            for g in patterns:
                 cmd_parts.extend(["--include", g])
 
         # Exclude ignored directories
