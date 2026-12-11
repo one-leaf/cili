@@ -1,5 +1,7 @@
-"""LLMClient 测试：工厂、结构化输出修复与 DGX 集成。"""
+"""LLMClient 测试：工厂、结构化输出修复与协议往返（剧本化假传输层）。"""
 
+
+import json
 
 import pytest
 
@@ -11,7 +13,7 @@ from core.llm import (
     OpenAIAdapter,
     create_llm_client,
 )
-from test.support import make_dgx_config
+from test.support import ScriptedTransport, make_dgx_config, patch_llm_transport
 
 
 class TestFactory:
@@ -285,90 +287,89 @@ class TestConnectionProbe:
 
 
 
-@pytest.mark.integration
+class TestLLMClientProtocols:
+    """LLMClient 的协议往返：请求序列化 + 响应解析，覆盖 Anthropic / OpenAI。
 
-
-class TestLLMClientDGX:
-    """使用 DGX 本地端点的真实 LLM 调用测试，覆盖 Anthropic 和 OpenAI 协议。
-
-    依赖 dgx_available fixture：服务器不可达时整类跳过（A45 §2.1）。
+    用剧本化假传输层，断言 cili 自己的代码路径，不依赖网络与模型随机性。
     """
 
     @pytest.fixture(params=["anthropic", "openai"], ids=["anthropic", "openai"])
-    def dgx_client(self, request, dgx_available):
-        """创建 DGX LLMClient，参数化为两种协议。"""
+    def client(self, request, monkeypatch):
+        """按协议创建 LLMClient，传输层替换为 ScriptedTransport。"""
+        transport = patch_llm_transport(
+            monkeypatch, [ScriptedTransport.text("hello")])
         config = make_dgx_config(request.param)
         client = create_llm_client(config.model_for_role("master"))
-        yield client, request.param
+        yield client, request.param, transport
         client.close()
 
-    def test_connection(self, dgx_client):
-        """test_connection() 对 DGX 端点返回成功。"""
-        client, protocol = dgx_client
-        success, message = client.test_connection()
+    def test_connection(self, client):
+        """test_connection() 走通最小请求，返回成功。"""
+        c, protocol, transport = client
+        success, message = c.test_connection()
         assert success is True, f"[{protocol}] test_connection() failed: {message}"
+        assert len(transport.requests) == 1
 
-    def test_chat_basic(self, dgx_client):
-        """chat() 基本调用：返回文本响应。"""
-        client, protocol = dgx_client
-        response = client.chat(
+    def test_chat_basic(self, client):
+        """chat() 返回文本与标准 stop_reason。"""
+        c, protocol, _ = client
+        response = c.chat(
             messages=[Message(role="user", content="Say 'hello' in one word.")],
             max_tokens=500,
         )
-        text = response.get_text()
-        assert len(text) > 0, f"[{protocol}] Should return non-empty text"
-        assert response.stop_reason in ("end_turn", "stop", "length", "max_tokens"), \
-            f"[{protocol}] Unexpected stop_reason: {response.stop_reason}"
+        assert response.get_text() == "hello"
+        assert response.stop_reason in ("end_turn", "stop")
 
-    def test_chat_chinese(self, dgx_client):
-        """chat() 中文支持。"""
-        client, protocol = dgx_client
-        response = client.chat(
+    def test_request_is_serialized(self, client):
+        """请求体包含系统提示与用户消息（协议各自格式）。"""
+        c, protocol, transport = client
+        c.chat(
             messages=[Message(role="user", content="用一句话介绍北京")],
+            system="你是助手",
             max_tokens=1000,
         )
-        text = response.get_text()
-        # DGX 的 OpenAI 兼容层可能将全部 tokens 用于 reasoning，导致 text 为空
-        # 此时 stop_reason 应为 length（截断）
-        if not text:
-            # anthropic: stop_reason='max_tokens'; openai: stop_reason='length'
-            assert response.stop_reason in ("length", "max_tokens"), \
-                f"[{protocol}] Empty text but stop_reason={response.stop_reason}"
-        else:
-            assert len(text) > 0
+        body = transport.requests[0]
+        serialized = json.dumps(body, ensure_ascii=False)
+        assert "用一句话介绍北京" in serialized
+        assert "你是助手" in serialized
 
-    def test_chat_stream(self, dgx_client):
-        """chat_stream() 流式调用（通过 on_text 回调收集文本）。"""
-        client, protocol = dgx_client
+    def test_chat_stream(self, client):
+        """chat_stream() 通过 on_text 回调收集文本并返回累积响应。"""
+        c, protocol, transport = client
         text_parts = []
-
-        response = client.chat_stream(
-            messages=[Message(role="user", content="Count from 1 to 5, separated by commas.")],
+        response = c.chat_stream(
+            messages=[Message(role="user", content="Count from 1 to 5.")],
             max_tokens=500,
-            on_text=lambda t: text_parts.append(t),
+            on_text=text_parts.append,
         )
+        assert response.get_text() == "hello"
+        assert "".join(text_parts) == "hello"
+        assert response.stop_reason in ("end_turn", "stop")
 
-        # chat_stream 返回累积的 LLMResponse
-        assert response is not None
-        full_text = response.get_text()
-        # DGX 的 OpenAI 兼容层可能将全部 tokens 用于 reasoning，导致 text 为空
-        # 此时 stop_reason 应为 length/max_tokens（截断）——同 test_chat_chinese
-        if not full_text:
-            assert response.stop_reason in ("length", "max_tokens"), \
-                f"[{protocol}] Empty streamed text but stop_reason={response.stop_reason}"
-        # on_text 回调也应该收到内容（可能为空，取决于模型是否返回 reasoning）
-        # 不强制断言 on_text 有内容，因为 reasoning 模型的 text 部分可能延迟到达
-
-    def test_usage_returned(self, dgx_client):
+    def test_usage_returned(self, client):
         """chat() 返回 usage 信息。"""
-        client, protocol = dgx_client
-        response = client.chat(
+        c, protocol, _ = client
+        response = c.chat(
             messages=[Message(role="user", content="1+1=?")],
             max_tokens=500,
         )
         assert response.usage is not None
-        assert response.usage.input_tokens > 0, f"[{protocol}] Should have input_tokens"
-        assert response.usage.output_tokens > 0, f"[{protocol}] Should have output_tokens"
+        assert response.usage.input_tokens > 0
+        assert response.usage.output_tokens > 0
+
+    def test_tool_call_parsed(self, client, monkeypatch):
+        """工具调用块被正确解析（两条协议各自的字段形态）。"""
+        c, protocol, transport = client
+        transport._steps = [ScriptedTransport.tool_call("bash", {"command": "echo hi"})]
+        response = c.chat(
+            messages=[Message(role="user", content="run it")],
+            tools=[{"name": "bash", "description": "run",
+                    "input_schema": {"type": "object"}}],
+            max_tokens=100,
+        )
+        calls = response.get_tool_calls()
+        assert calls and calls[0].name == "bash"
+        assert "echo hi" in calls[0].arguments
 
 
 class TestChatStructuredTruncationRetry:

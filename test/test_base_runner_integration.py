@@ -1,7 +1,8 @@
 """Integration tests for BaseSessionRunner architecture.
 
-使用 DGX 本地端点测试，同时覆盖 Anthropic 和 OpenAI 两种协议。
-DGX 端点：http://192.168.3.3:8080（本地推理，不消耗 API 配额）。
+用剧本化假传输层（``ScriptedTransport``）跑完整回合，同时覆盖 Anthropic 和
+OpenAI 两种协议。原先直连 DGX 真机，依赖网络与模型随机性，既不稳也不验证
+cili 代码；现在断言的是「回合编排 / 工具执行 / 会话持久化 / usage 记账」。
 """
 
 from __future__ import annotations
@@ -13,9 +14,7 @@ import pytest
 
 from core.output_sink import OutputSink
 from core.session import SessionStore
-
-# 从 conftest 导入 DGX 配置工具
-from test.support import make_dgx_config, mid_system_unsupported
+from test.support import ScriptedTransport, make_dgx_config, patch_llm_transport
 
 # ── Fixtures ──────────────────────────────────────────────────────────────────
 
@@ -27,14 +26,14 @@ def protocol(request):
 
 
 @pytest.fixture
-def dgx_config(protocol, dgx_available):
-    """当前协议对应的 DGX Config。
+def dgx_config(monkeypatch, protocol, request):
+    """当前协议对应的配置，LLM 走剧本化假传输层。
 
-    依赖 dgx_available：服务器不可达时使用本 fixture 的测试整组跳过。
-    后端拒绝中途 system 时同样跳过：该模型无法运行本方案（设计 5.10.11）。
+    测试用 ``@pytest.mark.parametrize("dgx_config", [...], indirect=True)``
+    指定剧本；未指定时默认一条纯文本回复。
     """
-    if mid_system_unsupported(protocol):
-        pytest.skip(f"DGX {protocol} 后端不支持中途 system 消息（设计 5.10.11）")
+    steps = getattr(request, "param", None) or [ScriptedTransport.text("ok")]
+    patch_llm_transport(monkeypatch, steps)
     return make_dgx_config(protocol)
 
 
@@ -47,7 +46,6 @@ def workspace_uuid(tmp_path):
     都追加消息、越滚越大（曾导致 test_tool_execution 因 289 条历史而
     LLM 不再可靠调用工具）。
     """
-    import secrets
     import shutil
 
     from core.config import get_workspace_data_dir, upsert_workspace_entry
@@ -77,74 +75,66 @@ def test_workspace_dir(tmp_path):
 # ── Master Agent 集成测试（参数化协议）─────────────────────────────────────────
 
 
-@pytest.mark.integration
 class TestMasterAgentIntegration:
-    """Master Agent 集成测试：使用 DGX 端点，覆盖 Anthropic 和 OpenAI 协议。
+    """Master Agent 回合编排：剧本驱动，覆盖两种协议。"""
 
-    每个测试方法会被参数化运行两次：anthropic 协议和 openai 协议。
-    dgx_config fixture 依赖 dgx_available，服务器不可达时跳过。
-    """
-
-    def test_basic_conversation(self, dgx_config, workspace_uuid, test_workspace_dir, protocol):
-        """基本对话：2+2=4"""
+    @pytest.mark.parametrize("dgx_config", [
+        [ScriptedTransport.text("4")],
+    ], indirect=True)
+    def test_basic_conversation(self, dgx_config, workspace_uuid, test_workspace_dir):
+        """基本对话：回复进入 sink、消息落成 user → assistant。"""
         from core.session_runner import SessionRunner
 
-        runner = SessionRunner(dgx_config, role="master", cwd=str(test_workspace_dir), workspace_uuid=workspace_uuid)
+        runner = SessionRunner(dgx_config, role="master",
+                               cwd=str(test_workspace_dir), workspace_uuid=workspace_uuid)
         outputs = []
-
         runner.run(
             "What is 2 + 2? Reply with just the number.",
             sink=OutputSink(on_text=lambda t: outputs.append(t)),
         )
 
-        full_output = "".join(outputs)
-        assert "4" in full_output, f"[{protocol}] Expected '4' in output, got: {full_output}"
-        assert len(runner.messages) >= 2
+        assert "4" in "".join(outputs)
         assert runner.messages[0]["role"] == "user"
-        # 首条 user 之后是环境 system，assistant 在其后（设计 3.1.4）
         assert any(m["role"] == "assistant" for m in runner.messages)
         runner.cleanup()
 
-    def test_tool_execution(self, dgx_config, workspace_uuid, test_workspace_dir, protocol):
-        """工具调用：执行 bash 命令。
-
-        DGX 真机模型偶尔不调工具直接作答（非确定性）：最多重试两次，
-        两次都没调工具才算失败。
-        """
+    @pytest.mark.parametrize("dgx_config", [
+        [
+            ScriptedTransport.tool_call("bash", {"command": "echo Hello Test"}),
+            ScriptedTransport.text("命令输出是 Hello Test"),
+        ],
+    ], indirect=True)
+    def test_tool_execution(self, dgx_config, workspace_uuid, test_workspace_dir):
+        """工具调用：bash 真的执行，结果回到对话，第二轮拿到收尾文本。"""
         from core.session_runner import SessionRunner
 
         tool_calls = []
         tool_results = []
-        for _attempt in range(3):
-            runner = SessionRunner(dgx_config, role="master", cwd=str(test_workspace_dir), workspace_uuid=workspace_uuid)
-            tool_calls.clear()
-            tool_results.clear()
-            runner.run(
-                "Run the command 'echo Hello Test' and show me the output.",
-                sink=OutputSink(
-                    on_text=lambda t: None,
-                    on_tool_call=lambda name, inp, tid: tool_calls.append((name, inp, tid)),
-                    on_tool_result=lambda name, out, err, tid: tool_results.append((name, out, err, tid)),
-                ),
-            )
-            # 小输出内联到消息，不残留外部 .txt（见 test_tool_execution_creates_files）
-            runner.cleanup()
-            if tool_calls:
-                break
+        runner = SessionRunner(dgx_config, role="master",
+                               cwd=str(test_workspace_dir), workspace_uuid=workspace_uuid)
+        runner.run(
+            "Run the command 'echo Hello Test' and show me the output.",
+            sink=OutputSink(
+                on_text=lambda t: None,
+                on_tool_call=lambda name, inp, tid: tool_calls.append((name, inp, tid)),
+                on_tool_result=lambda name, out, err, tid: tool_results.append(
+                    (name, out, err, tid)),
+            ),
+        )
+        runner.cleanup()
 
-        assert len(tool_calls) > 0, f"[{protocol}] Should have called at least one tool"
-        tool_names = [tc[0] for tc in tool_calls]
-        assert "bash" in tool_names, f"[{protocol}] Expected 'bash', got: {tool_names}"
+        assert [tc[0] for tc in tool_calls] == ["bash"]
+        assert tool_results and "Hello Test" in tool_results[0][1]
 
-        bash_results = [tr for tr in tool_results if tr[0] == "bash"]
-        assert len(bash_results) > 0
-        assert "Hello Test" in bash_results[0][1], f"[{protocol}] Output: {bash_results[0][1]}"
-
-    def test_session_persistence(self, dgx_config, workspace_uuid, test_workspace_dir, protocol):
-        """会话持久化：跨 agent 实例加载消息。"""
+    @pytest.mark.parametrize("dgx_config", [
+        [ScriptedTransport.text("记住了")],
+    ], indirect=True)
+    def test_session_persistence(self, dgx_config, workspace_uuid, test_workspace_dir):
+        """会话持久化：跨 runner 实例加载同一会话的消息。"""
         from core.session_runner import SessionRunner
 
-        agent1 = SessionRunner(dgx_config, role="master", cwd=str(test_workspace_dir), workspace_uuid=workspace_uuid)
+        agent1 = SessionRunner(dgx_config, role="master",
+                               cwd=str(test_workspace_dir), workspace_uuid=workspace_uuid)
         session_id = agent1.current_session_id
 
         agent1.run(
@@ -157,38 +147,42 @@ class TestMasterAgentIntegration:
         assert msg_count_1 >= 2
         agent1.cleanup()
 
-        agent2 = SessionRunner(dgx_config, role="master", cwd=str(test_workspace_dir), workspace_uuid=workspace_uuid)
+        agent2 = SessionRunner(dgx_config, role="master",
+                               cwd=str(test_workspace_dir), workspace_uuid=workspace_uuid)
         agent2.switch_session(session_id)
 
-        assert len(agent2.messages) == msg_count_1, \
-            f"[{protocol}] Expected {msg_count_1} messages, got {len(agent2.messages)}"
+        assert len(agent2.messages) == msg_count_1
 
         from core.text_extract import real_user_text
-        user_msg = next(
-            (m for m in agent2.messages if "pineapple" in real_user_text(m)),
-            None
-        )
-        assert user_msg is not None, f"[{protocol}] 'pineapple' message not found"
+        assert any("pineapple" in real_user_text(m) for m in agent2.messages)
         agent2.cleanup()
 
-    def test_usage_tracking(self, dgx_config, workspace_uuid, test_workspace_dir, protocol):
-        """使用量追踪。"""
+    @pytest.mark.parametrize("dgx_config", [
+        [ScriptedTransport.text("hello")],
+    ], indirect=True)
+    def test_usage_tracking(self, dgx_config, workspace_uuid, test_workspace_dir):
+        """使用量追踪：一次调用计入 1 次 API、输入/输出 token。"""
         from core.session_runner import SessionRunner
 
-        runner = SessionRunner(dgx_config, role="master", cwd=str(test_workspace_dir), workspace_uuid=workspace_uuid)
+        runner = SessionRunner(dgx_config, role="master",
+                               cwd=str(test_workspace_dir), workspace_uuid=workspace_uuid)
         runner.run("Say 'hello'", sink=OutputSink(on_text=lambda t: None))
 
         usage = runner.get_usage()
-        assert usage["api_calls"] >= 1, f"[{protocol}] Should have at least 1 API call"
+        assert usage["api_calls"] >= 1
         assert usage["input_tokens"] > 0
         assert usage["output_tokens"] > 0
         runner.cleanup()
 
-    def test_session_switch(self, dgx_config, workspace_uuid, test_workspace_dir, protocol):
-        """会话切换。"""
+    @pytest.mark.parametrize("dgx_config", [
+        [ScriptedTransport.text("ok")],
+    ], indirect=True)
+    def test_session_switch(self, dgx_config, workspace_uuid, test_workspace_dir):
+        """会话切换：切到新会话为空，切回旧会话恢复消息。"""
         from core.session_runner import SessionRunner
 
-        runner = SessionRunner(dgx_config, role="master", cwd=str(test_workspace_dir), workspace_uuid=workspace_uuid)
+        runner = SessionRunner(dgx_config, role="master",
+                               cwd=str(test_workspace_dir), workspace_uuid=workspace_uuid)
 
         session1_id = runner.current_session_id
         runner.run("Session 1 message", sink=OutputSink(on_text=lambda t: None))
@@ -198,40 +192,26 @@ class TestMasterAgentIntegration:
 
         new_session = SessionStore.create_new_session(runner.sessions_dir, "Test Session 2")
         runner.switch_session(new_session.session_id)
-        assert len(runner.messages) == 0, f"[{protocol}] New session should be empty"
+        assert len(runner.messages) == 0
 
         runner.run("Session 2 message", sink=OutputSink(on_text=lambda t: None))
 
         runner.switch_session(session1_id)
-        assert len(runner.messages) == session1_msg_count, \
-            f"[{protocol}] Expected {session1_msg_count} messages after switch back"
+        assert len(runner.messages) == session1_msg_count
         runner.cleanup()
 
 
-# ── Agent 集成测试（mock load_config 注入 DGX）─────────────────────────────
+# ── Agent 集成测试（worker 角色，剧本驱动）─────────────────────────────
 
 
-@pytest.mark.integration
 class TestAgentIntegration:
-    """Agent 集成测试：mock load_config() 注入 DGX 配置。
+    """Agent 集成测试：worker 角色跑完整自主回合。"""
 
-    Agent 内部调用 load_config()，通过 mock 注入 DGX 配置。
-    同时覆盖 anthropic / openai 两种协议。
-    服务器不可达时整类跳过（dgx_available）。
-    """
-
-    @pytest.fixture(autouse=True)
-    def _require_dgx(self, dgx_available):
-        """本类所有测试均发起真实 DGX 调用；不可达即跳过。"""
-        yield
-
-    def _run_agent(self, task, test_workspace_dir, protocol, exec_id=None):
-        """创建并运行 Worker Agent（DGX 配置直传）。"""
+    def _run_agent(self, dgx_config, task, test_workspace_dir, exec_id=None):
+        """创建并运行 Worker Agent。"""
         from core.session_runner import SessionRunner
 
-        if mid_system_unsupported(protocol):
-            pytest.skip(f"DGX {protocol} 后端不支持中途 system 消息（设计 5.10.11）")
-        dgx_config = make_dgx_config(protocol)
+        dgx_config = make_dgx_config(dgx_config.providers["dgx"].protocol)
         # session_dir 与 exec_id 必须同名：新格式里 SessionStore 的会话目录是
         # sessions_dir/exec_id，目录名与 exec_id 不一致时消息会落到另一个目录。
         exec_id = exec_id or f"agent_{secrets.token_hex(4)}"
@@ -252,61 +232,62 @@ class TestAgentIntegration:
 
         return result, session_dir
 
-    @pytest.mark.parametrize("protocol", ["anthropic", "openai"])
-    def test_basic_execution(self, protocol, test_workspace_dir):
-        """Agent 基本执行。"""
+    @pytest.mark.parametrize("dgx_config", [
+        [
+            ScriptedTransport.tool_call("bash", {"command": "echo Agent Test"}),
+            ScriptedTransport.text("输出是 Agent Test"),
+        ],
+    ], indirect=True)
+    def test_basic_execution(self, dgx_config, test_workspace_dir):
+        """Agent 基本执行：调工具 → 交付总结，消息落盘。"""
         result, session_dir = self._run_agent(
+            dgx_config,
             "Run the command 'echo Agent Test' and report the output.",
-            test_workspace_dir, protocol,
+            test_workspace_dir,
         )
 
-        assert result["status"] in ("completed", "timeout"), \
-            f"[{protocol}] Unexpected status: {result['status']}"
+        assert result["status"] in ("completed", "timeout")
         if result["status"] == "completed":
-            assert "summary" in result
-            assert "Agent Test" in result.get("summary", ""), \
-                f"[{protocol}] Expected 'Agent Test' in summary"
+            assert "Agent Test" in result.get("summary", "")
+        assert len(_read_agent_messages(session_dir)) > 0
 
-        messages = _read_agent_messages(session_dir)
-        assert len(messages) > 0, f"[{protocol}] Agent should have messages"
-
-    @pytest.mark.parametrize("protocol", ["anthropic", "openai"])
-    def test_tool_execution_creates_files(self, protocol, test_workspace_dir):
-        """Agent 工具调用：输出内联到消息，小输出的外部文件应被清理。"""
+    @pytest.mark.parametrize("dgx_config", [
+        [
+            ScriptedTransport.tool_call("bash", {"command": "ls -la"}),
+            ScriptedTransport.text("目录里有若干文件"),
+        ],
+    ], indirect=True)
+    def test_tool_execution_creates_files(self, dgx_config, test_workspace_dir):
+        """Agent 工具调用：小输出内联进消息，不残留外部 .txt 文件。"""
         result, session_dir = self._run_agent(
+            dgx_config,
             "Use bash to run 'ls -la' in the current directory and report what files you see.",
-            test_workspace_dir, protocol,
+            test_workspace_dir,
         )
 
-        assert result["status"] in ("completed", "timeout"), \
-            f"[{protocol}] Unexpected status: {result['status']}"
+        assert result["status"] in ("completed", "timeout")
         if result["status"] == "completed":
-            # Small outputs are inlined in messages; external .txt files should
-            # be cleaned up (no orphaned files).
-            output_files = list(session_dir.glob("call_*.txt"))
-            assert len(output_files) == 0, \
-                f"[{protocol}] Small output files should be cleaned up, found: {output_files}"
-            # Content is still persisted in messages
+            assert list(session_dir.glob("call_*.txt")) == []
             messages = _read_agent_messages(session_dir)
             tool_results = [
                 block for msg in messages if msg.get("role") == "user"
                 for block in (msg.get("content") if isinstance(msg.get("content"), list) else [])
                 if isinstance(block, dict) and block.get("type") == "tool_result"
             ]
-            assert any(
-                tr.get("content") for tr in tool_results
-            ), f"[{protocol}] Tool results should be inlined in messages"
+            assert any(tr.get("content") for tr in tool_results)
 
-    def test_cron_session_persistence(self, test_workspace_dir):
+    @pytest.mark.parametrize("dgx_config", [
+        [
+            ScriptedTransport.tool_call("bash", {"command": "echo Cron Test"}),
+            ScriptedTransport.text("输出是 Cron Test"),
+        ],
+    ], indirect=True)
+    def test_cron_session_persistence(self, dgx_config, test_workspace_dir):
         """Cron 风格的会话持久化（exec_id）。"""
-        protocol = "anthropic"
         exec_id = "exec_abc123"
         session_dir = test_workspace_dir / "cron_sessions" / exec_id
         session_dir.mkdir(parents=True, exist_ok=True)
 
-        if mid_system_unsupported(protocol):
-            pytest.skip(f"DGX {protocol} 后端不支持中途 system 消息（设计 5.10.11）")
-        dgx_config = make_dgx_config(protocol)
         from core.session_runner import SessionRunner
         runner = SessionRunner(
             dgx_config,
@@ -365,6 +346,3 @@ def _read_agent_messages(session_dir):
     with open(index_file, "r", encoding="utf-8") as f:
         data = json.load(f)
     return data.get("messages", [])
-
-
-# ── 单元测试（不依赖 DGX，纯逻辑）─────────────────────────────────────────────

@@ -25,7 +25,7 @@ from core.llm.types import (
 from core.tools.base import Tool, ToolResult
 
 # ── DGX 本地 LLM 端点 ──
-from test.support import make_dgx_config
+from test.support import ScriptedTransport, make_dgx_config, patch_llm_transport
 
 # ══════════════════════════════════════════════════════════════════════════════
 # 辅助工具
@@ -359,156 +359,86 @@ class TestAdapterImageSerialization:
 
 # ══════════════════════════════════════════════════════════════════════════════
 # DGX 集成测试：真实 LLM 调用，验证图片被正确识别
-# ══════════════════════════════════════════════════════════════════════════════
+class TestMultimodalProtocols:
+    """多模态请求在两种协议下都正确序列化（剧本化假传输层）。
 
-
-@pytest.mark.integration
-class TestMultimodalDGX:
-    """使用 DGX 本地端点的真实 LLM 图片识别测试。
-
-    参数化覆盖 Anthropic 和 OpenAI 两套接口。
-    依赖 dgx_available：服务器不可达时整类跳过（A45 §2.1）。
+    原先连 DGX 真机验证「模型能看见图」，测的是模型能力；现在断言
+    cili 的适配层把图片放进了请求、并把回复解析出来。
     """
 
     @pytest.fixture(params=["anthropic", "openai"], ids=["anthropic", "openai"])
-    def dgx_client(self, request, dgx_available):
+    def client(self, request, monkeypatch):
+        transport = patch_llm_transport(
+            monkeypatch, [ScriptedTransport.text("红色矩形")])
         config = make_dgx_config(request.param)
         client = create_llm_client(config.model_for_role("master"))
-        yield client, request.param
+        yield client, request.param, transport
         client.close()
 
-    @staticmethod
-    def _skip_if_no_vision(protocol):
-        from test.support import image_input_unsupported
-
-        if image_input_unsupported(protocol):
-            pytest.skip(f"DGX {protocol} 网关不接受图片输入")
-
-    def test_connection(self, dgx_client):
-        """DGX 端点可达。"""
-        client, protocol = dgx_client
-        success, msg = client.test_connection()
-        assert success is True, f"[{protocol}] 连接失败: {msg}"
-
-    def test_image_recognition_direct(self, dgx_client, tmp_path):
-        """直接向 LLM 发送含图片的 Message，验证模型能"看到"图片。
-
-        发送一张白色背景 + 中央红色矩形的 PNG，询问模型图片内容。
-        如果模型能识别出"红色"或"矩形"等关键特征，说明图片正确传递。
-        """
-        client, protocol = dgx_client
-
-        # 生成测试图片：白底 + 红矩形
-        self._skip_if_no_vision(protocol)
+    def _image_message(self, tmp_path):
         img_path = str(tmp_path / "red_rect.png")
         _make_test_image(img_path, width=300, height=200)
         with open(img_path, "rb") as f:
-            raw_png = f.read()
-        b64_data = base64.b64encode(raw_png).decode()
-
-        # 构造含图片的消息
-        text_block = {
-            "type": "text",
-            "text": "请描述这张图片的内容。图片中有什么颜色和形状？请简短回答。",
-        }
-
-        # 使用 Message 对象，content 为 list[dict] 传给 adapter
-        msg = Message(role="user", content=[
-            TextBlock(text=text_block["text"]),
+            b64_data = base64.b64encode(f.read()).decode()
+        return Message(role="user", content=[
+            TextBlock(text="请描述这张图片的内容。"),
             ImageBlock(data=b64_data, mime_type="image/png"),
         ])
 
-        response = client.chat(messages=[msg], max_tokens=500)
-        reply = response.get_text()
+    def test_connection(self, client):
+        """最小请求走通（连通性探针路径）。"""
+        c, protocol, _ = client
+        success, msg = c.test_connection()
+        assert success is True, f"[{protocol}] 连接失败: {msg}"
 
-        # 验证：回复应包含对图片的描述，而非"无法看到图片"
-        # 注意：DGX 的 reasoning 模型可能将 tokens 全用于推理，导致文本为空
-        if not reply:
-            pytest.skip(f"[{protocol}] 模型无文本输出（可能全用于 reasoning）")
+    def test_image_recognition_direct(self, client, tmp_path):
+        """直接发送含图片的消息：图片数据出现在请求体里，回复被解析。"""
+        c, protocol, transport = client
+        response = c.chat(messages=[self._image_message(tmp_path)], max_tokens=500)
+        assert response.get_text() == "红色矩形"
 
-        # 检查回复中是否包含关键视觉特征（红色或矩形）
-        reply_lower = reply.lower().strip()
-        visual_keywords = [
-            "红", "rect", "长方形", "正方形", "形状", "color", "颜色", "red", "rectangle",
-            "白色", "背景", "图像", "图片"
-        ]
-        matched = [kw for kw in visual_keywords if kw in reply_lower]
-        has_visual_keywords = len(matched) > 0
-        assert has_visual_keywords, \
-            f"[{protocol}] 模型似乎未看到图片。reply repr={repr(reply[:300])}, matched={matched}"
+        body = json.dumps(transport.requests[0], ensure_ascii=False)
+        if protocol == "anthropic":
+            assert '"type": "image"' in body or '"type":"image"' in body
+            assert '"media_type": "image/png"' in body or '"media_type":"image/png"' in body
+        else:
+            assert "image_url" in body
+            assert "data:image/png;base64," in body
 
-    def test_image_in_tool_result(self, dgx_client, tmp_path):
-        """模拟 read 工具返回图片：tool_result 的 content 为 list（含 image block）。
+    def test_image_in_tool_result(self, client, tmp_path):
+        """工具结果里的图片（list content）在两种协议下都不丢。"""
+        from core.llm.types import ToolCallBlock
 
-        验证图片在 tool_result 中传递时 LLM 能正确识别。
-        """
-        client, protocol = dgx_client
-
-        # 生成测试图片
-        self._skip_if_no_vision(protocol)
+        c, protocol, transport = client
         img_path = str(tmp_path / "test_rect.png")
         _make_test_image(img_path, width=200, height=150)
         with open(img_path, "rb") as f:
             b64_data = base64.b64encode(f.read()).decode()
 
-        from core.llm.types import ToolCallBlock
-
-        # 模拟 tool_result 消息（与 _resolve_tool_results 输出格式一致）
         tool_result_content = [
             {"type": "text", "text": f"[Image: {img_path}]"},
-            {
-                "type": "image",
-                "source": {
-                    "type": "base64",
-                    "media_type": "image/png",
-                    "data": b64_data,
-                },
-            },
+            {"type": "image", "source": {"type": "base64",
+                                          "media_type": "image/png",
+                                          "data": b64_data}},
         ]
-
-        # 构造对话：assistant 调用工具 → user 返回工具结果
         messages = [
-            Message(
-                role="user",
-                content="请帮我查看 test_rect.png 这张图片的内容",
-            ),
-            Message(
-                role="assistant",
-                content=[
-                    TextBlock(text="我来查看这张图片。"),
-                    # OpenAI 要求 assistant 有 tool_calls 才能跟 tool 消息
-                    ToolCallBlock(id="test-tool-id", name="read", arguments='{"file_path": "test_rect.png"}'),
-                ],
-            ),
-            Message(
-                role="user",
-                content=[
-                    ToolResultBlock(
-                        tool_use_id="test-tool-id",
-                        content=tool_result_content,  # list[dict] 含图片
-                    ),
-                    TextBlock(text="请描述你看到的图片内容，简短回答颜色和形状。"),
-                ],
-            ),
+            Message(role="user", content="请帮我查看 test_rect.png 这张图片的内容"),
+            Message(role="assistant", content=[
+                TextBlock(text="我来查看这张图片。"),
+                ToolCallBlock(id="test-tool-id", name="read",
+                              arguments='{"file_path": "test_rect.png"}'),
+            ]),
+            Message(role="user", content=[
+                ToolResultBlock(tool_use_id="test-tool-id", content=tool_result_content),
+                TextBlock(text="请描述你看到的图片内容，简短回答颜色和形状。"),
+            ]),
         ]
 
-        response = client.chat(messages=messages, max_tokens=500)
-        reply = response.get_text()
+        response = c.chat(messages=messages, max_tokens=500)
+        assert response.get_text() == "红色矩形"
 
-        if not reply:
-            pytest.skip(f"[{protocol}] 模型无文本输出（可能全用于 reasoning）")
-
-        reply_lower = reply.lower().strip()
-        # 更全面的关键词匹配
-        visual_keywords = [
-            "红", "rect", "长方形", "正方形", "形状", "color", "颜色", "red", "rectangle",
-            "白色", "背景", "图像", "图片"
-        ]
-        # 调试输出：打印 reply 的 repr 以便排查编码问题
-        matched = [kw for kw in visual_keywords if kw in reply_lower]
-        has_visual_keywords = len(matched) > 0
-        assert has_visual_keywords, \
-            f"[{protocol}] 工具结果中的图片未被识别。reply repr={repr(reply[:300])}, matched={matched}"
+        body = json.dumps(transport.requests[0], ensure_ascii=False)
+        assert b64_data[:32] in body, f"[{protocol}] 工具结果中的图片数据未进入请求"
 
 
 # ══════════════════════════════════════════════════════════════════════════════
