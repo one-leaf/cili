@@ -8,7 +8,12 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from core.kernel.contracts import HOOK_POINTS, HookSemantics
+from core.kernel.contracts import (
+    HOOK_POINTS,
+    RESERVED_HOOK_POINTS,
+    WIRED_HOOK_POINTS,
+    HookSemantics,
+)
 from core.kernel.hooks import HookBus, HookRegistrationError
 
 
@@ -30,6 +35,35 @@ def test_hook_points_match_design():
     assert HOOK_POINTS["turn/stopping"] is HookSemantics.SERIAL
     assert HOOK_POINTS["llm/stream"] is HookSemantics.EMIT
     assert HOOK_POINTS["turn/start"] is HookSemantics.WATERFALL
+
+
+def test_hook_points_split_wired_and_reserved():
+    """全集 = 已接线 ∪ 预留，两者不相交；预留集合是有意未接的点。"""
+    assert set(HOOK_POINTS) == set(WIRED_HOOK_POINTS) | set(RESERVED_HOOK_POINTS)
+    assert not (set(WIRED_HOOK_POINTS) & set(RESERVED_HOOK_POINTS))
+    # 语义以全集为准，拆出的子集不得改写语义
+    for name, sem in WIRED_HOOK_POINTS.items():
+        assert HOOK_POINTS[name] is sem
+    for name, sem in RESERVED_HOOK_POINTS.items():
+        assert HOOK_POINTS[name] is sem
+
+
+def test_every_wired_hook_has_a_dispatch_site():
+    """WIRED 集合里的每个点都能在 core/ 里找到分发调用。
+
+    防止「声明已接线但忘了插分发」——reserved 点不在此列（它们故意没有落点）。
+    """
+    import pathlib
+    import re
+
+    core_dir = pathlib.Path(__file__).resolve().parent.parent / "core"
+    source = "\n".join(
+        p.read_text(encoding="utf-8") for p in core_dir.rglob("*.py")
+    )
+    for hook in WIRED_HOOK_POINTS:
+        # 分发调用形如 hooks_bridge.<sem>(..., "<hook>" ...)，跨行也要匹配
+        pattern = re.compile(r'hooks_bridge\.\w+\([^)]*"' + re.escape(hook) + r'"', re.S)
+        assert pattern.search(source), f"WIRED 钩子 {hook} 找不到分发调用"
 
 
 def test_unknown_hook_rejected(bus):
@@ -312,3 +346,25 @@ class TestLoopHookSequence:
         runner._hook_bus = bus
         with patch.object(runner, "_call_llm", return_value=_text_response()):
             runner.run("你好")
+
+
+def test_turn_resume_fires_on_resume_path(runner):
+    """turn/resume 在恢复路径分发：三条恢复路径都汇到 _resume_loop。"""
+    from unittest.mock import patch
+
+    seen = []
+
+    class _Recorder:
+        def __call__(self, **kw):
+            seen.append(kw.get("reason"))
+            return None
+
+    bus, _ = _recording_bus()
+    bus.on("turn/resume", _Recorder(), priority=10)
+    bus.freeze()
+    runner._hook_bus = bus
+
+    with patch.object(runner, "_call_llm", return_value=_text_response()):
+        runner.resume_after_ask_user()
+
+    assert seen == ["ask_user"]

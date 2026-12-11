@@ -52,6 +52,7 @@ from core.session import (
     generate_short_id,
     set_turn_user_intent,
 )
+from core.session_runner_runtime import hooks_bridge
 from core.session_runner_runtime.loop import Loop, LoopPolicy
 from core.time_utils import now_str
 from core.tools.deepseek_web import SERVER_TOOL_NAMES
@@ -1285,13 +1286,16 @@ class SessionRunner(BaseSessionRunner):
         return len(settled)
 
     def _resume_loop(self, sink: OutputSink | None = None,
-                     interface: str | None = None) -> None:
+                     interface: str | None = None, *, reason: str = "") -> None:
         """共享恢复路径：重新进入 interactive 循环，不重置本轮迭代计数。
 
         后台完成回调来自 agent_tool/background 多个线程；非阻塞锁保证同一
         runner 同时只有一个恢复循环（原先 is_running() 的 check-then-act 有竞态）。
         ``interface`` 非 None 时：拿到锁后声明驱动接口，循环结束再复位——
         只有真正执行恢复的线程才动接口，抢锁失败直接返回、不干扰在跑的回合。
+
+        ``turn/resume`` 在这里分发（三条恢复路径的共同落点）：``reason`` 说明
+        是谁触发的恢复（ask_user / notification / watchdog），空串表示未标注。
         """
         if not self._resume_lock.acquire(blocking=False):
             logger.warning(f"[SessionRunner:{self.role}] 恢复循环已在运行，忽略重复 resume")
@@ -1304,6 +1308,9 @@ class SessionRunner(BaseSessionRunner):
             self._running = True
             self.sink = layer_sink(self.default_sink, sink)
             self._turn_has_custom_sink = sink is not None and sink is not self.default_sink
+            # turn/resume：恢复一个带占位符的会话（§4.2 #14）。waterfall，监听器
+            # 返回 None 即交棒；当前没有监听器，分发仅为契约完整与未来接入点。
+            hooks_bridge.waterfall(self, "turn/resume", state=self, reason=reason)
             try:
                 # 恢复路径（ask_user / 审批唤醒 / 重启后续跑）不经过 _run_interactive：
                 # attach_session 已清 overlay，旧会话要在这里补 baseline/环境。
@@ -1326,7 +1333,7 @@ class SessionRunner(BaseSessionRunner):
 
     def resume_after_ask_user(self, sink: OutputSink | None = None) -> None:
         """Resume session loop after ask_user tool result has been injected."""
-        self._resume_loop(sink=sink)
+        self._resume_loop(sink=sink, reason="ask_user")
 
     def _resume_interface(self) -> str | None:
         """恢复回合沿用的驱动接口：当前已声明则不动（None），否则回退最近一次。
@@ -1354,7 +1361,8 @@ class SessionRunner(BaseSessionRunner):
                 return
         except Exception:  # noqa: BLE001
             logger.debug("[SessionRunner] 待答占位检查失败", exc_info=True)
-        self._resume_loop(sink=sink, interface=interface or self._resume_interface())
+        self._resume_loop(sink=sink, interface=interface or self._resume_interface(),
+                          reason="notification")
 
     def _handle_background_session_complete(self, task_id: str, status: str) -> None:
         """后台 session 完成后自动恢复 master 循环（如果 master 空闲）。
@@ -1389,7 +1397,8 @@ class SessionRunner(BaseSessionRunner):
             return
         # 使用 default_sink（发布到全局事件总线）
         logger.info(f"[SessionRunner:{self.role}] 后台任务 {task_id} 完成，自动恢复 master 循环")
-        self._resume_loop(sink=self.default_sink, interface=self._resume_interface())
+        self._resume_loop(sink=self.default_sink, interface=self._resume_interface(),
+                          reason="notification")
 
     def _image_history_mode(self) -> str:
         """当前图片历史策略：full | current_turn。"""

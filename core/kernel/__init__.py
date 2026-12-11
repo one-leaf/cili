@@ -7,11 +7,18 @@
 真实的回合编排在 ``core.session_runner_runtime.loop``；内核不持有第二套循环。
 """
 
-from core.kernel.contracts import HOOK_POINTS, HookSemantics
+from core.kernel.contracts import (
+    HOOK_POINTS,
+    RESERVED_HOOK_POINTS,
+    WIRED_HOOK_POINTS,
+    HookSemantics,
+)
 from core.kernel.hooks import HookBus, HookRegistrationError
 
 __all__ = [
     "HOOK_POINTS",
+    "RESERVED_HOOK_POINTS",
+    "WIRED_HOOK_POINTS",
     "HookRegistrationError",
     "HookBus",
     "HookSemantics",

@@ -20,20 +20,29 @@ class HookSemantics(str, Enum):
     SERIAL = "serial"        # 顺序调用、异常传播、只用于收口决策
 
 
-#: 14 个钩子点（§4.2）。名称与语义绑死，新增必须同步设计文档。
-HOOK_POINTS: dict[str, HookSemantics] = {
+#: 已接线的钩子点：这些点在运行期真的有分发调用。
+WIRED_HOOK_POINTS: dict[str, HookSemantics] = {
     "turn/start": HookSemantics.WATERFALL,
     "agent/pre-step": HookSemantics.WATERFALL,
-    "agent/request": HookSemantics.WATERFALL,
     "llm/pre-call": HookSemantics.WATERFALL,
+    "step/end": HookSemantics.EMIT,
+    "turn/stopping": HookSemantics.SERIAL,
+    "turn/end": HookSemantics.EMIT,
+    "turn/resume": HookSemantics.WATERFALL,
+}
+
+#: 预留钩子点：契约已定、语义已写进设计文档，但当前没有分发点。
+#: 声明而非删除，是因为它们对应设计文档 §4.2 的明确位置；接上时只需在
+#: 对应位置加一次分发调用，语义表格不用重写。注册到这些点的监听器当下不会触发。
+RESERVED_HOOK_POINTS: dict[str, HookSemantics] = {
+    "agent/request": HookSemantics.WATERFALL,
     "llm/error": HookSemantics.WATERFALL,
     "llm/stream": HookSemantics.EMIT,
     "tools/pre-execute": HookSemantics.SERIAL,
     "tools/execute": HookSemantics.AROUND,
     "tools/post-execute": HookSemantics.WATERFALL,
     "tools/result": HookSemantics.EMIT,
-    "step/end": HookSemantics.EMIT,
-    "turn/stopping": HookSemantics.SERIAL,
-    "turn/end": HookSemantics.EMIT,
-    "turn/resume": HookSemantics.WATERFALL,
 }
+
+#: 14 个钩子点全集（§4.2）。名称与语义绑死，新增必须同步设计文档。
+HOOK_POINTS: dict[str, HookSemantics] = {**WIRED_HOOK_POINTS, **RESERVED_HOOK_POINTS}
