@@ -4,11 +4,13 @@
 
 - ``emit``：全部调用，忽略返回值，异常记日志后吞掉（观察点不能拖垮主流程）。
 - ``waterfall``：顺序调用；监听器返回非 ``None`` 即短路，值为最终结果。
-  安全类钩子（``tools/pre-execute``）在监听器抛异常时 fail-closed，见 ``fail_closed`` 参数。
+  监听器抛异常默认记日志跳过；``fail_closed=True`` 时抛出（安全类钩子用）。
+  注意：当前没有调用点传 ``fail_closed``，安全点 ``tools/pre-execute`` 仍是预留点。
 - ``around``：中间件链，每层拿到 ``call_next`` 可包装执行。
 - ``serial``：顺序调用，异常传播（收口决策不允许被静默吞掉）。
 
-注册时按 ``priority``（小者先，步长 10）排序并编译成元组；分发期不排序。
+分发方法会校验自身语义与 ``HOOK_POINTS`` 的声明一致，不符即抛 ``RuntimeError``。
+``freeze()`` 时按 ``priority``（小者先，步长 10）排序并编译成元组；分发期不排序。
 """
 
 from __future__ import annotations
@@ -18,7 +20,11 @@ import threading
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
-from core.kernel.contracts import HOOK_POINTS
+from core.kernel.contracts import (
+    HOOK_POINTS,
+    RESERVED_HOOK_POINTS,
+    HookSemantics,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -51,11 +57,21 @@ class HookBus:
         self._frozen = False
 
     def on(self, hook: str, listener: Listener, *, priority: int = 50) -> None:
-        """注册监听器。``priority`` 小者先执行；同值按注册顺序。"""
+        """注册监听器。``priority`` 小者先执行；同值按注册顺序。
+
+        注册到 ``RESERVED_HOOK_POINTS`` 的点会告警而不是静默接受：这些点当前
+        没有分发调用，监听器永远不触发。拒绝注册会让「先写好监听器、等接线」
+        的用法无法表达，因此选择告警 + 保留（``has()`` 如实反映已注册）。
+        """
         if hook not in HOOK_POINTS:
             raise HookRegistrationError(f"未声明的钩子点: {hook}")
         if self._frozen:
             raise HookRegistrationError("HookBus 已冻结，不能再注册监听器")
+        if hook in RESERVED_HOOK_POINTS:
+            logger.warning(
+                "[hook] %s 是预留钩子点，当前没有分发调用：监听器注册成功但不会被触发",
+                hook,
+            )
         with self._lock:
             self._seq += 1
             self._entries.setdefault(hook, []).append(
@@ -71,9 +87,14 @@ class HookBus:
             }
             self._frozen = True
 
-    def _listeners(self, hook: str) -> tuple[Listener, ...]:
+    def _listeners(self, hook: str, semantics: HookSemantics) -> tuple[Listener, ...]:
         if not self._frozen:
             raise RuntimeError("HookBus 未冻结：装配结束后必须调用 freeze()")
+        declared = HOOK_POINTS.get(hook)
+        if declared is not None and declared is not semantics:
+            raise RuntimeError(
+                f"钩子点 {hook} 声明的语义是 {declared.value}，却用 {semantics.value} 分发"
+            )
         return self._compiled.get(hook, ())
 
     def has(self, hook: str) -> bool:
@@ -84,7 +105,7 @@ class HookBus:
 
     def emit(self, hook: str, **payload: Any) -> None:
         """全部调用，忽略返回值；异常只记日志。"""
-        for listener in self._listeners(hook):
+        for listener in self._listeners(hook, HookSemantics.EMIT):
             try:
                 listener(**payload)
             except Exception:  # noqa: BLE001 —— 观察点异常不得影响主流程
@@ -96,8 +117,12 @@ class HookBus:
         """顺序调用，首个非 ``None`` 返回值即短路结果；全交棒时返回 ``default``。
 
         ``fail_closed``：监听器抛异常时直接抛出（安全类钩子用），否则记日志跳过。
+
+        返回值**当前不被任何调用点消费**（§十三 缺陷 #6）。若监听器返回了非 None
+        而调用方丢弃了它，这里记一条告警——把「声明了决策能力、实际没人用」从
+        静默失败变成显式信号，接线后告警自然消失。
         """
-        for listener in self._listeners(hook):
+        for listener in self._listeners(hook, HookSemantics.WATERFALL):
             try:
                 result = listener(**payload)
             except Exception:
@@ -107,12 +132,16 @@ class HookBus:
                 logger.exception("[hook] %s 监听器异常（已跳过）", hook)
                 continue
             if result is not None:
+                logger.warning(
+                    "[hook] %s 的监听器返回了非 None，但调用点当前丢弃返回值，"
+                    "该决策不会生效（见设计 §十三 #6）", hook,
+                )
                 return result
         return default
 
     def around(self, hook: str, call: Callable[[], Any], **payload: Any) -> Any:
         """中间件链：最内层是 ``call``，每层监听器接收 ``call_next``。"""
-        listeners = self._listeners(hook)
+        listeners = self._listeners(hook, HookSemantics.AROUND)
 
         def build(index: int) -> Callable[[], Any]:
             if index >= len(listeners):
@@ -124,5 +153,5 @@ class HookBus:
 
     def serial(self, hook: str, **payload: Any) -> None:
         """顺序调用，异常传播（收口决策不允许被静默吞掉）。"""
-        for listener in self._listeners(hook):
+        for listener in self._listeners(hook, HookSemantics.SERIAL):
             listener(**payload)

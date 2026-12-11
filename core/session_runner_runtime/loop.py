@@ -33,7 +33,7 @@ from core.tools.permission import (
     judge_unavailable_text,
     no_channel_text,
 )
-from core.tools.result import Await
+from core.tools.result import Await, Conclude
 
 logger = logging.getLogger(__name__)
 
@@ -147,6 +147,10 @@ class LoopTurnState:
     consecutive_failures: int = 0
     wait_for_external: bool = False
     external_already: bool = False
+    # 工具批带了 Conclude：本回合到此为止（不改等待语义，只是「不再请求」）
+    conclude_turn: bool = False
+    # 本批工具结果里的回合结论；loop 层据此在回合关闭时发 turn/stopping（§十三 #1）
+    batch_conclusions: list = field(default_factory=list)
     loop_history: list[tuple[str, tuple]] = field(default_factory=list)
     loop_warned_at: int = 0
 
@@ -214,11 +218,17 @@ class Loop:
         self.runner = runner
         self.policy = policy
         self.phase_machine = PhaseMachine(policy)
+        # 本回合是否因等待外部输入而挂起（turn/end 的 outcome 读它，§十三 #5）
+        self._waiting_for_external = False
 
     # ─── 入口 ───────────────────────────────────────────────────────
 
-    def run_interactive(self) -> None:
-        """交互回合循环主体（run()/resume_* 薄入口调用）。"""
+    def run_interactive(self, reason: str = "new") -> None:
+        """交互回合循环主体（run()/resume_* 薄入口调用）。
+
+        ``reason`` 透传给 ``turn/start``：``new`` 新回合 / ``resume`` 恢复回合。
+        由调用方显式传入，避免从 runner 读「是否在恢复」这种隐式标志（有竞态）。
+        """
         runner = self.runner
         # 入口结算过期审批（只结算、不恢复）：重启/淘汰后首次加载或看门狗
         # 未覆盖时，避免用户新消息被误判为旧审批的答案。duck-typing：测试替身可缺。
@@ -226,17 +236,51 @@ class Loop:
         if callable(settle):
             settle()
         # turn/start：入口排空后台子代理已完成的通知（提供者注册在 priority=10），
-        # 注入到 messages，LLM 第一轮即可见
-        hooks_bridge.waterfall(runner, "turn/start", state=runner)
-        runner._sync_to_session()
-        runner.session.save()
-        self._run_loop(autonomous=False)
-        # 异常路径不发 turn/end：保持原有「异常上抛」语义，收尾由 P1 persistence 承接
-        hooks_bridge.emit(
-            runner, "turn/end", state=runner,
-            status="stopped" if runner._stopped else "completed",
-            summary=self._last_assistant_text(),
-        )
+        # 注入到 messages，LLM 第一轮即可见。
+        hooks_bridge.waterfall(runner, "turn/start", state=runner, reason=reason)
+        # 与 autonomous 一致走 finally：异常路径同样发 turn/end（§十三 #4）。
+        # 入口落盘也放进 try：它抛异常时回合同样已经打开，观察者要收到 turn/end。
+        self._waiting_for_external = False
+        status, summary = "completed", ""
+        try:
+            runner._sync_to_session()
+            runner.session.save()
+            self._run_loop(autonomous=False)
+            summary = self._last_assistant_text()
+            if runner._stopped:
+                status = "stopped"
+        except BaseException:
+            status = "error"
+            raise
+        finally:
+            # §4.5：turn/end 在落盘之后（§十三 #13）。正常出口在 loop 内各自
+            # sync + save 之后才返回，这里不再重复（_sync_to_session 会置脏，
+            # save() 不会短路，重复调用就是一次多余的全量重写）；只有异常
+            # 出口需要兜底，保证观察者看到的是已落盘状态。兜底失败不得覆盖
+            # 原始异常（否则调用方看到的错误被替换）。
+            if status == "error" and getattr(runner, "session", None) is not None:
+                try:
+                    runner._sync_to_session()
+                    runner.session.save()
+                except Exception:  # noqa: BLE001 —— 收尾失败不掩盖原始异常
+                    logger.exception(
+                        "[SessionRunner:%s] turn/end 前落盘失败",
+                        getattr(runner, "role", "?"),
+                    )
+            hooks_bridge.emit(
+                runner, "turn/end", state=runner, status=status, summary=summary,
+                outcome=self._turn_outcome(status, self._waiting_for_external),
+            )
+
+    @staticmethod
+    def _turn_outcome(status: str, waiting: bool) -> str:
+        """turn/end 的细化结论：区分「暂停等外部输入」与「正常结束」（§十三 #5）。
+
+        ``status`` 沿用落盘的执行状态词表（completed / stopped / error）；
+        ``outcome`` 在此基础上多一个 ``awaiting``：回合因 ask_user / 审批挂起，
+        等 ``turn/resume`` 继续。
+        """
+        return "awaiting" if waiting and status == "completed" else status
 
     def run_autonomous(self) -> dict[str, Any]:
         """自主执行循环，返回结构化结果。"""
@@ -251,7 +295,8 @@ class Loop:
         from core import dynamic_context
         # pinned 任务落盘后写记忆/接口 baseline 与环境 system（与 interactive 同形）
         dynamic_context.ensure_baseline(runner)
-        hooks_bridge.waterfall(runner, "turn/start", state=runner)
+        # 载荷与交互路径同形：严格签名 (state, reason, ...) 的监听器两个路径都能收
+        hooks_bridge.waterfall(runner, "turn/start", state=runner, reason="new")
         status, summary = "error", ""
         try:
             result = self._run_loop(autonomous=True) or {}
@@ -261,6 +306,7 @@ class Loop:
         finally:
             hooks_bridge.emit(
                 runner, "turn/end", state=runner, status=status, summary=summary,
+                outcome=status,
             )
             # 循环结束后按块对比追加记忆/接口 diff
             dynamic_context.sync_diff(runner)
@@ -298,11 +344,17 @@ class Loop:
                 logger.info(f"[SessionRunner:{runner.role}] 已停止")
                 runner._sync_to_session()
                 runner.session.save()
+                # 尚未开始本轮迭代，没有 step 可结束；用户停止不是「模型不再欠响应」，
+                # 也不发 turn/stopping（§4.2 #12 的语义只覆盖模型决定的关闭）。
                 runner.sink.on_text("\n\n[已停止]")
                 return None
 
             n += 1
             runner._turn_iterations = n  # 同步计数（resume 保留累计；子代理收尾比例要用）
+            # 结论只属于产生它的那一批：新迭代开始时清空，避免上一批的结论
+            # 在同一回合后续某次关闭时被重放。
+            state.batch_conclusions = []
+            state.conclude_turn = False
 
             # pre-step：消息入上下文前。loop_guard 等提供者在这里注入警告（§4.2 #2）
             hooks_bridge.waterfall(
@@ -329,9 +381,11 @@ class Loop:
                         f"task='{task_brief}'): {summary}"
                     )
                     runner._finalize("error", summary, n - 1)
+                    self._fire_step_end(n, had_tools=False)
                     return self.autonomous_result("error", summary, n - 1)
                 if runner._stopped:
                     runner._finalize("stopped", "Stopped by user", n - 1)
+                    self._fire_step_end(n, had_tools=False)
                     return self.autonomous_result("stopped", "Stopped by user", n - 1)
             else:
                 system_prompt = runner._build_system_prompt()
@@ -345,6 +399,7 @@ class Loop:
                     logger.info(f"[SessionRunner:{runner.role}] 已停止")
                     runner._sync_to_session()
                     runner.session.save()
+                    self._fire_step_end(n, had_tools=False)
                     return None
 
             tool_calls = response.get_tool_calls()
@@ -361,8 +416,6 @@ class Loop:
                 state.loop_history.append((text_sig, tool_sig))
 
             if not tool_calls:
-                # P0 插桩：模型不再欠响应，回合即将关闭（§4.2 #12）
-                hooks_bridge.serial(runner, "turn/stopping", state=runner, n=n)
                 # 差异点①：无工具调用 → 交付/转检查（autonomous）或回合完成（interactive）
                 if not autonomous:
                     runner.add_message("assistant", response.content_as_dicts(), meta=_response_message_meta(response))
@@ -375,44 +428,52 @@ class Loop:
                     from core.runtime.providers import user_queue
 
                     if user_queue.drain(runner):
+                        self._fire_step_end(n, had_tools=False)
                         continue
+                    # 确认本回合真的要关闭，才发 turn/stopping（§十三 #2）
+                    self._close_step(n, state, had_tools=False)
+                    self._waiting_for_external = False
                     return None
 
                 outcome = pm.decide_no_tool_calls(runner._budget_final_triggered)
-                if outcome.done:
-                    if outcome.action == "budget_wrapup":
-                        summary = response.get_text() or "预算耗尽，模型未输出总结"
-                        runner.add_message("assistant", response.content_as_dicts(), meta=_response_message_meta(response))
-                        runner._finalize("completed", summary, n)
-                        return self.autonomous_result("completed", summary, n, budget_wrapup=True)
-                    if outcome.action == "deliver":
-                        summary = response.get_text()
-                        runner.add_message("assistant", response.content_as_dicts(), meta=_response_message_meta(response))
-                        runner._finalize("completed", summary, n)
-                        return self.autonomous_result("completed", summary, n)
-                    # check_complete：检查阶段文本收尾 → 任务真正完成
-                    pm.mark_check_complete()
+                if not outcome.done:
+                    # 进入检查阶段：本回合仍在继续，不发 turn/stopping（§十三 #2）
                     summary = response.get_text()
                     runner.add_message("assistant", response.content_as_dicts(), meta=_response_message_meta(response))
-                    runner._save_progress(n, phase="finalizing", force=True)
-                    runner._finalize("completed", summary, n)
-                    return self.autonomous_result(
-                        "completed", summary, n, check_iterations=pm.check_iters
+                    runner.add_message("user", CHECK_PROMPT, meta={"pinned": True})
+                    pm.enter_check(n - 1)
+                    # 立即广播阶段切换（不等下一批工具调用，否则前端最长几十秒
+                    # 仍显示旧状态；检查阶段曾被误渲染为「任务已结束」）
+                    runner._save_progress(n - 1, phase="check", force=True)
+                    logger.debug(
+                        f"[SessionRunner:{runner.role}] 进入检查阶段 (iter={n - 1}, "
+                        f"max_check={pm.max_check_iterations}, exec={runner._exec_id})"
                     )
+                    self._fire_step_end(n, had_tools=False)
+                    continue
 
-                # enter_check：主阶段结束 → 注入检查提示转检查
+                # 回合关闭：按 §4.2 顺序先 step/end 再 turn/stopping，然后交付/收尾
+                self._close_step(n, state, had_tools=False)
+                self._waiting_for_external = False
+                if outcome.action == "budget_wrapup":
+                    summary = response.get_text() or "预算耗尽，模型未输出总结"
+                    runner.add_message("assistant", response.content_as_dicts(), meta=_response_message_meta(response))
+                    runner._finalize("completed", summary, n)
+                    return self.autonomous_result("completed", summary, n, budget_wrapup=True)
+                if outcome.action == "deliver":
+                    summary = response.get_text()
+                    runner.add_message("assistant", response.content_as_dicts(), meta=_response_message_meta(response))
+                    runner._finalize("completed", summary, n)
+                    return self.autonomous_result("completed", summary, n)
+                # check_complete：检查阶段文本收尾 → 任务真正完成
+                pm.mark_check_complete()
                 summary = response.get_text()
                 runner.add_message("assistant", response.content_as_dicts(), meta=_response_message_meta(response))
-                runner.add_message("user", CHECK_PROMPT, meta={"pinned": True})
-                pm.enter_check(n - 1)
-                # 立即广播阶段切换（不等下一批工具调用，否则前端最长几十秒
-                # 仍显示旧状态；检查阶段曾被误渲染为「任务已结束」）
-                runner._save_progress(n - 1, phase="check", force=True)
-                logger.debug(
-                    f"[SessionRunner:{runner.role}] 进入检查阶段 (iter={n - 1}, "
-                    f"max_check={pm.max_check_iterations}, exec={runner._exec_id})"
+                runner._save_progress(n, phase="finalizing", force=True)
+                runner._finalize("completed", summary, n)
+                return self.autonomous_result(
+                    "completed", summary, n, check_iterations=pm.check_iters
                 )
-                continue
 
             # ── 检查阶段轮次上限（autonomous 工具调用轮）──
             if autonomous and pm.on_tool_round():
@@ -423,6 +484,7 @@ class Loop:
                     f"[SessionRunner:{runner.role}] 检查阶段超出迭代上限 "
                     f"(iter={n - 1}, max={pm.max_check_iterations})"
                 )
+                self._fire_step_end(n, had_tools=True)
                 return self.autonomous_result(
                     "completed", summary, n, check_iterations=pm.check_iters
                 )
@@ -440,13 +502,15 @@ class Loop:
                     cap = policy.max_consecutive_failures
                     summary = f"Exceeded max consecutive failures ({cap})"
                     runner._finalize("failed", summary, n)
+                    self._fire_step_end(n, had_tools=True)
                     return self.autonomous_result("failed", summary, n)
             else:
                 if self._interactive_tool_batch(tool_calls, state):
-                    # 等待外部输入（ask_user/session 占位或审批卡）
+                    # 等待外部输入（ask_user/session 占位或审批卡）——回合关闭
                     logger.info(f"[SessionRunner:{runner.role}] Waiting for external input (user or session)")
                     runner._sync_to_session()
                     runner.session.save()
+                    self._close_step(n, state, had_tools=True)
                     return None
                 if runner._stopped:
                     logger.info(f"[SessionRunner:{runner.role}] 已停止")
@@ -454,12 +518,23 @@ class Loop:
                     runner._pad_dangling_tool_results()
                     runner._sync_to_session()
                     runner.session.save()
+                    # 用户停止不是「模型不再欠响应」：发 step/end，不发 turn/stopping
+                    self._fire_step_end(n, had_tools=True)
+                    return None
+                if state.conclude_turn:
+                    # 工具提议 Conclude：本步之后不再请求模型（§2.13）
+                    logger.info(f"[SessionRunner:{runner.role}] 工具批提议结束回合")
+                    runner._sync_to_session()
+                    runner.session.save()
+                    self._close_step(n, state, had_tools=True)
                     return None
 
-            # P0 插桩：一步结束（一轮 LLM + 其工具），§4.2 #11
-            hooks_bridge.emit(runner, "step/end", state=runner, n=n, had_tools=True)
+            # 一步结束（一轮 LLM + 其工具），§4.2 #11
+            self._fire_step_end(n, had_tools=True)
 
-        # 迭代额度耗尽 → on_max_iterations
+        # 迭代额度耗尽 → on_max_iterations。最后那次迭代已在自己的出口发过
+        # step/end（§4.2 #11），这里不再重复发，也不发 turn/stopping——后者语义是
+        # 「模型不再欠响应」，额度耗尽不是模型决定的。
         if not autonomous:
             logger.warning(f"[SessionRunner:{runner.role}] 达到最大调用次数 ({max_iterations})")
             runner._sync_to_session()
@@ -781,22 +856,88 @@ class Loop:
         # 已由 _handle_permission_required 的 save() 落盘时此处为幂等 no-op。
         runner.session.flush()
 
-        # turn/stopping：工具返回 Await/Conclude 时本回合在此收口，而「无工具调用」
-        # 那处的触发（loop.py:365）到不了这里——补一个落点（§4.2 #12）。
-        # 只在批里真带了结论时发：普通工具批之后会继续下一轮，回合尚未结束，
-        # 无条件发会让同一回合触发两次（无工具调用分支还会再发一次）。
+        # 工具批的回合结论（§2.13 / §十三 #1）：这里只裁决、不直接发钩子——
+        # turn/stopping 统一在 loop 层、step/end 之后发（§4.2 顺序）。
         conclusions = [
             (r.get("_meta") or {}).get("conclusion") for r in results
         ]
         conclusions = [c for c in conclusions if c is not None]
-        if conclusions:
-            hooks_bridge.serial(
-                runner, "turn/stopping", state=runner, n=runner._turn_iterations,
-                conclusions=conclusions,
-            )
+        verdict = self._conclude_batch(results)
+        # 以「回合最终是不是在等外部输入」为准分派：
+        # - 等外部（Await，或本批合成了审批卡）→ 载荷只留 Await；卡在等审批时
+        #   本批的 Conclude 与之无关，不进载荷；
+        # - 否则 Conclude 生效 → 载荷只留 Conclude，本回合到此为止；
+        # - 都没有（含被失败忽略的 Conclude）→ 空载荷，不残留到后续回合。
+        if state.wait_for_external:
+            state.batch_conclusions = [c for c in conclusions if isinstance(c, Await)]
+            self._waiting_for_external = True
+        elif verdict == "conclude":
+            state.batch_conclusions = [c for c in conclusions if isinstance(c, Conclude)]
+            state.conclude_turn = True
+            self._waiting_for_external = False
+        else:
+            state.batch_conclusions = []
+            self._waiting_for_external = False
         return state.wait_for_external
 
-    # ─── 辅助 ───────────────────────────────────────────────────────
+    # ─── 回合收口（§2.13 / §十三 #1） ─────────────────────────────
+
+    def _fire_turn_stopping(self, n: int, conclusions: list | None = None) -> None:
+        """分发 ``turn/stopping``：只在回合真正关闭时调用（§十三 #2）。
+
+        只在「模型不再欠响应」的关闭出口调用：无工具调用收口（两模式共用）、
+        工具批 Await / Conclude。用户停止、LLM 错误、额度耗尽不发——那些不是
+        模型决定的关闭。载荷同形，``conclusions`` 缺省为空列表（§十三 #3）。
+        """
+        hooks_bridge.serial(
+            self.runner, "turn/stopping", state=self.runner, n=n,
+            conclusions=list(conclusions or []),
+        )
+
+    def _fire_step_end(self, n: int, had_tools: bool) -> None:
+        """分发 ``step/end``：迭代的每个出口都发一次，``had_tools`` 取真实值（§十三 #15）。
+
+        原实现只在「有工具且未结束」的路径发，纯文本收口步与提前返回的步都漏掉。
+        """
+        hooks_bridge.emit(self.runner, "step/end", state=self.runner, n=n, had_tools=had_tools)
+
+    def _close_step(self, n: int, state: LoopTurnState, *, had_tools: bool) -> None:
+        """模型决定收口：按 §4.2 顺序先 step/end、再 turn/stopping（§十三 #2/#3）。
+
+        只用于「模型不再欠响应」的出口（无工具调用收口 / Await / Conclude）。
+        用户停止、LLM 错误、额度耗尽不走这里——它们只发 ``step/end``。
+        工具批的结论经 ``state.batch_conclusions`` 带过来；无结论也发。
+        """
+        self._fire_step_end(n, had_tools=had_tools)
+        self._fire_turn_stopping(n, state.batch_conclusions)
+
+    @staticmethod
+    def _conclude_batch(results: list[dict]) -> str:
+        """收取一批工具结果里的回合结论，返回 ``""`` / ``"await"`` / ``"conclude"``。
+
+        规则见 §2.13：
+
+        - 任一 ``Await`` → ``"await"``（等外部输入）。同批其它工具失败不改变这一点：
+          「等用户回答」不因旁边的工具报错而失效。
+        - 无 ``Await``、全部 ``Conclude`` 且本批无失败 → ``"conclude"``。
+        - 有失败时的 ``Conclude`` 被忽略（对齐 deepseek「失败不能结束」）。
+        """
+        conclusions = []
+        has_error = False
+        for result in results:
+            meta = result.get("_meta") or {}
+            conclusion = meta.get("conclusion")
+            if conclusion is not None:
+                conclusions.append(conclusion)
+            if result.get("is_error"):
+                has_error = True
+        if any(isinstance(c, Await) for c in conclusions):
+            return "await"
+        if not conclusions or has_error:
+            return ""
+        if all(isinstance(c, Conclude) for c in conclusions):
+            return "conclude"
+        return ""
 
     def _last_assistant_text(self) -> str:
         """最近一条非空 assistant 纯文本（收尾交接的兜底摘要）。"""

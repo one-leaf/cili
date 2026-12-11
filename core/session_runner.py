@@ -984,7 +984,9 @@ class SessionRunner(BaseSessionRunner):
             dynamic_context.sync_diff(self)
         finally:
             self._running = False
-            # 异常兜底 checkpoint：脏数据落盘（正常路径已存过，此处短路）
+            # 回合末 checkpoint：补写 context_overhead（turn/end 之后才有终值）与
+            # 用量，再落盘。正常路径 loop 内已存过一次，这里不是幂等 no-op——
+            # _sync_to_session 会置脏，save() 因此必然重写一次 index.json/meta.json。
             if getattr(self, "session", None) is not None:
                 self._snapshot_context_overhead()
                 self._sync_to_session()
@@ -1315,11 +1317,12 @@ class SessionRunner(BaseSessionRunner):
                 # 恢复路径（ask_user / 审批唤醒 / 重启后续跑）不经过 _run_interactive：
                 # attach_session 已清 overlay，旧会话要在这里补 baseline/环境。
                 dynamic_context.ensure_baseline(self)
-                # loop.run_interactive 在回合前做 checkpoint save
-                self.loop.run_interactive()
+                # 恢复复用 loop.run_interactive，turn/start 的 reason 标成 "resume"（§十三 #11）
+                self.loop.run_interactive(reason="resume")
             finally:
                 self._running = False
-                # 异常兜底 checkpoint：脏数据落盘（正常路径已存过，此处短路）
+                # 回合末 checkpoint：补写用量并落盘（_sync_to_session 置脏，
+                # save() 必然重写一次 index.json/meta.json，不是幂等 no-op）
                 self._sync_to_session()
                 self.session.save()
                 # 落盘之后再通知，接入端重拉时才能拿到完整状态

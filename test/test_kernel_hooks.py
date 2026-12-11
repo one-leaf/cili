@@ -66,6 +66,29 @@ def test_every_wired_hook_has_a_dispatch_site():
         assert pattern.search(source), f"WIRED 钩子 {hook} 找不到分发调用"
 
 
+def test_semantics_mismatch_rejected(bus):
+    """用与声明不符的语义分发，必须报错（§十三 #7）。"""
+    bus.on("turn/stopping", lambda **kw: None)      # 声明 serial
+    bus.freeze()
+    with pytest.raises(RuntimeError, match="语义"):
+        bus.emit("turn/stopping")
+
+
+def test_emit_hook_rejects_waterfall(bus):
+    bus.on("turn/end", lambda **kw: None)            # 声明 emit
+    bus.freeze()
+    with pytest.raises(RuntimeError, match="语义"):
+        bus.waterfall("turn/end")
+
+
+def test_reserved_point_registration_warns(bus, caplog):
+    """注册到预留点要告警，说明监听器不会触发（§十三 #7）。"""
+    import logging
+    with caplog.at_level(logging.WARNING):
+        bus.on("tools/pre-execute", lambda **kw: None)
+    assert any("预留钩子点" in r.message for r in caplog.records)
+
+
 def test_unknown_hook_rejected(bus):
     with pytest.raises(HookRegistrationError, match="未声明"):
         bus.on("turn/nonexistent", lambda **kw: None)
@@ -155,10 +178,12 @@ def test_waterfall_fail_closed_reraises(bus):
     def boom(**kw):
         raise RuntimeError("安全钩子坏了")
 
-    bus.on("tools/pre-execute", boom)
+    # tools/pre-execute 声明为 serial，用 waterfall 分发会被语义校验拦截；
+    # 这里用一个 waterfall 点（turn/start）验证 fail_closed 本身。
+    bus.on("turn/start", boom)
     bus.freeze()
     with pytest.raises(RuntimeError, match="安全钩子坏了"):
-        bus.waterfall("tools/pre-execute", fail_closed=True)
+        bus.waterfall("turn/start", fail_closed=True)
 
 
 def test_waterfall_passes_payload(bus):
@@ -234,10 +259,10 @@ def test_serial_runs_in_order(bus):
 # ─── 空总线 ─────────────────────────────────────────────────────────
 
 
-@pytest.mark.parametrize("method", ["emit", "serial"])
-def test_empty_bus_is_noop(bus, method):
+@pytest.mark.parametrize("hook,method", [("turn/end", "emit"), ("turn/stopping", "serial")])
+def test_empty_bus_is_noop(bus, hook, method):
     bus.freeze()
-    getattr(bus, method)("turn/end")
+    assert getattr(bus, method)(hook) is None
 
 
 def test_empty_waterfall_returns_default(bus):
@@ -326,6 +351,63 @@ class TestLoopHookSequence:
         # 普通工具批不结束回合；只有第二轮无工具调用的收口发一次
         assert seen.count("turn/stopping") == 1
 
+    def test_step_end_fires_for_text_only_step(self, runner):
+        """§十三 #15：纯文本（无工具）的一步也要发 step/end，had_tools=False。"""
+        seen = []
+
+        def rec(state, n, had_tools):
+            seen.append(had_tools)
+
+        from core.kernel import HookBus
+        bus = HookBus()
+        bus.on("step/end", rec)
+        bus.freeze()
+        runner._hook_bus = bus
+        with patch.object(runner, "_call_llm", return_value=_text_response()):
+            runner.run("你好")
+        assert seen == [False]
+
+    def test_user_stop_does_not_fire_turn_stopping(self, runner):
+        """用户停止不是「模型不再欠响应」：只发 step/end，不发 turn/stopping。
+
+        turn/stopping 的语义是「模型决定收口」；停止、LLM 错误、额度耗尽都
+        不由模型决定，不应给监听器假信号（§4.2 #12）。
+        """
+        stopping, steps = [], []
+        bus = HookBus()
+        bus.on("turn/stopping", lambda **kw: stopping.append(kw.get("n")))
+        bus.on("step/end", lambda **kw: steps.append(kw.get("n")))
+        bus.freeze()
+        runner._hook_bus = bus
+
+        def fake_llm(*args, **kw):
+            runner._stopped = True
+            return _text_response()
+
+        with patch.object(runner, "_call_llm", side_effect=fake_llm):
+            runner.run("停")
+        assert stopping == []
+        assert steps, "停止出口仍应有 step/end"
+
+    def test_stop_mid_batch_does_not_fire_turn_stopping(self, runner):
+        """工具批中停止：同样只发 step/end。"""
+        stopping, steps = [], []
+        bus = HookBus()
+        bus.on("turn/stopping", lambda **kw: stopping.append(kw.get("n")))
+        bus.on("step/end", lambda **kw: steps.append(kw.get("n")))
+        bus.freeze()
+        runner._hook_bus = bus
+
+        def fake_batch(self, tool_calls, state):
+            self.runner._stopped = True
+            return False
+
+        with patch.object(runner, "_call_llm", return_value=_tool_response()), \
+             patch.object(type(runner.loop), "_interactive_tool_batch", fake_batch):
+            runner.run("停")
+        assert stopping == []
+        assert steps == [1]
+
     def test_runner_always_has_frozen_bus(self, runner):
         """每个 runner 装配后都带冻结的总线（P1 起提供者从这里接入）。"""
         bus = getattr(runner, "_hook_bus", None)
@@ -346,6 +428,26 @@ class TestLoopHookSequence:
         runner._hook_bus = bus
         with patch.object(runner, "_call_llm", return_value=_text_response()):
             runner.run("你好")
+
+
+def test_turn_start_reason_marks_new_and_resume(runner):
+    """turn/start 的 reason 区分新回合与恢复回合（§十三 #11）。"""
+    seen = []
+
+    def rec(state, reason):
+        seen.append(reason)
+
+    from core.kernel import HookBus
+    bus = HookBus()
+    bus.on("turn/start", rec)
+    bus.freeze()
+    runner._hook_bus = bus
+
+    with patch.object(runner, "_call_llm", return_value=_text_response()):
+        runner.run("你好")
+        runner.resume_after_ask_user()
+
+    assert seen == ["new", "resume"]
 
 
 def test_turn_resume_fires_on_resume_path(runner):

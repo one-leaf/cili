@@ -504,9 +504,10 @@ class TestResumeInterface:
     def _capture(runner):
         seen: dict = {}
 
-        def fake_run_interactive() -> None:
+        def fake_run_interactive(reason: str = "new") -> None:
             seen["interface"] = runner._turn_interface
             seen["tools"] = {schema["name"] for schema in runner.tool_schemas}
+            seen["reason"] = reason
 
         return seen, fake_run_interactive
 
