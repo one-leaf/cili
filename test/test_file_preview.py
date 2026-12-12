@@ -4,13 +4,14 @@ import pytest
 from fastapi import Response
 
 import core.config as config_mod
+import core.paths as paths_mod
 
 
 class _Base:
     WS_UUID = "wspreview"
 
     def _prepare(self, tmp_path, monkeypatch):
-        monkeypatch.setattr(config_mod, "WORKSPACES_JSON", tmp_path / "workspaces.json")
+        monkeypatch.setattr(paths_mod, "workspaces_json_path", lambda: tmp_path / "workspaces.json")
         ws_dir = tmp_path / "ws"
         ws_dir.mkdir()
         config_mod.upsert_workspace_entry({
@@ -27,7 +28,6 @@ class _Base:
             response=Response(),
             path=path,
         )
-
 
 
 class TestPreviewEndpoint(_Base):

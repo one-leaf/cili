@@ -14,7 +14,6 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from core.config import get_workspace_tools_dir
 from core.fs_utils import atomic_write_json
 from core.office_pdf import convert as office_convert
 from core.office_pdf.cache import (
@@ -26,7 +25,9 @@ from core.office_pdf.cache import (
 )
 from core.office_pdf.sync import sync_workspace_pdf_cache
 from core.paths import to_storage_path
+from core.security.tool_gate import PathFence
 from core.tools.base import Tool, ToolResult
+from core.workspaces import get_workspace_tools_dir
 
 __all__ = [
     "Office2PDFTool",
@@ -199,10 +200,12 @@ Use this instead of ad-hoc COM scripts.
         if not file_path:
             return ToolResult("Error: file_path is required", error=True)
 
-        escape = self._relative_escape_guard(file_path)
-        if escape is not None:
-            return escape
-        abs_path = self._resolve_path(file_path)
+        # 入口两次裁决：先把输入、输出路径都定下来，再开始任何副作用。
+        # 占位（ask）与拒绝（deny）在这里原样返回；中途出错是普通工具异常。
+        fence = PathFence(self._gate())
+        abs_path, blocked = fence.read_intent(file_path)
+        if blocked is not None:
+            return blocked
         if not os.path.isfile(abs_path):
             return ToolResult(f"Error: file not found: {abs_path}", error=True)
 
@@ -213,27 +216,20 @@ Use this instead of ad-hoc COM scripts.
                 error=True,
             )
 
-        gate = self._read_gate([abs_path])
-        if gate:
-            return gate
-
         ws_uuid = str(getattr(self, "workspace_uuid", "") or "")
         generated_path = _generated_registry_path(ws_uuid)
         generated = _load_generated(generated_path)
 
         output_arg = str(kwargs.get("output_path") or "").strip()
         if output_arg:
-            escape = self._relative_escape_guard(output_arg)
-            if escape is not None:
-                return escape
             output_path = self._resolve_path(output_arg)
         else:
             # 默认与源文件同目录，避免批量转换把同名 PDF 堆到工作区根。
             output_path = _default_output_path(abs_path, generated)
 
-        _, gate = self._write_intent(output_arg or output_path, "output", resolved=output_path)
-        if gate:
-            return gate
+        _, blocked = fence.write_intent(output_arg or output_path, "output", resolved=output_path)
+        if blocked is not None:
+            return blocked
 
         overwrite = kwargs.get("overwrite", True)
         if isinstance(overwrite, str):
@@ -306,7 +302,8 @@ Use this instead of ad-hoc COM scripts.
         if ws_arg:
             targets = [ws_arg]
         else:
-            from core.config import SYSTEM_WORKSPACE_UUID, load_workspaces_index
+            from core.paths import SYSTEM_WORKSPACE_UUID
+            from core.workspaces import load_workspaces_index
 
             targets = [
                 str(e.get("uuid", "")) for e in load_workspaces_index()

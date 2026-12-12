@@ -13,16 +13,12 @@ import logging
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 
-from core.config import (
-    DATA_DIR,
-    get_workspace_data_dir,
-    load_global_config,
-    load_workspaces_index,
-    save_global_config,
-)
+from core.config import load_global_config, save_global_config
+from core.paths import data_dir
 from core.permission_settings import PermissionConfig
 from core.security.permission_rules import PermissionRules, new_rule_id
 from core.time_utils import now_str
+from core.workspaces import get_workspace_data_dir, load_workspaces_index
 from web.deps import (
     csrf_protect,
     reload_all_runners,
@@ -33,7 +29,7 @@ from web.deps import (
 logger = logging.getLogger(__name__)
 router = APIRouter()
 
-_DEFAULT_GLOBAL_RULES = DATA_DIR / "approval_rules.json"
+_DEFAULT_GLOBAL_RULES = data_dir() / "approval_rules.json"
 
 
 class PermissionUpdateRequest(BaseModel):

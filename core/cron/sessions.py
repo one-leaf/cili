@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 from core.channels import marker_metadata
-from core.config import get_workspace_sessions_dir
 from core.cron import store
 from core.cron.model import Job, JobState
 from core.session import SessionStore
+from core.workspaces import get_workspace_sessions_dir
 
 
 def ensure_cron_session(

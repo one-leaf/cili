@@ -12,6 +12,7 @@ import time
 from typing import Any
 
 from core.agent_stats import AgentStats
+from core.kernel.turn_context import as_turn_context
 from core.tools.background import (
     BackgroundTask,
     BackgroundTaskManager,
@@ -376,7 +377,7 @@ class AgentBackgroundMixin:
             task.stop_requested = True
             task.suppress_auto_resume = True
             task.status = "stopping"
-            runner._stopped = True
+            as_turn_context(runner).stop()
             publish = getattr(self, "_publish", None)
             if callable(publish):
                 try:

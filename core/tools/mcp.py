@@ -17,12 +17,7 @@ from core.tools.base import (
     Tool,
     ToolResult,
 )
-from core.tools.permission import (
-    META_KEY,
-    permission_decision_id,
-    permission_placeholder_text,
-)
-from core.tools.result import Await
+from core.tools.permission import permission_decision_id
 
 # MCP 工具没有统一的能力声明：拆成 token 判断，读类只有在没有破坏性动词时放行。
 _READ_TOKENS = frozenset({
@@ -114,30 +109,19 @@ class MCPToolWrapper(Tool):
             return None
         payload = json.dumps(kwargs, sort_keys=True, ensure_ascii=False, default=str)
         decision_id = permission_decision_id(f"mcp:{self.name}:{payload}")
-        store = self.permission_store
-        if store is not None and store.is_approved(decision_id):
-            return None
         payload_summary = payload[:300]
-        approval = self._pending_permission(
-            f"{self._server_name}.{self._tool_name} {payload_summary}"[:500],
-            decision_id, [], [],
+        # MCP 目前没有可落盘的规则类型：卡片必须如实说「仅本次会话」。
+        return self._gate().approval_intent(
+            command=f"{self._server_name}.{self._tool_name} {payload_summary}"[:500],
+            decision_id=decision_id,
             kind="mcp",
             reason="MCP 写/执行类工具需要确认",
-            mode="ask",
-        )
-        approval["summary"] = f"参数：{payload_summary}"
-        # MCP 目前没有可落盘的规则类型：卡片必须如实说「仅本次会话」。
-        approval["dynamic_kind"] = "opaque"
-        if not self._permission_has_channel():
-            return ToolResult(
+            summary=f"参数：{payload_summary}",
+            no_channel_text=(
                 f"Error: MCP 工具 '{self.name}' 是写/执行类操作，需要审批通道；"
-                "当前会话没有可用的审批通道，已拒绝",
-                error=True,
-            )
-        return ToolResult(
-            permission_placeholder_text(approval),
-            conclusion=Await(kind="approval"),
-            meta={META_KEY: approval},
+                "当前会话没有可用的审批通道，已拒绝"
+            ),
+            dynamic_kind="opaque",
         )
 
     def _missing_required(self, kwargs: dict[str, Any]) -> list[str]:

@@ -5,7 +5,7 @@
 tools/回调），不自己持有会话状态 —— 会话状态归 ConversationStore。
 
 `run_round()` = 压缩 + LLM 调用，是 Loop 的回合单位；BaseSessionRunner 的 `_call_llm`
-转发至此，保证 loop 每轮 LLM 前触发压缩的语义不变，且测试对 `runner._call_llm`
+转发至此，保证 loop 每轮 LLM 前触发压缩的语义不变，且测试对 `BaseSessionRunner._call_llm`
 的 patch 仍生效（patch 会整体替换转发入口）。
 """
 
@@ -33,6 +33,8 @@ from core.image_pipeline import (
     image_ref_text,
     project_images_for_request,
 )
+from core.kernel import RequestSpec
+from core.kernel.turn_context import as_turn_context
 from core.llm import (
     LLMResponse,
     Message,
@@ -152,6 +154,8 @@ class TurnExecutor:
 
     def __init__(self, runner: Any) -> None:
         self.runner = runner
+        # 复用宿主持有的契约实例：测试/循环/执行器钉住同一个对象
+        self.ctx = as_turn_context(runner)
 
     # ========== 输出（收口 sink 调用点） ==========
     #
@@ -178,11 +182,31 @@ class TurnExecutor:
     # ========== 回合单位 ==========
 
     def run_round(self, streaming: bool = False, system_prompt: str | list[str] = "") -> LLMResponse:
-        """执行一个完整回合：先 flush 待发 system 事件、压缩，再调用 LLM。"""
+        """执行一个完整回合：flush 待发 system 事件 → 压缩 → ``llm/pre-call`` → 调用 LLM。
+
+        ``llm/pre-call`` 分发放在压缩**之后**（缺陷 B）：监听器拿到的是真正要发出的
+        请求规格，而不是压缩前的旧消息。没有监听器时交给 ``_call_llm``，请求体与
+        不给钩子时逐字节一致。
+        """
+        from core.session_runner_runtime import hooks_bridge
         from core.session_runner_runtime.events import flush_pending_system_events
 
         flush_pending_system_events(self.runner)
-        self._check_and_compress()
+        self.ctx.check_and_compress()
+        spec = hooks_bridge.waterfall(
+            self.runner, "llm/pre-call", state=self.runner,
+            spec=RequestSpec(system=system_prompt),
+        )
+        if isinstance(spec, RequestSpec):
+            system_prompt = spec.system if spec.system is not None else system_prompt
+            if spec.messages is not None or spec.max_tokens is not None:
+                overrides = {
+                    "messages": spec.messages,
+                    "max_tokens": spec.max_tokens,
+                }
+                return self._call_llm(
+                    streaming=streaming, system_prompt=system_prompt, **overrides
+                )
         return self._call_llm(streaming=streaming, system_prompt=system_prompt)
 
     def _image_mode(self) -> str:
@@ -234,7 +258,7 @@ class TurnExecutor:
 
     def _resolved_messages(self) -> list[dict]:
         """有效消息 + 外部工具结果解析；保留 _meta，供投影/降级使用。"""
-        messages = self.runner._get_messages_with_header()
+        messages = self.ctx.get_messages_with_header()
         return self._resolve_tool_results(messages)
 
     def build_projected_messages(self, *, force_reference: bool = False) -> list[dict]:
@@ -303,7 +327,7 @@ class TurnExecutor:
                 demoted.add(key)
                 added += 1
         if added:
-            self.runner._reset_usage_anchor()
+            self.ctx.reset_usage_anchor()
         return added
 
     def _demote_all_current_turn_images(self) -> int:
@@ -335,7 +359,7 @@ class TurnExecutor:
         demoted = getattr(self.runner, "_demoted_image_paths", None)
         if not isinstance(demoted, set):
             demoted = set()
-            self.runner._demoted_image_paths = demoted
+            self.ctx.demoted_image_paths = demoted
 
         # 只解析/深拷贝一次；后续批次只是往 demoted 集合里加 key。
         keys = [
@@ -348,7 +372,7 @@ class TurnExecutor:
                 demoted.add(key)
                 added += 1
             del keys[:batch]
-            self.runner._reset_usage_anchor()
+            self.ctx.reset_usage_anchor()
             messages = self.build_projected_messages()
             if self._measure_context(messages) < soft_limit:
                 break
@@ -830,7 +854,7 @@ class TurnExecutor:
         client = self.runner.client
         if anchor and len(messages) >= int(anchor.get("message_count") or 0):
             try:
-                current_system = self.runner._build_system_prompt()
+                current_system = self.ctx.build_system_prompt()
                 same_prefix = (
                     anchor.get("fingerprint") == self._prefix_fingerprint(current_system)
                     and anchor.get("model") == getattr(client, "model_name", "")
@@ -839,13 +863,13 @@ class TurnExecutor:
             except Exception:  # noqa: BLE001 —— 指纹失败退回全量
                 same_prefix = False
             if same_prefix:
-                delta = self.runner._count_messages_tokens(
+                delta = self.ctx.count_messages_tokens(
                     messages[int(anchor["message_count"]):]
                 )
                 # anchor.total 是 provider 的完整 prompt（已含 system/tools），
                 # 这里不能再加 overhead，否则阈值会提前触发。
                 return int(anchor.get("total") or 0) + delta
-        return self.runner._count_messages_tokens(messages) + overhead
+        return self.ctx.count_messages_tokens(messages) + overhead
 
     def _context_ratio(self, messages: list[dict]) -> tuple[int, int, float]:
         """完整请求估算 token / 模型工作预算，返回 (tokens, max_tokens, ratio)。"""
@@ -909,9 +933,9 @@ class TurnExecutor:
             return False
         if getattr(runner, "_wrapup_triggered", False):
             return False
-        runner._wrapup_triggered = True
+        self.ctx.wrapup_triggered = True
         from core import dynamic_context
-        from core.session_runner_runtime.loop import SUBAGENT_WRAPUP_PROMPT
+        from core.session_runner_runtime.prompts import SUBAGENT_WRAPUP_PROMPT
 
         # 尾部可能刚插入 system 事件（预算 / 循环警告）：先转 pending，
         # 下一次 run_round 会把它排在 wrapup 用户消息之后，保持 user → system → assistant。
@@ -941,14 +965,14 @@ class TurnExecutor:
             return self._maybe_subagent_wrapup(ratio)
 
         if ratio < IMAGE_DEMOTE_RATIO:
-            self.runner._pending_compact_notified = False
+            self.ctx.pending_compact_notified = False
             return False
 
         logger.info(f"[上下文] 压力检查: {tokens:,} / {max_tokens:,} ({ratio:.0%})")
 
         if ratio < CONTEXT_FORCE_COMPACT_RATIO:
             if not getattr(self.runner, "_pending_compact_notified", False):
-                self.runner._pending_compact_notified = True
+                self.ctx.pending_compact_notified = True
                 from core.session_runner_runtime.events import add_system_event
 
                 add_system_event(
@@ -977,15 +1001,15 @@ class TurnExecutor:
                 instruction=instruction,
             )
         except Exception as e:  # noqa: BLE001 —— 压缩失败不阻断本轮
-            self.runner._force_compact_failed = True
+            self.ctx.force_compact_failed = True
             logger.warning(f"[上下文] 强制压缩失败: {e}")
             return False
         if after < before:
-            self.runner._force_compact_failed = False
+            self.ctx.force_compact_failed = False
             self.runner.cache_state.reset_after_compact()
             self.runner.cache_state.on_compression(2)
             return True
-        self.runner._force_compact_failed = True
+        self.ctx.force_compact_failed = True
         logger.warning("[上下文] 强制压缩未生效（消息不足或摘要失败）")
         return False
 
@@ -1009,8 +1033,8 @@ class TurnExecutor:
         invalidated = microcompact_mark_orphans(self.runner.messages)
         if invalidated > 0:
             logger.debug(f"[Microcompact] 标记 {invalidated} 条消息为无效")
-            self.runner._invalidate_message_cache()
-            self.runner._reset_usage_anchor()
+            self.ctx.invalidate_message_cache()
+            self.ctx.reset_usage_anchor()
             self.runner.cache_state.on_compression(1)
             self._record_compaction_event(
                 f"[上下文压缩] L1 轻量压缩：标记 {invalidated} 条消息无效",
@@ -1057,7 +1081,7 @@ class TurnExecutor:
                 saved = self._mark_old_images_invalid(max_body_size=MAX_BODY_SIZE)
                 if saved > 0:
                     logger.info(f"[上下文] 图片替换完成，节省 {saved} 字节")
-                    self.runner._last_usage_anchor = None
+                    self.ctx.last_usage_anchor = None
                     self.runner.cache_state.on_compression(3)
                     self._record_compaction_event(
                         f"[上下文压缩] L3 紧急压缩：替换旧图片，节省 {saved} 字节",
@@ -1065,7 +1089,7 @@ class TurnExecutor:
                     )
 
         # 上述各层压缩都可能原地修改 self.messages，统一失效 valid 缓存
-        self.runner._invalidate_message_cache()
+        self.ctx.invalidate_message_cache()
 
     def _perform_full_compact(
         self,
@@ -1175,8 +1199,8 @@ class TurnExecutor:
 
         invalidated = microcompact_mark_orphans(self.runner.messages)
         if invalidated:
-            self.runner._invalidate_message_cache()
-            self.runner._reset_usage_anchor()
+            self.ctx.invalidate_message_cache()
+            self.ctx.reset_usage_anchor()
             self._record_compaction_event(
                 f"[上下文压缩] L1 轻量压缩：标记 {invalidated} 条消息无效",
                 {"layer": 1, "invalidated": invalidated},
@@ -1184,7 +1208,7 @@ class TurnExecutor:
 
         messages = self.build_projected_messages(force_reference=True)
         total = (
-            self.runner._count_messages_tokens(messages)
+            self.ctx.count_messages_tokens(messages)
             + self._prompt_overhead_tokens()
         )
         projected = total + approx_token_count(user_text)
@@ -1253,7 +1277,7 @@ class TurnExecutor:
         placeholder_bytes = len("[image removed to reduce request size]".encode('utf-8'))
 
         # 初始体积只算一次；每替换一张图按已知字节数递减（估算函数本身是线性的）
-        body_size = self._estimate_request_body_size(self.runner._get_messages_with_header())
+        body_size = self._estimate_request_body_size(self.ctx.get_messages_with_header())
 
         for msg_idx, block_idx, sub_idx, data_len in image_refs:
             if body_size <= max_body_size:
@@ -1401,8 +1425,8 @@ class TurnExecutor:
         ``force_reference``：图片全部降级为路径引用（摘要/交接用，避免重复发送 base64）。
         """
         if pad_dangling:
-            self.runner._pad_dangling_tool_results()
-        messages = self.runner._get_messages_with_header()
+            self.ctx.pad_dangling_tool_results()
+        messages = self.ctx.get_messages_with_header()
         return self._messages_to_api(
             messages,
             resolve_results=resolve_results,
@@ -1451,12 +1475,21 @@ class TurnExecutor:
             messages = self._strip_meta_from_messages(messages)
         return self._convert_to_message_objects(messages)
 
-    def _call_llm(self, streaming: bool = False, system_prompt: str | list[str] = "") -> LLMResponse:
+    def _call_llm(
+        self,
+        streaming: bool = False,
+        system_prompt: str | list[str] = "",
+        *,
+        messages=None,
+        max_tokens: int | None = None,
+    ) -> LLMResponse:
         """Call LLM with optional streaming.
 
         Args:
             streaming: Whether to use streaming mode
             system_prompt: System prompt to use
+            messages: ``llm/pre-call`` 监听器给出的消息覆盖（None = 现算）
+            max_tokens: 监听器给出的输出上限覆盖
 
         Returns:
             LLMResponse with content and usage
@@ -1468,14 +1501,17 @@ class TurnExecutor:
                 误判为正常完成。用户停止不视为错误（返回 stop_reason="stopped"）。
         """
         if streaming:
-            return self._call_llm_streaming(system_prompt)
-        else:
-            return self._call_llm_non_streaming(system_prompt)
+            return self._call_llm_streaming(
+                system_prompt, messages=messages, max_tokens=max_tokens
+            )
+        return self._call_llm_non_streaming(
+            system_prompt, messages=messages, max_tokens=max_tokens
+        )
 
     def _persist_before_retry(self) -> None:
         """413 去图重试前落盘：autonomous 写 exec 进度，interactive 写会话 schema。"""
         if getattr(self.runner, "_mode", "interactive") == "autonomous":
-            self.runner._save_progress(self.runner._turn_iterations, phase="running")
+            self.ctx.save_progress(self.ctx.turn_iterations, phase="running")
         else:
             self.runner.save_messages()
 
@@ -1514,7 +1550,7 @@ class TurnExecutor:
         try:
             client = self.runner.client
             usage = getattr(response, "usage", None)
-            self.runner._last_request_prefix = {
+            self.ctx.last_request_prefix = {
                 "system": system_prompt,
                 "tools": list(self.runner.tool_schemas),
                 "model": getattr(client, "model_name", ""),
@@ -1539,7 +1575,7 @@ class TurnExecutor:
                                 getattr(response, "model", ""))
                 output_tokens = int(usage.output_tokens or 0)
                 # assistant 消息稍后由 loop 写入；先挂 pending，add_message 落定锚点。
-                self.runner._pending_usage_anchor = {
+                self.ctx.pending_usage_anchor = {
                     "total": prompt_tokens + output_tokens,
                     "fingerprint": self._prefix_fingerprint(system_prompt),
                     "model": getattr(client, "model_name", ""),
@@ -1559,16 +1595,24 @@ class TurnExecutor:
                     "protocol": protocol,
                     "captured_at": now_str(),
                 }
-                self.runner._last_server_usage = server_usage
+                self.ctx.last_server_usage = server_usage
                 session = getattr(self.runner, "session", None)
                 if session is not None:
                     session.metadata["last_server_usage"] = dict(server_usage)
         except Exception:  # noqa: BLE001 —— 捕获失败不影响主流程
             logger.debug("[suggest] 捕获请求前缀失败", exc_info=True)
 
-    def _call_llm_non_streaming(self, system_prompt: str | list[str]) -> LLMResponse:
-        """Non-streaming LLM call."""
-        message_objects = self._prepare_messages_for_llm()
+    def _call_llm_non_streaming(
+        self,
+        system_prompt: str | list[str],
+        *,
+        messages=None,
+        max_tokens: int | None = None,
+    ) -> LLMResponse:
+        """Non-streaming LLM call。``messages`` 非 None 时用它替代现算的请求体。"""
+        message_objects = (
+            messages if messages is not None else self._prepare_messages_for_llm()
+        )
 
         try:
             call_start = time.monotonic()
@@ -1576,6 +1620,7 @@ class TurnExecutor:
                 messages=message_objects,
                 system=system_prompt,
                 tools=self.runner.tool_schemas,
+                max_tokens=max_tokens,
                 session_id=self.runner.master_session_id,
             )
             llm_retry.track_usage(
@@ -1621,7 +1666,13 @@ class TurnExecutor:
         """统一错误文案（委托 llm_retry 提供者）。"""
         return llm_retry.format_error(self.runner, e, info)
 
-    def _call_llm_streaming(self, system_prompt: str | list[str]) -> LLMResponse:
+    def _call_llm_streaming(
+        self,
+        system_prompt: str | list[str],
+        *,
+        messages=None,
+        max_tokens: int | None = None,
+    ) -> LLMResponse:
         """Streaming LLM call. Think content passes through as-is."""
         text_parts: list[str] = []
         # 首 token 时刻（thinking/text 任一 delta 先到者），用于拆分预填充与生成时段
@@ -1648,7 +1699,9 @@ class TurnExecutor:
             thinking_end_at[0] = time.monotonic()
             self.emit_thinking_delta(thinking)
 
-        message_objects = self._prepare_messages_for_llm()
+        message_objects = (
+            messages if messages is not None else self._prepare_messages_for_llm()
+        )
 
         # 重试配置（常量归 llm_retry 提供者，避免两处漂移）
         max_retries = llm_retry.MAX_RETRIES
@@ -1666,9 +1719,10 @@ class TurnExecutor:
                     messages=message_objects,
                     system=system_prompt,
                     tools=self.runner.tool_schemas,
+                    max_tokens=max_tokens,
                     on_text=on_text_delta,
                     on_thinking=on_thinking_delta,
-                    stop_check=lambda: self.runner._stopped,
+                    stop_check=lambda: self.ctx.is_stopped,
                     session_id=self.runner.master_session_id,
                 )
                 if first_thinking_at[0] is not None:
@@ -1715,7 +1769,7 @@ class TurnExecutor:
                     delay = info.retry_after_s if info.retry_after_s is not None else retry_delays[attempt]
                     logger.warning(f"[LLM] 请求失败 ({info.kind}，尝试 {attempt + 1}/{max_retries + 1})，{delay:.0f}s 后重试")
                     for _ in range(int(delay * 10)):
-                        if self.runner._stopped:
+                        if self.ctx.is_stopped:
                             return LLMResponse(
                                 content=[TextBlock(text="".join(text_parts))],
                                 stop_reason="stopped",

@@ -15,9 +15,9 @@ from urllib.parse import urlparse
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
 
-from core.config import find_workspace_entry, load_workspaces_index
 from core.courseware_records import record_quiz_result
 from core.teen_mode import get_teen_mode
+from core.workspaces import find_workspace_entry, load_workspaces_index
 
 router = APIRouter()
 logger = logging.getLogger(__name__)

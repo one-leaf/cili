@@ -86,7 +86,7 @@ class SendNotificationTool(Tool):
         workspace_name = ""
         if workspace_uuid:
             try:
-                from core.config import get_workspace_meta
+                from core.workspaces import get_workspace_meta
 
                 workspace_name = str(
                     get_workspace_meta(workspace_uuid).get("workspace_name") or ""

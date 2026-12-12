@@ -11,10 +11,10 @@ import logging
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from core.config import get_workspace_tools_dir
 from core.fs_utils import atomic_write_text
 from core.time_utils import now_str
 from core.workspace_layout import todo_dir as _runtime_todo_dir
+from core.workspaces import get_workspace_tools_dir
 
 if TYPE_CHECKING:
     from core.session import SessionStore

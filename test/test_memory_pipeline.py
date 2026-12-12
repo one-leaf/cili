@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 
+import core.paths as paths_mod
 from core.config import upsert_workspace_entry
 from core.memory_journal import Journal
 from core.memory_pipeline import redact_secrets, run_consolidation, run_extraction
@@ -24,8 +25,7 @@ def projects_dir(tmp_path, monkeypatch):
 
     测试工作区在 {projects_dir}/{uuid} 下，.cili/memory/ 是其记忆目录。
     """
-    import core.config as config_mod
-    monkeypatch.setattr(config_mod, "WORKSPACES_JSON", tmp_path / "workspaces.json")
+    monkeypatch.setattr(paths_mod, "workspaces_json_path", lambda: tmp_path / "workspaces.json")
     ad = tmp_path / "projects"
     ad.mkdir()
     return ad
@@ -758,8 +758,8 @@ class TestEnsureSummary:
 
 class TestCleanupLegacyIndex:
     def test_backs_up_and_removes(self, tmp_path, monkeypatch):
-        import core.config as config_mod
         import core.memory_service as svc
+        import core.paths as paths_mod
 
         base = tmp_path / "ws" / ".cili"
         (base / "memory").mkdir(parents=True)
@@ -768,7 +768,7 @@ class TestCleanupLegacyIndex:
         (base / "cache" / "memory" / "MEMORY.md").write_text("new", encoding="utf-8")
         monkeypatch.setattr(svc, "get_workspace_data_dir", lambda uuid: base)
         monkeypatch.setattr(svc, "load_workspaces_index", lambda: [{"uuid": "ws1"}])
-        monkeypatch.setattr(config_mod, "DATA_DIR", tmp_path / "data")
+        monkeypatch.setattr(paths_mod, "data_dir", lambda: tmp_path / "data")
         cleanup_legacy_index = svc.cleanup_legacy_index
 
         assert cleanup_legacy_index() == 2

@@ -114,7 +114,7 @@ register_profile(AGENT_PROFILE)
 def resolve_profile(runner) -> InterfaceProfile | None:
     """按 runner 的当前回合解析能力档案。
 
-    只读 ``runner._turn_interface`` 与 ``runner._mode`` 两个属性。
+    只读宿主的 ``_turn_interface`` 与 ``_mode`` 两个属性。
     """
     profile = get_profile(getattr(runner, "_turn_interface", None))
     if profile is not None:

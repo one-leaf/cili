@@ -16,7 +16,6 @@ import threading
 from pathlib import Path
 from typing import Any
 
-from core.config import get_workspace_data_dir
 from core.fs_utils import atomic_write_json, load_json_or_backup
 from core.workflows.model import (
     Workflow,
@@ -26,6 +25,7 @@ from core.workflows.model import (
     new_short_id,
 )
 from core.workspace_layout import workspace_runtime_dir
+from core.workspaces import get_workspace_data_dir
 
 logger = logging.getLogger(__name__)
 

@@ -158,7 +158,7 @@ class TestAgentLoopWaitForExternal:
             stop_reason="tool_use",
         )
 
-        with patch.object(runner, '_call_llm', return_value=mock_response):
+        with patch.object(runner.turn_context, 'call_llm', return_value=mock_response):
             runner.run("测试 ask user 单选工具")
 
         # 验证 messages 状态
@@ -220,7 +220,7 @@ class TestAgentLoopWaitForExternal:
             stop_reason="tool_use",
         )
 
-        with patch.object(runner, '_call_llm', return_value=mock_response):
+        with patch.object(runner.turn_context, 'call_llm', return_value=mock_response):
             runner.run("测试 ask user 单选工具")
 
         # 找到 ask_user 的 tool_result
@@ -266,7 +266,7 @@ class TestAnswerAskUserEndpointLogic:
             stop_reason="tool_use",
         )
 
-        with patch.object(runner, '_call_llm', return_value=mock_response):
+        with patch.object(runner.turn_context, 'call_llm', return_value=mock_response):
             runner.run("测试 ask user 单选工具")
 
         return tool_use_id
@@ -397,7 +397,7 @@ class TestResumeAfterAskUser:
             stop_reason="tool_use",
         )
 
-        with patch.object(runner, '_call_llm', return_value=first_response):
+        with patch.object(runner.turn_context, 'call_llm', return_value=first_response):
             runner.run("测试 ask user 单选工具")
 
         # 验证 agent 已退出
@@ -436,7 +436,7 @@ class TestResumeAfterAskUser:
             stop_reason="end_turn",
         )
 
-        with patch.object(runner, '_call_llm', return_value=second_response):
+        with patch.object(runner.turn_context, 'call_llm', return_value=second_response):
             runner.resume_after_ask_user()
 
         # 验证最终消息包含 LLM 的回复
@@ -469,7 +469,7 @@ class TestResumeAfterAskUser:
             stop_reason="tool_use",
         )
 
-        with patch.object(runner, '_call_llm', return_value=first_response):
+        with patch.object(runner.turn_context, 'call_llm', return_value=first_response):
             runner.run("测试")
 
         # 注入 answer
@@ -491,7 +491,7 @@ class TestResumeAfterAskUser:
             stop_reason="end_turn",
         )
 
-        with patch.object(runner, '_call_llm', return_value=final_response):
+        with patch.object(runner.turn_context, 'call_llm', return_value=final_response):
             runner.resume_after_ask_user()
 
         # agent 不再运行
@@ -571,7 +571,7 @@ class TestResolveToolResultsForSession:
             stop_reason="tool_use",
         )
 
-        with patch.object(runner, '_call_llm', return_value=mock_response):
+        with patch.object(runner.turn_context, 'call_llm', return_value=mock_response):
             runner.run("测试")
 
         # 模拟用户已回答：设置 _meta.ask_user_completed=True + 实际答案 content
@@ -622,7 +622,7 @@ class TestResolveToolResultsForSession:
             stop_reason="tool_use",
         )
 
-        with patch.object(runner, '_call_llm', return_value=mock_response):
+        with patch.object(runner.turn_context, 'call_llm', return_value=mock_response):
             runner.run("测试")
 
         # ask_user 执行后 _meta.ask_user_completed=False，content="Waiting for user input..."
@@ -658,7 +658,7 @@ class TestResolveToolResultsForSession:
             stop_reason="tool_use",
         )
 
-        with patch.object(runner, '_call_llm', return_value=mock_response):
+        with patch.object(runner.turn_context, 'call_llm', return_value=mock_response):
             runner.run("测试")
 
         # 模拟前端 normalizeContent 处理
@@ -904,7 +904,7 @@ class TestAnswerReachesModel:
             )],
             stop_reason="tool_use",
         )
-        with patch.object(runner, "_call_llm", return_value=response):
+        with patch.object(runner.turn_context, "call_llm", return_value=response):
             runner.run("问用户一个问题")
         return tool_use_id
 
@@ -925,7 +925,7 @@ class TestAnswerReachesModel:
             seen.append(json.dumps([m.to_dict() for m in msgs], ensure_ascii=False))
             return LLMResponse(content=[TextBlock(text="收到")], stop_reason="end_turn")
 
-        monkeypatch.setattr(runner, "_call_llm", fake_llm)
+        monkeypatch.setattr(runner.turn_context, "call_llm", fake_llm)
         prepared = prepare_turn(runner, content="红色")
         assert prepared.mode == "resume"
         execute_turn(prepared, OutputSink(), after_turn_hooks=False)

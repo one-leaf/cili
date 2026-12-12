@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import shutil
 from datetime import datetime
+from pathlib import Path
 
 from core.fs_utils import atomic_write_json
 
@@ -33,15 +34,13 @@ def _convert_legacy_model_spec(obj: dict) -> dict:
     return spec
 
 
-def _backup_global_config():
+def _backup_global_config(config_path):
     """备份 setting.json；返回备份路径。已存在 setting.json.bak 时用带时间戳后缀，不覆盖更早的回滚副本。"""
-    from core.config import GLOBAL_CONFIG_PATH
-
-    backup = GLOBAL_CONFIG_PATH.with_suffix(".json.bak")
+    backup = config_path.with_suffix(".json.bak")
     if backup.exists():
         stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-        backup = GLOBAL_CONFIG_PATH.with_suffix(f".json.bak-{stamp}")
-    shutil.copy2(GLOBAL_CONFIG_PATH, backup)
+        backup = config_path.with_suffix(f".json.bak-{stamp}")
+    shutil.copy2(config_path, backup)
     return backup
 
 
@@ -51,7 +50,7 @@ def convert_legacy_config(global_config: dict) -> dict | None:
     纯函数，不碰文件系统。master 缺失时抛 RuntimeError。
     合成 provider 键为 ``default``（凭据不同时 ``default_2`` 起），backend 默认 litellm。
     """
-    from core.config import default_base_url
+    from core.llm.server_presets import default_base_url
 
     legacy_role_models = {
         role: global_config.get(top_key)
@@ -116,22 +115,26 @@ def convert_legacy_config(global_config: dict) -> dict | None:
     return migrated
 
 
-def migrate_legacy_config(global_config: dict) -> dict:
+def migrate_legacy_config(global_config: dict, config_path=None) -> dict:
     """旧格式 → 新格式（备份 → 转换 → 原子写回）；新格式原样返回。幂等。
 
     仅在真实配置加载路径（load_config / get_config）调用；纯转换见 convert_legacy_config。
+    ``config_path`` 由调用方传入（默认全局 setting.json），便于测试把写盘目标指向临时文件。
     """
     migrated = convert_legacy_config(global_config)
     if migrated is None:
         return global_config
 
-    from core.config import GLOBAL_CONFIG_PATH
+    if config_path is None:
+        from core.paths import global_config_path
 
-    backup_path = _backup_global_config()
+        config_path = global_config_path()
+    config_path = Path(config_path)
+    backup_path = _backup_global_config(config_path)
     dropped_fields = migrated.pop("_migrate_dropped", [])
 
     try:
-        atomic_write_json(GLOBAL_CONFIG_PATH, migrated)
+        atomic_write_json(config_path, migrated)
     except OSError as e:
         raise RuntimeError(f"迁移结果写回失败（原文件未动，备份在 {backup_path}）: {e}") from e
 

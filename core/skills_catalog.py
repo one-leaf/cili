@@ -15,10 +15,10 @@ import os
 import re
 
 from core import config as _config
-from core.config import PROJECT_ROOT
+from core.paths import project_root
 
 # 内置技能目录（只读，随代码分发）
-SKILLS_DIR = str(PROJECT_ROOT / "core" / "skills")
+SKILLS_DIR = str(project_root() / "core" / "skills")
 
 # 技能 id 同时是目录名：只允许安全字符（不允许路径分隔符 / 前导点）
 _SKILL_ID_RE = re.compile(r"^[a-zA-Z0-9_-]+$")

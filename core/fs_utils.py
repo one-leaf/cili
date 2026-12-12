@@ -22,9 +22,32 @@ import threading
 import time
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 logger = logging.getLogger(__name__)
+
+
+class PathDenied(PermissionError):
+    """fs 原语的 fence 拒绝：目标路径不在允许范围或需要审批。
+
+    调用方（工具）捕获后转成 ``ToolResult(error=True)``；``reason`` 是可直接
+    展示给模型的文案，``resolved`` 是解析后的绝对路径。
+    """
+
+    def __init__(self, resolved: str, reason: str) -> None:
+        super().__init__(reason)
+        self.resolved = resolved
+        self.reason = reason
+
+
+# fence 是调用方给的检查函数：返回 None 放行，抛 PathDenied 拒绝。
+PathFence = Callable[[str], None]
+
+
+def _check_fence(fence, path: Path | str) -> None:
+    """有 fence 时交给它裁决解析后的绝对路径；fence 自己抛 PathDenied。"""
+    if fence is not None:
+        fence(str(path))
 
 
 # Windows 保留设备名：CON/PRN/AUX/NUL/COM1-9/LPT1-9（作为文件名主干时不可用）
@@ -147,13 +170,18 @@ def _fsync_parent_dir(path: Path) -> None:
 
 
 def atomic_write_text(path: Path | str, content: str, newline: str = "",
-                      encoding: str = "utf-8") -> None:
+                      encoding: str = "utf-8", *,
+                      fence: PathFence | None = None) -> None:
     """原子写入任意文本文件：唯一临时文件 + fsync + os.replace。
 
     newline="" 禁用换行翻译（保持 LF）；传 "\\r\\n" 可保留 CRLF 风格。
     encoding 默认 utf-8；edit 工具按原文件编码传入，避免把 GBK 文件整体转码。
+    ``fence``：写前对解析后的绝对路径做权限裁决，拒绝时抛 ``PathDenied``。
+    不传 fence 时行为与以前完全一致。
     """
     path = Path(path)
+    # fence 必须在目录创建之前：被拒绝的写入不应留下空目录
+    _check_fence(fence, path.resolve())
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp_path = _atomic_temp_path(path)
     try:
@@ -167,6 +195,17 @@ def atomic_write_text(path: Path | str, content: str, newline: str = "",
         # 失败时清理临时文件，避免残留（.tmp 后缀文件会一直留在目录里）
         tmp_path.unlink(missing_ok=True)
         raise
+
+
+def read_text_fenced(path: Path | str, *, encoding: str = "utf-8",
+                     fence: PathFence | None = None) -> str:
+    """读取文本文件；``fence`` 在读取前裁决解析后的绝对路径。
+
+    不传 fence 时等价 ``Path(path).read_text(encoding=encoding)``。
+    """
+    path = Path(path)
+    _check_fence(fence, path.resolve())
+    return path.read_text(encoding=encoding)
 
 
 def atomic_write_json(path: Path | str, data: Any, indent: int = 2, *,

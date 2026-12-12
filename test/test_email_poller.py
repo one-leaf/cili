@@ -4,7 +4,7 @@ import asyncio
 import email
 import json
 
-from interfaces.email import state as state_mod
+import core.paths as paths_mod
 from interfaces.email.client import MailItem, PollResult
 from interfaces.email.config import EmailConfig
 from interfaces.email.cursor import (
@@ -38,9 +38,8 @@ class FakeHandler:
 
 
 def _runtime(tmp_path, monkeypatch, client) -> EmailRuntime:
-    monkeypatch.setattr(state_mod, "DATA_DIR", tmp_path)
-    import interfaces.email.cursor as cursor_mod
-    monkeypatch.setattr(cursor_mod, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(paths_mod, "data_dir", lambda: tmp_path)
+    monkeypatch.setattr(paths_mod, "data_dir", lambda: tmp_path)
     cfg = EmailConfig(
         id=ACCOUNT, email_address=ACCOUNT, allowed_senders=["me@example.com"],
     )

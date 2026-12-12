@@ -17,7 +17,6 @@ from core.compression import (
     truncate_result as _truncate_result,
 )
 from core.fs_utils import normalize_bash_path
-from core.security.path_policy import PathPolicy
 from core.security.tool_gate import ToolGate
 from core.tool_limits import (
     BASH_MAX_OUTPUT_LINES,
@@ -38,7 +37,6 @@ from core.untrusted import (
 from core.untrusted import (
     UNTRUSTED_DATA_END as UNTRUSTED_DATA_END,
 )
-from core.workflows.guards import workflow_definition_violation
 
 
 @runtime_checkable
@@ -160,7 +158,7 @@ class Tool(ShellMixin, BackgroundMixin):
         """Resolve a file path to absolute, relative to cwd (纯解析器).
 
         Uses realpath（解析 `..`、符号链接与 junction）。写/删是否越界由
-        各工具的 _path_gate 统一判定（PathPolicy），这里不再抛边界错误。
+        ``_gate()`` 的三态入口统一判定，这里不再抛边界错误。
 
         自动处理 bash 风格路径（/c/... -> C:/...），LLM 从 shell 输出复制路径时
         常遇到这种格式。
@@ -176,75 +174,6 @@ class Tool(ShellMixin, BackgroundMixin):
             tool=self.name, cwd=self.cwd, store=self.permission_store,
             rules=self.permission_rules, resolver=self.permission_policy,
         )
-
-    def _relative_escape_guard(self, path: str) -> ToolResult | None:
-        """相对路径不得用 ``..`` 跳出工作区；越界请改用绝对路径走权限审批。"""
-        return self._gate().relative_escape(path)
-
-    def _write_gate(self, path: str, action: str) -> tuple[str, None] | tuple[None, ToolResult]:
-        """写文件的统一门禁：越界检查 → 解析绝对路径 → 写入权限门。"""
-        return self._gate().write_target(path, action)
-
-    def _workflow_definition_guard(self, resolved: str) -> ToolResult | None:
-        """禁止直接用 write/edit 改工作流定义（实现在 core.workflows.guards）。"""
-        message = workflow_definition_violation(self.cwd, resolved)
-        return ToolResult(message, error=True) if message else None
-
-    def _permission_policy(self):
-        """取本次注入的裁决器；独立工具场景构造默认策略。"""
-        self.permission_policy = self._gate().policy()
-        return self.permission_policy
-
-    def _permission_has_channel(self) -> bool:
-        """是否有用户审批通道（共享 PermissionStore）。独立工具 fail-closed。"""
-        return self.permission_store is not None
-
-    def _path_policy(self) -> PathPolicy:
-        """构造本工具工作区（= cwd）的路径权限判定器。"""
-        return self._gate().path_policy()
-
-    def _path_gate(self, targets: list) -> ToolResult | None:
-        """统一写/删路径审批门。返回 None 表示放行；否则返回拒绝/占位结果。"""
-        return self._gate().path(targets)
-
-    def _read_intent(self, path: str) -> tuple[str, ToolResult | None]:
-        """读意图：越界检查 + 解析 + 读侧裁决，返回 ``(resolved, 门禁结果)``。"""
-        return self._gate().read_intent(path)
-
-    def _write_intent(
-        self, path: str, action: str, *, resolved: str | None = None
-    ) -> tuple[str, ToolResult | None]:
-        """写意图：越界检查 + 解析 + 写侧裁决，返回 ``(resolved, 门禁结果)``。
-
-        ``resolved`` 由调用方预先解析好时传入（保持各工具原有解析口径）。
-        """
-        return self._gate().write_intent(path, action, resolved=resolved)
-
-    def _read_gate(self, paths: list[str]) -> ToolResult | None:
-        """统一读侧门：工作区外读取按 outside.read 裁决（allow/ai/ask/deny）。"""
-        return self._gate().read(paths)
-
-    def _pending_permission(self, command: str, decision_id: str, targets: list, findings: list,
-                            kind: str = "command",
-                            reason: str = "未命中允许规则，需要权限判定",
-                            mode: str = "ai", rule: dict | None = None) -> dict:
-        """构造判定占位 meta：证据齐全（目标 / 静态发现），供判定/审批/审计。"""
-        return self._gate().pending_meta(
-            command, decision_id, targets, findings,
-            kind=kind, reason=reason, mode=mode, rule=rule,
-        )
-
-    def _decision_result(self, verdict, approval: dict) -> ToolResult:
-        """把一次非 allow 裁决落成工具结果（deny/无通道/审批占位）。"""
-        return self._gate().decision_result(verdict, approval)
-
-    def _teen_command_guard(self, command: str) -> ToolResult | None:
-        """青少年模式：回退类命令硬拒（实现在 core.teen_mode）。"""
-        return self._gate().teen_command(command)
-
-    def _teen_read_guard(self, resolved: str) -> ToolResult | None:
-        """青少年模式读侧门（实现在 core.teen_mode）。"""
-        return self._gate().teen_read(resolved)
 
     def _emit_output(self, chunk: str, written_bytes: int) -> None:
         """调用 on_output 钩子，异常不影响工具执行（钩子失败静默忽略）。"""

@@ -18,7 +18,8 @@ from fastapi.staticfiles import StaticFiles
 
 from core import skills_catalog
 from core.app_context import app_context
-from core.config import PROJECT_ROOT, load_config
+from core.config import load_config
+from core.paths import project_root
 from core.teen_mode import TeenLockedOut, TeenModeDenied, get_teen_mode
 from web.access_control import check_access_control as _check_access_control
 from web.access_control import install_access_control
@@ -127,7 +128,7 @@ class NoCacheStaticFiles(StaticFiles):
 
 
 app.mount("/static", NoCacheStaticFiles(directory=str(WEB_DIR / "static")), name="static")
-app.mount("/docs", NoCacheStaticFiles(directory=str(PROJECT_ROOT / "docs")), name="docs")
+app.mount("/docs", NoCacheStaticFiles(directory=str(project_root() / "docs")), name="docs")
 
 # 内置技能的静态资源（约定式 URL：/api/assets/skills/{skill_id}/{path}）。
 # 只挂内置目录，不挂工作区技能；路径穿越与 404 由 StaticFiles 处理。

@@ -6,10 +6,10 @@ import logging
 from pathlib import Path
 from typing import Any
 
-from core.config import get_workspace_data_dir
 from core.cron import schedule
 from core.cron.model import Job, JobState, now_str
 from core.fs_utils import load_json_or_backup
+from core.workspaces import get_workspace_data_dir
 
 logger = logging.getLogger(__name__)
 

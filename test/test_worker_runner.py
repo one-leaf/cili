@@ -126,8 +126,8 @@ class TestWorkerLLMError:
         """_call_llm 抛 RuntimeError → run() 返回 status=error，错误文本透传"""
         runner = self._make_runner()
 
-        with patch.object(runner, "_check_and_compress"), \
-             patch.object(runner, "_call_llm",
+        with patch.object(runner.turn_context, "check_and_compress"), \
+             patch.object(runner.turn_context, "call_llm",
                           side_effect=RuntimeError("LLM 错误 500: overloaded")):
             result = runner.run()
 
@@ -139,8 +139,8 @@ class TestWorkerLLMError:
         """错误后不应继续迭代（只调用一次 _call_llm）"""
         runner = self._make_runner()
 
-        with patch.object(runner, "_check_and_compress"), \
-             patch.object(runner, "_call_llm",
+        with patch.object(runner.turn_context, "check_and_compress"), \
+             patch.object(runner.turn_context, "call_llm",
                           side_effect=RuntimeError("LLM 请求失败: connection refused")) as mock_call:
             result = runner.run()
 
@@ -185,9 +185,9 @@ class TestWorkerBudgetAwareness:
         runner.max_iterations = 10  # warn 阈值 = int(10*0.8) = 8，final 阈值 = 9
 
         responses = [_make_tool_call_response() for _ in range(9)] + [_make_text_response("done")]
-        with patch.object(runner, "_check_and_compress"), \
-             patch.object(runner, "_execute_tool", return_value=_make_tool_result()), \
-             patch.object(runner, "_call_llm", side_effect=responses):
+        with patch.object(runner.turn_context, "check_and_compress"), \
+             patch.object(runner.turn_context, "execute_tool", return_value=_make_tool_result()), \
+             patch.object(runner.turn_context, "call_llm", side_effect=responses):
             runner.run()
 
         warn_msgs = [m for m in runner.messages if m.get("_meta", {}).get("budget") == "warn"]
@@ -201,9 +201,9 @@ class TestWorkerBudgetAwareness:
         runner.max_iterations = 10  # i=9 触发 final，i=9 模型输出文本
 
         responses = [_make_tool_call_response() for _ in range(9)] + [_make_text_response("最终总结")]
-        with patch.object(runner, "_check_and_compress"), \
-             patch.object(runner, "_execute_tool", return_value=_make_tool_result()), \
-             patch.object(runner, "_call_llm", side_effect=responses):
+        with patch.object(runner.turn_context, "check_and_compress"), \
+             patch.object(runner.turn_context, "execute_tool", return_value=_make_tool_result()), \
+             patch.object(runner.turn_context, "call_llm", side_effect=responses):
             result = runner.run()
 
         assert result["status"] == "completed"
@@ -222,9 +222,9 @@ class TestWorkerBudgetAwareness:
         runner.max_iterations = 2  # warn 阈值 = int(1.6) = 1，final 阈值 = int(1.9) = 1
 
         responses = [_make_tool_call_response(), _make_text_response("done")]
-        with patch.object(runner, "_check_and_compress"), \
-             patch.object(runner, "_execute_tool", return_value=_make_tool_result()), \
-             patch.object(runner, "_call_llm", side_effect=responses):
+        with patch.object(runner.turn_context, "check_and_compress"), \
+             patch.object(runner.turn_context, "execute_tool", return_value=_make_tool_result()), \
+             patch.object(runner.turn_context, "call_llm", side_effect=responses):
             result = runner.run()
 
         final_msgs = [m for m in runner.messages if m.get("_meta", {}).get("budget") == "final"]
@@ -239,9 +239,9 @@ class TestWorkerBudgetAwareness:
         runner.max_iterations = 3
 
         responses = [_make_tool_call_response() for _ in range(3)]
-        with patch.object(runner, "_check_and_compress"), \
-             patch.object(runner, "_execute_tool", return_value=_make_tool_result()), \
-             patch.object(runner, "_call_llm", side_effect=responses), \
+        with patch.object(runner.turn_context, "check_and_compress"), \
+             patch.object(runner.turn_context, "execute_tool", return_value=_make_tool_result()), \
+             patch.object(runner.turn_context, "call_llm", side_effect=responses), \
              patch.object(runner.client, "chat") as mock_chat:
             result = runner.run()
 
@@ -261,9 +261,9 @@ class TestWorkerBudgetAwareness:
             _make_text_response("主阶段结束"),
             _make_text_response("检查完成"),
         ]
-        with patch.object(runner, "_check_and_compress"), \
-             patch.object(runner, "_execute_tool", return_value=_make_tool_result()), \
-             patch.object(runner, "_call_llm", side_effect=responses):
+        with patch.object(runner.turn_context, "check_and_compress"), \
+             patch.object(runner.turn_context, "execute_tool", return_value=_make_tool_result()), \
+             patch.object(runner.turn_context, "call_llm", side_effect=responses):
             result = runner.run()
 
         assert result["status"] == "completed"
@@ -293,9 +293,9 @@ class TestWorkerCheckIterations:
             + [_make_tool_call_response() for _ in range(25)]
             + [_make_text_response("检查完成")]
         )
-        with patch.object(runner, "_check_and_compress"), \
-             patch.object(runner, "_execute_tool", return_value=_make_tool_result()), \
-             patch.object(runner, "_call_llm", side_effect=responses):
+        with patch.object(runner.turn_context, "check_and_compress"), \
+             patch.object(runner.turn_context, "execute_tool", return_value=_make_tool_result()), \
+             patch.object(runner.turn_context, "call_llm", side_effect=responses):
             result = runner.run()
 
         assert result["status"] == "completed"
@@ -313,9 +313,9 @@ class TestWorkerCheckIterations:
             [_make_tool_call_response(), _make_text_response("主阶段结束")]
             + [_make_tool_call_response() for _ in range(10)]
         )
-        with patch.object(runner, "_check_and_compress"), \
-             patch.object(runner, "_execute_tool", return_value=_make_tool_result()), \
-             patch.object(runner, "_call_llm", side_effect=responses):
+        with patch.object(runner.turn_context, "check_and_compress"), \
+             patch.object(runner.turn_context, "execute_tool", return_value=_make_tool_result()), \
+             patch.object(runner.turn_context, "call_llm", side_effect=responses):
             result = runner.run()
 
         # 检查阶段第 6 轮（check_iters=6 > 5）触发上限强制收尾
@@ -359,7 +359,7 @@ class TestWorkerEventCallbacks:
                 on_text("回答")
             return mock_resp
 
-        with patch.object(runner, "_check_and_compress"), \
+        with patch.object(runner.turn_context, "check_and_compress"), \
              patch.object(runner.client, "chat_stream", side_effect=fake_chat_stream):
             result = runner.run()
 
@@ -391,8 +391,8 @@ class TestWorkerEventCallbacks:
 
         resp_text = _make_text_response("done")
 
-        with patch.object(runner, "_check_and_compress"), \
-             patch.object(runner, "_call_llm", side_effect=[resp_tool, resp_text, resp_text]):
+        with patch.object(runner.turn_context, "check_and_compress"), \
+             patch.object(runner.turn_context, "call_llm", side_effect=[resp_tool, resp_text, resp_text]):
             result = runner.run()
 
         assert result["status"] == "completed"
@@ -427,8 +427,8 @@ class TestWorkerEventCallbacks:
 
         resp_text = _make_text_response("done")
 
-        with patch.object(runner, "_check_and_compress"), \
-             patch.object(runner, "_call_llm", side_effect=[resp_tool, resp_text, resp_text]):
+        with patch.object(runner.turn_context, "check_and_compress"), \
+             patch.object(runner.turn_context, "call_llm", side_effect=[resp_tool, resp_text, resp_text]):
             runner.run()
 
         assert results and len(results[0]) == 500 + len("\n... (1000 chars total)")

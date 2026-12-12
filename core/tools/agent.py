@@ -9,6 +9,7 @@ import threading
 
 from core.agent_run import root_session_dir
 from core.agent_stats import AgentStats
+from core.kernel.turn_context import as_turn_context
 from core.output_sink import OutputSink
 from core.tools.agent_background import AgentBackgroundMixin
 from core.tools.background import owner_session_id
@@ -57,6 +58,7 @@ class AgentTool(AgentBackgroundMixin, Tool):
         self.stop_check = None  # Set by master SessionRunner after tool creation
         self.on_session_start = None  # Callback(exec_id, task_summary) fired before sub-agent starts
         self.on_session_complete = None  # Callback(exec_id) fired when sub-agent finishes
+        self.hook_bus = None  # 委派方的钩子总线（SessionRunner 注入），用于 subagent/* 事件
         self.on_background_complete = None  # Callback(exec_id, status) fired when background session completes (for auto-resume)
         self.current_tool_use_id = ""
 
@@ -89,6 +91,9 @@ class AgentTool(AgentBackgroundMixin, Tool):
                 logger.warning(f"on_session_start callback error: {e}")
         if exec_id:
             self._publish("session_start", exec_id=exec_id, task_summary=task_summary, background=background)
+            # 子代理生命周期钩子（emit）：观察点，不影响委派。
+            self._emit_subagent_hook("subagent/start", exec_id=exec_id,
+                                     task_summary=task_summary, background=background)
 
     def _notify_session_complete(self, exec_id: str, status: str = "completed",
                                  stats: AgentStats | None = None) -> None:
@@ -96,11 +101,27 @@ class AgentTool(AgentBackgroundMixin, Tool):
         if exec_id:
             extra = {"stats": stats.to_dict()} if stats is not None else {}
             self._publish("session_complete", exec_id=exec_id, status=status, **extra)
+            self._emit_subagent_hook("subagent/end", exec_id=exec_id, status=status)
         if self.on_session_complete:
             try:
                 self.on_session_complete(exec_id, status)
             except Exception as e:
                 logger.warning(f"on_session_complete callback error: {e}")
+
+    def _emit_subagent_hook(self, hook: str, **payload) -> None:
+        """在**委派方**的钩子总线上分发子代理生命周期事件。
+
+        子代理 runner 自己的总线在其创建后才存在、且不持有委派方总线；
+        与 ``on_session_start`` / ``on_session_complete`` 一致，挂在委派方
+        总线上（由 ``SessionRunner._rebuild_tools`` 注入 ``hook_bus``）。
+        """
+        bus = getattr(self, "hook_bus", None)
+        if bus is None:
+            return
+        try:
+            bus.emit(hook, state=self, **payload)
+        except Exception:  # noqa: BLE001 —— 观察点不得影响委派
+            logger.exception("[agent] %s 分发失败", hook)
 
     @staticmethod
     def _result_stats(result: dict | None) -> AgentStats:
@@ -354,7 +375,7 @@ class AgentTool(AgentBackgroundMixin, Tool):
         runner.sink = sink
         runner.default_sink = sink
         # 进度事件发布回调（_save_progress 调用时广播 iterations/message_count/tool_call_count）
-        runner._event_publisher = lambda ev_type, **kw: self._publish(ev_type, **kw)
+        as_turn_context(runner).event_publisher = lambda ev_type, **kw: self._publish(ev_type, **kw)
 
         # 注册子 runner 到 AgentMailbox（支持 runner 级消息传递）
         # exec_id 作为主地址，label 作为可选别名

@@ -6,7 +6,7 @@ def _patch(monkeypatch, routes, state, save_result=True):
 
     saved = {"n": 0}
     monkeypatch.setattr(config_mod, "load_global_config", lambda: state)
-    monkeypatch.setattr(config_mod, "migrate_legacy_config", lambda raw: raw)
+    monkeypatch.setattr(config_mod, "migrate_legacy_config", lambda raw, *_: raw)
 
     def fake_save(config):
         saved["n"] += 1

@@ -5,11 +5,12 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from core.config import SYSTEM_WORKSPACE_UUID, get_workspace_sessions_dir
 from core.cron import sessions
 from core.cron.model import Job, JobState, RunResult
 from core.event_bus import get_event_bus
+from core.paths import SYSTEM_WORKSPACE_UUID
 from core.session import SessionStore
+from core.workspaces import get_workspace_sessions_dir
 
 logger = logging.getLogger(__name__)
 

@@ -14,14 +14,11 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from core.config import (
-    SYSTEM_WORKSPACE_UUID,
-    get_all_workspace_uuids,
-    get_workspace_data_dir,
-)
 from core.cron import legacy, store
 from core.cron.model import now_str
 from core.fs_utils import atomic_write_json, load_json_or_backup
+from core.paths import SYSTEM_WORKSPACE_UUID
+from core.workspaces import get_all_workspace_uuids, get_workspace_data_dir
 
 logger = logging.getLogger(__name__)
 

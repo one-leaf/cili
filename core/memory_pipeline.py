@@ -24,10 +24,7 @@ from functools import partial
 from pathlib import Path
 from typing import Callable
 
-from core.config import (
-    get_workspace_data_dir,
-    load_config,
-)
+from core.config import load_config
 from core.fs_utils import atomic_write_json, atomic_write_text, keyed_lock
 from core.llm import Message, create_llm_client
 from core.memory_journal import Journal
@@ -38,6 +35,7 @@ from core.memory_store import (
     now_str,
 )
 from core.text_extract import message_text
+from core.workspaces import get_workspace_data_dir
 
 logger = logging.getLogger(__name__)
 

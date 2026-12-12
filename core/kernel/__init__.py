@@ -9,17 +9,43 @@
 
 from core.kernel.contracts import (
     HOOK_POINTS,
+    PRE_STEP_BUDGET,
+    PRE_STEP_DEFAULT,
+    PRE_STEP_LOOP_GUARD,
+    PRE_STEP_NOTIFICATIONS,
+    PRE_STEP_USER_QUEUE,
     RESERVED_HOOK_POINTS,
     WIRED_HOOK_POINTS,
+    Abort,
+    Continue,
+    Enter,
     HookSemantics,
+    PredicateReject,
+    Reject,
+    RequestSpec,
+    TurnStop,
 )
 from core.kernel.hooks import HookBus, HookRegistrationError
+from core.kernel.turn_context import TurnContext
 
 __all__ = [
     "HOOK_POINTS",
+    "PRE_STEP_BUDGET",
+    "PRE_STEP_DEFAULT",
+    "PRE_STEP_LOOP_GUARD",
+    "PRE_STEP_NOTIFICATIONS",
+    "PRE_STEP_USER_QUEUE",
+    "Abort",
+    "Continue",
+    "Enter",
+    "PredicateReject",
     "RESERVED_HOOK_POINTS",
     "WIRED_HOOK_POINTS",
     "HookRegistrationError",
     "HookBus",
     "HookSemantics",
+    "Reject",
+    "RequestSpec",
+    "TurnStop",
+    "TurnContext",
 ]

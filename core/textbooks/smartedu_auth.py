@@ -14,7 +14,7 @@ import time
 from dataclasses import dataclass
 from urllib.parse import unquote, urlsplit
 
-from core.config import PROJECT_ROOT
+from core.paths import project_root
 from core.time_utils import now_str
 
 logger = logging.getLogger(__name__)
@@ -68,7 +68,7 @@ class SmartEduCredentials:
         return bool(self.access_token and self.mac_key)
 
 
-AUTH_CACHE_PATH = PROJECT_ROOT / "data" / "cili" / "cache" / "smartedu_auth.json"
+AUTH_CACHE_PATH = project_root() / "data" / "cili" / "cache" / "smartedu_auth.json"
 _auth_memory: SmartEduCredentials | None = None
 
 

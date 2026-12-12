@@ -18,13 +18,15 @@ from core.image_pipeline import (
     normalize_image_block,
     write_tool_image_sidecar,
 )
+from core.kernel.turn_context import as_turn_context
 from core.llm import TextBlock
 from core.llm.types import ImageBlock
 
 
 def image_settings(runner) -> dict:
     """读取 ``setting.json -> images`` 里与工具结果相关的参数。"""
-    cfg = getattr(getattr(runner, "config", None), "images", None)
+    runner = as_turn_context(runner)
+    cfg = getattr(runner.config, "images", None)
     request_target = int(
         getattr(cfg, "request_image_max_bytes", DEFAULT_MAX_BYTES) or DEFAULT_MAX_BYTES
     )
@@ -57,6 +59,7 @@ def process_result_images(
     3. **单批上限**：保留前 N 张，其余写 sidecar 后转引用。
     4. **登记索引**：把保留的图片摘要写进 ``_turn_image_index``，供下轮去重。
     """
+    runner = as_turn_context(runner)
     settings = image_settings(runner)
     if not any(isinstance(block, ImageBlock) for block in result.blocks):
         return []
@@ -77,10 +80,10 @@ def process_result_images(
             digests[block_idx] = hashlib.sha256(info[0]).hexdigest()
 
     notes: list[str] = []
-    image_index_map = getattr(runner, "_turn_image_index", None)
+    image_index_map = runner.turn_image_index
 
     if settings["dedupe_enabled"] and isinstance(image_index_map, dict):
-        retired = getattr(runner, "_retired_image_carriers", set())
+        retired = runner.retired_image_carriers or set()
         for block_idx, block in enumerate(result.blocks):
             if not isinstance(block, ImageBlock):
                 continue
@@ -134,7 +137,7 @@ def process_result_images(
     if settings["dedupe_enabled"]:
         if not isinstance(image_index_map, dict):
             image_index_map = {}
-            setattr(runner, "_turn_image_index", image_index_map)
+            runner.turn_image_index = image_index_map
         for block_idx in kept:
             digest = digests.get(block_idx)
             if digest:

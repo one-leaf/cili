@@ -6,6 +6,8 @@ from unittest.mock import MagicMock
 
 import pytest
 
+import core.paths as paths_mod
+
 
 class TestRequireWorkspace:
     """require_workspace_data_dir() dependency validation."""
@@ -77,7 +79,7 @@ class TestWorkspaceMigrationApi:
         import core.config as config_mod
         import web.routes_workspace as routes
 
-        monkeypatch.setattr(config_mod, "WORKSPACES_JSON", tmp_path / "workspaces.json")
+        monkeypatch.setattr(paths_mod, "workspaces_json_path", lambda: tmp_path / "workspaces.json")
         ws_dir = tmp_path / "ws"
         ws_dir.mkdir()
         config_mod.upsert_workspace_entry({
@@ -99,7 +101,7 @@ class TestWorkspaceMigrationApi:
         import core.config as config_mod
         import web.routes_workspace as routes
 
-        monkeypatch.setattr(config_mod, "WORKSPACES_JSON", tmp_path / "workspaces.json")
+        monkeypatch.setattr(paths_mod, "workspaces_json_path", lambda: tmp_path / "workspaces.json")
         ws_dir = tmp_path / "ws"
         ws_dir.mkdir()
         config_mod.upsert_workspace_entry({
@@ -118,10 +120,9 @@ class TestWorkspaceMigrationApi:
 
         from fastapi import HTTPException
 
-        import core.workspace_relocation as relocation
         from web.deps import require_workspace_data_dir
 
-        monkeypatch.setattr(relocation, "is_workspace_migrating", lambda uuid: True)
+        monkeypatch.setattr("core.workspace_migration_state.is_workspace_migrating", lambda uuid: True)
         # deps 在函数内导入该符号，需让 system 条目存在以越过 404
         monkeypatch.setattr(
             "web.deps.find_workspace_entry", lambda uuid: {"uuid": uuid, "directory": "x"}
@@ -153,8 +154,7 @@ class TestListAllWorkspaces:
 
     def test_returns_empty_when_no_workspaces(self, tmp_path, monkeypatch):
         """Empty index returns empty list."""
-        import core.config as config_mod
-        monkeypatch.setattr(config_mod, "WORKSPACES_JSON", tmp_path / "workspaces.json")
+        monkeypatch.setattr(paths_mod, "workspaces_json_path", lambda: tmp_path / "workspaces.json")
         import web.deps as api_module
         result = api_module._list_all_workspaces()
         assert result == []
@@ -162,7 +162,7 @@ class TestListAllWorkspaces:
     def test_reads_index_entries(self, tmp_path, monkeypatch):
         """Index entries are returned with their metadata."""
         import core.config as config_mod
-        monkeypatch.setattr(config_mod, "WORKSPACES_JSON", tmp_path / "workspaces.json")
+        monkeypatch.setattr(paths_mod, "workspaces_json_path", lambda: tmp_path / "workspaces.json")
         config_mod.upsert_workspace_entry({
             "uuid": "ws1",
             "workspace_name": "WS One",
@@ -190,7 +190,7 @@ class TestCreateWorkspaceDefaults:
         import core.config as config_mod
         from web.routes_workspace import CreateWorkspaceRequest, create_workspace
 
-        monkeypatch.setattr(config_mod, "WORKSPACES_JSON", tmp_path / "workspaces.json")
+        monkeypatch.setattr(paths_mod, "workspaces_json_path", lambda: tmp_path / "workspaces.json")
         monkeypatch.setattr("core.workspace_git.is_git_initialized", lambda uuid: False)
 
         inited = []
@@ -216,7 +216,7 @@ class TestCreateWorkspaceDefaults:
         import core.config as config_mod
         from web.routes_workspace import CreateWorkspaceRequest, create_workspace
 
-        monkeypatch.setattr(config_mod, "WORKSPACES_JSON", tmp_path / "workspaces.json")
+        monkeypatch.setattr(paths_mod, "workspaces_json_path", lambda: tmp_path / "workspaces.json")
         monkeypatch.setattr("core.workspace_git.is_git_initialized", lambda uuid: False)
         monkeypatch.setattr("core.workspace_git.init_workspace_git", lambda uuid: (False, "Git 未安装"))
 
@@ -237,7 +237,7 @@ class TestSaveInstructionsFilenameGuard:
 
     def _prepare(self, tmp_path, monkeypatch):
         import core.config as config_mod
-        monkeypatch.setattr(config_mod, "WORKSPACES_JSON", tmp_path / "workspaces.json")
+        monkeypatch.setattr(paths_mod, "workspaces_json_path", lambda: tmp_path / "workspaces.json")
         ws_dir = tmp_path / "ws"
         ws_dir.mkdir()
         config_mod.upsert_workspace_entry({
@@ -291,7 +291,7 @@ class TestUploadEndpointRequest:
 
     def _prepare(self, tmp_path, monkeypatch):
         import core.config as config_mod
-        monkeypatch.setattr(config_mod, "WORKSPACES_JSON", tmp_path / "workspaces.json")
+        monkeypatch.setattr(paths_mod, "workspaces_json_path", lambda: tmp_path / "workspaces.json")
         ws_dir = tmp_path / "ws"
         ws_dir.mkdir()
         config_mod.upsert_workspace_entry({
@@ -683,7 +683,7 @@ class TestRebuildInstructionsEndpoint:
 
     def _prepare(self, tmp_path, monkeypatch, category="code"):
         import core.config as config_mod
-        monkeypatch.setattr(config_mod, "WORKSPACES_JSON", tmp_path / "workspaces.json")
+        monkeypatch.setattr(paths_mod, "workspaces_json_path", lambda: tmp_path / "workspaces.json")
         ws_dir = tmp_path / "ws"
         ws_dir.mkdir()
         (ws_dir / "pyproject.toml").write_text("[tool.pytest]", encoding="utf-8")
@@ -730,7 +730,7 @@ class TestRebuildInstructionsEndpoint:
     def test_unclassified_workspace_is_not_written(self, tmp_path, monkeypatch):
         """判不出类型（org 等 index-unknown）时端点不得擅自建文件。"""
         import core.config as config_mod
-        monkeypatch.setattr(config_mod, "WORKSPACES_JSON", tmp_path / "workspaces.json")
+        monkeypatch.setattr(paths_mod, "workspaces_json_path", lambda: tmp_path / "workspaces.json")
         ws_dir = tmp_path / "org-ws"
         ws_dir.mkdir()
         config_mod.upsert_workspace_entry({

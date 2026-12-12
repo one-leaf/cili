@@ -80,6 +80,15 @@ class WebSearchTool(Tool):
         "required": ["query"],
     }
 
+    def __init__(self, *args, config=None, **kwargs):
+        super().__init__(*args, **kwargs)
+        # 注册表注入的全局配置；独立构造（测试）时退回默认搜索源
+        self._config = config
+
+    def _engine(self) -> str:
+        system = getattr(self._config, "system", None) if self._config else None
+        return getattr(system, "search_engine", "bing") or "bing"
+
     def execute(
         self,
         query: str,
@@ -107,15 +116,13 @@ class WebSearchTool(Tool):
 
         # 获取浏览器服务
         from core.browser_service import get_service
-        from core.config import load_global_config
 
         service = get_service()
         if not service.is_running():
             return ToolResult("Error: Browser service not available", error=True)
 
         # 获取搜索引擎配置
-        config_data = load_global_config()
-        engine = config_data.get("system", {}).get("search_engine", "bing")
+        engine = self._engine()
         search_config = SEARCH_CONFIGS.get(engine, SEARCH_CONFIGS["bing"])
         engine_name = search_config["name"]
         error_domain = search_config["error_domain"]

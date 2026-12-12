@@ -22,6 +22,8 @@ from pathlib import Path
 from typing import Any
 
 from core import config as config_mod
+from core import paths
+from core import workspace_migration_state as migration_state
 from core.fs_utils import atomic_write_json, is_path_within
 from core.paths import to_storage_path
 from core.time_utils import now_str
@@ -33,8 +35,6 @@ JOURNAL_NAME = "workspace-migration.json"
 
 _PROCESS_LOCK = threading.Lock()
 _JOURNAL_LOCK = threading.RLock()
-_MIGRATING: set[str] = set()
-_MIGRATING_LOCK = threading.Lock()
 _CANCEL_EVENTS: dict[str, threading.Event] = {}
 
 _SPACE_MARGIN = 1.1
@@ -55,27 +55,25 @@ class MigrationCancelled(MigrationError):
         super().__init__(message, status_code=409)
 
 
-# ── 运行时标记 ──────────────────────────────────────────────────
+# ── 运行时标记（状态在 core.workspace_migration_state）────────────
+# 握手写在这里，让判断「能否开始回合」的模块不必依赖整个编排模块。
 
 def is_workspace_migrating(workspace_uuid: str) -> bool:
-    with _MIGRATING_LOCK:
-        return workspace_uuid in _MIGRATING
+    return migration_state.is_workspace_migrating(workspace_uuid)
 
 
 def _mark_migrating(workspace_uuid: str) -> None:
-    with _MIGRATING_LOCK:
-        _MIGRATING.add(workspace_uuid)
+    migration_state.mark_workspace_migrating(workspace_uuid)
 
 
 def _unmark_migrating(workspace_uuid: str) -> None:
-    with _MIGRATING_LOCK:
-        _MIGRATING.discard(workspace_uuid)
+    migration_state.unmark_workspace_migrating(workspace_uuid)
 
 
 # ── journal ─────────────────────────────────────────────────────
 
 def _journal_path() -> Path:
-    return Path(config_mod.DATA_DIR) / JOURNAL_NAME
+    return Path(paths.data_dir()) / JOURNAL_NAME
 
 
 def _read_journal_unlocked() -> dict:
@@ -199,12 +197,12 @@ def _validate_target(workspace_uuid: str, src: Path, dst: Path) -> list[str]:
         blockers.append("目标路径与当前目录相同")
     if is_path_within(str(dst), str(src)):
         blockers.append("目标路径不能位于当前工作区目录内部")
-    if src == Path(config_mod.PROJECT_ROOT) or is_path_within(
-            str(config_mod.PROJECT_ROOT), str(src)):
+    if src == Path(paths.project_root()) or is_path_within(
+            str(paths.project_root()), str(src)):
         blockers.append("工作区目录包含 cili 程序目录，禁止迁移")
-    if dst == Path(config_mod.PROJECT_ROOT):
+    if dst == Path(paths.project_root()):
         blockers.append("目标路径不能是 cili 项目根目录")
-    for protected in (Path(config_mod.DATA_DIR), Path(config_mod.SYSTEM_DATA_DIR)):
+    for protected in (Path(paths.data_dir()), Path(paths.system_data_dir())):
         if is_path_within(str(dst), str(protected)):
             blockers.append("目标路径不能位于系统数据目录内")
     if dst.exists():
@@ -578,35 +576,16 @@ def _run_worker(journal: dict, cancel_event: threading.Event) -> None:
 # ── 启动恢复 ────────────────────────────────────────────────────
 
 def backup_migration_config(reason: str) -> Path | None:
-    """迁移前备份 setting.json / workspaces.json。
-
-    备份到 ``data/cili/backup/migrations/{时间戳}-{reason}-{随机后缀}/``；
-    两个文件都很小，失败时抛 MigrationError，调用方据此中止迁移。
-    文件都不存在（全新安装）时返回 None。
-    """
-    sources = [Path(config_mod.GLOBAL_CONFIG_PATH), Path(config_mod.WORKSPACES_JSON)]
-    existing = [path for path in sources if path.is_file()]
-    if not existing:
-        return None
-
-    stamp = time.strftime("%Y%m%d-%H%M%S")
-    target = (
-        Path(config_mod.DATA_DIR) / "backup" / "migrations"
-        / f"{stamp}-{reason}-{uuid_mod.uuid4().hex[:4]}"
-    )
+    """迁移前备份 setting.json / workspaces.json（实现在 migration_state）。"""
     try:
-        target.mkdir(parents=True, exist_ok=False)
-        for path in existing:
-            shutil.copy2(path, target / path.name)
+        return migration_state.backup_migration_config(reason)
     except OSError as e:
         raise MigrationError(f"迁移前备份失败: {e}", status_code=500) from e
-    logger.info(f"[relocation] 迁移前配置备份: {target}")
-    return target
 
 
 def _read_raw_config() -> dict | None:
     """直接读 setting.json；文件不存在返回 {}，损坏返回 None（不覆盖）。"""
-    path = Path(config_mod.GLOBAL_CONFIG_PATH)
+    path = Path(paths.global_config_path())
     if not path.is_file():
         return {}
     try:
@@ -622,7 +601,7 @@ def _save_config_section(section: dict) -> bool:
     cfg = _read_raw_config()
     if cfg is None:
         return False
-    if not Path(config_mod.GLOBAL_CONFIG_PATH).is_file():
+    if not Path(paths.global_config_path()).is_file():
         return False
     cfg["workspaces"] = section
     ok = config_mod.save_global_config(cfg)
@@ -674,8 +653,8 @@ def migrate_layout_to_workspaces() -> dict:
     顺序：旧布局归一化 → 已登记工作区 → 非工作区 → 删除空旧根。
     返回 {"moved": [...], "skipped": [...], "leftovers": [...], "skipped_reason": ...}。
     """
-    legacy_root = Path(config_mod.PROJECT_ROOT) / "workspace"
-    target_root = Path(config_mod.PROJECT_ROOT) / "workspaces"
+    legacy_root = Path(paths.project_root()) / "workspace"
+    target_root = Path(paths.project_root()) / "workspaces"
     cfg = _read_raw_config()
     section = (cfg or {}).get("workspaces") if isinstance((cfg or {}).get("workspaces"), dict) else {}
 
@@ -687,7 +666,7 @@ def migrate_layout_to_workspaces() -> dict:
         return {"skipped_reason": "custom_root"}
 
     if not legacy_root.exists():
-        if target_root.exists() and Path(config_mod.GLOBAL_CONFIG_PATH).is_file():
+        if target_root.exists() and Path(paths.global_config_path()).is_file():
             section["root"] = to_storage_path(target_root)
             section["layout_migrated_at"] = now_str()
             _save_config_section(section)
@@ -820,7 +799,7 @@ def migrate_layout_to_workspaces() -> dict:
             logger.warning(f"[relocation] 删除旧根失败: {e}")
             result["leftovers"] = [legacy_root.name]
             return result
-        if Path(config_mod.GLOBAL_CONFIG_PATH).is_file():
+        if Path(paths.global_config_path()).is_file():
             section["root"] = to_storage_path(target_root)
             section["layout_migrated_at"] = now_str()
             _save_config_section(section)

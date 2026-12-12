@@ -15,13 +15,15 @@ import logging
 import threading
 import time
 from dataclasses import dataclass, field
-from typing import Callable
+from typing import TYPE_CHECKING, Any, Callable
 
 from core.attachment import Attachment
 from core.config import load_config
 from core.session import SessionStore, session_key, split_session_key
-from core.session_runner import SessionRunner
 from core.teen_mode import get_teen_mode
+
+if TYPE_CHECKING:  # 仅类型标注：runner 类在 session_runner，运行期导入会成环
+    from core.session_runner import SessionRunner
 
 # Attachment 定义在 core/attachment.py（接口层唯一的共享抽象）；
 # 此处再导出，避免打断既有 ``from core.session_registry import Attachment`` 调用方。
@@ -30,6 +32,22 @@ __all__ = ["Attachment", "HostedSession", "SessionRegistry", "registry", "sessio
 logger = logging.getLogger(__name__)
 
 DEFAULT_MAX_RUNNERS = 20
+
+# runner 构造由装配点注入（core.session_runner 定义类后自注册），
+# 本模块不 import session_runner——否则 session_registry ↔ session_runner 成环。
+_runner_factory: Callable[..., Any] | None = None
+
+
+def set_runner_factory(factory: Callable[..., Any]) -> None:
+    """装配点调用：登记 master runner 构造函数（签名同 SessionRunner.__init__）。"""
+    global _runner_factory
+    _runner_factory = factory
+
+
+def _new_runner(**kwargs) -> "SessionRunner":
+    if _runner_factory is None:
+        raise RuntimeError("session_registry: runner 工厂未注册（需先 import core.session_runner）")
+    return _runner_factory(**kwargs)
 
 
 @dataclass
@@ -99,7 +117,7 @@ class SessionRegistry:
         cron 共用此池，逐个入口挂守卫必有遗漏，这里是最后防线）。
         """
         get_teen_mode().guard_workspace(workspace_uuid, source="registry")
-        from core.workspace_relocation import is_workspace_migrating
+        from core.workspace_migration_state import is_workspace_migrating
 
         if is_workspace_migrating(workspace_uuid):
             raise RuntimeError("工作区数据迁移中，请稍后重试")
@@ -115,12 +133,16 @@ class SessionRegistry:
         # 同时放到线程池，避免阻塞调用方的宿主事件循环（cron/QQ/微信）。
         self.evict_idle()
 
-        def _build_runner() -> SessionRunner:
+        new_session: list[bool] = []
+
+        def _build_runner() -> "SessionRunner":
             config = load_config()
-            built = SessionRunner(
-                config, role="master", cwd=workspace_dir, workspace_uuid=workspace_uuid
+            built = _new_runner(
+                config=config, role="master", cwd=workspace_dir, workspace_uuid=workspace_uuid
             )
+            requested = built.current_session_id
             self._attach_requested_session(built, session_id)
+            new_session.append(built.current_session_id != requested)
             if on_create is not None:
                 on_create(built)
             return built
@@ -139,7 +161,9 @@ class SessionRegistry:
                     return self._hosted[key].runner
                 self._register_mailbox(runner, session_id)
                 self._hosted[key] = HostedSession(key=key, runner=runner)
-                return runner
+        self._emit_session_lifecycle(runner, "session/start",
+                                     reason="new" if new_session[0] else "resume")
+        return runner
 
     def register_hosted(
         self,
@@ -148,10 +172,15 @@ class SessionRegistry:
         runner: SessionRunner,
         *,
         claim: bool = False,
+        reason: str = "hosted",
     ) -> str:
-        """Register an externally created runner (e.g. a fork or hosted branch)."""
+        """Register an externally created runner (e.g. a fork or hosted branch).
+
+        ``reason`` 原样进入 ``session/start`` 载荷：``fork``（分支副本）/ ``hosted``
+        （工作流等宿主自建的 runner）。
+        """
         get_teen_mode().guard_workspace(workspace_uuid, source="registry")
-        from core.workspace_relocation import is_workspace_migrating
+        from core.workspace_migration_state import is_workspace_migrating
 
         if is_workspace_migrating(workspace_uuid):
             raise RuntimeError("工作区数据迁移中，请稍后重试")
@@ -163,7 +192,23 @@ class SessionRegistry:
             if claim:
                 with self._claims_lock:
                     self._claims.add(key)
+        self._emit_session_lifecycle(runner, "session/start", reason=reason)
         return key
+
+    @staticmethod
+    def _emit_session_lifecycle(runner: Any, hook: str, **payload: Any) -> None:
+        """分发会话级生命周期钩子（emit；无监听器零影响）。
+
+        钩子总线在 runner 上，注册表本身不持有总线；测试替身（SimpleNamespace）
+        没有该属性时静默跳过。
+        """
+        bus = getattr(runner, "_hook_bus", None)
+        if bus is None:
+            return
+        try:
+            bus.emit(hook, state=runner, exec_id=getattr(runner, "_exec_id", ""), **payload)
+        except Exception:  # noqa: BLE001 —— 生命周期观察点不得影响会话创建
+            logger.exception("[SessionRegistry] %s 分发失败", hook)
 
     def _attach_requested_session(self, runner: SessionRunner, session_id: str) -> None:
         """把 runner 从默认会话切到请求的 session_id（已存在则加载，否则新建）。"""
@@ -249,6 +294,8 @@ class SessionRegistry:
                 return None
             for aid in list(hosted.attachments):
                 self._attachment_index.pop(aid, None)
+        # session/end 必须在 cleanup 之前发：cleanup 之后 runner 不再可用。
+        self._emit_session_lifecycle(hosted.runner, "session/end", reason="removed")
         try:
             hosted.runner.cleanup()
         except Exception as e:

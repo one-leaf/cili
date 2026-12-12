@@ -10,6 +10,8 @@ import asyncio
 
 import pytest
 
+import core.paths as paths_mod
+
 # ─── 状态：账号 → 聊天 两级（设计 §3.3） ─────────────────────────────
 
 
@@ -52,8 +54,7 @@ class TestQQAccountState:
 
 class TestQQStatePersistence:
     def test_save_and_load_per_account(self, tmp_path, monkeypatch):
-        import interfaces.qq.state as st
-        monkeypatch.setattr(st, "DATA_DIR", tmp_path)
+        monkeypatch.setattr(paths_mod, "data_dir", lambda: tmp_path)
         from interfaces.qq.state import (
             QQAccountState,
             QQChatState,
@@ -70,16 +71,14 @@ class TestQQStatePersistence:
         assert load_account_state("acc2").is_empty()
 
     def test_load_missing_returns_empty(self, tmp_path, monkeypatch):
-        import interfaces.qq.state as st
-        monkeypatch.setattr(st, "DATA_DIR", tmp_path)
+        monkeypatch.setattr(paths_mod, "data_dir", lambda: tmp_path)
         from interfaces.qq.state import load_account_state
 
         assert load_account_state("acc1").is_empty()
 
     def test_multi_account_save_preserves_others(self, tmp_path, monkeypatch):
         """两个账号先后保存，互不覆盖（_STATE_LOCK 的读改写，设计 §10.1）。"""
-        import interfaces.qq.state as st
-        monkeypatch.setattr(st, "DATA_DIR", tmp_path)
+        monkeypatch.setattr(paths_mod, "data_dir", lambda: tmp_path)
         from interfaces.qq.state import (
             QQAccountState,
             QQChatState,
@@ -98,8 +97,7 @@ class TestQQStatePersistence:
 
     def test_legacy_flat_file_compat(self, tmp_path, monkeypatch):
         """旧扁平文件（单账号）在迁移前按兼容读解析：owner 即聊天键（设计 §3.3）。"""
-        import interfaces.qq.state as st
-        monkeypatch.setattr(st, "DATA_DIR", tmp_path)
+        monkeypatch.setattr(paths_mod, "data_dir", lambda: tmp_path)
         from core.fs_utils import atomic_write_json
         from interfaces.qq.state import load_account_state, state_path
 
@@ -115,8 +113,7 @@ class TestQQStatePersistence:
         """兼容读拿到的切片保存时写回新形态，旧键消失（写函数只写新形态）。"""
         import json
 
-        import interfaces.qq.state as st
-        monkeypatch.setattr(st, "DATA_DIR", tmp_path)
+        monkeypatch.setattr(paths_mod, "data_dir", lambda: tmp_path)
         from core.fs_utils import atomic_write_json
         from interfaces.qq.state import (
             load_account_state,
@@ -176,8 +173,7 @@ class TestOwnerTracker:
 
     def test_track_does_not_touch_disk(self, tmp_path, monkeypatch):
         """owner 不再独立落盘——绑定由命令（/w /s /new）或默认解析决定（设计 §3.3）。"""
-        import interfaces.qq.state as st
-        monkeypatch.setattr(st, "DATA_DIR", tmp_path)
+        monkeypatch.setattr(paths_mod, "data_dir", lambda: tmp_path)
         from interfaces.qq.state import QQAccountState
 
         account = QQAccountState()
@@ -333,8 +329,7 @@ class TestCommands:
         assert table["session"] is table["s"]
 
     def test_aliases_dispatch_identically(self, tmp_path, monkeypatch):
-        import interfaces.qq.state as st
-        monkeypatch.setattr(st, "DATA_DIR", tmp_path)
+        monkeypatch.setattr(paths_mod, "data_dir", lambda: tmp_path)
         from interfaces.qq.commands import dispatch
         from interfaces.qq.state import QQAccountState
         for short, long in (("/h", "/help"), ("/w", "/workspace"), ("/s", "/session")):
@@ -353,8 +348,7 @@ class TestCommands:
         assert parse("/s")[0] == "s"
 
     def test_status_shows_current(self, tmp_path, monkeypatch):
-        import interfaces.qq.state as st
-        monkeypatch.setattr(st, "DATA_DIR", tmp_path)
+        monkeypatch.setattr(paths_mod, "data_dir", lambda: tmp_path)
         from interfaces.qq.commands import dispatch
         from interfaces.qq.state import QQAccountState
         out = asyncio.run(dispatch(_FakeRuntime(), QQAccountState(), "c1", "/status"))
@@ -363,8 +357,7 @@ class TestCommands:
 
     def test_status_shows_owner(self, tmp_path, monkeypatch):
         """owner 没有配置项了，/status 是查看自己 openid 的唯一途径。"""
-        import interfaces.qq.state as st
-        monkeypatch.setattr(st, "DATA_DIR", tmp_path)
+        monkeypatch.setattr(paths_mod, "data_dir", lambda: tmp_path)
         from interfaces.qq.commands import dispatch
         from interfaces.qq.state import QQAccountState
         state = QQAccountState(owner="MY_OPENID")
@@ -372,8 +365,7 @@ class TestCommands:
         assert "MY_OPENID" in out
 
     def test_status_shows_unbound_owner(self, tmp_path, monkeypatch):
-        import interfaces.qq.state as st
-        monkeypatch.setattr(st, "DATA_DIR", tmp_path)
+        monkeypatch.setattr(paths_mod, "data_dir", lambda: tmp_path)
         from interfaces.qq.commands import dispatch
         from interfaces.qq.state import QQAccountState
         out = asyncio.run(dispatch(_FakeRuntime(), QQAccountState(), "c1", "/status"))
@@ -381,8 +373,7 @@ class TestCommands:
 
     def test_status_shows_lock(self, tmp_path, monkeypatch):
         """锁定工作空间的账号在 /status 里可见（设计 §3.5）。"""
-        import interfaces.qq.state as st
-        monkeypatch.setattr(st, "DATA_DIR", tmp_path)
+        monkeypatch.setattr(paths_mod, "data_dir", lambda: tmp_path)
         from interfaces.qq.commands import dispatch
         from interfaces.qq.config import QQConfig
         from interfaces.qq.state import QQAccountState
@@ -392,8 +383,7 @@ class TestCommands:
 
     def test_workspace_locked_rejects_w(self, tmp_path, monkeypatch):
         """锁定工作空间的账号：/w 拒绝执行且不改绑定（设计 §3.5）。"""
-        import interfaces.qq.state as st
-        monkeypatch.setattr(st, "DATA_DIR", tmp_path)
+        monkeypatch.setattr(paths_mod, "data_dir", lambda: tmp_path)
         from interfaces.qq.commands import dispatch
         from interfaces.qq.config import QQConfig
         from interfaces.qq.state import QQAccountState, QQChatState
@@ -405,8 +395,7 @@ class TestCommands:
 
     def test_help_annotates_locked_w(self, tmp_path, monkeypatch):
         """锁定时 /h 的 /w 条目标注「本账号已锁定」（设计 §3.5）。"""
-        import interfaces.qq.state as st
-        monkeypatch.setattr(st, "DATA_DIR", tmp_path)
+        monkeypatch.setattr(paths_mod, "data_dir", lambda: tmp_path)
         from interfaces.qq.commands import dispatch
         from interfaces.qq.config import QQConfig
         from interfaces.qq.state import QQAccountState
@@ -421,8 +410,9 @@ class TestCommandsWithWorkspaces:
     @pytest.fixture
     def isolated(self, tmp_path, monkeypatch):
         import core.config as config_mod
+        import core.paths as paths_mod
         idx = tmp_path / "workspaces.json"
-        monkeypatch.setattr(config_mod, "WORKSPACES_JSON", idx)
+        monkeypatch.setattr(paths_mod, "workspaces_json_path", lambda: idx)
         # 目录名刻意不含 uuid（用 wsA/wsB 命名的话，「输出里不该出现 uuid」的断言
         # 会被目录路径里的同名子串误触发，测不出真问题）
         ws_root = tmp_path / "alpha-repo"
@@ -433,8 +423,7 @@ class TestCommandsWithWorkspaces:
         config_mod.upsert_workspace_entry({
             "uuid": "wsB", "workspace_name": "Beta", "directory": str(tmp_path / "beta-repo"),
         })
-        import interfaces.qq.state as st
-        monkeypatch.setattr(st, "DATA_DIR", tmp_path)
+        monkeypatch.setattr(paths_mod, "data_dir", lambda: tmp_path)
         return config_mod
 
     @staticmethod

@@ -102,8 +102,8 @@ class TestPythonDeny:
 
     @staticmethod
     def _check(code):
-        from core.tools.python import PythonTool
-        return PythonTool._analyze_python_code(code)
+        from core.security.python_findings import analyze_python_code
+        return analyze_python_code(code)
 
     def test_eval_blocked(self):
         assert self._check("eval('1+1')")

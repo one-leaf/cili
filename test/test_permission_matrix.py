@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
-"""权限裁决对照表：同一组输入，P3 改造前后必须得到同一个裁决。
+"""权限裁决对照表：同一组输入，权限下沉前后必须得到同一个裁决。
 
-P3 第 3 步要把各工具自行调用 `_path_gate` / `_read_gate` / `_write_gate` 改成
-`Tool.intents(args)` 声明，由 permissions 提供者统一裁决。改行为之前先把
+各工具原先自行调用 `_path_gate` / `_read_gate` / `_write_gate`；M5 把判定收进
+``ToolGate`` 的三态入口（``PathFence`` / ``*_intent``），工具只拿结论。改造前把
 「输入 → 期望裁决」固化下来，改造后原样跑这张表。
 
 覆盖维度（设计文档 P3 的「额外要求」）：

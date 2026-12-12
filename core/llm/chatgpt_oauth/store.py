@@ -12,7 +12,7 @@ import re
 import uuid
 from pathlib import Path
 
-from core.config import DATA_DIR
+from core import paths
 from core.fs_utils import atomic_write_json, atomic_write_text, load_json_or_backup
 from core.llm.chatgpt_oauth import const
 from core.llm.chatgpt_oauth.credentials import Credentials
@@ -26,7 +26,7 @@ _ACCOUNT_ID_RE = re.compile(r"^[0-9a-f]{16}$")
 
 
 def root() -> Path:
-    return CHATGPT_OAUTH_ROOT or (DATA_DIR / "tools" / "chatgpt")
+    return CHATGPT_OAUTH_ROOT or (paths.data_dir() / "tools" / "chatgpt")
 
 
 def accounts_dir() -> Path:

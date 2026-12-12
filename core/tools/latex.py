@@ -14,11 +14,12 @@ import shutil
 import subprocess
 import tempfile
 
-from core.config import PROJECT_ROOT
+from core.paths import project_root
+from core.security.tool_gate import PathFence
 from core.tools.base import Tool, ToolResult
 
 # Tectonic directory under data/deps/
-_TECTONIC_DIR = str(PROJECT_ROOT / "data" / "deps" / "tectonic")
+_TECTONIC_DIR = str(project_root() / "data" / "deps" / "tectonic")
 
 
 def _uses_cjk_packages(tex_path: str) -> bool:
@@ -203,24 +204,15 @@ class LatexTool(Tool):
         clean: bool,
     ) -> ToolResult:
         """Compile a LaTeX file to PDF."""
-        # Resolve input file path
-        escape = self._relative_escape_guard(tex_file)
-        if escape is not None:
-            return escape
-        if output:
-            escape = self._relative_escape_guard(output)
-            if escape is not None:
-                return escape
-        tex_path = self._resolve_path(tex_file)
+        # 入口两次裁决：输入、输出路径都定下来之后再编译。
+        fence = PathFence(self._gate())
+        tex_path, blocked = fence.read_intent(tex_file)
+        if blocked is not None:
+            return blocked
         if not os.path.exists(tex_path):
             return ToolResult(f"Error: File not found: {tex_path}", error=True)
-
         if not tex_path.endswith(".tex"):
             return ToolResult(f"Error: File must have .tex extension: {tex_path}", error=True)
-
-        gate = self._read_gate([tex_path])
-        if gate:
-            return gate
 
         # Determine output path
         if output:
@@ -228,10 +220,9 @@ class LatexTool(Tool):
         else:
             pdf_path = tex_path[:-4] + ".pdf"
 
-        # 路径权限门：输出 PDF 写入工作区外需审批/拒绝
-        _, gate = self._write_intent(output or pdf_path, "output", resolved=pdf_path)
-        if gate:
-            return gate
+        _, blocked = fence.write_intent(output or pdf_path, "output", resolved=pdf_path)
+        if blocked is not None:
+            return blocked
 
         # Get compiler
         if compiler:
@@ -412,8 +403,8 @@ class LatexTool(Tool):
         与 temp 工具同根：``{workspace}/.cili/tmp/{session_id}/latex-xxxx``。
         每次编译独立目录，避免并行编译互相覆盖；用完即删。
         """
-        # 局部导入：测试会 monkeypatch core.config.get_workspace_data_dir
-        from core.config import get_workspace_data_dir
+        # 局部导入：测试会 monkeypatch core.workspaces.get_workspace_data_dir
+        from core.workspaces import get_workspace_data_dir
 
         session_id = "no-session"
         if self.session and hasattr(self.session, "session_id"):

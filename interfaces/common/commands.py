@@ -10,11 +10,6 @@ from dataclasses import dataclass
 from typing import Any, Awaitable, Callable
 
 import core.session_control as session_control
-from core.config import (
-    find_workspace_entry,
-    get_workspace_sessions_dir,
-    load_workspaces_index,
-)
 from core.session import SessionStore
 from core.session_modes import (
     SESSION_MODE_DEDICATED,
@@ -22,6 +17,11 @@ from core.session_modes import (
     SESSION_MODES,
 )
 from core.session_registry import registry, session_key
+from core.workspaces import (
+    find_workspace_entry,
+    get_workspace_sessions_dir,
+    load_workspaces_index,
+)
 
 MAX_LIST_ITEMS = 20   # 列表最多展示多少条，避免刷屏
 

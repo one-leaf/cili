@@ -294,7 +294,7 @@ class TestLoopUnifiedSkeleton:
     def test_budget_injection_only_autonomous(self, runner):
         """预算注入是 autonomous 专属：interactive 回合不产生 budget 事件。"""
         runner.max_iterations = 1   # 阈值极低，若被误触发必然可见
-        with patch.object(runner, "_call_llm", return_value=_make_text_response("hi")):
+        with patch.object(runner.turn_context, "call_llm", return_value=_make_text_response("hi")):
             runner.run("hello")
         budgets = [m.get("_meta", {}).get("budget") for m in runner.messages]
         assert "warn" not in budgets and "final" not in budgets
@@ -316,8 +316,8 @@ class TestLoopUnifiedSkeleton:
 
     def test_interactive_loop_driven_by_loop(self, runner):
         """交互回合经 Loop 统一骨架执行（run 入口直接委托 loop）。"""
-        with patch.object(runner, "_check_and_compress"), \
-             patch.object(runner, "_call_llm", return_value=_make_text_response("ok")) as call_mock:
+        with patch.object(runner.turn_context, "check_and_compress"), \
+             patch.object(runner.turn_context, "call_llm", return_value=_make_text_response("ok")) as call_mock:
             runner.run("hi")
         assert call_mock.call_count == 1
 
@@ -463,8 +463,8 @@ class TestTurnCompleteSignal:
 
         done = []
         sink = OutputSink(on_turn_complete=lambda: done.append(True))
-        with patch.object(runner, "_check_and_compress"), \
-             patch.object(runner, "_call_llm", return_value=_make_text_response("ok")):
+        with patch.object(runner.turn_context, "check_and_compress"), \
+             patch.object(runner.turn_context, "call_llm", return_value=_make_text_response("ok")):
             call(runner, sink)
         return done
 
@@ -482,7 +482,7 @@ class TestTurnCompleteSignal:
 
         done = []
         sink = OutputSink(on_turn_complete=lambda: done.append(True))
-        with patch.object(runner, "_check_and_compress"), \
+        with patch.object(runner.turn_context, "check_and_compress"), \
              patch.object(runner, "loop") as loop_mock:
             loop_mock.run_interactive.side_effect = RuntimeError("boom")
             try:

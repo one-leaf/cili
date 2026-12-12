@@ -16,12 +16,18 @@ import pytest
 def isolated(tmp_path, monkeypatch):
     import core.config as config_mod
     import core.migration as mig
+    import core.paths as paths_mod
+
     cfg_path = tmp_path / "setting.json"
     data_dir = tmp_path / "cili"
-    monkeypatch.setattr(mig, "GLOBAL_CONFIG_PATH", cfg_path)
+    # migration 经 paths 取路径；setting.json 的读写仍走 config 的模块级常量，
+    # 两处都要重定向，否则 load_global_config() 会读到真实配置。
+    monkeypatch.setattr(paths_mod, "global_config_path", lambda: cfg_path)
+    monkeypatch.setattr(paths_mod, "data_dir", lambda: data_dir)
     monkeypatch.setattr(config_mod, "GLOBAL_CONFIG_PATH", cfg_path)
-    monkeypatch.setattr(mig, "DATA_DIR", data_dir)
-    return mig, tmp_path, data_dir
+    monkeypatch.setattr(config_mod, "DATA_DIR", data_dir)
+    monkeypatch.setattr(mig, "GLOBAL_CONFIG_PATH", cfg_path, raising=False)
+    yield mig, tmp_path, data_dir
 
 
 def _write_json(path: Path, data) -> None:

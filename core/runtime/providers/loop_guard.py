@@ -12,7 +12,8 @@ import json
 import logging
 import re
 
-from core.kernel import HookBus
+from core.kernel import PRE_STEP_LOOP_GUARD, HookBus
+from core.kernel.turn_context import as_turn_context
 
 logger = logging.getLogger(__name__)
 
@@ -101,7 +102,9 @@ def check(runner, state) -> None:
     """检测连续相同操作并注入警告。
 
     ``state`` 是 ``LoopTurnState``：读 ``loop_history``，写 ``loop_warned_at``。
+    ``runner`` 是 ``TurnContext``（role / exec_id / system 事件写入）。
     """
+    runner = as_turn_context(runner)
     history = state.loop_history
     if len(history) < 3:
         return
@@ -139,7 +142,7 @@ def check(runner, state) -> None:
     add_system_event(runner, warning, {"loop_warning": True, "scope": "turn"})
     logger.warning(
         f"[SessionRunner:{runner.role}] 循环重复检测: 连续 {count} 次相同操作 "
-        f"({detail}, exec={getattr(runner, '_exec_id', '?')})"
+        f"({detail}, exec={runner.exec_id or '?'})"
     )
 
 
@@ -156,4 +159,4 @@ def register(bus: HookBus) -> None:
             # 载荷缺 loop_state（新入口忘了传）：不炸，但重复检测会静默失效
             logger.debug("[loop_guard] agent/pre-step 未带 loop_state，跳过重复检测")
 
-    bus.on("agent/pre-step", on_pre_step, priority=10)
+    bus.on("agent/pre-step", on_pre_step, priority=PRE_STEP_LOOP_GUARD)

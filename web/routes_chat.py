@@ -18,11 +18,7 @@ from core import dynamic_context
 from core.approval_cards import find_pending_ask_user
 from core.attachment_context import attachment_messages
 from core.compression import count_messages_tokens, count_prompt_overhead
-from core.config import (
-    get_workspace_sessions_dir,
-    load_config,
-    sessions_dir_for_data_dir,
-)
+from core.config import load_config
 from core.context_report import build_context_report
 from core.editor_context import expand_file_mentions
 from core.event_bus import get_event_bus
@@ -33,6 +29,7 @@ from core.image_pipeline import (
     project_images_for_request,
     save_image_payload,
 )
+from core.paths import sessions_dir_for_data_dir
 from core.session import (
     SessionStore,
     is_real_user_input,
@@ -50,6 +47,7 @@ from core.teen_mode import TeenModeDenied, get_teen_mode
 from core.tool_output import resolve_tool_results_for_context
 from core.turn_dispatch import PreparedTurn, prepare_turn
 from core.turn_queue import QueuedTurn, QueueError, merge_queued_turns, turn_queue
+from core.workspaces import get_workspace_sessions_dir
 from web import presence
 from web.deps import (
     _SAFE_ID_RE,

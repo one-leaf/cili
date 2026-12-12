@@ -254,15 +254,11 @@ def cleanup_all_memory_git() -> int:
     共享工作区场景下 memory 不再用 git 做版本控制；残留目录浪费空间且可能
     引发并发锁冲突。返回删除的目录总数。
     """
-    from core.config import (
-        SYSTEM_DATA_DIR,
-        SYSTEM_WORKSPACE_UUID,
-        get_workspace_data_dir,
-        load_workspaces_index,
-    )
+    from core.paths import SYSTEM_WORKSPACE_UUID, system_data_dir
+    from core.workspaces import get_workspace_data_dir, load_workspaces_index
 
     removed = 0
-    system_memory = SYSTEM_DATA_DIR / "memory"
+    system_memory = system_data_dir() / "memory"
     if system_memory.is_dir():
         # 单目录失败（权限/占用）只告警：清理是尽力而为，不能中断升级收尾
         try:

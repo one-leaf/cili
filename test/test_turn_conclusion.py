@@ -16,7 +16,8 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from core.session import _MEMORY_ONLY_META, _extract_block_meta
+from core.session_format import MEMORY_ONLY_META as _MEMORY_ONLY_META
+from core.session_format import extract_block_meta as _extract_block_meta
 from core.tools.result import Await, Conclude, ToolResult
 
 # ─── 结论类型 ───────────────────────────────────────────────────────
@@ -363,14 +364,18 @@ def test_conclude_with_sibling_failure_leaves_empty_payload():
 
 
 def test_turn_stopping_payload_shape_is_uniform(runner):
-    """两个分发点的载荷同形：都能被严格签名 (state, n, conclusions) 接收。"""
+    """两个分发点的载荷同形：严格签名 (state, n, conclusions, **kw) 都能接收。
+
+    T4.4 起多一个 ``stop`` 数据通道（TurnStop），监听器一律用 ``**kw`` 接，
+    否则新增字段会让旧签名在分发时抛 TypeError 并被静默跳过。
+    """
     from unittest.mock import patch
 
     from core.kernel import HookBus
 
     seen = []
 
-    def strict(state, n, conclusions):
+    def strict(state, n, conclusions, **kw):
         seen.append(len(conclusions))
 
     bus = HookBus()
@@ -382,7 +387,7 @@ def test_turn_stopping_payload_shape_is_uniform(runner):
     resp.get_text.return_value = "ok"
     resp.content_as_dicts.return_value = [{"type": "text", "text": "ok"}]
     resp.model = "m"
-    with patch.object(runner, "_call_llm", return_value=resp):
+    with patch.object(runner.turn_context, "call_llm", return_value=resp):
         runner.run("hi")          # 无工具调用分支的 turn/stopping
     assert seen == [0]            # 严格签名不崩，且 conclusions 为空列表
 
@@ -404,7 +409,7 @@ def test_turn_stopping_not_fired_when_queue_continues(runner):
     resp.content_as_dicts.return_value = [{"type": "text", "text": "ok"}]
     resp.model = "m"
     # 第一次投递了排队消息（continue），第二次没有（正常结束）
-    with patch.object(runner, "_call_llm", return_value=resp), \
+    with patch.object(runner.turn_context, "call_llm", return_value=resp), \
          patch("core.runtime.providers.user_queue.drain", side_effect=[1, 0]):
         runner.run("hi")
     assert seen == [1], "只有真正关闭的那一次才发 turn/stopping"
@@ -423,7 +428,7 @@ def test_turn_end_fires_on_interactive_exception(runner):
     bus.on("turn/end", lambda **kw: seen.append(kw.get("status")))
     bus.freeze()
     runner._hook_bus = bus
-    with patch.object(runner, "_call_llm", side_effect=RuntimeError("boom")):
+    with patch.object(runner.turn_context, "call_llm", side_effect=RuntimeError("boom")):
         with pytest.raises(Exception):
             runner.run("hi")
     assert seen == ["error"]
@@ -452,7 +457,7 @@ def test_turn_end_outcome_awaiting(runner):
         {"type": "tool_use", "id": "tu1", "name": "ask_user", "input": {}}]
     resp.model = "m"
     import core.session_runner_runtime.loop as lm
-    with patch.object(runner, "_call_llm", return_value=resp), \
+    with patch.object(runner.turn_context, "call_llm", return_value=resp), \
          patch.object(lm, "execute_tool_calls", return_value=[
              {"type": "tool_result", "tool_use_id": "tu1", "is_error": False,
               "content": "waiting",

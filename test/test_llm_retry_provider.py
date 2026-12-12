@@ -46,24 +46,24 @@ def test_other_status_not_413():
 
 def test_demote_current_turn_mode():
     runner = SimpleNamespace(_image_history_mode=lambda: "current_turn")
-    runner.runner = SimpleNamespace(
+    runner.executor = SimpleNamespace(
         _demote_all_current_turn_images=MagicMock(),
         _mark_all_images_invalid=MagicMock(),
     )
     llm_retry.demote_images(runner)
-    runner.runner._demote_all_current_turn_images.assert_called_once()
-    runner.runner._mark_all_images_invalid.assert_not_called()
+    runner.executor._demote_all_current_turn_images.assert_called_once()
+    runner.executor._mark_all_images_invalid.assert_not_called()
 
 
 def test_demote_full_mode():
     runner = SimpleNamespace(_image_history_mode=lambda: "full")
-    runner.runner = SimpleNamespace(
+    runner.executor = SimpleNamespace(
         _demote_all_current_turn_images=MagicMock(),
         _mark_all_images_invalid=MagicMock(),
     )
     llm_retry.demote_images(runner)
-    runner.runner._mark_all_images_invalid.assert_called_once()
-    runner.runner._demote_all_current_turn_images.assert_not_called()
+    runner.executor._mark_all_images_invalid.assert_called_once()
+    runner.executor._demote_all_current_turn_images.assert_not_called()
 
 
 # ─── track_usage ─────────────────────────────────────────────────────

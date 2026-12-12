@@ -19,9 +19,9 @@ STATE_FILE = "state.json"
 
 
 def org_dir() -> Path:
-    from core.config import DATA_DIR
+    from core.paths import data_dir
 
-    return Path(DATA_DIR) / "org"
+    return Path(data_dir()) / "org"
 
 
 def _ensure_dir() -> Path:

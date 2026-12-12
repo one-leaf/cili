@@ -1,9 +1,10 @@
 # -*- coding: utf-8 -*-
-"""ToolGate 意图构造器：read_intent / write_intent。
+"""ToolGate 三态入口：路径 / 命令 / 脚本 / URL / 审批卡。
 
-P3 第 3 步把各工具手工拼的 ``PathTarget(OP_WRITE, ...)`` 与「越界检查 + 解析 +
-门禁」散调用收成两个意图构造器。位置不动（各工具仍在原处调用），只统一词汇。
-这里单测构造器本身的语义，工具级行为由 test_permission_matrix 覆盖。
+工具不再各自拼 ``PathTarget``、不再调 ``command_verdict`` 与卡片合成——
+所有判定收在 ``ToolGate`` 的同名 ``*_intent`` 方法里，返回「放行 ``None`` /
+拒绝或占位 ``ToolResult``」。这里单测入口语义，工具级行为由
+``test_permission_matrix`` 覆盖。
 """
 
 from __future__ import annotations
@@ -130,3 +131,132 @@ def test_read_intent_does_not_expand_tilde(tmp_path):
     assert _kind(result) == "allow"
     assert resolved.startswith(str(tmp_path))
     assert "~" in resolved
+
+
+# ─── command_intent / script_intent / url_intent / approval_intent ───
+
+
+class _FakeStore:
+    """最小审批通道：只需 has_channel 的 is_approved。"""
+
+    def __init__(self, approved=()):
+        self._approved = set(approved)
+
+    def is_approved(self, decision_id: str) -> bool:
+        return decision_id in self._approved
+
+
+def test_command_intent_allow_returns_none(tmp_path):
+    from core.tools.base import Tool
+    class _T(Tool):
+        name = "bash"
+    gate = _T(cwd=str(tmp_path))._gate()
+    assert gate.command_intent(
+        "bash", "ls", targets=[], findings=[], decision_id="d1",
+    ) is None
+
+
+def test_command_intent_deny_without_channel(tmp_path):
+    from core.tools.base import Tool
+    class _T(Tool):
+        name = "bash"
+    result = _T(cwd=str(tmp_path))._gate().command_intent(
+        "bash", "rm -rf /", targets=[], findings=[], decision_id="d1",
+    )
+    assert result is not None and result.error
+
+
+def test_script_intent_detects_dynamic_exec(tmp_path):
+    from core.tools.base import Tool
+    class _T(Tool):
+        name = "python"
+    result = _T(cwd=str(tmp_path))._gate().script_intent(
+        "eval('1+1')", tool_name="python",
+    )
+    assert result is not None
+
+
+def test_script_intent_targets_only_skips_findings(tmp_path):
+    from core.tools.base import Tool
+    class _T(Tool):
+        name = "python"
+    gate = _T(cwd=str(tmp_path))._gate()
+    # 有动态执行证据但 targets_only=True 时只走路径门（无目标 → 放行）
+    assert gate.script_intent("eval('1+1')", tool_name="python", targets_only=True) is None
+
+
+def test_url_intent_public_allows(tmp_path):
+    from core.tools.base import Tool
+    class _T(Tool):
+        name = "browser"
+    approved, gate = _T(cwd=str(tmp_path))._gate().url_intent("https://example.com")
+    assert gate is None and approved is False
+
+
+def test_url_intent_private_needs_approval(tmp_path):
+    from core.tools.base import Tool
+    class _T(Tool):
+        name = "browser"
+    approved, gate = _T(cwd=str(tmp_path), permission_store=PermissionStore())._gate().url_intent(
+        "http://127.0.0.1:8885/",
+    )
+    assert approved is False
+    assert gate is not None and gate.conclusion is not None
+
+
+def test_url_intent_session_approval_sets_flag(tmp_path):
+    from core.security.tool_gate import permission_decision_id
+    from core.tools.base import Tool
+    url = "http://127.0.0.1:8885/"
+    store = PermissionStore()
+    store.approve(permission_decision_id(url), url, kind="browser:navigate")
+    class _T(Tool):
+        name = "browser"
+    approved, gate = _T(cwd=str(tmp_path), permission_store=store)._gate().url_intent(url)
+    assert gate is None and approved is True
+
+
+def test_url_intent_hard_deny_has_no_channel(tmp_path):
+    from core.tools.base import Tool
+    class _T(Tool):
+        name = "browser"
+    approved, gate = _T(cwd=str(tmp_path), permission_store=PermissionStore())._gate().url_intent(
+        "file:///etc/passwd",
+    )
+    assert approved is False
+    assert gate is not None and gate.error
+
+
+def test_approval_intent_no_channel(tmp_path):
+    from core.tools.base import Tool
+    class _T(Tool):
+        name = "mail"
+    result = _T(cwd=str(tmp_path))._gate().approval_intent(
+        command="x", decision_id="d1", kind="command", reason="r",
+        no_channel_text="Error: 无通道",
+    )
+    assert result is not None and result.error and result.output == "Error: 无通道"
+
+
+def test_approval_intent_session_approved(tmp_path):
+    from core.tools.base import Tool
+    class _T(Tool):
+        name = "mail"
+    gate = _T(cwd=str(tmp_path), permission_store=_FakeStore({"d1"}))._gate()
+    assert gate.approval_intent(
+        command="x", decision_id="d1", kind="command", reason="r",
+    ) is None
+
+
+def test_approval_intent_placeholder_with_metadata(tmp_path):
+    from core.tools.base import Tool
+    class _T(Tool):
+        name = "mail"
+    gate = _T(cwd=str(tmp_path), permission_store=_FakeStore())._gate()
+    result = gate.approval_intent(
+        command="x", decision_id="d1", kind="command", reason="r",
+        summary="确认卡片", dynamic_kind="opaque",
+    )
+    assert result is not None and result.conclusion is not None
+    meta = result.meta[META_KEY]
+    assert meta["summary"] == "确认卡片" and meta["dynamic_kind"] == "opaque"

@@ -15,21 +15,21 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from core.config import (
-    PROJECT_ROOT,
+from core.fs_utils import WINDOWS_RESERVED_NAMES as WINDOWS_RESERVED
+from core.fs_utils import atomic_write_text, path_key
+from core.paths import data_root, system_data_dir
+from core.time_utils import now_str
+from core.workspaces import (
     remove_workspace_entry,
     save_workspace_meta,
     validate_workspace_name,
     workspaces_root,
 )
-from core.fs_utils import WINDOWS_RESERVED_NAMES as WINDOWS_RESERVED
-from core.fs_utils import atomic_write_text, path_key
-from core.time_utils import now_str
 
 WORKSPACE_PARENT = workspaces_root()
-DATA_ROOT = PROJECT_ROOT / "data"
+DATA_ROOT = data_root()
 SUBJECT_TEMPLATE_DIR = Path(__file__).resolve().parent / "templates" / "subjects"
-SYSTEM_DATA_DIR = DATA_ROOT / ".cili"
+SYSTEM_DATA_DIR = system_data_dir()
 
 CATEGORIES: dict[str, dict[str, Any]] = {
     "study": {

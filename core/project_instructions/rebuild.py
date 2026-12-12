@@ -59,7 +59,7 @@ def rebuild(
     else:
         category, category_source = detect_category(cwd, workspace_uuid)
 
-    from core.config import get_workspace_meta
+    from core.workspaces import get_workspace_meta
 
     meta = get_workspace_meta(workspace_uuid) if workspace_uuid else {}
     profile = (meta or {}).get("profile") or {}

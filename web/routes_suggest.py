@@ -12,7 +12,7 @@ import logging
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
-from core.config import sessions_dir_for_data_dir
+from core.paths import sessions_dir_for_data_dir
 from core.suggest_service import SuggestError, generate_suggestions
 from web.deps import (
     _get_or_create_runner,

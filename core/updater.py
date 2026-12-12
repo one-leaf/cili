@@ -49,8 +49,8 @@ from pathlib import Path
 from urllib.parse import quote
 
 from core import restart
-from core.config import PROJECT_ROOT
 from core.fs_utils import atomic_write_json, load_json_or_backup
+from core.paths import project_root
 from core.upgrade_archive import (  # noqa: F401 —— 测试按 updater._copy_tree 打补丁
     _copy_tree,
     _files_equal,
@@ -61,6 +61,7 @@ from core.upgrade_archive import (  # noqa: F401 —— 测试按 updater._copy_
 logger = logging.getLogger(__name__)
 
 # 本地版本文件（version 字段，与 GitHub 仓库 web/static/version.json 对应）
+PROJECT_ROOT = project_root()
 VERSION_FILE = PROJECT_ROOT / "web" / "static" / "version.json"
 
 # 升级包文件名（下载到脚本目录，即项目根目录，启动时从这里检测）
@@ -116,7 +117,7 @@ def _current_exclude_dirs() -> set[str]:
     """当前升级排除名单：静态名单 + 配置的工作区根（仅当它是项目根的直接子目录）。"""
     dirs = set(_EXCLUDE_DIRS)
     try:
-        from core.config import PROJECT_ROOT, load_workspaces_index, workspaces_root
+        from core.workspaces import load_workspaces_index, workspaces_root
 
         project = Path(PROJECT_ROOT).resolve()
         root = Path(workspaces_root())

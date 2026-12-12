@@ -93,7 +93,7 @@ class PwshTool(ShellToolBase):
         )
 
     def _resolve_working_dir(self, working_dir: str) -> str:
-        return self._path_policy().resolve(working_dir)
+        return self._gate().path_policy().resolve(working_dir)
 
     def _apply_cwd_prefix(self, command: str, initial_dir: str) -> str:
         # 目录名可能含单引号，pwsh 单引号内用 '' 转义

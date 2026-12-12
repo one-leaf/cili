@@ -48,7 +48,7 @@ def _write(path, text):
 class TestDetectCategory:
     def test_index_wins(self, tmp_path, monkeypatch):
         monkeypatch.setattr(
-            "core.config.get_workspace_meta",
+            "core.workspaces.get_workspace_meta",
             lambda uuid, _p=str(tmp_path): {"category": "study"},
         )
         assert pi.detect_category(str(tmp_path), "u1") == ("study", "index")
@@ -56,7 +56,7 @@ class TestDetectCategory:
     def test_unknown_index_value_falls_back_to_blank(self, tmp_path, monkeypatch):
         """组织托管的 org 不在向导五类里：回落 blank，但标记来源以便询问用户。"""
         monkeypatch.setattr(
-            "core.config.get_workspace_meta", lambda uuid, _p=str(tmp_path): {"category": "org"},
+            "core.workspaces.get_workspace_meta", lambda uuid, _p=str(tmp_path): {"category": "org"},
         )
         assert pi.detect_category(str(tmp_path), "u1") == ("blank", "index-unknown")
 
@@ -357,7 +357,7 @@ class TestRebuild:
     def test_unknown_category_asks_instead_of_creating(self, tmp_path, monkeypatch):
         """org 等非向导类型（index-unknown）判不准：不擅自建文件。"""
         monkeypatch.setattr(
-            "core.config.get_workspace_meta", lambda uuid: {"category": "org"},
+            "core.workspaces.get_workspace_meta", lambda uuid: {"category": "org"},
         )
         (tmp_path / "README.md").write_text("x", encoding="utf-8")
         result = pi.rebuild(str(tmp_path), "u1")

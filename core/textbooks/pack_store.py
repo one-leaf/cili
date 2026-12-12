@@ -21,7 +21,7 @@ import zipfile
 from pathlib import Path
 from typing import Any
 
-from core.config import PROJECT_ROOT
+from core.paths import project_root
 from core.textbooks.smartedu import (
     DETAIL_PAGE,
     OfficialCatalog,
@@ -31,8 +31,8 @@ from core.textbooks.smartedu import (
 
 logger = logging.getLogger(__name__)
 
-PACK_DIR = PROJECT_ROOT / "data" / "cili" / "textbooks"
-BUNDLED_INDEX = PROJECT_ROOT / "core" / "templates" / "textbooks" / "dataset_index.json"
+PACK_DIR = project_root() / "data" / "cili" / "textbooks"
+BUNDLED_INDEX = project_root() / "core" / "templates" / "textbooks" / "dataset_index.json"
 
 FRONTMATTER_RE = re.compile(r"^---\r?\n.*?\r?\n---\r?\n", re.S)
 INDEX_LINE_RE = re.compile(r"^- \[chapters/(\d+)\.md\]\(.*?\) (.*)（(\d+) 字）")

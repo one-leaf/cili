@@ -53,8 +53,8 @@ class TestCallLlmForwardsToRunRound:
 
         若有人在 loop 里重新加回 self._check_and_compress()，本测试即失败。
         """
-        with patch.object(runner, "_check_and_compress") as compress_spy, \
-             patch.object(runner, "_call_llm", return_value=_FakeLLMResponse()) as call_mock:
+        with patch.object(runner.turn_context, "check_and_compress") as compress_spy, \
+             patch.object(runner.turn_context, "call_llm", return_value=_FakeLLMResponse()) as call_mock:
             runner.loop.run_interactive()
         assert compress_spy.call_count == 0
         assert call_mock.call_count == 1

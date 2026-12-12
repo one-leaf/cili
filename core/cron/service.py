@@ -6,9 +6,9 @@ import logging
 import re
 from typing import Any
 
-from core.config import get_all_workspace_uuids, get_default_workspace_uuid
 from core.cron import schedule, store
 from core.cron.model import CronValidationError, Job, JobState, now_str
+from core.workspaces import get_all_workspace_uuids, get_default_workspace_uuid
 
 logger = logging.getLogger(__name__)
 

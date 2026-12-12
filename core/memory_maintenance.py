@@ -18,7 +18,7 @@ from functools import partial
 from pathlib import Path
 from typing import Callable
 
-from core.config import DATA_DIR, get_workspace_data_dir
+from core import paths
 from core.fs_utils import atomic_write_json
 from core.llm.types import Message
 from core.memory_pipeline import (
@@ -29,6 +29,7 @@ from core.memory_pipeline import (
 from core.memory_store import MAX_DESCRIPTION_LEN, MemoryStore, parse_ts
 from core.node_identity import get_node_id
 from core.time_utils import now_str
+from core.workspaces import get_workspace_data_dir
 
 logger = logging.getLogger(__name__)
 
@@ -360,7 +361,7 @@ def apply_merges(store: MemoryStore, merges: list[dict]) -> dict:
 
 def _backup(workspace_uuid: str, run_id: str) -> Path | None:
     memory_dir = get_workspace_data_dir(workspace_uuid) / "memory"
-    dest = DATA_DIR / "backup" / "memory-maintenance" / run_id
+    dest = paths.data_dir() / "backup" / "memory-maintenance" / run_id
     try:
         for sub in ("entries", "archive"):
             src = memory_dir / sub

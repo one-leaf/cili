@@ -5,7 +5,7 @@ import time
 
 import pytest
 
-from interfaces.email import state as state_mod
+import core.paths as paths_mod
 from interfaces.email.cursor import (
     CursorData,
     cursor_path,
@@ -20,9 +20,8 @@ from interfaces.email.cursor import (
 @pytest.fixture
 def email_data_dir(tmp_path, monkeypatch):
     """隔离 DATA_DIR：游标不落真实 data/cili。"""
-    monkeypatch.setattr(state_mod, "DATA_DIR", tmp_path)
-    import interfaces.email.cursor as cursor_mod
-    monkeypatch.setattr(cursor_mod, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(paths_mod, "data_dir", lambda: tmp_path)
+    monkeypatch.setattr(paths_mod, "data_dir", lambda: tmp_path)
     return tmp_path
 
 

@@ -15,21 +15,19 @@ from urllib.parse import urlparse
 
 from fastapi import HTTPException, Request
 
-from core.config import (
-    CONFIG_RELOAD_LOCK,
-    GLOBAL_CONFIG_PATH,
-    PROJECT_ROOT,
-    find_workspace_entry,
-    get_workspace_data_dir,
-    get_workspace_meta,
-    load_config,
-    load_workspaces_index,
-)
+from core.config import CONFIG_RELOAD_LOCK, load_config
 from core.default_sink import bind_default_sink
+from core.paths import global_config_path, project_root
 from core.session_registry import registry
 from core.session_runner import SessionRunner
 from core.teen_mode import get_teen_mode
 from core.workspace_migration import ensure_default_workspace
+from core.workspaces import (
+    find_workspace_entry,
+    get_workspace_data_dir,
+    get_workspace_meta,
+    load_workspaces_index,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -55,7 +53,7 @@ def reload_all_runners() -> None:
 WEB_DIR = Path(__file__).parent.resolve()
 
 # Chrome profile directory（仅建目录副作用，browser 服务自行管理进程）
-CHROME_DIR = PROJECT_ROOT / "data" / "deps" / "browser"
+CHROME_DIR = project_root() / "data" / "deps" / "browser"
 CHROME_DIR.mkdir(parents=True, exist_ok=True)
 
 
@@ -163,7 +161,7 @@ def require_workspace_data_dir(workspace_uuid: str) -> Path:
         raise HTTPException(status_code=400, detail="Invalid workspace_uuid format")
     if not find_workspace_entry(workspace_uuid):
         raise HTTPException(status_code=404, detail="Workspace not found")
-    from core.workspace_relocation import is_workspace_migrating
+    from core.workspace_migration_state import is_workspace_migrating
 
     if is_workspace_migrating(workspace_uuid):
         raise HTTPException(status_code=409, detail="工作区正在数据迁移，请稍后重试")
@@ -200,8 +198,8 @@ def _auto_init_global_config() -> None:
     Migration is handled by main.py _init_settings() before
     this point. This function only logs the result for direct uvicorn usage.
     """
-    if not GLOBAL_CONFIG_PATH.exists():
-        logger.warning(f"No config file at {GLOBAL_CONFIG_PATH}. "
+    if not global_config_path().exists():
+        logger.warning(f"No config file at {global_config_path()}. "
                        "Run 'python main.py' to set up, or configure via web UI.")
         return
 
@@ -334,7 +332,7 @@ async def _get_or_create_runner(workspace_uuid: str, session_id: str) -> Session
 
     池与生命周期由 core.session_registry 统一管理（接口无关）。
     """
-    from core.workspace_relocation import is_workspace_migrating
+    from core.workspace_migration_state import is_workspace_migrating
 
     if is_workspace_migrating(workspace_uuid):
         raise HTTPException(status_code=409, detail="工作区正在数据迁移，请稍后重试")

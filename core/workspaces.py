@@ -1,7 +1,8 @@
-"""工作区索引（workspaces.json）读写、缓存与名称校验。
+"""工作区索引（workspaces.json）读写与工作区路径查询。
 
-调用方传入索引路径：config 侧保留同名薄委托，测试对 ``core.config`` 的
-路径重定向仍然生效。
+本模块是「工作区在哪」的唯一权威：索引读写、默认父目录、各工作区的数据目录。
+它只依赖 ``core.paths`` / ``core.fs_utils``，不依赖 ``core.config``——
+只想要路径的模块（工具、会话、cron、workflows）import 这里，不必拉整个配置模块。
 
 存储层负责路径编码：``directory`` 项目内写相对路径，项目外写绝对路径；
 读出的条目统一解析为绝对路径，调用方只看到绝对路径（见 core.paths）。
@@ -16,6 +17,7 @@ import os
 import threading
 from pathlib import Path
 
+from core import paths
 from core.fs_utils import atomic_write_json
 from core.paths import resolve_storage_path, to_storage_path
 
@@ -154,3 +156,204 @@ def remove_entry(path: Path, workspace_uuid: str, *,
         if len(filtered) == len(workspaces):
             return True  # not found
         return save_index(path, filtered, root=root)
+
+
+# ─── 工作区路径查询（权威实现） ────────────────────────────────────────
+#
+# 这些函数读索引，不能放进 core.paths（paths → workspaces → paths 会成环）。
+# 只想要「某个工作区的数据目录在哪」的模块应直接 import 这里。
+
+# 工作区默认父目录缓存（签名 = setting.json 文件 + 项目根 + env 覆盖）
+_WORKSPACES_ROOT_CACHE: tuple[tuple, Path] | None = None
+
+
+def reset_workspaces_root_cache() -> None:
+    """清空默认父目录缓存（保存配置、布局迁移、测试隔离时调用）。"""
+    global _WORKSPACES_ROOT_CACHE
+    _WORKSPACES_ROOT_CACHE = None
+
+
+def _read_workspaces_root_setting() -> str:
+    """``setting.json -> workspaces.root`` 原值；读不出返回空串。
+
+    只读不修：损坏的 setting.json 由配置加载侧处理，这里不重命名备份文件。
+    """
+    path = paths.global_config_path()
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            cfg = json.load(f)
+    except (OSError, ValueError):
+        return ""
+    if not isinstance(cfg, dict):
+        return ""
+    section = cfg.get("workspaces")
+    if not isinstance(section, dict):
+        return ""
+    return str(section.get("root") or "").strip()
+
+
+def _workspaces_root_sig() -> tuple:
+    env = os.environ.get("CILI_WORKSPACES_ROOT", "").strip()
+    config_path = paths.global_config_path()
+    try:
+        st = config_path.stat()
+        file_sig = (str(config_path), st.st_mtime_ns, st.st_size)
+    except OSError:
+        file_sig = (str(config_path), None, None)
+    return (file_sig, str(paths.project_root()), env)
+
+
+def _default_workspaces_root() -> Path:
+    """无配置时的默认父目录：旧安装先用旧布局，全新安装用 workspaces/。"""
+    root = paths.project_root()
+    legacy = root / "workspace"
+    return legacy if legacy.exists() else root / "workspaces"
+
+
+def workspaces_root() -> Path:
+    """工作区默认父目录：env 覆盖 > setting.json > 旧布局 > 新默认。"""
+    global _WORKSPACES_ROOT_CACHE
+    sig = _workspaces_root_sig()
+    cached = _WORKSPACES_ROOT_CACHE
+    if cached is not None and cached[0] == sig:
+        return cached[1]
+
+    env = sig[2]
+    if env:
+        root = Path(env).expanduser()
+    else:
+        value = _read_workspaces_root_setting()
+        if not value:
+            root = _default_workspaces_root()
+        else:
+            try:
+                root = resolve_storage_path(value, root=paths.project_root())
+            except ValueError as e:
+                logger.warning(f"[workspaces] workspaces.root 非法，回退默认: {e}")
+                root = _default_workspaces_root()
+    _WORKSPACES_ROOT_CACHE = (sig, root)
+    return root
+
+
+def _index_path() -> Path:
+    return paths.workspaces_json_path()
+
+
+def _index_root() -> Path:
+    return paths.project_root()
+
+
+def load_workspaces_index() -> list[dict]:
+    """读取工作区索引（目录一律解析为绝对路径）。"""
+    return load_index(_index_path(), root=_index_root())
+
+
+def save_workspaces_index(workspaces: list[dict]) -> bool:
+    """写入工作区索引（项目内目录编码为相对路径）。"""
+    return save_index(_index_path(), workspaces, root=_index_root())
+
+
+def find_workspace_entry(workspace_uuid: str) -> dict | None:
+    """按 uuid 查找工作区条目。"""
+    return find_entry(_index_path(), workspace_uuid, root=_index_root())
+
+
+def upsert_workspace_entry(entry: dict) -> bool:
+    """新增或更新工作区条目（按 uuid）。"""
+    return upsert_entry(_index_path(), entry, root=_index_root())
+
+
+def remove_workspace_entry(workspace_uuid: str) -> bool:
+    """删除工作区条目（幂等）。"""
+    return remove_entry(_index_path(), workspace_uuid, root=_index_root())
+
+
+def get_default_workspace_uuid() -> str:
+    """默认工作区的 uuid（仅查询，不存在时返回空串；不触发创建）。"""
+    for entry in load_workspaces_index():
+        if entry.get("workspace_name") in ("Default", "default") and entry.get("uuid"):
+            return str(entry["uuid"])
+    return ""
+
+
+def get_workspace_meta(workspace_uuid: str) -> dict:
+    """工作区元数据（workspaces.json 条目）；找不到返回空 dict。"""
+    return find_workspace_entry(workspace_uuid) or {}
+
+
+def save_workspace_meta(workspace_uuid: str, config: dict) -> bool:
+    """写入工作区元数据（按 uuid）。"""
+    config["uuid"] = workspace_uuid
+    return upsert_workspace_entry(config)
+
+
+def get_workspace_data_dir(workspace_uuid: str) -> Path:
+    """工作区的 .cili 数据目录。
+
+    - 空 uuid：<默认父目录>/default/.cili/
+    - system：data/.cili/
+    - 其他：从索引读 directory，返回 {directory}/.cili/
+    """
+    if not workspace_uuid:
+        return workspaces_root() / "default" / ".cili"
+    entry = find_workspace_entry(workspace_uuid)
+    if entry and entry.get("directory"):
+        return Path(entry["directory"]) / ".cili"
+    if workspace_uuid == paths.SYSTEM_WORKSPACE_UUID:
+        return paths.system_data_dir()
+    # 未知 uuid 兜底到 Default 工作区（取索引里的目录，避免写进真实默认工作区）
+    for entry in load_workspaces_index():
+        if entry.get("workspace_name") in ("Default", "default") and entry.get("directory"):
+            return Path(entry["directory"]) / ".cili"
+    logger.warning(
+        f"[workspaces] 未知 workspace_uuid={workspace_uuid!r}，回退到默认工作区数据目录"
+    )
+    return workspaces_root() / "default" / ".cili"
+
+
+def get_system_workspace_data_dir() -> Path:
+    """System 工作区的数据目录：data/.cili/。"""
+    return paths.system_data_dir()
+
+
+def get_workspace_tools_dir(workspace_uuid: str) -> Path:
+    """工作区的工具数据目录：{workspace}/.cili/tools/。"""
+    return get_workspace_data_dir(workspace_uuid) / "tools"
+
+
+def get_workspace_sessions_dir(workspace_uuid: str = "") -> Path:
+    """工作区的 sessions 目录：{workspace}/.cili/sessions/。"""
+    return paths.sessions_dir_for_data_dir(get_workspace_data_dir(workspace_uuid))
+
+
+def get_all_workspace_uuids() -> list[str]:
+    """全部工作区 uuid（含 'system'）。"""
+    uuids = [paths.SYSTEM_WORKSPACE_UUID]
+    for entry in load_workspaces_index():
+        uuid = entry.get("uuid")
+        if uuid and uuid != paths.SYSTEM_WORKSPACE_UUID:
+            uuids.append(uuid)
+    return uuids
+
+
+def workspace_uuid_for_sessions_dir(sessions_dir: Path | str) -> str | None:
+    """反查一个 sessions 目录所属的工作区 uuid；找不到返回 None。"""
+    try:
+        target = Path(sessions_dir).resolve()
+    except OSError:
+        return None
+    for uuid in get_all_workspace_uuids():
+        try:
+            if get_workspace_sessions_dir(uuid).resolve() == target:
+                return uuid
+        except OSError:
+            continue
+    return None
+
+
+def get_workspace_cwd(workspace_uuid: str = "") -> str:
+    """工作区的用户可见目录（索引条目；缺失时回退到数据目录父级）。"""
+    meta = get_workspace_meta(workspace_uuid)
+    if meta and meta.get("directory"):
+        return str(meta["directory"])
+    return str(get_workspace_data_dir(workspace_uuid).parent)

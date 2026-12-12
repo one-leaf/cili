@@ -17,10 +17,9 @@
 from __future__ import annotations
 
 import logging
-from pathlib import Path
 from typing import Any, Awaitable, Callable
 
-from core.config import DATA_DIR
+from core import paths
 from interfaces.qq.runtime import QQRuntime
 from interfaces.qq.sdk import (  # noqa: F401 —— 网关与测试共用 SDK 装载结果
     PROD_API_BASE,
@@ -78,7 +77,7 @@ class QQGateway:
         # last-write-wins 互相覆盖。
         from core.account_ids import validate_account_id
 
-        base_dir = Path(DATA_DIR) / "tools" / "qq" / validate_account_id(rt.account_id)
+        base_dir = paths.data_dir() / "tools" / "qq" / validate_account_id(rt.account_id)
         base_dir.mkdir(parents=True, exist_ok=True)
         self._session_store = WSSessionStore(base_dir=str(base_dir))
 

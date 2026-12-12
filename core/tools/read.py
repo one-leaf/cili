@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 
 from core.image_read import IMAGE_EXTENSIONS, image_bytes_to_result, read_image_file
+from core.security.tool_gate import PathFence
 from core.tool_limits import READ_MAX_CHARS_PER_LINE, READ_MAX_OUTPUT_TOKENS
 from core.tools.base import Tool, ToolResult
 
@@ -65,7 +66,7 @@ class ReadTool(Tool):
         limit: int | None = None,
         pages: str | None = None,
     ) -> ToolResult:
-        file_path, gate = self._read_intent(file_path)
+        file_path, gate = PathFence(self._gate(), read=True).read_intent(file_path)
         if gate is not None:
             return gate
         # Windows 上读目录抛 PermissionError，会落进下面的泛化分支报成权限问题

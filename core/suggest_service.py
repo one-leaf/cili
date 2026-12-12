@@ -13,6 +13,7 @@ from __future__ import annotations
 import logging
 
 from core.compression import count_tokens_approx
+from core.kernel.turn_context import as_turn_context
 from core.llm.client import _extract_json_dict
 from core.llm.types import Message, TextBlock, ToolCallBlock, ToolResultBlock
 from core.usage import format_usage_summary
@@ -199,7 +200,7 @@ def _render_fresh_prefix(runner) -> tuple:
         except Exception:  # noqa: BLE001
             logger.debug("[suggest] set_turn_interface('web') 失败", exc_info=True)
     try:
-        system = runner._build_system_prompt()
+        system = as_turn_context(runner).build_system_prompt()
         tools = list(getattr(runner, "tool_schemas", []) or [])
     finally:
         if mutated:
@@ -216,7 +217,7 @@ def _render_fresh_prefix(runner) -> tuple:
 def _request_suggestions(runner, system, tools, session_id, *, is_empty: bool,
                          exclude: list[str] | None, route: str,
                          draft: str = "", workflow_ctx: dict | None = None) -> list[str]:
-    messages = list(runner._prepare_messages_for_llm(pad_dangling=False))
+    messages = list(as_turn_context(runner).prepare_messages_for_llm(pad_dangling=False))
     if route == "fresh":
         _guard_context_size(runner, messages)
         _guard_dangling_tool_use(messages)

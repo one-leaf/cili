@@ -82,7 +82,7 @@ class InboundHandler:
     async def _save_attachments(self, item: MailItem, chat) -> list:
         """落盘附件到工作区 ``uploads/``；无附件或工作区未知时返回空。"""
         try:
-            from core.config import find_workspace_entry
+            from core.workspaces import find_workspace_entry
 
             entry = find_workspace_entry(chat.workspace_uuid) or {}
             ws_dir = Path(entry.get("directory") or "")

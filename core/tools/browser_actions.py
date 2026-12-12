@@ -15,10 +15,8 @@ import os
 import re
 from urllib.parse import quote
 
+from core.security.tool_gate import PathFence
 from core.tools.base import Tool, ToolResult
-from core.tools.permission import (
-    permission_decision_id,
-)
 
 
 class BrowserTool(Tool):
@@ -256,7 +254,6 @@ Use web_search for simple lookups; use browser when results are insufficient or 
         """动作分发（由 execute 包一层会话作用域）。"""
         # 懒导入避免 core.browser_service → core.tools.base 触发 registry 的循环依赖
         from core.browser_service import get_service
-        from core.browser_url_policy import check_navigate_url, hard_deny_reason
 
         service = get_service()
         if not service.is_running():
@@ -294,29 +291,14 @@ Use web_search for simple lookups; use browser when results are insufficient or 
                 nav_kwargs["timeout_ms"] = nav_timeout_ms
             # 硬拒绝项（scheme 白名单、云元数据端点）不提供批准通道：
             # 批准卡只用于「访问非公网地址」，不能连带解锁 file:// 读取本地文件
-            # 或云元数据端点。
-            hard_deny = hard_deny_reason(url)
-            if hard_deny:
-                return ToolResult(f"Error: 导航被拒绝 — {hard_deny}", error=True)
-
-            # SSRF 防护：非公网地址导航走审批门（设计 §3.1）——规则/会话批准命中直接放行，
-            # 否则返回判定占位，由 Loop 做 lite 判定分派（ask → 卡片 / deny → 拒绝）。
-            block_reason = check_navigate_url(url)
-            if block_reason:
-                did = permission_decision_id(url)
-                verdict = self._permission_policy().url_verdict(
-                    url, decision_id=did, tool=self.name,
+            # 或云元数据端点。SSRF 判定与放行标记都收在 url_intent 里。
+            approved, gate = self._gate().url_intent(url, tool_name=self.name)
+            if gate is not None:
+                return gate
+            if approved:
+                return service.navigate(
+                    url, tab_index=tab_index, approved_non_public=True, **nav_kwargs
                 )
-                if verdict.action == "allow":
-                    return service.navigate(
-                        url, tab_index=tab_index, approved_non_public=True, **nav_kwargs
-                    )
-                approval = self._pending_permission(
-                    url, did, [], [],
-                    kind="browser:navigate", reason=block_reason,
-                    mode=verdict.action, rule=verdict.rule,
-                )
-                return self._decision_result(verdict, approval)
             return service.navigate(url, tab_index=tab_index, **nav_kwargs)
 
         elif action == "snapshot":
@@ -325,7 +307,8 @@ Use web_search for simple lookups; use browser when results are insufficient or 
             if depth is not None:
                 depth = max(1, min(int(depth), 20))
             if save_path:
-                path, gate = self._write_intent(str(save_path), "browser.snapshot")
+                path, gate = PathFence(self._gate()).write_intent(
+                    str(save_path), "browser.snapshot")
                 if gate is not None:
                     return gate
             else:
@@ -485,7 +468,9 @@ Use web_search for simple lookups; use browser when results are insufficient or 
                 return ToolResult("Error: 青少年模式已开启：浏览器上传需要家长授权。", error=True)
             # P1-23：upload 把本地文件内容交给网页（外传向量），与其他写工具
             # 一样接入路径审批门：工作区内放行，越界需审批/拒绝
-            _, gate = self._write_intent(path, "browser.upload")
+            resolved = path if os.path.isabs(path) else os.path.join(self.cwd, path)
+            path, gate = PathFence(self._gate(), action="browser.upload").write_intent(
+                path, "browser.upload", resolved=resolved)
             if gate:
                 return gate
             return service.upload(ref, path, frame=frame, tab_index=tab_index)
@@ -526,37 +511,24 @@ Use web_search for simple lookups; use browser when results are insufficient or 
             # 落地后按「已批准 origin」复核。
             approved_non_public = False
             if dl_url:
-                hard_deny = hard_deny_reason(dl_url)
-                if hard_deny:
-                    return ToolResult(f"Error: 下载被拒绝 — {hard_deny}", error=True)
-                block = check_navigate_url(dl_url)
-                if block:
-                    did = permission_decision_id(dl_url)
-                    verdict = self._permission_policy().url_verdict(
-                        dl_url, decision_id=did, tool=self.name,
-                    )
-                    if verdict.action == "allow":
-                        approved_non_public = True
-                    else:
-                        approval = self._pending_permission(
-                            dl_url, did, [], [],
-                            kind="browser:navigate", reason=block,
-                            mode=verdict.action, rule=verdict.rule,
-                        )
-                        return self._decision_result(verdict, approval)
-            if save_path:
-                escape = self._relative_escape_guard(save_path)
-                if escape is not None:
-                    return escape
-                if not os.path.isabs(save_path):
-                    save_path = os.path.join(self.cwd, save_path)
+                approved_non_public, gate = self._gate().url_intent(
+                    dl_url, tool_name=self.name, deny_label="下载被拒绝",
+                )
+                if gate is not None:
+                    return gate
+            fence = PathFence(self._gate())
             # P1-23：download 落盘路径接入审批门。未提供 save_path 时默认写入
             # 工作区临时目录，避免落到项目根触发越界审批。
             if save_path:
-                _, gate = self._write_intent(save_path, "browser.download")
+                # 原始相对路径交给门禁（``..`` 要在拼接前判定）；解析值按 cwd 拼，
+                # 保持历史口径（``~`` 不展开成家目录）。
+                resolved = save_path if os.path.isabs(save_path) else os.path.join(
+                    self.cwd, save_path)
+                save_path, gate = fence.write_intent(
+                    save_path, "browser.download", resolved=resolved)
             else:
                 default_dir = os.path.join(self.cwd, "downloads")
-                _, gate = self._write_intent(
+                _, gate = fence.write_intent(
                     default_dir, "browser.download(默认临时目录)",
                 )
             if gate:
@@ -630,24 +602,11 @@ Use web_search for simple lookups; use browser when results are insufficient or 
         elif action == "api_request":
             if not url:
                 return ToolResult("Error: 'url' is required for api_request", error=True)
-            from core.browser_url_policy import check_navigate_url, hard_deny_reason
-
-            hard_deny = hard_deny_reason(url)
-            if hard_deny:
-                return ToolResult(f"Error: API request rejected — {hard_deny}", error=True)
-            block_reason = check_navigate_url(url)
-            if block_reason:
-                did = permission_decision_id(url)
-                verdict = self._permission_policy().url_verdict(
-                    url, decision_id=did, tool=self.name,
-                )
-                if verdict.action != "allow":
-                    approval = self._pending_permission(
-                        url, did, [], [],
-                        kind="browser:navigate", reason=block_reason,
-                        mode=verdict.action, rule=verdict.rule,
-                    )
-                    return self._decision_result(verdict, approval)
+            _, gate = self._gate().url_intent(
+                url, tool_name=self.name, deny_label="API request rejected",
+            )
+            if gate is not None:
+                return gate
             return service.api_request(
                 url,
                 method=str(kwargs.get("method") or "GET"),
@@ -700,7 +659,7 @@ Use web_search for simple lookups; use browser when results are insufficient or 
                 state = str(state)
                 if not os.path.isabs(state):
                     state = os.path.join(self.cwd, state)
-                gate = self._read_gate([state])
+                _, gate = PathFence(self._gate(), read=True).read_intent(state)
                 if gate is not None:
                     return gate
             return service.context_new(
@@ -723,20 +682,17 @@ Use web_search for simple lookups; use browser when results are insufficient or 
                 return ToolResult("Error: 'path' is required for context export", error=True)
             if not os.path.isabs(path):
                 path = os.path.join(self.cwd, path)
-            _, gate = self._write_intent(path, "browser.context.export")
+            _, gate = PathFence(self._gate()).write_intent(path, "browser.context.export")
             if gate is not None:
                 return gate
             return service.context_export_storage(path, tab_index=tab_index)
 
         elif action == "screenshot":
-            if screenshot_path:
-                escape = self._relative_escape_guard(screenshot_path)
-                if escape is not None:
-                    return escape
-            path = screenshot_path or os.path.join(self.cwd, "screenshot.png")
-            if not os.path.isabs(path):
-                path = os.path.join(self.cwd, path)
-            _, gate = self._write_intent(path, "browser.screenshot")
+            fence = PathFence(self._gate(), action="browser.screenshot")
+            raw = screenshot_path or os.path.join(self.cwd, "screenshot.png")
+            resolved = raw if os.path.isabs(raw) else os.path.join(self.cwd, raw)
+            path, gate = fence.write_intent(
+                raw, "browser.screenshot", resolved=resolved)
             if gate:
                 return gate
             # 前端按 workspace 相对路径取图；只拼 basename 会在子目录截图时 404。
@@ -752,14 +708,10 @@ Use web_search for simple lookups; use browser when results are insufficient or 
             return service.screenshot(path, tab_index=tab_index, image_url=image_url)
 
         elif action == "save_pdf":
-            if pdf_path:
-                escape = self._relative_escape_guard(pdf_path)
-                if escape is not None:
-                    return escape
-            path = pdf_path or os.path.join(self.cwd, "page.pdf")
-            if not os.path.isabs(path):
-                path = os.path.join(self.cwd, path)
-            _, gate = self._write_intent(path, "browser.save_pdf")
+            fence = PathFence(self._gate(), action="browser.save_pdf")
+            raw = pdf_path or os.path.join(self.cwd, "page.pdf")
+            resolved = raw if os.path.isabs(raw) else os.path.join(self.cwd, raw)
+            path, gate = fence.write_intent(raw, "browser.save_pdf", resolved=resolved)
             if gate:
                 return gate
             return service.save_pdf(path, tab_index=tab_index)

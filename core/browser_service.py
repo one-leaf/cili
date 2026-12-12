@@ -49,7 +49,7 @@ from core.browser_snapshot import (
 from core.browser_tabs import TabPool
 from core.browser_url_policy import check_navigate_url
 from core.browser_worker import WorkerExecutor
-from core.config import PROJECT_ROOT
+from core.paths import project_root
 from core.tools.result import ToolResult
 from core.untrusted import UNTRUSTED_DATA_BEGIN, UNTRUSTED_DATA_END
 
@@ -748,7 +748,7 @@ class BrowserService:
         self._running = False
 
         # 项目路径
-        self._project_root = PROJECT_ROOT
+        self._project_root = str(project_root())
 
         # Chrome profile 目录（缓存避免重复拼接）
         self._chrome_profile_dir = os.path.join(self._project_root, "data", "deps", "browser")

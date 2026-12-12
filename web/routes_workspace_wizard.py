@@ -10,7 +10,6 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 
-from core.config import get_workspace_data_dir, workspaces_root
 from core.textbooks import (
     OfficialCatalog,
     TextbookDownloadError,
@@ -31,6 +30,7 @@ from core.workspace_wizard import (
     stage_options,
     study_subjects_by_stage,
 )
+from core.workspaces import get_workspace_data_dir, workspaces_root
 from web.deps import _list_all_workspaces, csrf_protect, teen_guard
 
 router = APIRouter()

@@ -6,7 +6,7 @@ from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException
 
-from core.config import sessions_dir_for_data_dir
+from core.paths import sessions_dir_for_data_dir
 from core.session import INDEX_FILE
 from core.session_timeline import build_timeline
 from web.deps import require_workspace_data_dir, validate_session_id

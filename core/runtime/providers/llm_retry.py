@@ -21,6 +21,7 @@ import re
 
 import httpx
 
+from core.kernel.turn_context import as_turn_context
 from core.llm import classify_llm_error
 
 logger = logging.getLogger(__name__)
@@ -48,21 +49,23 @@ def demote_images(runner) -> None:
     ``current_turn`` 模式只降当前回合图片（历史图本来就是引用）；
     ``full`` 模式全部失效。
     """
-    if runner._image_history_mode() == "current_turn":
-        runner.runner._demote_all_current_turn_images()
+    runner = as_turn_context(runner)
+    if runner.image_history_mode() == "current_turn":
+        runner.demote_all_current_turn_images()
     else:
-        runner.runner._mark_all_images_invalid()
+        runner.mark_all_images_invalid()
 
 
 def format_error(runner, e: Exception, info=None) -> str:
     """统一错误文案；不支持中途 system 时补上模型引用（设计 5.10.11）。"""
+    runner = as_turn_context(runner)
     client = runner.client
     base_url = client.base_url if client else ""
     if info is None:
         info = classify_llm_error(e, base_url)
     if info.error_type != "mid_system_unsupported":
         return info.message
-    ref = getattr(runner, "model_ref", "") or ""
+    ref = runner.model_ref
     if not ref and client is not None:
         ref = str(getattr(client, "model_name", "") or "")
     return f"{info.message}（模型：{ref}）" if ref else info.message
@@ -73,10 +76,11 @@ def track_usage(runner, response, *, duration: float, ttft: float | None = None)
 
     流式与非流式共用：差异只有 duration/ttft 的取法，由调用方算好传进来。
     """
+    runner = as_turn_context(runner)
     usage = getattr(response, "usage", None)
     if not usage:
         return
-    runner._update_usage(
+    runner.update_usage(
         input_tokens=usage.input_tokens,
         output_tokens=usage.output_tokens,
         api_calls=1,

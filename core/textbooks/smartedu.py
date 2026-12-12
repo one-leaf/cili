@@ -25,8 +25,8 @@ from typing import Any, Iterable
 
 import requests
 
-from core.config import PROJECT_ROOT
 from core.fs_utils import atomic_write_json
+from core.paths import project_root
 from core.textbooks.smartedu_auth import (  # noqa: F401 —— 对外重导出
     BASE_HEADERS,
     SmartEduCredentials,
@@ -61,7 +61,7 @@ DETAIL_PAGE = (
 PRIVATE_CDN_HOSTS = tuple(f"r{i}-ndr-private.ykt.cbern.com.cn" for i in range(1, 4))
 REQUEST_TIMEOUT = (10, 60)
 
-CACHE_PATH = PROJECT_ROOT / "data" / "cili" / "cache" / "smartedu_catalog.json"
+CACHE_PATH = project_root() / "data" / "cili" / "cache" / "smartedu_catalog.json"
 CACHE_TTL_SECONDS = 24 * 3600
 
 STAGE_ORDER = (

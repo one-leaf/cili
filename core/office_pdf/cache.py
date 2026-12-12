@@ -19,16 +19,16 @@ import weakref
 from pathlib import Path
 from typing import Any
 
-from core.config import DATA_DIR, PROJECT_ROOT
+from core import paths
 from core.fs_utils import atomic_write_json, keyed_lock
-from core.paths import resolve_storage_path, to_storage_path
+from core.paths import project_root, resolve_storage_path, to_storage_path
 
 _DEFAULT_TIMEOUT = 120
 _CACHE_TTL_SECONDS = 7 * 24 * 3600
 _CACHE_MAX_BYTES = 500 * 1024 * 1024
 _PRUNE_MIN_AGE_S = 300  # 新转换产物在宽限期内不参与容量淘汰，避免与 copy_pdf 竞态
 
-CACHE_DIR = DATA_DIR / "cache" / "office2pdf"
+CACHE_DIR = paths.data_dir() / "cache" / "office2pdf"
 
 _WORD_EXTS = {".doc", ".docx", ".docm", ".rtf"}
 _EXCEL_EXTS = {".xls", ".xlsx", ".xlsm", ".xlsb"}
@@ -82,7 +82,7 @@ def _get_cache_dir() -> Path:
 
 def workspace_cache_dir(workspace_uuid: str) -> Path:
     """工作区级 PDF 预览缓存目录：{workspace}/.cili/cache/pdf/。"""
-    from core.config import get_workspace_data_dir
+    from core.workspaces import get_workspace_data_dir
 
     d = get_workspace_data_dir(workspace_uuid) / "cache" / "pdf"
     d.mkdir(parents=True, exist_ok=True)
@@ -188,7 +188,7 @@ def _run_worker(source: str, output: str, kind: str, pid_file: Path, timeout: in
     ]
     env = os.environ.copy()
     existing = env.get("PYTHONPATH", "")
-    env["PYTHONPATH"] = str(PROJECT_ROOT) + (os.pathsep + existing if existing else "")
+    env["PYTHONPATH"] = str(project_root()) + (os.pathsep + existing if existing else "")
     # 失败详情里有中文诊断（ProgID 注册状态），固定 UTF-8 避免 GBK 控制台
     # 编码失败把真实错误盖掉。
     env["PYTHONIOENCODING"] = "utf-8"
@@ -198,7 +198,7 @@ def _run_worker(source: str, output: str, kind: str, pid_file: Path, timeout: in
     try:
         proc = subprocess.Popen(
             cmd,
-            cwd=str(PROJECT_ROOT),
+            cwd=str(project_root()),
             env=env,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,

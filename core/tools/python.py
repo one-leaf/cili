@@ -5,7 +5,6 @@ basic code execution, package install, env info.
 
 from __future__ import annotations
 
-import ast
 import os
 import re
 import shlex
@@ -14,12 +13,9 @@ import tempfile
 import time
 from typing import Any
 
-from core.security.permission_policy import PermissionVerdict
-from core.security.python_targets import collect_python_targets
+from core.fs_utils import read_text_fenced
+from core.security.tool_gate import PathFence
 from core.tools.base import Tool, ToolResult
-from core.tools.permission import (
-    permission_decision_id,
-)
 from core.tools.shell import _VENV_DIR
 
 
@@ -51,30 +47,6 @@ def _first_invalid_package(packages: str) -> str | None:
 # 后台执行临时脚本的前缀（用于过期清理）
 _BG_SCRIPT_PREFIX = "cili_bg_"
 _BG_SCRIPT_MAX_AGE_SECONDS = 24 * 3600
-
-
-# Cross-tool isolation: block Python code from invoking bash/pwsh.
-# 用 AST 静态分析（而非正则），字符串拼接/别名/动态 getattr 都无法绕过。
-# 注意：这是护栏而非沙箱——有意的全面绕过（如 sys._getframe / marshal 构造）
-# 无法完全阻止，目标是挡住 agent 在提示注入下随手写出的常见逃逸写法。
-_DENY_DIRECT_CALLS = {"eval", "exec", "compile", "__import__"}
-_OS_SHELL_ATTRS = {"system", "popen"}  # os.system / os.popen 必然拉起 shell
-_SUBPROCESS_CALLS = {
-    "Popen", "call", "run", "check_call", "check_output",
-    "getoutput", "getstatusoutput",
-}
-_BUILTINS_DENY = _DENY_DIRECT_CALLS  # 与 _DENY_DIRECT_CALLS 必须同值，别名引用防止漂移出漏洞
-_IMPORTLIB_DENY = {"import_module"}
-# 危险模块 → 需拦截的方法：import os as o / builtins.eval / importlib.import_module
-_DANGEROUS_MODULES = {
-    "os": _OS_SHELL_ATTRS,
-    "subprocess": _SUBPROCESS_CALLS,
-    "builtins": _BUILTINS_DENY,
-    "importlib": _IMPORTLIB_DENY,
-}
-# 无需显式 import 即存在的全局名（__builtins__ 是内建全局）
-_ALWAYS_DANGEROUS = {"__builtins__"}
-_SHELL_TOKENS = ("bash", "pwsh", "powershell")
 
 
 class PythonTool(Tool):
@@ -245,7 +217,8 @@ class PythonTool(Tool):
 
     def _execute_file(self, script_file: str, args: str | None = None, run_in_background: bool = False) -> ToolResult:
         """Execute a Python script file."""
-        escape = self._relative_escape_guard(script_file)
+        fence = PathFence(self._gate(), read=True)
+        escape = fence.read_intent(script_file)[1]
         if escape is not None:
             return escape
         python_exe = _resolve_python_exe()
@@ -263,23 +236,19 @@ class PythonTool(Tool):
                         content = f.read()
                 except Exception as e:
                     return ToolResult(f"Error: cannot read script for safety check: {e}", error=True)
-                gate = self._path_gate(collect_python_targets(content, cwd=self.cwd))
+                gate = self._gate().script_intent(
+                    content, tool_name=self.name, targets_only=True,
+                )
                 if gate:
                     return gate
         else:
-            # 先授权再读文件：读取本身也是权限门约束的动作
-            gate = self._read_gate([path])
-            if gate:
-                return gate
             # Check file content for cross-tool invocations（读取失败 fail-closed，不跳过检查）
+            # 读已由入口 fence 裁决；这里用同一把 fence 复核后再读，避免解析后漂移。
             try:
-                with open(path, "r", encoding="utf-8") as f:
-                    content = f.read()
+                content = read_text_fenced(path, fence=fence)
             except Exception as e:
                 return ToolResult(f"Error: cannot read script for safety check: {e}", error=True)
-            findings = self._analyze_python_code(content)
-            targets = collect_python_targets(content, cwd=self.cwd)
-            gate = self._python_permission_gate(content, targets, findings)
+            gate = self._gate().script_intent(content, tool_name=self.name)
             if gate:
                 return gate
 
@@ -324,9 +293,7 @@ class PythonTool(Tool):
 
     def _execute_code(self, code: str, run_in_background: bool = False) -> ToolResult:
         """Execute Python code (no LLM injection — main agent is the LLM itself)."""
-        findings = self._analyze_python_code(code)
-        targets = collect_python_targets(code, cwd=self.cwd)
-        gate = self._python_permission_gate(code, targets, findings)
+        gate = self._gate().script_intent(code, tool_name=self.name)
         if gate:
             return gate
 
@@ -374,12 +341,9 @@ class PythonTool(Tool):
             pass
 
     def _get_pip_mirror(self) -> str:
-        """Load pip mirror from config."""
+        """Load pip mirror from the injected config (registry injects one)."""
         config = self._config
-        if config is None:
-            from core.config import load_config
-            config = load_config()
-        return config.system.pip_mirror
+        return config.system.pip_mirror if config is not None else ""
 
     @staticmethod
     def _filter_notices(result: ToolResult) -> ToolResult:
@@ -408,214 +372,6 @@ class PythonTool(Tool):
         """Run a pip command with mirror + notice filtering."""
         cmd = f'"{_resolve_python_exe()}" -m pip {subcmd} --disable-pip-version-check'
         return self._filter_notices(self._run_bash(cmd, timeout=timeout))
-
-    @classmethod
-    def _analyze_python_code(cls, code: str) -> list[dict]:
-        """AST 静态分析：动态执行与 shell 逃逸转为判定证据（设计 §3.3.2）。
-
-        原 deny 拦截已移除——命中项作为 static_findings 交给 lite 判定器
-        （constraints 的 python-dynamic-exec 引导拒绝）。语法错误不再作为安全证据
-        （代码自然执行失败）。
-        """
-        try:
-            ast.parse(code)
-        except SyntaxError:
-            return []
-        reason = cls._find_dynamic_exec(code)
-        return [{"id": "python-dynamic-exec", "evidence": reason}] if reason else []
-
-    def _python_permission_gate(self, code: str, targets: list, findings: list) -> ToolResult | None:
-        policy = self._permission_policy()
-        did = permission_decision_id(code)
-        # 纯路径目标走路径门（path:write/delete 卡片）；有静态证据才走命令级判定
-        if not findings and targets:
-            return self._path_gate(targets)
-        if findings:
-            verdict = policy.command_verdict(self.name, code, targets, findings, did)
-            if verdict.action != "allow":
-                approval = self._python_approval(
-                    code, targets, findings,
-                    mode=verdict.action, rule=verdict.rule,
-                    reason=verdict.reason or "代码命中安全证据，需要权限判定",
-                )
-                return self._decision_result(verdict, approval)
-            return None
-        # 无证据/无越界目标：ai 不白等一次 LLM；ask 按权限设置出卡；allow 执行
-        if policy.config.default_mode == "ask":
-            approval = self._python_approval(
-                code, targets, findings, mode="ask", reason="默认策略：人工询问",
-            )
-            return self._decision_result(
-                PermissionVerdict(action="ask"), approval,
-            )
-        return None
-
-    def _python_approval(self, code: str, targets: list, findings: list,
-                         mode: str = "ai", rule: dict | None = None,
-                         reason: str = "代码命中动态执行/shell 逃逸证据，需要权限判定") -> dict:
-        display = code if len(code) <= 2000 else code[:2000] + f"\n...（共 {len(code)} 字符）"
-        return self._pending_permission(
-            display, permission_decision_id(code), targets, findings,
-            reason=reason, mode=mode, rule=rule,
-        )
-
-    @staticmethod
-    def _find_dynamic_exec(code: str) -> str | None:
-        """AST 扫描动态执行 / shell 逃逸写法。Returns: 命中原因；None 表示未命中。"""
-        try:
-            tree = ast.parse(code)
-        except SyntaxError as e:
-            return f"无法解析代码（语法错误）：{e}"
-
-        # Pass 1: 收集危险模块别名与危险局部名
-        #   import os as o        → aliases["os"] = {"o"}
-        #   from builtins import eval → dangerous_locals = {"eval"}
-        aliases: dict[str, set[str]] = {mod: set() for mod in _DANGEROUS_MODULES}
-        dangerous_locals: set[str] = set()
-        import_module_locals: set[str] = set()
-        local_sources: dict[str, str] = {}
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Import):
-                for alias in node.names:
-                    if alias.name in _DANGEROUS_MODULES:
-                        aliases[alias.name].add(alias.asname or alias.name)
-                    elif alias.name == "__builtins__":
-                        aliases["builtins"].add(alias.asname or alias.name)
-            elif isinstance(node, ast.ImportFrom):
-                if node.module in _DANGEROUS_MODULES:
-                    for alias in node.names:
-                        # 星号导入本身只是命名空间问题，不单独拒绝；
-                        # 但需把危险名一并登记，后续调用照常拦截。
-                        if alias.name == "*":
-                            dangerous_locals.update(_DANGEROUS_MODULES[node.module])
-                            if node.module == "importlib":
-                                import_module_locals.add("import_module")
-                                local_sources["import_module"] = "importlib"
-                            continue
-                        if alias.name in _DANGEROUS_MODULES[node.module]:
-                            name = alias.asname or alias.name
-                            # 同名来自不同模块时绑定不确定，撤销 import_module 放行
-                            if name in local_sources and local_sources[name] != node.module:
-                                import_module_locals.discard(name)
-                            local_sources[name] = node.module
-                            dangerous_locals.add(name)
-                            if node.module == "importlib" and alias.name == "import_module":
-                                import_module_locals.add(name)
-
-        # Pass 1.5: 记录同名重新绑定（赋值/定义/循环/参数等）。
-        # 名字一旦被重新绑定，就不再信任“它一定来自 importlib”。
-        rebound: set[str] = set()
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
-                rebound.add(node.id)
-            elif isinstance(node, ast.Attribute) and isinstance(node.ctx, (ast.Store, ast.Del)):
-                if isinstance(node.value, ast.Name):
-                    rebound.add(node.value.id)
-            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-                rebound.add(node.name)
-            elif isinstance(node, ast.ExceptHandler) and node.name:
-                rebound.add(node.name)
-            elif isinstance(node, ast.arg):
-                rebound.add(node.arg)
-
-        def _string_literals(node: ast.AST) -> list[str]:
-            """收集表达式树内所有常量字符串（含 f-string 的常量片段）。"""
-            return [
-                sub.value for sub in ast.walk(node)
-                if isinstance(sub, ast.Constant) and isinstance(sub.value, str)
-            ]
-
-        def _static_import_module(call: ast.Call) -> bool:
-            """import_module('<字面量>') 且根模块非危险 → 等价于静态 import，放行。
-
-            模块名由变量/表达式拼出时无法静态审计，仍按动态执行处理。
-            """
-            if not call.args:
-                return False
-            arg = call.args[0]
-            if not (isinstance(arg, ast.Constant) and isinstance(arg.value, str)):
-                return False
-            return arg.value.split(".", 1)[0] not in _DANGEROUS_MODULES
-
-        def _deny_msg(mod: str, attr: str) -> str:
-            if mod == "builtins":
-                return f"{mod}.{attr}() 动态代码执行被禁止"
-            return f"{mod}.{attr}() 被禁止，请改用 bash/pwsh 工具"
-
-        # Pass 2: 检查所有函数调用
-        for node in ast.walk(tree):
-            if not isinstance(node, ast.Call):
-                continue
-            func = node.func
-
-            if isinstance(func, ast.Name):
-                if func.id in _DENY_DIRECT_CALLS:
-                    return f"{func.id}() 动态代码执行被禁止"
-                if func.id in dangerous_locals:
-                    if (
-                        func.id in import_module_locals
-                        and func.id not in rebound
-                        and _static_import_module(node)
-                    ):
-                        continue
-                    return f"{func.id}()（shell/子进程/动态执行入口）被禁止，请改用 bash/pwsh 工具"
-                # getattr(os, "system") / getattr(builtins, "eval") 动态取模块方法
-                if func.id == "getattr" and node.args:
-                    target = node.args[0]
-                    if isinstance(target, ast.Name) and (
-                        target.id in _ALWAYS_DANGEROUS
-                        or any(target.id in aliases[mod] for mod in _DANGEROUS_MODULES)
-                    ):
-                        return "getattr() 动态访问危险模块方法被禁止"
-
-            elif isinstance(func, ast.Attribute):
-                attr = func.attr
-                obj = func.value
-                if isinstance(obj, ast.Name):
-                    obj_id = obj.id
-                    # __builtins__.eval(...) / __builtins__["eval"] 未显式 import
-                    if obj_id in _ALWAYS_DANGEROUS and attr in _BUILTINS_DENY:
-                        return f"{obj_id}.{attr}() 动态代码执行被禁止"
-                    for mod, attrs in _DANGEROUS_MODULES.items():
-                        if obj_id not in aliases[mod] or attr not in attrs:
-                            continue
-                        if mod == "subprocess":
-                            shell_kw = [
-                                kw for kw in node.keywords
-                                if kw.arg == "shell"
-                                and not (isinstance(kw.value, ast.Constant) and kw.value.value is False)
-                            ]
-                            if shell_kw:
-                                return "subprocess 调用 shell=True 被禁止，请改用 bash/pwsh 工具"
-                            strings = _string_literals(node)
-                            if any(tok in s.lower() for s in strings for tok in _SHELL_TOKENS):
-                                return f"subprocess 调用 {attr}() 指向 bash/pwsh 被禁止，请改用 bash/pwsh 工具"
-                            break  # subprocess 非 shell 调用放行
-                        if (
-                            mod == "importlib"
-                            and obj_id not in rebound
-                            and _static_import_module(node)
-                        ):
-                            continue  # 字面量导入普通模块，等价于静态 import
-                        return _deny_msg(mod, attr)
-
-            # globals()['eval'](...) / vars()['system'](...) / __builtins__['eval'](...)
-            # 经全局字典动态取函数后调用
-            if isinstance(func, ast.Subscript):
-                sub_val = func.value
-                resolved = (
-                    sub_val.id
-                    if isinstance(sub_val, ast.Name)
-                    else (
-                        sub_val.func.id
-                        if isinstance(sub_val, ast.Call) and isinstance(sub_val.func, ast.Name)
-                        else None
-                    )
-                )
-                if resolved in ("globals", "vars", "locals", "__builtins__"):
-                    return "通过全局字典动态取函数调用被禁止"
-
-        return None
 
     def _install_packages(self, packages: str) -> ToolResult:
         """Install Python packages using pip."""

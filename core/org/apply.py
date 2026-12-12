@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import re
 
+from core import paths
 from core.config import CONFIG_RELOAD_LOCK, load_global_config, save_global_config
 from core.config_migrations import migrate_legacy_config
 from core.session_registry import registry
@@ -82,7 +83,7 @@ def apply_config(
     else:
         selected = [r for r in bind_roles if r in role_map]
     # 不再强制绑定角色：selected 为空时只同步 provider，用户可在模型列表自选。
-    config = migrate_legacy_config(load_global_config())
+    config = migrate_legacy_config(load_global_config(), paths.global_config_path())
     agents = config.setdefault("agents", {})
     providers = config.setdefault("providers", {})
 
@@ -219,7 +220,7 @@ def restore_config(state: dict) -> bool:
     if not provider_key:
         return True
 
-    config = migrate_legacy_config(load_global_config())
+    config = migrate_legacy_config(load_global_config(), paths.global_config_path())
     providers = config.get("providers") or {}
     agents = config.setdefault("agents", {})
     changed = providers.pop(provider_key, None) is not None

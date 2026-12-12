@@ -8,17 +8,17 @@ import time
 from pathlib import Path
 from typing import Callable
 
-from core.config import (
-    SYSTEM_WORKSPACE_UUID,
-    get_workspace_data_dir,
-    get_workspace_meta,
-    load_workspaces_index,
-)
 from core.memory_pipeline import (
     run_consolidation,
     run_extraction,
     run_summary_refresh,
     write_basic_summary,
+)
+from core.paths import SYSTEM_WORKSPACE_UUID
+from core.workspaces import (
+    get_workspace_data_dir,
+    get_workspace_meta,
+    load_workspaces_index,
 )
 
 logger = logging.getLogger(__name__)
@@ -64,7 +64,7 @@ def cleanup_legacy_index() -> int:
     import shutil
     from datetime import datetime
 
-    from core.config import DATA_DIR
+    from core.paths import data_dir
 
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     uuids = [SYSTEM_WORKSPACE_UUID]
@@ -80,21 +80,21 @@ def cleanup_legacy_index() -> int:
             continue
         seen.add(uuid)
         try:
-            data_dir = get_workspace_data_dir(uuid)
+            ws_data = get_workspace_data_dir(uuid)
         except Exception:
             continue
         for path in (
-            data_dir / "memory" / "MEMORY.md",
-            data_dir / "cache" / "memory" / "MEMORY.md",
+            ws_data / "memory" / "MEMORY.md",
+            ws_data / "cache" / "memory" / "MEMORY.md",
         ):
             if not path.is_file():
                 continue
             try:
-                rel = path.relative_to(data_dir)
+                rel = path.relative_to(ws_data)
             except ValueError:
                 rel = Path("MEMORY.md")
             key = re.sub(r"[^A-Za-z0-9_.-]+", "_", uuid)
-            dest = DATA_DIR / "backup" / f"memory-v4-{stamp}" / key / rel
+            dest = data_dir() / "backup" / f"memory-v4-{stamp}" / key / rel
             try:
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(path, dest)

@@ -314,6 +314,20 @@ def protocol_default_api_path(protocol: str) -> str:
     return PROTOCOL_DEFAULT_API_PATHS[normalize_protocol(protocol)]
 
 
+# 协议缺省 Base URL：配置缺失时的兜底地址（anthropic 为缺省协议）。
+PROTOCOL_DEFAULT_BASE_URLS: dict[str, str] = {
+    "anthropic": "https://api.anthropic.com",
+    "openai": "https://api.openai.com/v1",
+    "openai-compatible": "https://api.openai.com/v1",
+    "openai-responses": "https://api.openai.com/v1",
+}
+
+
+def default_base_url(protocol: str) -> str:
+    """按协议返回缺省 Base URL（openai 统一带 /v1）。"""
+    return PROTOCOL_DEFAULT_BASE_URLS.get((protocol or "").lower(), "https://api.anthropic.com")
+
+
 def preset_headers(key: str | None) -> dict[str, str]:
     return dict(get_preset(key).headers)
 

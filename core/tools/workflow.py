@@ -279,7 +279,9 @@ class WorkflowTool(Tool):
     def _update(self, workflow_id: str, name, description, steps,
                 input_schema=None) -> ToolResult:
         service, _store = _svc()
-        self._teen_guard()
+        teen = self._gate().teen_workflow()
+        if teen:
+            return teen
         old = service.get_workflow(self.workspace_uuid, workflow_id)
         payload = {"name": old.name, "description": old.description,
                    "inputs": old.inputs,
@@ -311,7 +313,9 @@ class WorkflowTool(Tool):
 
     def _run(self, workflow_id: str, inputs: Any = None) -> ToolResult:
         service, _store = _svc()
-        self._teen_guard()
+        teen = self._gate().teen_workflow()
+        if teen:
+            return teen
         values = inputs if isinstance(inputs, dict) else None
         origin = str(getattr(self.session, "session_id", "") or "")
         state = service.run_workflow(self.workspace_uuid, workflow_id,
@@ -325,7 +329,9 @@ class WorkflowTool(Tool):
         service, _store = _svc()
         if step is None or step == "":
             return ToolResult("Error: run_step 需要 step（步骤序号或名称）", error=True)
-        self._teen_guard()
+        teen = self._gate().teen_workflow()
+        if teen:
+            return teen
         state = service.run_workflow_step(self.workspace_uuid, workflow_id, step)
         return ToolResult(json.dumps({
             "ok": True, "status": state.status,
@@ -335,7 +341,9 @@ class WorkflowTool(Tool):
 
     def _stop(self, workflow_id: str) -> ToolResult:
         service, _store = _svc()
-        self._teen_guard()
+        teen = self._gate().teen_workflow()
+        if teen:
+            return teen
         stopped = service.stop_workflow(self.workspace_uuid, workflow_id)
         return ToolResult(json.dumps({"ok": True, "stopped": stopped}, ensure_ascii=False))
 
@@ -400,7 +408,9 @@ class WorkflowTool(Tool):
 
     def _fork(self, workflow_id: str) -> ToolResult:
         service, _store = _svc()
-        self._teen_guard()
+        teen = self._gate().teen_workflow()
+        if teen:
+            return teen
         workflow = service.fork_workflow(self.workspace_uuid, workflow_id)
         return ToolResult(json.dumps({
             "ok": True,
@@ -411,7 +421,9 @@ class WorkflowTool(Tool):
 
     def _delete(self, workflow_id: str) -> ToolResult:
         service, _store = _svc()
-        self._teen_guard()
+        teen = self._gate().teen_workflow()
+        if teen:
+            return teen
         panel = self._panel_meta() or {}
         bound = str(panel.get("workflow_id") or "")
         service.delete_workflow(self.workspace_uuid, workflow_id)
@@ -449,14 +461,6 @@ class WorkflowTool(Tool):
         results = metadata.get("run_results")
         return results if isinstance(results, dict) else None
 
-    @staticmethod
-    def _teen_guard() -> None:
-        from core.teen_mode import get_teen_mode
-        teen = get_teen_mode()
-        if (teen.is_enabled()
-                and (teen.policy().get("workflows") or "deny") == "deny"
-                and not teen.is_unlocked()):
-            raise WorkflowValidationError("青少年模式已开启：工作流修改与运行需要家长授权")
 
 
 def _diff(old, new) -> str:

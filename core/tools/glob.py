@@ -9,6 +9,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
+from core.security.tool_gate import PathFence
 from core.tool_limits import GLOB_RESULT_MAX_CHARS
 from core.tools.base import Tool, ToolResult
 from core.tools.file_types import TYPE_EXTENSIONS
@@ -124,16 +125,17 @@ class GlobTool(Tool):
             return ToolResult("Error: either 'pattern' or 'file_type' must be provided.", error=True)
 
         # 越界 → 解析 → 是目录 → 读门（顺序与历史一致：无此目录优先于权限裁决）
+        fence = PathFence(self._gate(), read=True)
         if path:
-            escape = self._relative_escape_guard(path)
-            if escape is not None:
-                return escape
-            search_dir = Path(self._resolve_path(path))
+            resolved, gate = fence.read_intent(path)
+            if gate is not None:
+                return gate
+            search_dir = Path(resolved)
         else:
             search_dir = Path(self.cwd)
         if not search_dir.is_dir():
             return ToolResult(f"Error: path is not a directory: {search_dir}", error=True)
-        gate = self._read_gate([str(search_dir)])
+        gate = fence.read_intent(str(search_dir))[1]
         if gate is not None:
             return gate
 

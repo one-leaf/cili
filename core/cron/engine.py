@@ -9,15 +9,12 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any
 
-from core.config import (
-    SYSTEM_WORKSPACE_UUID,
-    get_all_workspace_uuids,
-    get_workspace_meta,
-)
 from core.cron import delivery, executor, schedule, store
 from core.cron.model import CronValidationError, Job, JobState, RunResult, now_str
 from core.inbox import MAX_SYSTEM_BODY_CHARS, get_inbox_store
 from core.node_identity import get_node_identity
+from core.paths import SYSTEM_WORKSPACE_UUID
+from core.workspaces import get_all_workspace_uuids, get_workspace_meta
 
 logger = logging.getLogger(__name__)
 

@@ -29,9 +29,9 @@ _VERSION = 1
 
 def node_path() -> Path:
     """节点文件位置；延迟导入 config，避免循环依赖。"""
-    from core.config import DATA_DIR
+    from core.paths import data_dir
 
-    return Path(DATA_DIR) / NODE_FILE_NAME
+    return Path(data_dir()) / NODE_FILE_NAME
 
 
 def _now() -> str:

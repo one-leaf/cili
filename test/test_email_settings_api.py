@@ -12,16 +12,15 @@ from pathlib import Path
 
 import pytest
 
+import core.paths as paths_mod
+
 
 @pytest.fixture(autouse=True)
 def isolated_email_data_dir(tmp_path, monkeypatch):
     """隔离邮件游标/拦截统计：状态端点会读 data/cili/tools/email/accounts/*.json。"""
-    import interfaces.email.cursor as cursor_mod
-    import interfaces.email.state as state_mod
 
-    monkeypatch.setattr(cursor_mod, "DATA_DIR", tmp_path)
-    monkeypatch.setattr(state_mod, "DATA_DIR", tmp_path)
-
+    monkeypatch.setattr(paths_mod, "data_dir", lambda: tmp_path)
+    monkeypatch.setattr(paths_mod, "data_dir", lambda: tmp_path)
 
 
 @pytest.fixture(autouse=True)

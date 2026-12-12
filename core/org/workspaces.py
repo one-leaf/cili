@@ -8,19 +8,19 @@ import secrets
 from pathlib import Path
 from urllib.parse import urlparse
 
-from core.config import (
-    find_workspace_entry,
-    get_workspace_meta,
-    load_workspaces_index,
-    save_workspace_meta,
-    workspaces_root,
-)
 from core.time_utils import now_str
 from core.workspace_git import (
     ensure_git_exclude,
     init_workspace_git,
     set_git_remote,
     sync_remote_wins,
+)
+from core.workspaces import (
+    find_workspace_entry,
+    get_workspace_meta,
+    load_workspaces_index,
+    save_workspace_meta,
+    workspaces_root,
 )
 
 logger = logging.getLogger(__name__)

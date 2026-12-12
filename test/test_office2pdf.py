@@ -9,6 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
+import core.paths as paths_mod
 from core.office_pdf import cache as cache_mod
 from core.office_pdf import convert as convert_mod
 from core.office_pdf import sync as sync_mod
@@ -332,12 +333,15 @@ class TestOffice2PDFConversion:
         assert key1 != key2
 
     def test_source_key_relative_to_project(self, tmp_path, monkeypatch):
-        import core.config as config_mod
+        from core.paths import set_project_root
 
-        monkeypatch.setattr(config_mod, "PROJECT_ROOT", tmp_path)
-        assert cache_mod._source_key(tmp_path / "ws" / "a.docx") == "ws/a.docx"
-        outside = tmp_path.parent / "other.docx"
-        assert cache_mod._source_key(outside) == str(outside)
+        set_project_root(tmp_path)
+        try:
+            assert cache_mod._source_key(tmp_path / "ws" / "a.docx") == "ws/a.docx"
+            outside = tmp_path.parent / "other.docx"
+            assert cache_mod._source_key(outside) == str(outside)
+        finally:
+            set_project_root(None)
 
 
 class _FakeWordDoc:
@@ -610,7 +614,7 @@ class TestWorkspaceCacheAndSync:
     def test_workspace_cache_dir_layout(self, tmp_path, monkeypatch):
         import core.config as config_mod
 
-        monkeypatch.setattr(config_mod, "WORKSPACES_JSON", tmp_path / "workspaces.json")
+        monkeypatch.setattr(paths_mod, "workspaces_json_path", lambda: tmp_path / "workspaces.json")
         config_mod.upsert_workspace_entry({
             "uuid": "wscache",
             "workspace_name": "Cache WS",
@@ -661,7 +665,7 @@ class TestWorkspaceCacheAndSync:
 
         import core.config as config_mod
 
-        monkeypatch.setattr(config_mod, "WORKSPACES_JSON", tmp_path / "workspaces.json")
+        monkeypatch.setattr(paths_mod, "workspaces_json_path", lambda: tmp_path / "workspaces.json")
         ws_dir = tmp_path / "ws"
         ws_dir.mkdir()
         (ws_dir / "a.docx").write_bytes(b"doc a")
@@ -699,7 +703,7 @@ class TestWorkspaceCacheAndSync:
     def test_sync_limit_defers_conversion(self, tmp_path, monkeypatch, fake_worker):
         import core.config as config_mod
 
-        monkeypatch.setattr(config_mod, "WORKSPACES_JSON", tmp_path / "workspaces.json")
+        monkeypatch.setattr(paths_mod, "workspaces_json_path", lambda: tmp_path / "workspaces.json")
         ws_dir = tmp_path / "ws"
         ws_dir.mkdir()
         for i in range(3):
@@ -717,7 +721,7 @@ class TestWorkspaceCacheAndSync:
     def test_tool_sync_action_reports(self, tmp_path, monkeypatch, fake_worker):
         import core.config as config_mod
 
-        monkeypatch.setattr(config_mod, "WORKSPACES_JSON", tmp_path / "workspaces.json")
+        monkeypatch.setattr(paths_mod, "workspaces_json_path", lambda: tmp_path / "workspaces.json")
         ws_dir = tmp_path / "ws"
         ws_dir.mkdir()
         (ws_dir / "a.docx").write_bytes(b"doc")
@@ -737,7 +741,7 @@ class TestWorkspaceCacheAndSync:
     def test_tool_sync_skips_system_workspace(self, tmp_path, monkeypatch, fake_worker):
         import core.config as config_mod
 
-        monkeypatch.setattr(config_mod, "WORKSPACES_JSON", tmp_path / "workspaces.json")
+        monkeypatch.setattr(paths_mod, "workspaces_json_path", lambda: tmp_path / "workspaces.json")
         config_mod.upsert_workspace_entry({
             "uuid": "sysws",
             "workspace_name": "System",
@@ -757,7 +761,7 @@ class TestSyncTimeout:
         """sync 的 timeout 参数必须透传到单文件转换（超大文件可用 600 秒重试）。"""
         import core.config as config_mod
 
-        monkeypatch.setattr(config_mod, "WORKSPACES_JSON", tmp_path / "workspaces.json")
+        monkeypatch.setattr(paths_mod, "workspaces_json_path", lambda: tmp_path / "workspaces.json")
         ws_dir = tmp_path / "ws"
         ws_dir.mkdir()
         (ws_dir / "big.pptx").write_bytes(b"doc")

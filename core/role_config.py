@@ -8,12 +8,13 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from core.coerce import coerce_int
-from core.config import PROJECT_ROOT, Config
+from core.config import Config
+from core.paths import project_root
 
 logger = logging.getLogger(__name__)
 
 # Role definitions live in core/agents/{role}.json (system-level, checked in)
-ROLE_DIR = PROJECT_ROOT / "core" / "agents"
+ROLE_DIR = project_root() / "core" / "agents"
 
 VALID_MODES = ("interactive", "autonomous")
 

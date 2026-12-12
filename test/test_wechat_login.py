@@ -13,6 +13,8 @@ import json
 import httpx
 import pytest
 
+import core.paths as paths_mod
+
 # ─── 隔离 ─────────────────────────────────────────────────────────────
 
 
@@ -23,8 +25,7 @@ def isolated_data(tmp_path, monkeypatch):
     ``account.py`` 是 ``from core.config import DATA_DIR``（模块级绑定），所以必须
     patch 它自己的模块属性——patch ``core.config.DATA_DIR`` 是没用的。
     """
-    import interfaces.wechat.account as account_mod
-    monkeypatch.setattr(account_mod, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(paths_mod, "data_dir", lambda: tmp_path)
     return tmp_path
 
 
@@ -43,10 +44,8 @@ def _isolated_data_dirs(tmp_path, monkeypatch):
     ``save_account``/``save_state`` 漏隔离都会写进真实的
     ``data/cili/tools/wechat/``。这里对整个模块统一封死。
     """
-    import interfaces.wechat.account as account_mod
-    import interfaces.wechat.state as state_mod
-    monkeypatch.setattr(account_mod, "DATA_DIR", tmp_path)
-    monkeypatch.setattr(state_mod, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(paths_mod, "data_dir", lambda: tmp_path)
+    monkeypatch.setattr(paths_mod, "data_dir", lambda: tmp_path)
 
 
 def _make_store(handler):

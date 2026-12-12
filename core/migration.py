@@ -13,12 +13,8 @@ import shutil
 from datetime import datetime
 from pathlib import Path
 
-from core.config import (
-    DATA_DIR,
-    GLOBAL_CONFIG_PATH,
-    load_global_config,
-    save_global_config,
-)
+from core import paths
+from core.config import load_global_config, save_global_config
 from core.fs_utils import atomic_write_json
 
 logger = logging.getLogger(__name__)
@@ -44,7 +40,7 @@ def migrate_session_file(session_file: Path, workspace_uuid: str | None = None) 
         return False
 
     if workspace_uuid is None:
-        from core.config import workspace_uuid_for_sessions_dir
+        from core.workspaces import workspace_uuid_for_sessions_dir
         workspace_uuid = workspace_uuid_for_sessions_dir(session_file.parent.parent)
 
     modified = False
@@ -239,14 +235,14 @@ def migrate_session_to_new_layout(session_dir: Path, workspace_uuid: str | None 
     Returns:
         True 表示执行了迁移。
     """
-    from core.session import (
+    from core.session_format import (
         MESSAGES_FILE,
         META_FILE,
         SCHEMA_VERSION,
-        _commit_for_message,
-        _jsonl_line,
-        _summary_commit,
+        commit_for_message,
         generate_short_id,
+        jsonl_line,
+        summary_commit,
         write_jsonl,
     )
 
@@ -294,14 +290,14 @@ def migrate_session_to_new_layout(session_dir: Path, workspace_uuid: str | None 
         seq = next_seq
         next_seq += 1
         meta["seq"] = seq
-        jsonl_lines.append(_jsonl_line(msg, seq))
+        jsonl_lines.append(jsonl_line(msg, seq))
         # 无效消息从提交视图删除，但 jsonl 完整历史保留（UI 仍可见）
         if meta.get("valid") is False:
             continue
         if meta.get("summary"):
-            commits.append(_summary_commit(msg))
+            commits.append(summary_commit(msg))
         else:
-            commits.append(_commit_for_message(msg, seq))
+            commits.append(commit_for_message(msg, seq))
 
     write_jsonl(session_dir / MESSAGES_FILE, jsonl_lines)
     atomic_write_json(index_file, {
@@ -353,10 +349,11 @@ def migrate_legacy_data_dir_tools_and_cron() -> None:
     Once-off migration: moves {DATA_DIR}/tools/todo and {DATA_DIR}/cron.d
     into the system workspace's local directories. Idempotent — skips if already done.
     """
-    from core.config import DATA_DIR, get_system_workspace_data_dir
 
-    old_tools_dir = DATA_DIR / "tools"
-    old_cron_dir = DATA_DIR / "cron.d"
+    from core.workspaces import get_system_workspace_data_dir
+
+    old_tools_dir = paths.data_dir() / "tools"
+    old_cron_dir = paths.data_dir() / "cron.d"
     system_ws_dir = get_system_workspace_data_dir()
 
     # Migrate tools (todo)
@@ -434,7 +431,7 @@ def _legacy_wechat_account_id_from_file() -> str:
     （那边供兼容读用，这边供迁移用；core 不 import interfaces，故各自实现，
     改动时请对照）。
     """
-    path = DATA_DIR / "tools" / "wechat" / "account.json"
+    path = paths.data_dir() / "tools" / "wechat" / "account.json"
     if not path.exists():
         return "default"
     try:
@@ -524,7 +521,7 @@ def migrate_interfaces_to_multi_account() -> None:
             changed = True
 
     if changed:
-        _backup_data_file(GLOBAL_CONFIG_PATH)
+        _backup_data_file(paths.global_config_path())
         if not save_global_config(config):
             logger.error("[migration] setting.json 多账号迁移写回失败，状态/凭证迁移跳过")
             return
@@ -543,7 +540,7 @@ def _migrate_qq_state_file(account_id: str) -> None:
     """旧 ``{owner_openid, workspace_uuid, session_id}`` → 两级结构（§9.1）。"""
     if not account_id:
         return
-    path = DATA_DIR / "tools" / "qq" / "state.json"
+    path = paths.data_dir() / "tools" / "qq" / "state.json"
     data = _read_json_if_exists(path)
     if data is None or "accounts" in data:
         return
@@ -563,7 +560,7 @@ def _migrate_wechat_state_file(account_id: str) -> None:
     """旧 ``{owner_user_id, workspace_uuid, session_id}`` → 两级结构（§9.1）。"""
     if not account_id:
         return
-    path = DATA_DIR / "tools" / "wechat" / "state.json"
+    path = paths.data_dir() / "tools" / "wechat" / "state.json"
     data = _read_json_if_exists(path)
     if data is None or "accounts" in data:
         return
@@ -583,10 +580,10 @@ def _migrate_wechat_account_file(account_id: str) -> None:
     """旧 tools/wechat/account.json（扁平）→ accounts/{id}.json（设计 §5.1）。"""
     if not account_id:
         return
-    old_path = DATA_DIR / "tools" / "wechat" / "account.json"
+    old_path = paths.data_dir() / "tools" / "wechat" / "account.json"
     if not old_path.exists():
         return
-    new_path = DATA_DIR / "tools" / "wechat" / "accounts" / f"{account_id}.json"
+    new_path = paths.data_dir() / "tools" / "wechat" / "accounts" / f"{account_id}.json"
     if new_path.exists():
         return
     data = _read_json_if_exists(old_path)
@@ -605,7 +602,7 @@ def _migrate_qq_ws_sessions() -> None:
     last-write-wins 互相覆盖。丢失的代价只是不能 Resume（重新 Identify），
     但迁移成本极低，仍然迁。按 app_id 拆分（旧账号 id 恰为 app_id）。
     """
-    old_path = DATA_DIR / "tools" / "qq" / "ws_sessions.json"
+    old_path = paths.data_dir() / "tools" / "qq" / "ws_sessions.json"
     if not old_path.exists():
         return
     data = _read_json_if_exists(old_path)
@@ -613,7 +610,7 @@ def _migrate_qq_ws_sessions() -> None:
         return
     moved = 0
     for app_id, entry in data.items():
-        target = DATA_DIR / "tools" / "qq" / str(app_id) / "ws_sessions.json"
+        target = paths.data_dir() / "tools" / "qq" / str(app_id) / "ws_sessions.json"
         if target.exists():
             continue
         atomic_write_json(target, {str(app_id): entry})

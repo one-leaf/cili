@@ -111,9 +111,9 @@ class TestLiteRunFlow:
         """工具调用后模型输出文本 → 直接 completed，无检查阶段与预算消息。"""
         runner = self._make_runner()
         responses = [_make_tool_call_response(), _make_text_response("已完成")]
-        with patch.object(runner, "_check_and_compress"), \
-             patch.object(runner, "_execute_tool", return_value=_make_tool_result()), \
-             patch.object(runner, "_call_llm", side_effect=responses):
+        with patch.object(runner.turn_context, "check_and_compress"), \
+             patch.object(runner.turn_context, "execute_tool", return_value=_make_tool_result()), \
+             patch.object(runner.turn_context, "call_llm", side_effect=responses):
             result = runner.run()
 
         assert result["status"] == "completed"
@@ -129,8 +129,8 @@ class TestLiteRunFlow:
     def test_stop_check_immediate(self):
         """stop_check 恒真 → 循环顶部直接返回 stopped。"""
         runner = _make_runner(task="t", stop_check=lambda: True)
-        with patch.object(runner, "_check_and_compress"), \
-             patch.object(runner, "_call_llm") as mock_call:
+        with patch.object(runner.turn_context, "check_and_compress"), \
+             patch.object(runner.turn_context, "call_llm") as mock_call:
             result = runner.run()
 
         assert result["status"] == "stopped"
@@ -144,8 +144,8 @@ class TestLiteRunFlow:
             runner._stopped = True
             return _make_text_response("done")
 
-        with patch.object(runner, "_check_and_compress"), \
-             patch.object(runner, "_call_llm", side_effect=interrupt):
+        with patch.object(runner.turn_context, "check_and_compress"), \
+             patch.object(runner.turn_context, "call_llm", side_effect=interrupt):
             result = runner.run()
 
         assert result["status"] == "stopped"
@@ -161,8 +161,8 @@ class TestLiteRunFlow:
             release.wait(timeout=5)
             return _make_text_response("done")
 
-        with patch.object(runner, "_check_and_compress"), \
-             patch.object(runner, "_call_llm", side_effect=slow_llm):
+        with patch.object(runner.turn_context, "check_and_compress"), \
+             patch.object(runner.turn_context, "call_llm", side_effect=slow_llm):
             thread = threading.Thread(target=lambda: results.append(runner.run()))
             thread.start()
             time.sleep(0.2)

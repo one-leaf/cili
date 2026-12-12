@@ -27,6 +27,8 @@ from __future__ import annotations
 import logging
 from typing import Any, Callable
 
+from core.kernel.turn_context import as_turn_context
+
 logger = logging.getLogger(__name__)
 
 # ─── system prompt 动态边界标记 ──────────────────────────────────────
@@ -76,7 +78,7 @@ def _gen_skills(block: dict, runner) -> str:
     cache = getattr(runner, "_prompt_section_cache", None)
     if cache is None:
         cache = {}
-        runner._prompt_section_cache = cache
+        as_turn_context(runner).prompt_section_cache = cache
     fingerprint = workspace_skills_fingerprint(workspace_uuid)
     key = f"skills:{runner.role}:{profile_name}:{fingerprint}"
     if key not in cache:
@@ -92,7 +94,7 @@ def _gen_interface_hint(block: dict, runner) -> str:
     （如 QQ 的 send_user_file），避免在 Web 回合里向模型描述一个它没有的工具。
 
     interactive 模式的 system prompt 每轮重建（``loop.py`` 在 run_interactive
-    内调用 ``runner._build_system_prompt()``），所以接口切换后立刻生效。
+    内调用 ``build_system_prompt``），所以接口切换后立刻生效。
     """
     want = block.get("interface")
     if want != getattr(runner, "_turn_interface", None):
@@ -133,13 +135,13 @@ def _session_start_date(runner) -> str:
 def _gen_context(block: dict, runner) -> str:
     """context 块：动态环境上下文（session 内缓存，会话开始日期冻结）。
 
-    从 runner._prompt_section_cache 读取缓存；未命中则计算并写入。
+    从宿主的 prompt_section_cache 读取缓存；未命中则计算并写入。
     工具集变化时由 runner 清掉；日期跨天不变（设计 5.10.12）。
     """
     cache = getattr(runner, "_prompt_section_cache", None)
     if cache is None:
         cache = {}
-        runner._prompt_section_cache = cache
+        as_turn_context(runner).prompt_section_cache = cache
 
     key = _env_context_cache_key()
     if key not in cache:

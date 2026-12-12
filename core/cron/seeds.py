@@ -13,14 +13,14 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from core.config import PROJECT_ROOT, SYSTEM_WORKSPACE_UUID
 from core.cron import schedule, store
 from core.cron.model import Job, JobState, now_str
 from core.fs_utils import load_json_or_backup
+from core.paths import SYSTEM_WORKSPACE_UUID, project_root
 
 logger = logging.getLogger(__name__)
 
-SEED_DIR = Path(PROJECT_ROOT) / "core" / "cron_seeds"
+SEED_DIR = project_root() / "core" / "cron_seeds"
 
 
 def seed_files() -> list[Path]:

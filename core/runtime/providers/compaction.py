@@ -21,6 +21,7 @@ import time
 
 from core.compression import approx_token_count
 from core.handoff import build_handoff_document
+from core.kernel.turn_context import as_turn_context
 from core.llm import Message, TextBlock, ToolResultBlock
 from core.time_utils import now_str
 from core.usage import format_usage_summary
@@ -94,9 +95,10 @@ def perform_full_compact(
     ``split_idx`` 可显式指定切分点（相对有效视图）；摘要复用主对话的
     system+tools+messages prefix，末尾追加摘要指令（cache prefix 共享）。
     """
+    runner = as_turn_context(runner)
     all_messages = runner.messages
     total_tokens = (
-        runner._count_messages_tokens(executor.build_projected_messages())
+        runner.count_messages_tokens(executor.build_projected_messages())
         + executor._prompt_overhead_tokens()
     )
 
@@ -113,9 +115,9 @@ def perform_full_compact(
             budget = executor._compact_keep_tokens() if keep_tokens is None else keep_tokens
             split_idx = 0
             if budget > 0:
-                split_idx = runner._find_split_by_token_budget(valid_messages, budget)
+                split_idx = runner.find_split_by_token_budget(valid_messages, budget)
             if split_idx <= 0:
-                split_idx = runner._find_split_by_user_messages(
+                split_idx = runner.find_split_by_user_messages(
                     valid_messages, keep_user_messages
                 )
             if split_idx <= 0:
@@ -135,7 +137,7 @@ def perform_full_compact(
     # 首条 user 的 baseline / 项目指令前缀：重建时保留，不参与摘要。
     # 旧会话 baseline 不在消息里（只读 overlay），直接取 overlay 块。
     prefix_blocks: list[dict] = []
-    overlay_blocks = getattr(runner, "_overlay_blocks", None)
+    overlay_blocks = runner.overlay_blocks
     first = valid_messages[0] if valid_messages else {}
     first_meta = first.get("_meta") or {}
     first_content = first.get("content")
@@ -143,7 +145,7 @@ def perform_full_compact(
     user_layer = first_meta.get("user_layer_blocks") or []
     if overlay_blocks is not None:
         prefix_blocks = [copy.deepcopy(block) for block in overlay_blocks]
-        user_layer = list(getattr(runner, "_overlay_user_layer", None) or [])
+        user_layer = list(runner.overlay_user_layer)
         injected = []
     elif first.get("role") == "user" and isinstance(first_content, list):
         prefix_blocks = [
@@ -181,7 +183,7 @@ def perform_full_compact(
             if next_steps
             else None
         )
-    summary = runner._summarize_messages(
+    summary = runner.summarize_messages(
         split_idx=split_idx,
         instruction=instruction,
         messages_snapshot=old_messages,
@@ -194,7 +196,7 @@ def perform_full_compact(
         logger.warning("[上下文] 摘要为空，跳过压缩")
         return total_tokens, total_tokens
 
-    old_tokens = runner._count_messages_tokens(old_messages)
+    old_tokens = runner.count_messages_tokens(old_messages)
     if approx_token_count(summary) >= old_tokens:
         logger.warning(
             "[上下文] 摘要未缩小旧区间（%s >= %s），跳过压缩",
@@ -202,7 +204,7 @@ def perform_full_compact(
         )
         return total_tokens, total_tokens
 
-    session = getattr(runner, "session", None)
+    session = runner.session
     if session is not None:
         # 压缩前备份完整历史；旧会话在这里回填 initial_preview
         session.backup_history()
@@ -224,7 +226,7 @@ def perform_full_compact(
     for msg in all_messages:
         if cursor >= split_idx:
             break
-        if not runner.context.is_message_in_context(msg):
+        if not runner.is_message_in_context(msg):
             continue
         if cursor not in pinned_positions:
             if "_meta" not in msg:
@@ -252,13 +254,13 @@ def perform_full_compact(
     summary_msg = runner.messages[0]
 
     from core import dynamic_context
-    dynamic_context.refresh_after_compact(runner)
-    runner._invalidate_message_cache()
-    runner._last_usage_anchor = None
-    runner._pending_usage_anchor = None
+    dynamic_context.refresh_after_compact(runner.host)
+    runner.invalidate_message_cache()
+    runner.last_usage_anchor = None
+    runner.pending_usage_anchor = None
 
     new_tokens = (
-        runner._count_messages_tokens(executor.build_projected_messages())
+        runner.count_messages_tokens(executor.build_projected_messages())
         + executor._prompt_overhead_tokens()
     )
     compaction_meta = {
@@ -307,6 +309,7 @@ def summarize_messages(
     ``messages_snapshot`` 非空时只序列化该区间（全压缩 fork 旧区间用），
     ``image_state`` 复用上一请求的 (turn_id, demoted_paths, retired_ids) 快照。
     """
+    runner = as_turn_context(runner)
     executor._last_summary_error = ""
     if messages_snapshot is not None:
         snapshot = copy.deepcopy(messages_snapshot)
@@ -353,7 +356,7 @@ def summarize_messages(
 
     last_prefix = executor._current_last_prefix()
     if system_prompt is None:
-        system_prompt = last_prefix.get("system") or runner._build_system_prompt()
+        system_prompt = last_prefix.get("system") or runner.build_system_prompt()
     tools = last_prefix.get("tools") or runner.tool_schemas
 
     try:
@@ -367,7 +370,7 @@ def summarize_messages(
 
         # Track usage
         if response.usage:
-            runner._update_usage(
+            runner.update_usage(
                 input_tokens=response.usage.input_tokens,
                 output_tokens=response.usage.output_tokens,
                 api_calls=1,

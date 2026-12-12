@@ -28,20 +28,20 @@ import threading
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
-from core.config import DATA_DIR
+from core import paths
 from core.fs_utils import atomic_write_json, load_json_or_backup
 
 logger = logging.getLogger(__name__)
 
 
 def accounts_dir() -> Path:
-    """账号凭证目录（惰性求值，便于测试 monkeypatch ``DATA_DIR``）。"""
-    return DATA_DIR / "tools" / "wechat" / "accounts"
+    """账号凭证目录（惰性求值，便于测试 monkeypatch ``data_dir``）。"""
+    return paths.data_dir() / "tools" / "wechat" / "accounts"
 
 
 def legacy_account_path() -> Path:
     """旧单文件凭证路径（迁移前布局，只读不写）。"""
-    return DATA_DIR / "tools" / "wechat" / "account.json"
+    return paths.data_dir() / "tools" / "wechat" / "account.json"
 
 
 def account_path(account_id: str) -> Path:

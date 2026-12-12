@@ -3,6 +3,7 @@
 
 import pytest
 
+import core.paths as paths_mod
 from core.account_ids import is_valid_account_id, validate_account_id
 
 
@@ -22,6 +23,6 @@ def test_invalid_account_ids(value):
 def test_wechat_account_path_rejects_traversal(tmp_path, monkeypatch):
     import interfaces.wechat.account as account_mod
 
-    monkeypatch.setattr(account_mod, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(paths_mod, "data_dir", lambda: tmp_path)
     with pytest.raises(ValueError):
         account_mod.account_path("..\\..\\setting")

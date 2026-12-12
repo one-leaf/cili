@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 
 from core.fs_utils import UTF8_BOM_CHAR, atomic_write_text, is_powershell_script
+from core.security.tool_gate import FenceRejected, PathFence
 from core.text_sanitize import clean_surrogates
 from core.tool_limits import WRITE_RESULT_MAX_CHARS
 from core.tools.base import Tool, ToolResult
@@ -44,13 +45,10 @@ class WriteTool(Tool):
     MAX_RESULT_SIZE_CHARS = WRITE_RESULT_MAX_CHARS  # 工具结果上限
 
     def execute(self, file_path: str, content: str) -> ToolResult:
-        file_path, blocked = self._write_intent(file_path, "write")
+        fence = PathFence(self._gate(), action="write")
+        file_path, blocked = fence.write_intent(file_path, "write")
         if blocked is not None:
             return blocked
-
-        workflow_guard = self._workflow_definition_guard(file_path)
-        if workflow_guard:
-            return workflow_guard
 
         # Remove surrogate characters that are invalid in UTF-8
         clean_content = clean_surrogates(content)
@@ -65,7 +63,9 @@ class WriteTool(Tool):
         try:
             # Atomic write（newline="" 禁用换行翻译，内容按原样写入，
             # \n 保持 LF，否则 Windows 文本模式会把 \n 写成 \r\n，破坏 .sh 等脚本）
-            atomic_write_text(file_path, clean_content, encoding=encoding)
+            # fence 复核：门禁已放行，这里只防「解析后的路径与门禁判的不是同一处」
+            # （race/符号链接）。门禁本身仍是单一裁决点，占位语义不受影响。
+            atomic_write_text(file_path, clean_content, encoding=encoding, fence=fence)
             lines = clean_content.count("\n") + (1 if clean_content and not clean_content.endswith("\n") else 0)
             size = os.path.getsize(file_path)
             result_text = f"Successfully wrote {file_path} ({lines} lines, {size} bytes)"
@@ -73,6 +73,9 @@ class WriteTool(Tool):
                 self.truncate_result(result_text, self.MAX_RESULT_SIZE_CHARS),
                 meta={"lines": lines, "bytes": size},
             )
+        except FenceRejected as exc:
+            # 写原语内的复核（入口已放行，这里只防解析后目标漂移）
+            return exc.result
         except Exception as e:
             error_text = f"Error writing file: {e}"
             return ToolResult(self.truncate_result(error_text, self.MAX_RESULT_SIZE_CHARS), error=True)

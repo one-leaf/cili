@@ -15,6 +15,8 @@ from pathlib import Path
 
 import pytest
 
+import core.paths as paths_mod
+
 
 def _read(cfg_path: Path) -> dict:
     return json.loads(cfg_path.read_text(encoding="utf-8"))
@@ -27,8 +29,7 @@ def _write(cfg_path: Path, data: dict) -> None:
 @pytest.fixture(autouse=True)
 def _isolated_account_dir(tmp_path, monkeypatch):
     """微信凭证目录（含旧单文件）指到临时目录——兼容读会去读它。"""
-    import interfaces.wechat.account as account_mod
-    monkeypatch.setattr(account_mod, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(paths_mod, "data_dir", lambda: tmp_path)
 
 
 # ─── 配置对象：白名单字段进文件，调参字段固定默认（设计 §3.2.1） ──────

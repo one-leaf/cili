@@ -13,6 +13,8 @@ from pathlib import Path
 import httpx
 import pytest
 
+import core.paths as paths_mod
+
 
 @pytest.fixture(autouse=True)
 def _isolated_data_dirs(tmp_path, monkeypatch):
@@ -22,10 +24,8 @@ def _isolated_data_dirs(tmp_path, monkeypatch):
     绑定），必须分别 patch。Poller 的游标落盘、owner 绑定都有写盘副作用——不隔离
     就会写进真实的 ``data/cili/tools/wechat/``（本文件曾因此漏写 account.json）。
     """
-    import interfaces.wechat.account as account_mod
-    import interfaces.wechat.state as state_mod
-    monkeypatch.setattr(account_mod, "DATA_DIR", tmp_path)
-    monkeypatch.setattr(state_mod, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(paths_mod, "data_dir", lambda: tmp_path)
+    monkeypatch.setattr(paths_mod, "data_dir", lambda: tmp_path)
 
 
 # ─── 假件 ─────────────────────────────────────────────────────────────
@@ -115,8 +115,7 @@ class TestWechatState:
         assert WechatAccountState.from_dict({"owner": 123}).owner == "123"
 
     def test_save_and_load_per_account(self, tmp_path, monkeypatch):
-        import interfaces.wechat.state as st
-        monkeypatch.setattr(st, "DATA_DIR", tmp_path)
+        monkeypatch.setattr(paths_mod, "data_dir", lambda: tmp_path)
         from interfaces.wechat.state import (
             WechatAccountState,
             WechatChatState,
@@ -131,15 +130,13 @@ class TestWechatState:
         assert load_account_state("acc2").is_empty()
 
     def test_load_missing_returns_empty(self, tmp_path, monkeypatch):
-        import interfaces.wechat.state as st
-        monkeypatch.setattr(st, "DATA_DIR", tmp_path)
+        monkeypatch.setattr(paths_mod, "data_dir", lambda: tmp_path)
         from interfaces.wechat.state import load_account_state
         assert load_account_state("acc1").is_empty()
 
     def test_legacy_flat_file_compat(self, tmp_path, monkeypatch):
         """旧扁平文件（单账号）在迁移前按兼容读解析：owner 即聊天键。"""
-        import interfaces.wechat.state as st
-        monkeypatch.setattr(st, "DATA_DIR", tmp_path)
+        monkeypatch.setattr(paths_mod, "data_dir", lambda: tmp_path)
         from core.fs_utils import atomic_write_json
         from interfaces.wechat.state import load_account_state, state_path
 
@@ -296,7 +293,7 @@ class TestPoller:
     def test_persists_cursor(self, tmp_path, monkeypatch):
         """游标丢了重启会把积压消息重收一遍。"""
         import interfaces.wechat.account as account_mod
-        monkeypatch.setattr(account_mod, "DATA_DIR", tmp_path)
+        monkeypatch.setattr(paths_mod, "data_dir", lambda: tmp_path)
         account_mod.save_account("acc1", account_mod.WechatAccount(bot_token="tok"))
 
         poller, _, _, rt = self._poller([{"get_updates_buf": "c9", "msgs": []}], cursor="c1")

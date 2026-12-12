@@ -118,7 +118,7 @@ def build_environment_context(workspace_uuid: str = "", cwd: str = "", *,
     """
     import platform
     available = set(tools) if tools is not None else {"bash", "pwsh", "python"}
-    from core.config import get_workspace_data_dir
+    from core.workspaces import get_workspace_data_dir
     # 工作区临时目录：写在 {workspace}/.cili/tmp 内，受统一路径权限（写/删限工作区）约束
     tmp_dir = str(get_workspace_data_dir(workspace_uuid) / "tmp")
 
@@ -274,8 +274,8 @@ def build_memory_section(workspace_uuid: str, tools: list[str] | None = None) ->
     if not workspace_uuid:
         return ""
     try:
-        from core.config import get_workspace_data_dir
         from core.memory_service import memory_enabled
+        from core.workspaces import get_workspace_data_dir
 
         if not memory_enabled(workspace_uuid):
             return ""

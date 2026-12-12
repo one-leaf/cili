@@ -42,13 +42,13 @@ try:
 except ImportError:   # 未安装 pypdf 时无法拆分超限 PDF
     PdfReader = PdfWriter = None   # type: ignore[assignment]
 
-from core.config import Config
 from core.mineru_client import (
     MinerUClient,
     _AgentLimitError,
     _AuthError,
     _QuotaExceededError,
 )
+from core.security.tool_gate import PathFence
 from core.tool_limits import PDF2MD_RESULT_MAX_CHARS
 from core.tools.base import UNTRUSTED_DATA_BEGIN, UNTRUSTED_DATA_END, Tool, ToolResult
 
@@ -268,7 +268,7 @@ class PDF2MarkdownTool(Tool):
     MAX_TOOL_RESULT_SIZE_CHARS = PDF2MD_RESULT_MAX_CHARS
 
     def __init__(self, cwd: str = ".", workspace_uuid: str = "",
-                 session=None, config: Config | None = None,
+                 session=None, config=None,
                  permission_store=None, permission_rules=None, permission_policy=None,
                  tmp_dir: str | None = None):
         super().__init__(
@@ -331,16 +331,13 @@ class PDF2MarkdownTool(Tool):
         if not file_path:
             return ToolResult("Error: file_path is required", error=True)
 
-        # Resolve file path
-        escape = self._relative_escape_guard(file_path)
-        if escape is not None:
-            return escape
-        abs_path = self._resolve_path(file_path)
+        # 入口两次裁决：输入、输出路径都定下来之后再开始转换。
+        fence = PathFence(self._gate())
+        abs_path, blocked = fence.read_intent(file_path)
+        if blocked is not None:
+            return blocked
         if not os.path.isfile(abs_path):
             return ToolResult(f"Error: file not found: {abs_path}", error=True)
-        gate = self._read_gate([abs_path])
-        if gate:
-            return gate
 
         file_ext = Path(abs_path).suffix.lower()
 
@@ -357,16 +354,11 @@ class PDF2MarkdownTool(Tool):
             stem = Path(abs_path).stem
             output_path = os.path.join(self.cwd, f"{stem}.md")
         else:
-            escape = self._relative_escape_guard(output_path)
-            if escape is not None:
-                return escape
             output_path = self._resolve_path(output_path)
 
-        # 路径权限门：输出 .md 写入工作区外需审批/拒绝
-        _, gate = self._write_intent(output_path or str(output_path), "output",
-                                     resolved=output_path)
-        if gate:
-            return gate
+        _, blocked = fence.write_intent(output_path, "output", resolved=output_path)
+        if blocked is not None:
+            return blocked
 
         # Determine model version (HTML files need MinerU-HTML)
         if file_ext == ".html":

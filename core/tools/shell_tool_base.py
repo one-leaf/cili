@@ -171,7 +171,7 @@ class ShellToolBase(Tool):
             return ToolResult("Error: command is required", error=True)
 
         # 青少年模式：回退类命令硬拒（开启且未解锁时）
-        teen_block = self._teen_command_guard(command)
+        teen_block = self._gate().teen_command(command)
         if teen_block is not None:
             return teen_block
 
@@ -197,16 +197,11 @@ class ShellToolBase(Tool):
             command, self.shell_kind, cwd=self.cwd, initial_dir=initial_dir,
         ) + working_targets
         findings = self.collect_command_findings(command)
-        verdict = self._permission_policy().command_verdict(
-            self.name, command, targets, findings, did,
+        gate = self._gate().command_intent(
+            self.name, command, targets=targets, findings=findings, decision_id=did,
         )
-        if verdict.action != "allow":
-            approval = self._pending_permission(
-                command, did, targets, findings,
-                reason=verdict.reason or "未命中允许规则，需要权限判定",
-                mode=verdict.action, rule=verdict.rule,
-            )
-            return self._decision_result(verdict, approval)
+        if gate:
+            return gate
 
         if working_dir:
             command = self._apply_cwd_prefix(command, initial_dir)

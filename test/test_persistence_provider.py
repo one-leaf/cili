@@ -30,6 +30,7 @@ def _runner(tmp_path, *, with_session=False):
         _elapsed_seconds=lambda: 1.5,
         stats=lambda n: SimpleNamespace(to_dict=lambda: {"iterations": n}),
         context=SimpleNamespace(get_usage=lambda: {"input_tokens": 10}),
+        get_usage=lambda: {"input_tokens": 10},
         _persist_exec_messages=lambda: None,
     )
     if with_session:

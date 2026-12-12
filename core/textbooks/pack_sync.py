@@ -30,13 +30,13 @@ from typing import Any
 
 import httpx
 
-from core.config import PROJECT_ROOT
+from core.paths import project_root
 from core.textbooks.pack_store import PACK_DIR, build_catalog_db
 from core.time_utils import now_str
 
 logger = logging.getLogger(__name__)
 
-SETTING_PATH = PROJECT_ROOT / "data" / "cili" / "setting.json"
+SETTING_PATH = project_root() / "data" / "cili" / "setting.json"
 CFG_DEFAULTS: dict[str, Any] = {
     "auto_sync": True,
     "repo": "one-leaf/cili-data",

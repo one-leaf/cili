@@ -4,6 +4,8 @@
 
 - ``emit``：全部调用，忽略返回值，异常记日志后吞掉（观察点不能拖垮主流程）。
 - ``waterfall``：顺序调用；监听器返回非 ``None`` 即短路，值为最终结果。
+  传入 ``on_deny`` 时改为 ``deny_wins`` 聚合：任一监听器否决即返回，其余继续
+  执行也不影响结论（安全类点用）。
   监听器抛异常默认记日志跳过；``fail_closed=True`` 时抛出（安全类钩子用）。
   注意：当前没有调用点传 ``fail_closed``，安全点 ``tools/pre-execute`` 仍是预留点。
 - ``around``：中间件链，每层拿到 ``call_next`` 可包装执行。
@@ -112,15 +114,23 @@ class HookBus:
                 logger.exception("[hook] %s 监听器异常（已忽略）", hook)
 
     def waterfall(
-        self, hook: str, *, fail_closed: bool = False, default: Any = None, **payload: Any
+        self,
+        hook: str,
+        *,
+        fail_closed: bool = False,
+        default: Any = None,
+        on_deny: Callable[[Any], bool] | None = None,
+        **payload: Any,
     ) -> Any:
-        """顺序调用，首个非 ``None`` 返回值即短路结果；全交棒时返回 ``default``。
+        """顺序调用；聚合策略由 ``on_deny`` 选择。
+
+        - ``on_deny is None``（默认）：首个非 ``None`` 即短路，值为结果（``first``）。
+        - ``on_deny`` 给出时：逐个调用，命中 ``on_deny(result)`` 的返回值即为结果
+          （``deny_wins``）。用于「任一监听器禁止就禁止」的安全类点；此时首个
+          非 ``None`` **不再**短路。
 
         ``fail_closed``：监听器抛异常时直接抛出（安全类钩子用），否则记日志跳过。
-
-        返回值**当前不被任何调用点消费**（§十三 缺陷 #6）。若监听器返回了非 None
-        而调用方丢弃了它，这里记一条告警——把「声明了决策能力、实际没人用」从
-        静默失败变成显式信号，接线后告警自然消失。
+        无监听器时返回 ``default``，与聚合策略无关。
         """
         for listener in self._listeners(hook, HookSemantics.WATERFALL):
             try:
@@ -131,11 +141,9 @@ class HookBus:
                     raise
                 logger.exception("[hook] %s 监听器异常（已跳过）", hook)
                 continue
-            if result is not None:
-                logger.warning(
-                    "[hook] %s 的监听器返回了非 None，但调用点当前丢弃返回值，"
-                    "该决策不会生效（见设计 §十三 #6）", hook,
-                )
+            if result is None:
+                continue
+            if on_deny is None or on_deny(result):
                 return result
         return default
 

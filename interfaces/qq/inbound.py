@@ -105,7 +105,7 @@ class InboundHandler:
         if not attachments:
             return []
         entry = chat.workspace_uuid
-        from core.config import find_workspace_entry
+        from core.workspaces import find_workspace_entry
 
         ws = find_workspace_entry(entry) or {}
         ws_dir = Path(ws.get("directory") or ".")

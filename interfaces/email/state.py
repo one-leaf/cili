@@ -15,7 +15,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
-from core.config import DATA_DIR
+from core import paths
 from interfaces.common.session_routing import (
     bind_workspace as _bind_workspace,
 )
@@ -44,8 +44,8 @@ _LOG_TAG = "email"
 
 
 def state_path() -> Path:
-    """状态文件路径（惰性求值，便于测试 monkeypatch ``DATA_DIR``）。"""
-    return DATA_DIR / "tools" / "email" / "state.json"
+    """状态文件路径（惰性求值，便于测试 monkeypatch ``data_dir``）。"""
+    return paths.data_dir() / "tools" / "email" / "state.json"
 
 
 @dataclass

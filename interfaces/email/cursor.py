@@ -19,7 +19,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from core.config import DATA_DIR
+from core import paths
 from core.fs_utils import (
     atomic_write_json,
     atomic_write_text,
@@ -83,14 +83,14 @@ def cursor_path(account_id: str) -> Path:
     """游标文件路径（账号 id = 邮箱地址，已由配置层校验无路径分隔符）。"""
     from core.account_ids import validate_account_id
 
-    return DATA_DIR / "tools" / "email" / "accounts" / f"{validate_account_id(account_id)}.json"
+    return paths.data_dir() / "tools" / "email" / "accounts" / f"{validate_account_id(account_id)}.json"
 
 
 def ignored_events_path(account_id: str) -> Path:
     """拦截事件 JSONL 路径（与游标同目录，按账号分文件）。"""
     from core.account_ids import validate_account_id
 
-    return DATA_DIR / "tools" / "email" / "accounts" / (
+    return paths.data_dir() / "tools" / "email" / "accounts" / (
         f"{validate_account_id(account_id)}.ignored.jsonl"
     )
 

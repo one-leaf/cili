@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from core.fs_utils import is_path_within
-from core.mail.accounts import EmailConfig, address_allowed, load_email_accounts
+from core.mail.accounts import EmailConfig, load_email_accounts
 from core.mail.client import (
     EmailAuthError,
     EmailClientError,
@@ -38,13 +38,9 @@ from core.mail.outbound import (
     build_reply,
     clean_header_value,
 )
+from core.mail.recipients import recipient_exempt
 from core.tools.base import Tool, ToolResult
-from core.tools.permission import (
-    META_KEY,
-    permission_decision_id,
-    permission_placeholder_text,
-)
-from core.tools.result import Await
+from core.tools.permission import permission_decision_id
 from core.untrusted import UNTRUSTED_DATA_BEGIN, UNTRUSTED_DATA_END
 
 # 单次 list/search 的最大返回条数
@@ -52,14 +48,6 @@ _MAX_LIST_LIMIT = 50
 # 单封邮件最多收件人（防止误传超长列表；To 头不再按 400 字截断）
 _MAX_RECIPIENTS = 50
 
-# 公共邮箱域名不做「同域名免审批」：否则 me@gmail.com 发给任意 *@gmail.com 都直接放行
-_PUBLIC_MAIL_DOMAINS = frozenset({
-    "gmail.com", "googlemail.com", "qq.com", "foxmail.com", "163.com", "126.com",
-    "yeah.net", "sina.com", "sina.cn", "sohu.com", "139.com", "189.cn",
-    "outlook.com", "hotmail.com", "live.com", "msn.com", "yahoo.com",
-    "icloud.com", "me.com", "protonmail.com", "proton.me", "gmx.com",
-    "yandex.com", "mail.ru",
-})
 # save_attachment 单次最多保存的附件数
 _MAX_SAVE_ATTACHMENTS = 20
 
@@ -107,10 +95,6 @@ def accounts_for_workspace(workspace_uuid: str) -> list[EmailConfig]:
     ]
     unbound = [acc for acc in usable if not acc.default_workspace_uuid]
     return current + unbound
-
-
-def _domain(address: str) -> str:
-    return address.rsplit("@", 1)[-1].strip().lower() if "@" in address else ""
 
 
 def _parse_recipients(value: Any) -> list[str]:
@@ -596,57 +580,25 @@ class MailTool(Tool):
         original_id: str = "",
     ) -> ToolResult | None:
         """返回 None 表示可直接发送；否则返回审批占位或失败结果。"""
-        if self._approval_exempt(acc, recipients):
+        if recipient_exempt(acc, recipients):
             return None
         decision_id = self._decision_id(
             acc, action, recipients, subject, body, attachments, original_id,
         )
-        store = self.permission_store
-        if store is None:
-            return ToolResult(
-                "Error: 该收件人需要用户确认，但当前没有审批通道，已取消发送。",
-                error=True,
-            )
-        if store.is_approved(decision_id):
-            return None
-
         summary = (
             f"发送邮件 {acc.email_address} → {', '.join(recipients)}；"
             f"主题：{subject[:80]}"
         )
-        approval = self._pending_permission(
-            summary, decision_id, [], [],
-            reason="收件人不在同域名或白名单内",
-            mode="ask",
-        )
-        approval["summary"] = "跨域发信需要确认"
         # 该动作无法生成持久规则（工具只认会话批准），卡片不提供「一直允许」
-        approval["dynamic_kind"] = "opaque"
-        return ToolResult(
-            permission_placeholder_text(approval),
-            conclusion=Await(kind="approval"),
-            meta={META_KEY: approval},
+        return self._gate().approval_intent(
+            command=summary,
+            decision_id=decision_id,
+            kind="command",
+            reason="收件人不在同域名或白名单内",
+            summary="跨域发信需要确认",
+            no_channel_text="Error: 该收件人需要用户确认，但当前没有审批通道，已取消发送。",
+            dynamic_kind="opaque",
         )
-
-    @staticmethod
-    def _approval_exempt(acc: EmailConfig, recipients: list[str]) -> bool:
-        if not recipients:
-            return True
-        # 发给自己永远放行（公共域名也不该拦自寄）
-        self_key = acc.email_address.strip().lower()
-        if all(addr.strip().lower() == self_key for addr in recipients):
-            return True
-        sender_domain = _domain(acc.email_address)
-        if (
-            sender_domain
-            and sender_domain not in _PUBLIC_MAIL_DOMAINS
-            and all(_domain(addr) == sender_domain for addr in recipients)
-        ):
-            return True
-        if all(address_allowed(addr, acc.allowed_recipients) for addr in recipients):
-            return True
-        senders = {str(s).strip().lower() for s in acc.allowed_senders or ()}
-        return all(addr.strip().lower() in senders for addr in recipients)
 
     @staticmethod
     def _decision_id(

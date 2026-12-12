@@ -6,6 +6,7 @@ import os
 import re
 from pathlib import Path
 
+from core.security.tool_gate import PathFence
 from core.tool_limits import BASH_RESULT_MAX_CHARS
 from core.tools.base import Tool, ToolResult
 from core.tools.file_types import TYPE_EXTENSIONS
@@ -160,11 +161,12 @@ class GrepTool(Tool):
             pattern = _sanitize_regex(pattern)
 
         # Resolve to absolute path
+        fence = PathFence(self._gate(), read=True)
         if path:
-            path, gate = self._read_intent(path)
+            path, gate = fence.read_intent(path)
         else:
             path = self.cwd
-            gate = self._read_gate([path])
+            gate = fence.read_intent(path)[1]
         if gate is not None:
             return gate
         # 统一为 / 分隔符：git bash 下目录遍历输出 /、单文件会原样回显 \，归一化避免混用

@@ -17,13 +17,9 @@ import logging
 import os
 from pathlib import Path
 
-from core.config import (
-    DATA_DIR,
-    SYSTEM_DATA_DIR,
-    load_workspaces_index,
-    workspaces_root,
-)
+from core import paths
 from core.fs_utils import is_path_within, path_key
+from core.workspaces import load_workspaces_index, workspaces_root
 
 logger = logging.getLogger(__name__)
 
@@ -34,7 +30,7 @@ def _norm(path: str | Path) -> str:
 
 def protected_roots() -> list[str]:
     """当前受保护根目录清单（含全部工作区的 .cili 数据目录）。"""
-    roots = [_norm(DATA_DIR), _norm(SYSTEM_DATA_DIR),
+    roots = [_norm(paths.data_dir()), _norm(paths.system_data_dir()),
              _norm(workspaces_root() / "default" / ".cili")]
     seen = set(roots)
     try:

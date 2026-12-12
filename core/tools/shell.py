@@ -16,13 +16,13 @@ import threading
 import time
 
 from core.compression import truncate_tail
-from core.config import PROJECT_ROOT
+from core.paths import project_root
 from core.temp_dirs import temp_root
 from core.tool_limits import BASH_MAX_OUTPUT_TOKENS, BASH_RESULT_MAX_CHARS
 from core.tools.result import ToolResult
 
 # Python venv path: data/deps/python (relative to project root)
-_PROJECT_ROOT = str(PROJECT_ROOT)
+_PROJECT_ROOT = str(project_root())
 _VENV_DIR = os.path.join(_PROJECT_ROOT, "data", "deps", "python")
 _VENV_SCRIPTS = os.path.join(_VENV_DIR, "Scripts")
 # 系统级临时目录（子进程 TEMP）：data/tmp 已废弃，回落系统标准 temp
@@ -331,7 +331,7 @@ class ShellMixin:
         可写的临时目录（data/tmp 已废弃，技能脚本通过 $CILI_TMP 引用）。
         """
         try:
-            from core.config import get_workspace_data_dir
+            from core.workspaces import get_workspace_data_dir
             tmp_dir = get_workspace_data_dir(workspace_uuid) / "tmp"
             tmp_dir.mkdir(parents=True, exist_ok=True)
             return str(tmp_dir)

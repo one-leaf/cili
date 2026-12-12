@@ -20,6 +20,7 @@ from typing import Any, Callable
 from core.cache_state import CacheState
 from core.config import Config
 from core.image_pipeline import DEFAULT_MAX_BYTES, ensure_user_image_meta
+from core.kernel.turn_context import TurnContext
 from core.llm import LLMClient, LLMResponse, Message
 from core.output_sink import OutputSink
 from core.session import generate_short_id
@@ -87,8 +88,14 @@ class BaseSessionRunner:
             session_dir=session_dir,
         )
 
-        # 执行层：持本 agent 引用，压缩/LLM 调用/工具执行在回合运行时访问共享状态
-        self.runner = TurnExecutor(self)
+        # 内核（providers / loop / executor）依赖的契约对象：只读访问器 +
+        # 显式变更方法，见 core/kernel/turn_context.py。活视图，不复制状态。
+        # 必须在 executor 之前建：executor 复用它，保证全链路是同一个对象。
+        self.turn_context = TurnContext(self)
+
+        # 执行层：持本 agent 引用，压缩/LLM 调用/工具执行在回合运行时访问共享状态。
+        # 字段名用 executor 而不是 runner——它是执行器，宿主才叫 runner。
+        self.executor = TurnExecutor(self)
 
         # Prompt cache 状态追踪（压缩事件 + 缓存命中统计）
         self.cache_state = CacheState()
@@ -135,6 +142,11 @@ class BaseSessionRunner:
         # super().__init__ (interactive: current session; autonomous: exec_id).
         if not getattr(self, "_session_id", None):
             self._session_id: str = ""
+
+    @property
+    def runner(self) -> TurnExecutor:
+        """执行器别名（历史名字，保持既有调用方与测试可用）。"""
+        return self.executor
 
     # ========== Message Management ==========
 
@@ -221,7 +233,7 @@ class BaseSessionRunner:
 
     def build_projected_messages(self, *, force_reference: bool = False) -> list[dict]:
         """构建与实际请求一致的投影消息（委托 TurnExecutor）。"""
-        return self.runner.build_projected_messages(force_reference=force_reference)
+        return self.executor.build_projected_messages(force_reference=force_reference)
 
     def save_messages(self, metadata: dict | None = None) -> None:
         """Save messages (delegated to ConversationStore)."""
@@ -244,11 +256,11 @@ class BaseSessionRunner:
 
     def _execute_tool(self, name: str, input_data: dict, tool_use_id: str) -> dict:
         """Execute a tool and return result metadata (delegated to TurnExecutor)."""
-        return self.runner.execute_tool(name, input_data, tool_use_id)
+        return self.executor.execute_tool(name, input_data, tool_use_id)
 
     def _resolve_tool_results(self, messages: list[dict]) -> list[dict]:
         """Read tool output from external files before sending to LLM (delegated to TurnExecutor)."""
-        return self.runner._resolve_tool_results(messages)
+        return self.executor._resolve_tool_results(messages)
 
     # ========== Compression ==========
 
@@ -258,7 +270,7 @@ class BaseSessionRunner:
 
     def _check_and_compress(self) -> None:
         """3-layer compression before LLM call (delegated to TurnExecutor)."""
-        self.runner._check_and_compress()
+        self.executor._check_and_compress()
 
     def _perform_full_compact(self, keep_user_messages: int, *,
                               next_steps: str | None = None,
@@ -266,7 +278,7 @@ class BaseSessionRunner:
                               split_idx: int | None = None,
                               keep_tokens: int | None = None) -> tuple[int, int]:
         """Full auto compact: summarize old messages (delegated to TurnExecutor)."""
-        return self.runner._perform_full_compact(
+        return self.executor._perform_full_compact(
             keep_user_messages,
             next_steps=next_steps,
             reason=reason,
@@ -290,7 +302,7 @@ class BaseSessionRunner:
                             messages_snapshot: list[dict] | None = None,
                             image_state: dict | None = None) -> str:
         """Use LLM to summarize messages with cache-aware prefix sharing (delegated to TurnExecutor)."""
-        return self.runner._summarize_messages(
+        return self.executor._summarize_messages(
             split_idx=split_idx,
             instruction=instruction,
             pending_tool_use_id=pending_tool_use_id,
@@ -302,19 +314,19 @@ class BaseSessionRunner:
     def summarize_for_handoff(self, next_steps: str, reason: str = "",
                               pending_tool_use_id: str = "") -> str:
         """Build a handoff document (delegated to TurnExecutor)."""
-        return self.runner.summarize_for_handoff(next_steps, reason, pending_tool_use_id)
+        return self.executor.summarize_for_handoff(next_steps, reason, pending_tool_use_id)
 
     def maybe_full_compact_for_user_input(self, user_text: str) -> None:
         """Full compact before a new user turn (delegated to TurnExecutor)."""
-        return self.runner.maybe_full_compact_for_user_input(user_text)
+        return self.executor.maybe_full_compact_for_user_input(user_text)
 
     def _mark_old_images_invalid(self, max_body_size: int = 3_000_000) -> int:
         """Replace old tool_result images until body < max_body_size (delegated to TurnExecutor)."""
-        return self.runner._mark_old_images_invalid(max_body_size)
+        return self.executor._mark_old_images_invalid(max_body_size)
 
     def _mark_all_images_invalid(self) -> None:
         """Replace all tool_result images with text placeholders for 413 retry (delegated to TurnExecutor)."""
-        self.runner._mark_all_images_invalid()
+        self.executor._mark_all_images_invalid()
 
     # ========== Token Counting & Body Size ==========
 
@@ -329,7 +341,7 @@ class BaseSessionRunner:
 
     def _estimate_request_body_size(self, messages: list[dict]) -> int:
         """Estimate JSON request body size in bytes (delegated to TurnExecutor)."""
-        return self.runner._estimate_request_body_size(messages)
+        return self.executor._estimate_request_body_size(messages)
 
     def _get_messages_with_header(self) -> list[dict]:
         """Get valid messages for LLM call (delegated to ConversationStore).
@@ -358,7 +370,7 @@ class BaseSessionRunner:
                 调用方需自行捕获处理——不抛会导致 Agent 把错误
                 误判为正常完成。用户停止不视为错误（返回 stop_reason="stopped"）。
         """
-        return self.runner.run_round(streaming=streaming, system_prompt=system_prompt)
+        return self.executor.run_round(streaming=streaming, system_prompt=system_prompt)
 
     def _prepare_messages_for_llm(
         self,
@@ -374,11 +386,11 @@ class BaseSessionRunner:
         }
         if force_reference:
             kwargs["force_reference"] = True
-        return self.runner._prepare_messages_for_llm(**kwargs)
+        return self.executor._prepare_messages_for_llm(**kwargs)
 
     def _call_llm_streaming(self, system_prompt: str | list[str]) -> LLMResponse:
         """Streaming LLM call. Think content passes through as-is (delegated to TurnExecutor)."""
-        return self.runner._call_llm_streaming(system_prompt)
+        return self.executor._call_llm_streaming(system_prompt)
 
     @staticmethod
     def _is_413_error(e: Exception) -> bool:

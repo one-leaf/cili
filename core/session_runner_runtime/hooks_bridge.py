@@ -1,6 +1,6 @@
 """循环与内核对钩子总线的桥接。
 
-P0 阶段：钩子总线可能尚未装配（``runner._hook_bus`` 为 ``None``），所有调用必须
+P0 阶段：钩子总线可能尚未装配（宿主上的 ``_hook_bus`` 为 ``None``），所有调用必须
 退化为零开销的空操作。测试替身（SimpleNamespace 假 runner）没有这个属性，同样跳过。
 
 热路径（``llm/stream`` 每个 token 一次）要求「没有监听器时连函数调用都省掉」，
@@ -30,11 +30,13 @@ def emit(runner: Any, hook: str, **payload: Any) -> None:
 
 
 def waterfall(runner: Any, hook: str, *, fail_closed: bool = False, default: Any = None,
-              **payload: Any) -> Any:
+              on_deny=None, **payload: Any) -> Any:
     bus = bus_of(runner)
     if bus is None:
         return default
-    return bus.waterfall(hook, fail_closed=fail_closed, default=default, **payload)
+    return bus.waterfall(
+        hook, fail_closed=fail_closed, default=default, on_deny=on_deny, **payload
+    )
 
 
 def around(runner: Any, hook: str, call, **payload: Any) -> Any:

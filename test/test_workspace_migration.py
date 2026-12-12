@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+import core.paths as paths_mod
 from core import config as config_mod
 from core.workspace_migration import ensure_default_workspace, migrate_default_workspace
 
@@ -23,9 +24,13 @@ def env(tmp_path, monkeypatch):
     ws.mkdir(parents=True)
     data_dir = root / "data" / "cili"
     data_dir.mkdir(parents=True)
+    monkeypatch.setattr(paths_mod, "_override_root", root)
+
     monkeypatch.setattr(config_mod, "PROJECT_ROOT", root)
+    monkeypatch.setattr(paths_mod, "data_dir", lambda: data_dir)
+
     monkeypatch.setattr(config_mod, "DATA_DIR", data_dir)
-    monkeypatch.setattr(config_mod, "WORKSPACES_JSON", data_dir / "workspaces.json")
+    monkeypatch.setattr(paths_mod, "workspaces_json_path", lambda: data_dir / "workspaces.json")
     monkeypatch.setattr(config_mod, "GLOBAL_CONFIG_PATH", data_dir / "setting.json")
     (data_dir / "setting.json").write_text("{}", encoding="utf-8")
     # 让 workspaces_root() 跟随本用例的 PROJECT_ROOT（全局 conftest 的 env 覆盖优先）

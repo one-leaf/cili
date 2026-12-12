@@ -13,7 +13,8 @@ from __future__ import annotations
 
 import logging
 
-from core.kernel import HookBus
+from core.kernel import PRE_STEP_NOTIFICATIONS, HookBus
+from core.kernel.turn_context import as_turn_context
 from core.untrusted import (
     TRUSTED_COMMAND_HEADER,
     UNTRUSTED_DATA_BEGIN,
@@ -26,7 +27,8 @@ logger = logging.getLogger(__name__)
 
 def drain(runner) -> None:
     """排空 message_bus 待读消息，注入为一条 user 消息。"""
-    session_id = getattr(runner, "_session_id", None)
+    runner = as_turn_context(runner)
+    session_id = runner.session_id
     if not session_id:
         return
 
@@ -46,7 +48,7 @@ def drain(runner) -> None:
         # 按来源分流：父代理下发的 command 属可信指令，其余（含兄弟代理、
         # 通知、转述网页内容）一律仍按不可信数据处理，包不可信边界。
         # 发送者 id 由邮箱在服务端按调用方身份赋值，无法冒充父会话。
-        master_id = getattr(runner, "master_session_id", "") or ""
+        master_id = runner.master_session_id
         trusted_cmds, untrusted = split_inbox_messages(
             unread, {master_id} if master_id else set())
 
@@ -82,14 +84,14 @@ def drain(runner) -> None:
 
 
 def register(bus: HookBus) -> None:
-    """挂两个入口：turn/start 与 agent/pre-step。"""
+    """只挂 ``agent/pre-step``。
 
-    def on_turn_start(state, **kw):
-        drain(state)
+    T4.3 把 ``turn/start`` 前移成准入门（位于写 user 消息之前），通知若还挂在
+    ``turn/start`` 会注入到用户输入**之前**。``agent/pre-step`` 在真实输入之后、
+    首轮 LLM 之前，语义等价且顺序正确（priority=30，晚于 loop_guard）。
+    """
 
     def on_pre_step(state, **kw):
         drain(state)
 
-    # turn/start 须先于其它监听器（在同一轮里先排空再组装上下文）
-    bus.on("turn/start", on_turn_start, priority=10)
-    bus.on("agent/pre-step", on_pre_step, priority=30)
+    bus.on("agent/pre-step", on_pre_step, priority=PRE_STEP_NOTIFICATIONS)

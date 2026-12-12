@@ -11,6 +11,7 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
 from typing import Callable
 
+from core.kernel.turn_context import as_turn_context
 from core.tools.base import Tool
 
 
@@ -60,11 +61,12 @@ def execute_tool_calls(
     if not tool_calls:
         return []
 
+    ctx = as_turn_context(runner)
     # 批前预激活 deferred 工具（消除并行激活 tool_schemas 竞态）
     deferred = [tc.name for tc in tool_calls
                 if tc.name in getattr(runner, "_deferred_names", set())]
     if deferred:
-        runner._activate_tools(deferred)
+        ctx.activate_tools(deferred)
 
     batches = partition_tool_batches(runner.tools, tool_calls)
     if not parallel:
@@ -78,11 +80,11 @@ def execute_tool_calls(
             with ThreadPoolExecutor(max_workers=len(batch)) as pool:
                 results.extend(
                     pool.map(
-                        lambda tc: runner._execute_tool(tc.name, tc.parse_arguments(), tc.id),
+                        lambda tc: ctx.execute_tool(tc.name, tc.parse_arguments(), tc.id),
                         batch,
                     )
                 )
         else:
             tc = batch[0]
-            results.append(runner._execute_tool(tc.name, tc.parse_arguments(), tc.id))
+            results.append(ctx.execute_tool(tc.name, tc.parse_arguments(), tc.id))
     return results

@@ -24,11 +24,10 @@ from core.memory_store import MemoryStore
 @pytest.fixture
 def ws(tmp_path, monkeypatch):
     """临时工作区 + 记忆目录；维护备份/节点身份都隔离到 tmp。"""
-    import core.config as config_mod
     import core.memory_maintenance as mm
+    import core.paths as paths_mod
 
-    monkeypatch.setattr(config_mod, "WORKSPACES_JSON", tmp_path / "workspaces.json")
-    monkeypatch.setattr(mm, "DATA_DIR", tmp_path / "data")
+    monkeypatch.setattr(paths_mod, "data_dir", lambda: tmp_path / "data")
     monkeypatch.setattr(mm, "get_node_id", lambda: "node-test000000")
     d = tmp_path / "ws1"
     d.mkdir()

@@ -266,14 +266,12 @@ def _ensure_system_workspace() -> None:
     system 工作区：directory = data/（与其他工作区一致，数据放 {directory}/.cili/）。
     """
     try:
-        from core.config import (
-            SYSTEM_DATA_DIR,
-            find_workspace_entry,
-            upsert_workspace_entry,
-        )
+        from core.paths import system_data_dir
+        from core.workspaces import find_workspace_entry, upsert_workspace_entry
+
         if find_workspace_entry("system"):
             return
-        system_data = SYSTEM_DATA_DIR
+        system_data = system_data_dir()
         (system_data / "sessions").mkdir(parents=True, exist_ok=True)
         now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         upsert_workspace_entry({
@@ -459,12 +457,14 @@ def _migrate_projects_to_cili() -> None:
     print("[setup] Detected legacy data/projects/, migrating to workspace .cili/ directories...")
 
     try:
-        from core.config import SYSTEM_DATA_DIR, upsert_workspace_entry
+        from core.paths import system_data_dir
+        from core.workspaces import upsert_workspace_entry
     except ImportError:
         print("[setup] Warning: core.config unavailable, skipping migration")
         return
 
     orphaned_dir = os.path.join(_CILI_DIR, "orphaned")
+    system_data = system_data_dir()
 
     for item in sorted(os.listdir(projects_dir)):
         child = os.path.join(projects_dir, item)
@@ -487,7 +487,7 @@ def _migrate_projects_to_cili() -> None:
         if uuid == "system":
             directory = str(Path(_PROJECT_ROOT) / "data")
             ws_config["directory"] = directory
-            target = SYSTEM_DATA_DIR
+            target = system_data
         elif directory and os.path.isdir(directory):
             target = Path(directory) / ".cili"
         else:
@@ -1622,8 +1622,8 @@ def _prepare_environment() -> None:
 
     # Migrate old session format to new format (optional, skip if missing)
     try:
-        from core.config import get_workspace_data_dir, load_workspaces_index
         from core.migration import migrate_sessions_dir
+        from core.workspaces import get_workspace_data_dir, load_workspaces_index
         migrated = 0
         for entry in load_workspaces_index():
             uuid = entry.get("uuid", "")
@@ -1650,12 +1650,12 @@ def _prepare_environment() -> None:
 
     # 合并升级迁移（schema_version.json 幂等）：破坏性契约变更在 core/migrations/steps 登记
     try:
-        from core.config import (
-            DATA_DIR,
-            GLOBAL_CONFIG_PATH,
-            WORKSPACES_JSON,
-            get_workspace_data_dir,
-        )
+        from core.paths import data_dir, global_config_path, workspaces_json_path
+        from core.workspaces import get_workspace_data_dir
+
+        DATA_DIR = data_dir()
+        GLOBAL_CONFIG_PATH = global_config_path()
+        WORKSPACES_JSON = workspaces_json_path()
         from core.migrations import run_pending
         from core.migrations.steps import (
             migrate_chatgpt_oauth_naming,

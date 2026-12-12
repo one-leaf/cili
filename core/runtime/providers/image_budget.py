@@ -19,11 +19,13 @@
 from __future__ import annotations
 
 from core.image_pipeline import apply_image_budget as _apply_budget
+from core.kernel.turn_context import as_turn_context
 
 
 def budget_limits(runner) -> dict[str, int]:
     """读取 ``setting.json -> images`` 的请求预算参数。"""
-    cfg = getattr(getattr(runner, "config", None), "images", None)
+    runner = as_turn_context(runner)
+    cfg = getattr(runner.config, "images", None)
 
     def _int(name: str, default: int) -> int:
         try:
@@ -48,13 +50,14 @@ def apply_budget(
     retired_ids: set[str] | None = None,
 ) -> list[dict]:
     """请求级图片预算：退役最旧的含图 tool_result（用户上传图保留）。"""
+    runner = as_turn_context(runner)
     limits = budget_limits(runner)
     retired = retired_ids
     if retired is None:
-        retired = getattr(runner, "_retired_image_carriers", None)
+        retired = runner.retired_image_carriers
         if not isinstance(retired, set):
             retired = set()
-            setattr(runner, "_retired_image_carriers", retired)
+            runner.retired_image_carriers = retired
     result = _apply_budget(
         messages,
         max_images=limits["max_images"],

@@ -14,7 +14,8 @@ from __future__ import annotations
 
 import logging
 
-from core.kernel import HookBus
+from core.kernel import PRE_STEP_USER_QUEUE, HookBus
+from core.kernel.turn_context import as_turn_context
 from core.session import generate_short_id, session_key
 
 logger = logging.getLogger(__name__)
@@ -27,9 +28,10 @@ def drain(runner) -> int:
     用户入口，不消费用户队列。投递后消息立即 flush 进 jsonl，下一轮压缩
     与 LLM 调用可见；``_meta.queued_ids`` 供审计与前端整批清空队列条。
     """
-    if getattr(runner, "_mode", "") != "interactive":
+    runner = as_turn_context(runner)
+    if runner.mode != "interactive":
         return 0
-    session_id = getattr(runner, "current_session_id", "") or getattr(runner, "_session_id", "")
+    session_id = runner.session_id
     if not session_id:
         return 0
 
@@ -43,30 +45,26 @@ def drain(runner) -> int:
     user_input, meta, extra_messages = merge_queued_turns(items)
     # 排队批次是新的用户输入：开启新回合，旧回合图片转引用。
     runner.current_turn_id = generate_short_id()
-    runner._reset_usage_anchor()
-    runner._pending_compact_notified = False
-    runner._force_compact_failed = False
-    runner._demoted_image_paths.clear()
-    runner._retired_image_carriers.clear()
-    runner._turn_image_index.clear()
+    runner.reset_usage_anchor()
+    runner.pending_compact_notified = False
+    runner.force_compact_failed = False
+    runner.reset_turn_image_state()
 
     from core import dynamic_context
 
-    dynamic_context.prepare_turn_boundary(runner)
+    dynamic_context.prepare_turn_boundary(runner.host)
     runner.add_message("user", user_input, meta=meta)
     for msg in extra_messages:
         runner.add_message("user", msg.get("content"), meta=msg.get("_meta"))
-    dynamic_context.ensure_baseline(runner)
+    dynamic_context.ensure_baseline(runner.host)
 
     from core.session import set_turn_user_intent
 
-    # runner.runner 是 TurnExecutor（原实现里的 self.runner）；方法定义在它上面
     set_turn_user_intent(
-        getattr(runner, "session", None), runner.current_turn_id,
-        runner.runner._last_user_input_text().strip(),
+        runner.session, runner.current_turn_id, runner.last_user_input_text().strip(),
     )
-    runner.context.sync_to_session()
-    session = getattr(runner, "session", None)
+    runner.sync_to_session()
+    session = runner.session
     if session is not None:
         session.flush()
     runner.sink.on_user_message({
@@ -86,5 +84,5 @@ def register(bus: HookBus) -> None:
     def on_pre_step(state, **kw):
         drain(state)
 
-    bus.on("agent/pre-step", on_pre_step, priority=40)
+    bus.on("agent/pre-step", on_pre_step, priority=PRE_STEP_USER_QUEUE)
 

@@ -20,19 +20,9 @@ from core.channels import (
     marker_metadata,
 )
 from core.compression import truncate_middle, truncate_result
-from core.config import (
-    PROJECT_ROOT,
-    find_workspace_entry,
-    get_workspace_data_dir,
-    get_workspace_meta,
-    remove_workspace_entry,
-    save_workspace_meta,
-    sessions_dir_for_data_dir,
-    validate_workspace_name,
-    workspaces_root,
-)
 from core.fs_utils import atomic_write_json, load_json_or_backup
 from core.image_pipeline import build_history_view, ui_image_content
+from core.paths import project_root, sessions_dir_for_data_dir
 from core.project_instructions import PROJECT_INSTRUCTION_FILES
 from core.session import (
     MESSAGES_FILE,
@@ -64,6 +54,15 @@ from core.workspace_relocation import (
 )
 from core.workspace_relocation import (
     preflight_workspace_migration as preflight_workspace_relocation,
+)
+from core.workspaces import (
+    find_workspace_entry,
+    get_workspace_data_dir,
+    get_workspace_meta,
+    remove_workspace_entry,
+    save_workspace_meta,
+    validate_workspace_name,
+    workspaces_root,
 )
 from web.deps import (
     _SAFE_ID_RE,
@@ -1255,7 +1254,7 @@ async def save_sensitive_words(request: SensitiveWordsRequest,
 # ----- Project Instructions (AGENTS.md / CLAUDE.md) -----
 
 # 模板目录（项目指令文件清单见 core.project_instructions.PROJECT_INSTRUCTION_FILES）
-_TEMPLATES_DIR = PROJECT_ROOT / "core" / "templates" / "prompts"
+_TEMPLATES_DIR = project_root() / "core" / "templates" / "prompts"
 
 
 class SaveInstructionsRequest(BaseModel):

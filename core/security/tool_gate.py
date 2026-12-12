@@ -13,16 +13,18 @@ from __future__ import annotations
 
 import os
 
-from core.fs_utils import is_path_within, normalize_bash_path
+from core.browser_url_policy import check_navigate_url, hard_deny_reason
+from core.fs_utils import PathDenied, is_path_within, normalize_bash_path
 from core.permission_settings import PermissionConfig
 from core.security.path_policy import PathPolicy
 from core.security.path_target import OP_DELETE, OP_READ, OP_WRITE, PathTarget
-from core.security.permission_policy import PermissionResolver
+from core.security.permission_policy import PermissionResolver, PermissionVerdict
 from core.teen_mode import guard_tool_command, guard_tool_read
 from core.tools.permission import (
     META_KEY,
     denied_rule_text,
     no_channel_text,
+    permission_decision_id,
     permission_placeholder_text,
     relative_escape_text,
 )
@@ -253,6 +255,143 @@ class ToolGate:
             meta={META_KEY: approval},
         )
 
+    # ── 命令 / 脚本 / URL 门 ──────────────────────────────────────
+
+    def command_intent(
+        self,
+        tool_name: str,
+        command: str,
+        *,
+        targets: list,
+        findings: list,
+        decision_id: str,
+        reason: str = "未命中允许规则，需要权限判定",
+    ) -> ToolResult | None:
+        """命令执行的三态入口：``None`` 放行，否则返回拒绝或审批占位。
+
+        证据（``targets`` / ``findings``）由各工具按自己的词法器提取——
+        那是「解析参数」，不是「判定权限」；判定本身只发生在这里。
+        """
+        verdict = self.policy().command_verdict(
+            tool_name, command, targets, findings, decision_id,
+        )
+        if verdict.action == "allow":
+            return None
+        approval = self.pending_meta(
+            command, decision_id, targets, findings,
+            reason=verdict.reason or reason, mode=verdict.action, rule=verdict.rule,
+        )
+        return self.decision_result(verdict, approval)
+
+    def script_intent(
+        self, code: str, *, tool_name: str, targets_only: bool = False,
+    ) -> ToolResult | None:
+        """Python 代码执行的三态入口：目标与证据在这里一次算完。
+
+        ``targets_only=True`` 用于「已确认为应用代码、只复核写/删目标」的场景
+        （内置技能脚本的青少年读侧门）：不做证据判定，也不套用默认策略出卡。
+        """
+        from core.security.python_findings import analyze_python_code
+        from core.security.python_targets import collect_python_targets
+
+        targets = collect_python_targets(code, cwd=self.cwd)
+        if targets_only:
+            return self.path(targets) if targets else None
+        evidence = analyze_python_code(code)
+        did = permission_decision_id(code)
+        if not evidence:
+            if targets:
+                return self.path(targets)
+            # 无证据/无越界目标：ai 不白等一次 LLM；ask 按权限设置出卡；allow 执行
+            if self.policy().config.default_mode == "ask":
+                approval = self._script_approval(
+                    code, did, targets, evidence, mode="ask", reason="默认策略：人工询问",
+                )
+                return self.decision_result(PermissionVerdict(action="ask"), approval)
+            return None
+        verdict = self.policy().command_verdict(tool_name, code, targets, evidence, did)
+        if verdict.action == "allow":
+            return None
+        approval = self._script_approval(
+            code, did, targets, evidence,
+            mode=verdict.action, rule=verdict.rule,
+            reason=verdict.reason or "代码命中安全证据，需要权限判定",
+        )
+        return self.decision_result(verdict, approval)
+
+    def _script_approval(
+        self, code: str, decision_id: str, targets: list, findings: list,
+        *, mode: str = "ai", rule: dict | None = None,
+        reason: str = "代码命中动态执行/shell 逃逸证据，需要权限判定",
+    ) -> dict:
+        display = code if len(code) <= 2000 else code[:2000] + f"\n...（共 {len(code)} 字符）"
+        return self.pending_meta(
+            display, decision_id, targets, findings,
+            reason=reason, mode=mode, rule=rule,
+        )
+
+    def url_intent(
+        self,
+        url: str,
+        *,
+        tool_name: str = "browser",
+        kind: str = "browser:navigate",
+        deny_label: str = "导航被拒绝",
+    ) -> tuple[bool, ToolResult | None]:
+        """URL 访问的三态入口：返回 ``(approved_non_public, 门禁结果)``。
+
+        硬拒绝（scheme 白名单、云元数据端点）没有批准通道；非公网地址走
+        规则/会话批准，放行时 ``approved=True`` 由调用方传给 service。
+        """
+        hard = hard_deny_reason(url)
+        if hard:
+            return False, ToolResult(f"Error: {deny_label} — {hard}", error=True)
+        block_reason = check_navigate_url(url)
+        if not block_reason:
+            return False, None
+        did = permission_decision_id(url)
+        verdict = self.policy().url_verdict(url, decision_id=did, tool=tool_name)
+        if verdict.action == "allow":
+            return True, None
+        approval = self.pending_meta(
+            url, did, [], [],
+            kind=kind, reason=block_reason, mode=verdict.action, rule=verdict.rule,
+        )
+        return False, self.decision_result(verdict, approval)
+
+    def approval_intent(
+        self,
+        *,
+        command: str,
+        decision_id: str,
+        kind: str,
+        reason: str,
+        summary: str | None = None,
+        no_channel_text: str = "当前会话没有可用的审批通道，已拒绝。",
+        dynamic_kind: str | None = None,
+    ) -> ToolResult | None:
+        """「只能本会话批准、无持久规则」类动作的三态入口（邮件发信 / MCP）。
+
+        ``None`` 表示已获会话批准或免审批，可继续；否则返回拒绝或审批占位。
+        """
+        store = self.store
+        if store is not None and store.is_approved(decision_id):
+            return None
+        if store is None:
+            return ToolResult(no_channel_text, error=True)
+        approval = self.pending_meta(
+            command, decision_id, [], [], kind=kind, reason=reason, mode="ask",
+        )
+        if summary is not None:
+            approval["summary"] = summary
+        if dynamic_kind is not None:
+            approval["dynamic_kind"] = dynamic_kind
+        return ToolResult(
+            permission_placeholder_text(approval),
+            conclusion=Await(kind="approval"),
+            meta={META_KEY: approval},
+        )
+
     # ── 青少年门 ──────────────────────────────────────────────────
 
     def teen_command(self, command: str) -> ToolResult | None:
@@ -266,3 +405,84 @@ class ToolGate:
             resolved, is_inside=lambda p: self.path_policy().is_inside(p)
         )
         return ToolResult(message, error=True) if message else None
+
+    def teen_workflow(self) -> ToolResult | None:
+        """青少年模式：工作流增删改与运行需要家长授权（模式关闭时零差异）。"""
+        from core.teen_mode import get_teen_mode
+
+        teen = get_teen_mode()
+        if (teen.is_enabled()
+                and (teen.policy().get("workflows") or "deny") == "deny"
+                and not teen.is_unlocked()):
+            return ToolResult(
+                "Error: 青少年模式已开启：工作流修改与运行需要家长授权", error=True,
+            )
+        return None
+
+
+class FenceRejected(PathDenied):
+    """fence 在 fs 原语内复核失败时抛出，携带原始 ``ToolResult``（文案零变化）。"""
+
+    def __init__(self, resolved: str, result: ToolResult) -> None:
+        super().__init__(resolved, result.output)
+        self.result = result
+
+
+class PathFence:
+    """把 ``ToolGate`` 的结论包成「入口三态 + 原语复核」两层（T5.2）。
+
+    - ``read_intent`` / ``write_intent``：**入口裁决**，返回
+      ``(resolved, ToolResult | None)``，与 ``ToolGate`` 同名方法逐字同结论。
+      工具用它一次性定下输入/输出路径，占位（ask）与拒绝（deny）当场返回。
+    - ``__call__``：传给 fs 原语，写/读前**复核**同一结论。只有入口放行的路径
+      才会走到这里（占位与拒绝已在入口返回），因此只会重复一次规则匹配。
+
+    两者共用 ``ToolGate``，不存在第二套判定逻辑。
+    """
+
+    def __init__(self, gate: ToolGate, *, action: str = "write", read: bool = False) -> None:
+        self._gate = gate
+        self._mode = "read" if read else "write"
+        self._action = action
+
+    @property
+    def gate(self) -> ToolGate:
+        return self._gate
+
+    def read_intent(self, raw: str) -> tuple[str, ToolResult | None]:
+        return self._gate.read_intent(raw)
+
+    def write_intent(
+        self, raw: str, action: str, *, resolved: str | None = None
+    ) -> tuple[str, ToolResult | None]:
+        target, result = self._gate.write_intent(raw, action, resolved=resolved)
+        if result is not None:
+            return target, result
+        # 工作流定义保护与路径权限同属「写侧规则」，在这里一次判完。
+        from core.workflows.guards import workflow_definition_violation
+
+        message = workflow_definition_violation(self._gate.cwd, target)
+        if message:
+            return target, ToolResult(message, error=True)
+        return target, None
+
+    def __call__(self, resolved: str) -> None:
+        """fs 原语复核：放行返回 None，拦截抛 ``FenceRejected``。
+
+        读/写由调用方通过 ``read=True``/``write(...)`` 预先声明；原语只按
+        ``mode`` 复核，不再猜测意图。
+        """
+        if self._mode == "read":
+            _, result = self._gate.read_intent(resolved)
+        else:
+            _, result = self._gate.write_intent(resolved, self._action, resolved=resolved)
+        if result is not None:
+            raise FenceRejected(resolved, result)
+
+    def check(self, resolved: str) -> ToolResult | None:
+        """返回式复核（不抛异常），供不想用 try/except 的原语路径使用。"""
+        if self._mode == "read":
+            _, result = self._gate.read_intent(resolved)
+        else:
+            _, result = self._gate.write_intent(resolved, self._action, resolved=resolved)
+        return result

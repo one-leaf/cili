@@ -9,15 +9,15 @@ from pathlib import Path
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
-from core.config import (
-    get_workspace_data_dir,
-    get_workspace_meta,
-    save_workspace_meta,
-)
 from core.memory_pipeline import run_consolidation
 from core.memory_service import memory_enabled
 from core.memory_store import Journal, MemoryStore
 from core.teen_mode import deny_message, get_teen_mode
+from core.workspaces import (
+    get_workspace_data_dir,
+    get_workspace_meta,
+    save_workspace_meta,
+)
 from web.deps import _SAFE_ID_RE, csrf_protect, validate_workspace_uuid
 
 router = APIRouter()

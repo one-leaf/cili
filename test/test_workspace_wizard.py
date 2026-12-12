@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 import core.config as config_mod
+import core.paths as paths_mod
 from core.config import PROJECT_ROOT
 from core.workspace_wizard import (
     WorkspaceWizardError,
@@ -63,7 +64,7 @@ def _fake_official_catalog(monkeypatch):
 
 
 def _use_index(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(config_mod, "WORKSPACES_JSON", tmp_path / "workspaces.json")
+    monkeypatch.setattr(paths_mod, "workspaces_json_path", lambda: tmp_path / "workspaces.json")
 
 
 def _use_isolated_workspace_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -12,6 +12,8 @@ from __future__ import annotations
 import difflib
 import logging
 
+from core.kernel.turn_context import as_turn_context
+
 logger = logging.getLogger(__name__)
 
 DYNAMIC_SNAPSHOT_KEY = "dynamic_context"
@@ -164,9 +166,10 @@ def _save_snapshot(session, snapshot: dict) -> None:
 
 
 def _clear_overlay(runner) -> None:
-    runner._overlay_blocks = None
-    runner._overlay_user_layer = []
-    runner._overlay_env = ""
+    ctx = as_turn_context(runner)
+    ctx.overlay_blocks = None
+    ctx.overlay_user_layer = []
+    ctx.overlay_env = ""
 
 
 def overlay_messages(runner) -> list[dict]:
@@ -177,25 +180,26 @@ def overlay_messages(runner) -> list[dict]:
     ``tool_result`` 的嵌套 ``content`` 列表仍与会话本体共享——要改它必须先
     ``list(...)`` 复制（见 ``image_pipeline._project_content`` / ``_retire_carrier``）。
     """
-    messages = [dict(msg) for msg in runner.context.get_messages_with_header()]
+    ctx = as_turn_context(runner)
+    messages = [dict(msg) for msg in ctx.context_messages_with_header()]
     first_idx = _first_user_index(messages)
     if first_idx is None:
         return messages
 
-    injected = list(getattr(runner, "_overlay_blocks", None) or [])
+    injected = list(ctx.overlay_blocks or [])
     if injected:
         first = dict(messages[first_idx])
         original = _to_blocks(first.get("content"))
         blocks = [dict(block) for block in injected] + original
         meta = dict(first.get("_meta") or {})
         meta["injected_blocks"] = list(range(len(injected)))
-        meta["user_layer_blocks"] = list(getattr(runner, "_overlay_user_layer", None) or [])
+        meta["user_layer_blocks"] = list(ctx.overlay_user_layer)
         meta["real_input_block"] = _first_text_index(blocks, len(injected))
         first["content"] = blocks
         first["_meta"] = meta
         messages[first_idx] = first
 
-    environment = getattr(runner, "_overlay_env", "")
+    environment = ctx.overlay_env
     if environment:
         idx = _env_index_after_first(messages, first_idx)
         messages.insert(idx, {
@@ -258,9 +262,10 @@ def ensure_baseline(runner) -> None:
 
     # 旧会话：只读 overlay，不写 messages / jsonl / metadata。
     # 只存注入内容，请求时按当前消息重新拼装（回合中途新增的消息也要可见）。
-    runner._overlay_blocks = injected
-    runner._overlay_user_layer = user_layer
-    runner._overlay_env = _environment_text(runner)
+    ctx = as_turn_context(runner)
+    ctx.overlay_blocks = injected
+    ctx.overlay_user_layer = user_layer
+    ctx.overlay_env = _environment_text(runner)
 
 
 def _compose_pending(session) -> tuple[str, dict]:
@@ -385,7 +390,7 @@ def _diff_blocks(old: list[str], new: list[str]) -> list[str]:
 def sync_diff(runner) -> None:
     """完整循环结束后按 block index 比较并追加变化（overlay 不落盘）。"""
     session = getattr(runner, "session", None)
-    if session is None or getattr(runner, "_overlay_blocks", None) is not None:
+    if session is None or as_turn_context(runner).overlay_blocks is not None:
         return
     snapshot = session.metadata.get(DYNAMIC_SNAPSHOT_KEY)
     if not isinstance(snapshot, dict):
@@ -457,9 +462,7 @@ def clear_state(runner=None, session=None) -> None:
     ``runner`` 与 ``session`` 至少给一个；未加载 runner 时只清会话 metadata。
     """
     if runner is not None:
-        runner._overlay_blocks = None
-        runner._overlay_user_layer = []
-        runner._overlay_env = ""
+        _clear_overlay(runner)
         if session is None:
             session = getattr(runner, "session", None)
     if session is None:

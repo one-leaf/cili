@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import logging
 
+from core.kernel.turn_context import as_turn_context
+
 logger = logging.getLogger(__name__)
 
 
@@ -16,15 +18,16 @@ def _store_meta(runner):
     session = getattr(runner, "session", None)
     if session is not None:
         return session.metadata
-    pending = getattr(runner, "_pending_system_events", None)
+    pending = getattr(runner, "pending_system_events", None)
     if pending is None:
         pending = []
-        runner._pending_system_events = pending
+        runner.pending_system_events = pending
     return {"pending_system_events": pending}
 
 
 def add_system_event(runner, text: str, meta: dict | None = None) -> None:
     """把一条 system 事件插到安全边界；不满足条件时暂存到 pending。"""
+    runner = as_turn_context(runner)
     text = str(text or "").strip()
     if not text:
         return
@@ -36,7 +39,7 @@ def add_system_event(runner, text: str, meta: dict | None = None) -> None:
         return
     last = None
     for msg in reversed(messages):
-        if not runner.context.is_message_in_context(msg):
+        if not runner.is_message_in_context(msg):
             continue
         last = msg
         break
@@ -65,16 +68,17 @@ def add_system_event(runner, text: str, meta: dict | None = None) -> None:
 
 def flush_pending_system_events(runner) -> None:
     """在安全边界把暂存的 system 事件插入历史（最后仍不是 user 时继续等待）。"""
+    runner = as_turn_context(runner)
     session = getattr(runner, "session", None)
     store = session.metadata if session is not None else None
     pending = (store or {}).get("pending_system_events") if store is not None else \
-        getattr(runner, "_pending_system_events", None)
+        getattr(runner, "pending_system_events", None)
     if not pending:
         return
     messages = runner.messages
     last = None
     for msg in reversed(messages):
-        if not runner.context.is_message_in_context(msg):
+        if not runner.is_message_in_context(msg):
             continue
         last = msg
         break
@@ -88,6 +92,6 @@ def flush_pending_system_events(runner) -> None:
         merged: dict = {}
         for event in pending:
             merged.update(event.get("meta") or {})
-        runner._pending_system_events = []
+        runner.pending_system_events = []
         if texts:
             runner.add_message("system", texts, meta=merged)

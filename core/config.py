@@ -11,10 +11,10 @@ import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from core import paths
 from core.coerce import coerce_int
 from core.config_migrations import migrate_legacy_config
 from core.fs_utils import atomic_write_json
-from core.paths import resolve_storage_path
 from core.permission_settings import PermissionConfig
 
 logger = logging.getLogger(__name__)
@@ -23,18 +23,14 @@ logger = logging.getLogger(__name__)
 CONFIG_RELOAD_LOCK = threading.RLock()
 
 
-# 协议缺省地址（与 core/llm/server_presets.py 的预设表保持同一口径）
-_PROTOCOL_DEFAULT_BASE_URLS = {
-    "anthropic": "https://api.anthropic.com",
-    "openai": "https://api.openai.com/v1",
-    "openai-compatible": "https://api.openai.com/v1",
-    "openai-responses": "https://api.openai.com/v1",
-}
-
-
 def default_base_url(protocol: str) -> str:
-    """按协议返回缺省 Base URL（openai 系统一 /v1）。"""
-    return _PROTOCOL_DEFAULT_BASE_URLS.get((protocol or "").lower(), "https://api.anthropic.com")
+    """按协议返回缺省 Base URL；权威定义在 core.llm.server_presets。
+
+    延迟导入：core.llm 包在导入期会反向取本模块的类型，配置导入期不能拉它。
+    """
+    from core.llm.server_presets import default_base_url as _default
+
+    return _default(protocol)
 
 
 def _normalize_api_path(value) -> str:
@@ -670,79 +666,34 @@ class Config:
         return result
 
 
-# Base directories (config.py is in core/, project root is one level up)
-PROJECT_ROOT = Path(os.path.dirname(os.path.abspath(__file__))).parent
+# ─── 路径常量（权威定义在 core.paths，这里只做绑定） ──────────────────
+# 导入期取值：让既有 monkeypatch.setattr(config, "DATA_DIR", ...) 的测试隔离
+# 继续生效。消费方应直接 import core.paths（T1.5 逐批迁移），全部迁完后删除。
+PROJECT_ROOT = paths.project_root()
+DATA_ROOT = paths.data_root()
+DATA_DIR = paths.data_dir()
+GLOBAL_CONFIG_PATH = paths.global_config_path()
+WORKSPACES_JSON = paths.workspaces_json_path()
+SYSTEM_DATA_DIR = paths.system_data_dir()
+SYSTEM_WORKSPACE_UUID = paths.SYSTEM_WORKSPACE_UUID
+sessions_dir_for_data_dir = paths.sessions_dir_for_data_dir
 
-# System 工作区（全局 cron 等系统数据）的保留 uuid
-SYSTEM_WORKSPACE_UUID = "system"
-DATA_ROOT = PROJECT_ROOT / "data"
-DATA_DIR = PROJECT_ROOT / "data" / "cili"
-
-# Global config path: data/cili/setting.json
-GLOBAL_CONFIG_PATH = DATA_DIR / "setting.json"
-
-# Workspace index: data/cili/workspaces.json (all workspace metadata in one file)
-WORKSPACES_JSON = DATA_DIR / "workspaces.json"
-
-# System workspace data dir (directory = data/, data dir = data/.cili/)
-SYSTEM_DATA_DIR = DATA_ROOT / ".cili"
-
-# 工作区默认父目录缓存（签名 = setting.json 文件 + 项目根 + env 覆盖）
-_WORKSPACES_ROOT_CACHE: tuple[tuple, Path] | None = None
-
+# ─── 工作区路径查询（权威实现在 core.workspaces） ─────────────────────
+# 只保留同名转发，兼容既有 `from core.config import get_workspace_data_dir`。
+# 新代码请 import core.workspaces：只想要路径的模块不必依赖配置模块。
 
 def reset_workspaces_root_cache() -> None:
-    """清空默认父目录缓存（保存配置、布局迁移、测试隔离时调用）。"""
-    global _WORKSPACES_ROOT_CACHE
-    _WORKSPACES_ROOT_CACHE = None
+    """清空默认父目录缓存（实现见 core.workspaces）。"""
+    from core.workspaces import reset_workspaces_root_cache as _reset
 
-
-def _workspaces_root_sig() -> tuple:
-    env = os.environ.get("CILI_WORKSPACES_ROOT", "").strip()
-    try:
-        st = GLOBAL_CONFIG_PATH.stat()
-        file_sig = (str(GLOBAL_CONFIG_PATH), st.st_mtime_ns, st.st_size)
-    except OSError:
-        file_sig = (str(GLOBAL_CONFIG_PATH), None, None)
-    return (file_sig, str(PROJECT_ROOT), env)
-
-
-def _default_workspaces_root() -> Path:
-    """无配置时的默认父目录：旧安装先用旧布局，全新安装用 workspaces/。"""
-    legacy = PROJECT_ROOT / "workspace"
-    return legacy if legacy.exists() else PROJECT_ROOT / "workspaces"
+    _reset()
 
 
 def workspaces_root() -> Path:
-    """工作区默认父目录：env 覆盖 > setting.json > 旧布局 > 新默认。
+    """工作区默认父目录（实现见 core.workspaces）。"""
+    from core.workspaces import workspaces_root as _root
 
-    - env ``CILI_WORKSPACES_ROOT``：测试隔离/特殊部署用；
-    - ``setting.json -> workspaces.root``：项目内为相对路径，项目外为绝对路径；
-    - 旧安装尚未迁移时回退 ``PROJECT_ROOT/workspace``；
-    - 全新安装使用 ``PROJECT_ROOT/workspaces``。
-    """
-    global _WORKSPACES_ROOT_CACHE
-    sig = _workspaces_root_sig()
-    cached = _WORKSPACES_ROOT_CACHE
-    if cached is not None and cached[0] == sig:
-        return cached[1]
-
-    env = sig[2]
-    if env:
-        root = Path(env).expanduser()
-    else:
-        cfg = load_global_config().get("workspaces") or {}
-        value = str(cfg.get("root") or "").strip()
-        if value:
-            try:
-                root = resolve_storage_path(value, root=PROJECT_ROOT)
-            except ValueError as e:
-                logger.warning(f"[config] workspaces.root 非法，回退默认: {e}")
-                root = _default_workspaces_root()
-        else:
-            root = _default_workspaces_root()
-    _WORKSPACES_ROOT_CACHE = (sig, root)
-    return root
+    return _root()
 
 
 def validate_workspace_name(name: str) -> str | None:
@@ -753,126 +704,108 @@ def validate_workspace_name(name: str) -> str | None:
 
 
 def load_workspaces_index() -> list[dict]:
-    """读取 data/cili/workspaces.json（实现与缓存见 core.workspaces）。"""
-    from core.workspaces import load_index
+    """读取工作区索引（实现见 core.workspaces）。"""
+    from core.workspaces import load_workspaces_index as _load
 
-    return load_index(WORKSPACES_JSON, root=PROJECT_ROOT)
+    return _load()
 
 
 def save_workspaces_index(workspaces: list[dict]) -> bool:
-    """写入索引（实现在 core.workspaces）。"""
-    from core.workspaces import save_index
+    """写入工作区索引（实现在 core.workspaces）。"""
+    from core.workspaces import save_workspaces_index as _save
 
-    return save_index(WORKSPACES_JSON, workspaces, root=PROJECT_ROOT)
+    return _save(workspaces)
 
 
 def find_workspace_entry(workspace_uuid: str) -> dict | None:
-    """按 uuid 查找工作区条目。"""
-    from core.workspaces import find_entry
+    """按 uuid 查找工作区条目（实现见 core.workspaces）。"""
+    from core.workspaces import find_workspace_entry as _find
 
-    return find_entry(WORKSPACES_JSON, workspace_uuid, root=PROJECT_ROOT)
+    return _find(workspace_uuid)
 
 
 def upsert_workspace_entry(entry: dict) -> bool:
-    """新增或更新工作区条目（按 uuid）。"""
-    from core.workspaces import upsert_entry
+    """新增或更新工作区条目（实现见 core.workspaces）。"""
+    from core.workspaces import upsert_workspace_entry as _upsert
 
-    return upsert_entry(WORKSPACES_JSON, entry, root=PROJECT_ROOT)
+    return _upsert(entry)
 
 
 def remove_workspace_entry(workspace_uuid: str) -> bool:
-    """删除工作区条目（幂等）。"""
-    from core.workspaces import remove_entry
+    """删除工作区条目（实现见 core.workspaces）。"""
+    from core.workspaces import remove_workspace_entry as _remove
 
-    return remove_entry(WORKSPACES_JSON, workspace_uuid, root=PROJECT_ROOT)
+    return _remove(workspace_uuid)
 
 
 def get_default_workspace_uuid() -> str:
-    """默认工作区的 uuid（仅查询，不存在时返回空串；不触发创建）。"""
-    for entry in load_workspaces_index():
-        if entry.get("workspace_name") in ("Default", "default") and entry.get("uuid"):
-            return str(entry["uuid"])
-    return ""
+    """默认工作区的 uuid（实现见 core.workspaces）。"""
+    from core.workspaces import get_default_workspace_uuid as _get
+
+    return _get()
+
+
+def get_workspace_meta(workspace_uuid: str) -> dict:
+    """工作区元数据（实现见 core.workspaces）。"""
+    from core.workspaces import get_workspace_meta as _get
+
+    return _get(workspace_uuid)
+
+
+def save_workspace_meta(workspace_uuid: str, config: dict) -> bool:
+    """写入工作区元数据（实现见 core.workspaces）。"""
+    from core.workspaces import save_workspace_meta as _save
+
+    return _save(workspace_uuid, config)
 
 
 def get_workspace_data_dir(workspace_uuid: str) -> Path:
-    """Get the .cili data directory for a workspace: {directory}/.cili/.
+    """工作区的 .cili 数据目录（实现见 core.workspaces）。"""
+    from core.workspaces import get_workspace_data_dir as _get
 
-    - 空 uuid：<默认父目录>/default/.cili/
-    - system：data/.cili/（directory = data/，找不到条目时兜底）
-    - 其他：从 workspaces.json 读 directory，返回 {directory}/.cili/
-    """
-    if not workspace_uuid:
-        return workspaces_root() / "default" / ".cili"
-    entry = find_workspace_entry(workspace_uuid)
-    if entry and entry.get("directory"):
-        return Path(entry["directory"]) / ".cili"
-    if workspace_uuid == SYSTEM_WORKSPACE_UUID:
-        return SYSTEM_DATA_DIR
-    # 未知 uuid 兜底到「Default 工作区」：优先取索引里 Default 的目录，没有才退回
-    # 默认父目录。必须查索引而不是直接用硬编码路径——session_search、memory 等
-    # 工具是 from core.config import 本函数的直接导入方，测试环境靠重定向后的
-    # 索引/环境变量把它们兜到 .test，硬编码会让隔离失效（测试数据写进真实工作区）。
-    for entry in load_workspaces_index():
-        if entry.get("workspace_name") in ("Default", "default") and entry.get("directory"):
-            return Path(entry["directory"]) / ".cili"
-    logger.warning(
-        f"[config] 未知 workspace_uuid={workspace_uuid!r}，回退到默认工作区数据目录"
-    )
-    return workspaces_root() / "default" / ".cili"
+    return _get(workspace_uuid)
 
 
 def get_system_workspace_data_dir() -> Path:
-    """Get the system workspace data directory: data/.cili/."""
-    return SYSTEM_DATA_DIR
+    """System 工作区的数据目录（实现见 core.workspaces）。"""
+    from core.workspaces import get_system_workspace_data_dir as _get
+
+    return _get()
 
 
 def get_workspace_tools_dir(workspace_uuid: str) -> Path:
-    """Get the tools data directory for a workspace: {workspace}/.cili/tools/."""
-    return get_workspace_data_dir(workspace_uuid) / "tools"
+    """工作区的工具数据目录（实现见 core.workspaces）。"""
+    from core.workspaces import get_workspace_tools_dir as _get
 
-
-def sessions_dir_for_data_dir(data_dir: Path | str) -> Path:
-    """返回已解析的工作区数据目录下的 sessions 目录。"""
-    return Path(data_dir) / "sessions"
+    return _get(workspace_uuid)
 
 
 def get_workspace_sessions_dir(workspace_uuid: str = "") -> Path:
-    """工作区的 sessions 目录：{workspace}/.cili/sessions/。"""
-    return sessions_dir_for_data_dir(get_workspace_data_dir(workspace_uuid))
+    """工作区的 sessions 目录（实现见 core.workspaces）。"""
+    from core.workspaces import get_workspace_sessions_dir as _get
 
-
-def workspace_uuid_for_sessions_dir(sessions_dir: Path | str) -> str | None:
-    """反查一个 sessions 目录所属的工作区 uuid；找不到返回 None。"""
-    try:
-        target = Path(sessions_dir).resolve()
-    except OSError:
-        return None
-    for uuid in get_all_workspace_uuids():
-        try:
-            if get_workspace_sessions_dir(uuid).resolve() == target:
-                return uuid
-        except OSError:
-            continue
-    return None
-
-
-def get_workspace_cwd(workspace_uuid: str = "") -> str:
-    """工作区的用户可见目录（workspaces.json 条目；缺失时回退到数据目录父级）。"""
-    ws_config = get_workspace_meta(workspace_uuid)
-    if ws_config and ws_config.get("directory"):
-        return str(ws_config["directory"])
-    return str(get_workspace_data_dir(workspace_uuid).parent)
+    return _get(workspace_uuid)
 
 
 def get_all_workspace_uuids() -> list[str]:
-    """Get all workspace UUIDs including 'system'."""
-    uuids = [SYSTEM_WORKSPACE_UUID]
-    for entry in load_workspaces_index():
-        uuid = entry.get("uuid")
-        if uuid and uuid != SYSTEM_WORKSPACE_UUID:
-            uuids.append(uuid)
-    return uuids
+    """全部工作区 uuid（实现见 core.workspaces）。"""
+    from core.workspaces import get_all_workspace_uuids as _get
+
+    return _get()
+
+
+def workspace_uuid_for_sessions_dir(sessions_dir: Path | str) -> str | None:
+    """反查 sessions 目录所属工作区（实现见 core.workspaces）。"""
+    from core.workspaces import workspace_uuid_for_sessions_dir as _get
+
+    return _get(sessions_dir)
+
+
+def get_workspace_cwd(workspace_uuid: str = "") -> str:
+    """工作区的用户可见目录（实现见 core.workspaces）。"""
+    from core.workspaces import get_workspace_cwd as _get
+
+    return _get(workspace_uuid)
 
 
 # 全局配置 mtime 缓存（审查 P1-33）：check_access_control 中间件每请求调用
@@ -935,7 +868,7 @@ def update_global_config(mutator) -> bool:
     所有按段保存的调用方都应走这里，避免「读旧快照 → 整份写回」覆盖其它段的更新。
     """
     with _GLOBAL_CONFIG_LOCK:
-        raw = migrate_legacy_config(load_global_config())
+        raw = migrate_legacy_config(load_global_config(), GLOBAL_CONFIG_PATH)
         mutator(raw)
         return save_global_config(raw)
 
@@ -946,20 +879,6 @@ def load_config(model_override: str | None = None) -> Config:
     旧格式（model/worker_model/lite_model 为对象）在此处自动迁移：
     备份原文件 → 转换 → 原子写回 → 按新格式解析（详见 migrate_legacy_config）。
     """
-    global_config = migrate_legacy_config(load_global_config())
+    global_config = migrate_legacy_config(load_global_config(), GLOBAL_CONFIG_PATH)
     return Config.from_global_config(global_config, model_override)
 
-
-def get_workspace_meta(workspace_uuid: str) -> dict:
-    """Load workspace metadata from workspaces.json index.
-
-    Returns dict with workspace_name, directory, created_at, updated_at, or {} if not found.
-    """
-    entry = find_workspace_entry(workspace_uuid)
-    return entry or {}
-
-
-def save_workspace_meta(workspace_uuid: str, config: dict) -> bool:
-    """Save workspace metadata into workspaces.json (keyed by uuid)."""
-    config["uuid"] = workspace_uuid
-    return upsert_workspace_entry(config)

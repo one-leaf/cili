@@ -11,11 +11,11 @@ import shutil
 from pathlib import Path
 from typing import Any, Iterable
 
-from core.config import PROJECT_ROOT
+from core.paths import project_root
 
 logger = logging.getLogger(__name__)
 
-MD_DIR = PROJECT_ROOT / "core" / "templates" / "textbooks"
+MD_DIR = project_root() / "core" / "templates" / "textbooks"
 
 
 def markdown_path(content_id: str) -> Path:

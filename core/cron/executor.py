@@ -6,14 +6,18 @@ import logging
 import threading
 import time
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from core.config import SYSTEM_WORKSPACE_UUID, get_workspace_cwd, load_config
+from core.config import load_config
 from core.cron.model import Job, JobState, RunResult
 from core.cron.runtime import cron_run_active
 from core.cron.sessions import ensure_cron_session
-from core.session_runner import SessionRunner
+from core.paths import SYSTEM_WORKSPACE_UUID
 from core.text_extract import message_text
+from core.workspaces import get_workspace_cwd
+
+if TYPE_CHECKING:  # 仅类型标注：SessionRunner 在装配点按需延迟导入
+    from core.session_runner import SessionRunner
 
 logger = logging.getLogger(__name__)
 
@@ -21,7 +25,7 @@ _MAX_FINAL_TEXT = 20_000
 _STOP_GRACE_SECONDS = 10
 
 _runner_lock = threading.Lock()
-_runners: dict[str, SessionRunner] = {}
+_runners: dict[str, "SessionRunner"] = {}
 _poisoned: set[str] = set()
 
 
@@ -54,9 +58,9 @@ def any_running_for_workspace(workspace_uuid: str) -> bool:
         return True
 
 
-def _get_runner(workspace_uuid: str) -> SessionRunner | None:
+def _get_runner(workspace_uuid: str) -> "SessionRunner | None":
     try:
-        from core.workspace_relocation import is_workspace_migrating
+        from core.workspace_migration_state import is_workspace_migrating
 
         if is_workspace_migrating(workspace_uuid):
             return None
@@ -153,7 +157,7 @@ def _message_text(message: dict[str, Any]) -> str:
     return message_text(message.get("content"), strip=False)
 
 
-def _extract_final_text(runner: SessionRunner, start_index: int) -> str:
+def _extract_final_text(runner: "SessionRunner", start_index: int) -> str:
     session = getattr(runner, "session", None)
     if session is None:
         return ""
@@ -170,7 +174,7 @@ def _extract_final_text(runner: SessionRunner, start_index: int) -> str:
 
 
 def _run_with_timeout(
-    runner: SessionRunner, prompt: str, timeout_seconds: int
+    runner: "SessionRunner", prompt: str, timeout_seconds: int
 ) -> tuple[bool, BaseException | None]:
     """返回 (timed_out, error)。"""
     holder: dict[str, BaseException | None] = {"error": None}

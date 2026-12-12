@@ -656,9 +656,9 @@ _store_lock = threading.Lock()
 
 def inbox_file_path() -> Path:
     """收件箱文件路径；每次调用读取当前 DATA_DIR，便于测试重定向。"""
-    from core.config import DATA_DIR
+    from core.paths import data_dir
 
-    return Path(DATA_DIR) / "inbox" / INBOX_FILE_NAME
+    return Path(data_dir()) / "inbox" / INBOX_FILE_NAME
 
 
 def get_inbox_store() -> InboxStore:

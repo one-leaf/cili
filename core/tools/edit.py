@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from core.fs_utils import UTF8_BOM_CHAR, atomic_write_text, is_powershell_script
+from core.security.tool_gate import FenceRejected, PathFence
 from core.text_sanitize import clean_surrogates
 from core.tool_limits import EDIT_RESULT_MAX_CHARS
 from core.tools.base import Tool, ToolResult
@@ -68,13 +69,10 @@ class EditTool(Tool):
         occurrence: int | None = None,
         line_hint: int | None = None,
     ) -> ToolResult:
-        file_path, blocked = self._write_intent(file_path, "edit")
+        fence = PathFence(self._gate(), action="edit")
+        file_path, blocked = fence.write_intent(file_path, "edit")
         if blocked is not None:
             return blocked
-
-        workflow_guard = self._workflow_definition_guard(file_path)
-        if workflow_guard:
-            return workflow_guard
 
         if not old_text:
             return ToolResult("Error: old_text must not be empty", error=True)
@@ -162,6 +160,7 @@ class EditTool(Tool):
                 file_path, content,
                 newline=("\r\n" if had_crlf else ""),
                 encoding=encoding,
+                fence=fence,
             )
 
             result_text = f"Successfully edited {file_path}"
@@ -169,6 +168,8 @@ class EditTool(Tool):
                 self.truncate_result(result_text, self.MAX_RESULT_SIZE_CHARS),
                 meta={"replacements": count if replace_all else 1},
             )
+        except FenceRejected as exc:
+            return exc.result
         except FileNotFoundError:
             return ToolResult(f"Error: file not found: {file_path}", error=True)
         except Exception as e:

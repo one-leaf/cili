@@ -104,9 +104,10 @@ def test_no_session_id_is_noop():
     assert runner.messages == []
 
 
-def test_registers_both_entry_points():
+def test_registers_pre_step_only():
+    """T4.3：turn/start 前移为准入门，通知只挂 agent/pre-step（位于真实输入之后）。"""
     bus = HookBus()
     notifications.register(bus)
     bus.freeze()
-    assert bus.has("turn/start")
     assert bus.has("agent/pre-step")
+    assert not bus.has("turn/start")

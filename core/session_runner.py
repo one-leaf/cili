@@ -25,14 +25,11 @@ from core import dynamic_context
 from core.agent_stats import AgentStats
 from core.approval_cards import ABORT_LABEL, APPROVE_LABEL, REJECT_LABEL, REMEMBER_LABEL
 from core.base_session_runner import BaseSessionRunner
-from core.config import (
-    Config,
-    get_workspace_data_dir,
-    get_workspace_sessions_dir,
-)
+from core.config import Config
 from core.exec_state import TERMINAL, ExecPhase, ExecStatus, is_terminal
 from core.handoff import user_input_text
 from core.interface_profile import resolve_profile
+from core.kernel import Abort, Reject
 from core.llm import create_llm_client
 from core.llm import deepseek_capabilities as capabilities
 from core.output_sink import OutputSink, layer_sink
@@ -55,13 +52,14 @@ from core.session import (
 from core.session_runner_runtime import hooks_bridge
 from core.session_runner_runtime.loop import Loop, LoopPolicy
 from core.time_utils import now_str
+from core.tools import create_tools, get_tool_by_name
 from core.tools.deepseek_web import SERVER_TOOL_NAMES
 from core.tools.permission import (
     META_KEY,
     build_approved_actions_section,
     build_permission_question,
 )
-from core.tools.registry import create_tools, get_tool_by_name
+from core.workspaces import get_workspace_data_dir, get_workspace_sessions_dir
 
 # 状态词表：status 只表达生命周期，终态之外一律 running。
 # 阶段（phase：running/check/finalizing/done）只用于展示，绝不写进 status。
@@ -578,6 +576,8 @@ class SessionRunner(BaseSessionRunner):
             # provider 形式在 spawn 时取实时值：中途切模型，之后新委派的
             # 子代理跟随新模型
             agent_tool.parent_model_ref = lambda: getattr(self, "model_ref", None)
+            # subagent/start / subagent/end 在委派方总线上分发
+            agent_tool.hook_bus = self._hook_bus
 
         if self._mode == "interactive":
             # Wire agent callbacks
@@ -614,6 +614,11 @@ class SessionRunner(BaseSessionRunner):
         register_all(bus)
         bus.freeze()
         self._hook_bus = bus
+        # _rebuild_tools 早于本方法执行，agent 工具在首轮拿不到总线；
+        # 总线就绪后补挂，subagent/* 事件才有人收。
+        agent_tool = get_tool_by_name(self.tools, "agent")
+        if agent_tool is not None:
+            agent_tool.hook_bus = bus
 
     def _sync_workflow_tool(self) -> None:
         """工作流工具只注入工作流面板会话；普通 master/worker/lite 不加载。
@@ -755,7 +760,7 @@ class SessionRunner(BaseSessionRunner):
                 "_meta": {"tool_name": name},
             }
         if name in getattr(self, "_deferred_names", set()):
-            self._activate_tools([name])
+            self.turn_context.activate_tools([name])
         return super()._execute_tool(name, input_data, tool_use_id)
 
     # ─── system prompt / 上下文 ─────────────────────────────────────
@@ -951,6 +956,20 @@ class SessionRunner(BaseSessionRunner):
         self.sink = layer_sink(self.default_sink, sink)
         self._turn_has_custom_sink = sink is not None and sink is not self.default_sink
 
+        # ── 回合准入（§4.2 #1，T4.3）──
+        # 分发在本回合任何副作用之前：压缩、写 user 消息、建 baseline 都还没跑。
+        # 监听器返回 Reject 即整回合作废——messages / jsonl / metadata 零变化，
+        # 压缩的摘要开销也为零。事件监听器（drain 通知等）已移到 agent/pre-step。
+        admission = hooks_bridge.waterfall(
+            self, "turn/start", state=self,
+            reason="new", interface=self._turn_interface,
+            user_input=user_input_text(user_input),
+        )
+        if isinstance(admission, Reject):
+            logger.info(f"[SessionRunner:{self.role}] 回合被拒绝: {admission.reason}")
+            self._running = False
+            return
+
         try:
             # 旧格式会话（首条 user 无 injected_blocks）重启/切换后 overlay 尚未建立：
             # 压缩前先建只读 overlay，否则 full compact 取不到 baseline/项目指令前缀。
@@ -964,7 +983,7 @@ class SessionRunner(BaseSessionRunner):
             # 用户输入到达时先检查全压缩：把本次输入作为「下一阶段任务」
             user_text = user_input_text(user_input)
             if user_text:
-                self.runner.maybe_full_compact_for_user_input(user_text)
+                self.executor.maybe_full_compact_for_user_input(user_text)
 
             # 新 user 落盘前把仅当前请求合法的尾部 system 转 pending，避免 system → user
             dynamic_context.prepare_turn_boundary(self)
@@ -977,7 +996,7 @@ class SessionRunner(BaseSessionRunner):
             # 首次 flush 前把记忆/接口 baseline、项目指令与环境写进消息（旧会话只读叠加）
             dynamic_context.ensure_baseline(self)
             # 权限判定用的回合意图：全量摘要后 recent_user_texts 可能已看不到本次输入
-            intent = user_text.strip() or self.runner._last_user_input_text().strip()
+            intent = user_text.strip() or self.executor._last_user_input_text().strip()
             set_turn_user_intent(self.session, self.current_turn_id, intent)
 
             self.loop.run_interactive()
@@ -1091,7 +1110,7 @@ class SessionRunner(BaseSessionRunner):
                     meta={k: v for k, v in (msg.get("_meta") or {}).items() if k != "seq"},
                 )
         elif token_estimate > max_tokens:
-            doc = self.runner.summarize_for_handoff(next_text, "fork context too large", "")
+            doc = self.executor.summarize_for_handoff(next_text, "fork context too large", "")
             if not doc or doc.startswith(("（摘要生成失败", "(摘要生成失败")):
                 return {"status": "error", "message": "fork summary generation failed"}
             store.add_message("user", doc, meta={"fork": True, "handoff": True})
@@ -1125,7 +1144,7 @@ class SessionRunner(BaseSessionRunner):
         auto_run = bool((next_steps or "").strip())
         from core.session_registry import registry
         key = registry.register_hosted(
-            self.workspace_uuid, store.session_id, clone, claim=auto_run
+            self.workspace_uuid, store.session_id, clone, claim=auto_run, reason="fork"
         )
         from core.default_sink import bind_default_sink
         bind_default_sink(clone, self.workspace_uuid, store.session_id)
@@ -1311,12 +1330,26 @@ class SessionRunner(BaseSessionRunner):
             self.sink = layer_sink(self.default_sink, sink)
             self._turn_has_custom_sink = sink is not None and sink is not self.default_sink
             # turn/resume：恢复一个带占位符的会话（§4.2 #14）。waterfall，监听器
-            # 返回 None 即交棒；当前没有监听器，分发仅为契约完整与未来接入点。
-            hooks_bridge.waterfall(self, "turn/resume", state=self, reason=reason)
+            # 返回 None / Continue 即交棒；Abort 否决本次恢复（不发 LLM、不落盘）。
+            decision = hooks_bridge.waterfall(self, "turn/resume", state=self, reason=reason)
+            if isinstance(decision, Abort):
+                # 未进入内层 try/finally：状态复位与锁释放要在这里自己做，
+                # 否则 runner 会永远停在 _running=True（后续回合被误判为在跑）。
+                logger.info(f"[SessionRunner:{self.role}] 恢复被拒绝: {decision.reason}")
+                self._running = False
+                self._turn_has_custom_sink = False
+                self.sink = self.default_sink
+                return
             try:
                 # 恢复路径（ask_user / 审批唤醒 / 重启后续跑）不经过 _run_interactive：
                 # attach_session 已清 overlay，旧会话要在这里补 baseline/环境。
                 dynamic_context.ensure_baseline(self)
+                # turn/start（reason="resume"）：恢复不是新输入的准入，user_input=None，
+                # 监听器默认放行；此处不消费返回值（§十三 #11 只用于区分新/恢复回合）。
+                hooks_bridge.waterfall(
+                    self, "turn/start", state=self, reason="resume",
+                    interface=self._turn_interface, user_input=None,
+                )
                 # 恢复复用 loop.run_interactive，turn/start 的 reason 标成 "resume"（§十三 #11）
                 self.loop.run_interactive(reason="resume")
             finally:
@@ -1465,8 +1498,12 @@ class SessionRunner(BaseSessionRunner):
         if loaded:
             self.attach_session(loaded)
             logger.info(f"Switched to session: {session_id}")
-        else:
-            logger.warning(f"Session not found: {session_id}")
+            hooks_bridge.emit(
+                self, "session/start", state=self,
+                exec_id=getattr(self, "_exec_id", ""), reason="switch",
+            )
+            return
+        logger.warning(f"Session not found: {session_id}")
 
     def get_usage(self) -> dict[str, float]:
         """返回 usage 统计（只读，不回写 session）。
@@ -1669,3 +1706,11 @@ class SessionRunner(BaseSessionRunner):
             self.messages,
             self._exec_msg_state,
         )
+
+
+# ─── 装配点登记 ──────────────────────────────────────────────────────
+# 会话注册表（core.session_registry）不 import 本模块（否则成环），
+# 由本模块在类定义完成后把构造函数注入进去。
+from core.session_registry import set_runner_factory as _set_runner_factory  # noqa: E402
+
+_set_runner_factory(SessionRunner)

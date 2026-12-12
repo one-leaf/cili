@@ -24,6 +24,7 @@ import re
 from typing import Any
 
 from core.compression import count_prompt_overhead
+from core.kernel.turn_context import as_turn_context
 from core.llm.types import Message
 from core.suggest_service import _append_instruction, _select_prefix
 from core.usage import format_usage_summary
@@ -135,13 +136,13 @@ def _trim_to_budget(runner, messages: list[dict], budget: int) -> list[dict] | N
     只能整段丢到某条 user 消息上，且该条不能带 ``tool_result``——否则会把
     tool_result 与它的 tool_use 拆开，请求会被 API 拒绝。
     """
-    if budget <= 0 or runner._count_messages_tokens(messages) <= budget:
+    if budget <= 0 or as_turn_context(runner).count_messages_tokens(messages) <= budget:
         return messages
 
     kept: list[dict] = []
     used = 0
     for msg in reversed(messages):
-        cost = runner._count_messages_tokens([msg])
+        cost = as_turn_context(runner).count_messages_tokens([msg])
         if kept and used + cost > budget:
             break
         kept.append(msg)
@@ -159,7 +160,7 @@ def _trim_to_budget(runner, messages: list[dict], budget: int) -> list[dict] | N
         )
 
     while kept and not _is_clean_head(kept[0]):
-        used -= runner._count_messages_tokens([kept[0]])
+        used -= as_turn_context(runner).count_messages_tokens([kept[0]])
         kept.pop(0)
     if not kept:
         logger.info("[title] 上下文超窗且找不到可用的起始消息，跳过")

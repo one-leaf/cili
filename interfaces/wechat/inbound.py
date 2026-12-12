@@ -92,7 +92,7 @@ class InboundHandler:
         if not inbound.media:
             return [], 0
 
-        from core.config import find_workspace_entry
+        from core.workspaces import find_workspace_entry
 
         entry = find_workspace_entry(chat.workspace_uuid) or {}
         ws_dir = Path(entry.get("directory") or ".")
@@ -219,7 +219,7 @@ class InboundHandler:
                 user_id, f"⚠️ 本轮只能发 {limit} 个文件，其余 {len(over)} 个未发出。"
             )
 
-        from core.config import find_workspace_entry
+        from core.workspaces import find_workspace_entry
 
         entry = find_workspace_entry(chat.workspace_uuid) or {}
         workspace_root = str(entry.get("directory") or "")

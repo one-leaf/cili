@@ -31,13 +31,12 @@ import threading
 from pathlib import Path
 from typing import Any
 
+from core import session_format
 from core.fs_utils import (
     atomic_write_json,
-    atomic_write_text,
     keyed_lock,
     load_json_or_backup,
 )
-from core.image_pipeline import sanitize_images_for_persistence
 from core.teen_mode import guard_or_raise
 from core.text_extract import real_user_text
 from core.time_utils import now_str
@@ -94,7 +93,7 @@ INTERNAL_META_FIELDS = frozenset({
     # 权限占位解析标记（批循环补发结果后即消费）
     "permission_resolved",
     # 工具结论（Conclude / Await）：派发层 → 循环的控制流信号。
-    # 既不能下发模型（这里），也不能落盘（见 _MEMORY_ONLY_META）。
+    # 既不能下发模型（这里），也不能落盘（见 session_format.MEMORY_ONLY_META）。
     "conclusion",
     # 本回合思考耗时（UI 展示，不下发模型）
     "thinking_duration_ms",
@@ -102,23 +101,6 @@ INTERNAL_META_FIELDS = frozenset({
 # 兼容旧名（模块内引用）
 _INTERNAL_META_FIELDS = INTERNAL_META_FIELDS
 
-# 只在内存消息里存在、永不落盘的 _meta 键（值不是 JSON 原生类型）。
-_MEMORY_ONLY_META = frozenset({"conclusion"})
-
-# 只属于 messages.jsonl 行、不写入 index.json commits 的压缩元数据。
-# 重载时由 message_from_line 从 jsonl 行恢复，避免两处存储漂移。
-_HISTORY_ONLY_META = frozenset({
-    "summary", "persist_history", "compaction", "compaction_event",
-})
-
-# 行级 _meta 白名单：索引重建 / UI 回放 / 搜索仍要识别的注入标记。
-_LINE_META_KEYS = (
-    "scope", "dynamic_context", "dynamic_kind",
-    "injected_blocks", "user_layer_blocks", "real_input_block", "summary_block",
-    "attachment", "separate", "agent_wrapup", "context_warning",
-    "loop_warning", "budget", "mode_change", "approval_change", "todo_stale",
-    "background_notification",
-)
 
 
 def _strip_internal_meta(meta: dict) -> dict | None:
@@ -282,10 +264,10 @@ def recent_user_texts(messages: list[dict], *, limit: int = 3,
 logger = logging.getLogger(__name__)
 
 # 新式会话文件布局
-MESSAGES_FILE = "messages.jsonl"
-INDEX_FILE = "index.json"   # 现在是模型提交视图（commits），不再存消息正文
-META_FILE = "meta.json"
-SCHEMA_VERSION = 2
+MESSAGES_FILE = session_format.MESSAGES_FILE
+INDEX_FILE = session_format.INDEX_FILE
+META_FILE = session_format.META_FILE
+SCHEMA_VERSION = session_format.SCHEMA_VERSION
 
 
 def session_key(workspace_uuid: str, session_id: str) -> str:
@@ -406,12 +388,7 @@ def append_jsonl(path: Path | str, lines: list[dict]) -> None:
         os.fsync(f.fileno())
 
 
-def write_jsonl(path: Path | str, lines: list[dict]) -> None:
-    """整体重写 jsonl（原子；仅 revert/clear 等显式销毁操作使用）。"""
-    atomic_write_text(
-        path,
-        "".join(json.dumps(line, ensure_ascii=False) + "\n" for line in lines),
-    )
+write_jsonl = session_format.write_jsonl
 
 
 # ========== 执行日志（worker/lite）消息 ==========
@@ -451,155 +428,17 @@ def append_exec_messages(path: Path | str, messages: list[dict], state: dict) ->
 
 
 # ========== 消息 <-> 行 / 提交 序列化 ==========
+# 格式契约在 core.session_format（迁移与会话存储共用），这里保留私有别名。
 
-def _strip_block_meta(content: Any) -> Any:
-    """深拷贝 content 并移除各 block 的 _meta（jsonl 只存内容历史）。"""
-    if not isinstance(content, list):
-        return content
-    out = []
-    for block in content:
-        if not isinstance(block, dict):
-            out.append(block)
-            continue
-        b = dict(block)
-        b.pop("_meta", None)
-        out.append(b)
-    return out
-
-
-def _extract_block_meta(content: Any) -> dict:
-    """从 content blocks 提取 block 级 _meta，键为 block id（tool_use_id/id）。"""
-    blocks: dict = {}
-    if not isinstance(content, list):
-        return blocks
-    for block in content:
-        if not isinstance(block, dict):
-            continue
-        bm = block.get("_meta")
-        if not bm:
-            continue
-        key = block.get("tool_use_id") or block.get("tool_call_id") or block.get("id")
-        if key:
-            # conclusion 是内存控制流信号（dataclass 实例），不可 JSON 序列化，
-            # 也不该跨重启存活：恢复后的回合由审批卡/待答标记驱动。
-            blocks[key] = {
-                k: v for k, v in bm.items() if k not in _MEMORY_ONLY_META
-            }
-    return blocks
-
-
-def _merge_block_meta(content: Any, blocks: dict | None) -> None:
-    """把 commits 的 block 级 _meta 合并回消息的 blocks（原地）。"""
-    if not isinstance(content, list) or not blocks:
-        return
-    for block in content:
-        if not isinstance(block, dict):
-            continue
-        key = block.get("tool_use_id") or block.get("tool_call_id") or block.get("id")
-        if key and key in blocks:
-            block["_meta"] = dict(blocks[key])
-
-
-def _jsonl_line(msg: dict, seq: int, image_mode: str = "full") -> dict:
-    """把内存消息序列化为 jsonl 行（含 id + created_at，剥离 _meta）。
-
-    ``image_mode=current_turn`` 时把图片块替换为引用文本；full 保持旧行为。
-    """
-    meta = msg.get("_meta") or {}
-    content = msg.get("content")
-    if image_mode == "current_turn":
-        content = sanitize_images_for_persistence(content)
-    line = {
-        "seq": seq,
-        "id": meta.get("id", ""),
-        "role": msg.get("role"),
-        "content": _strip_block_meta(content),
-    }
-    # 压缩信息需要跨重载识别；只保存白名单键，避免把内部 _meta 写进 jsonl
-    line_meta: dict[str, Any] = {}
-    event_meta = meta.get("compaction_event")
-    if isinstance(event_meta, dict):
-        line_meta["compaction_event"] = event_meta
-    if isinstance(meta.get("compaction"), dict):
-        line_meta["compaction"] = meta["compaction"]
-    if meta.get("summary"):
-        line_meta["summary"] = True
-    if meta.get("persist_history"):
-        line_meta["persist_history"] = True
-    for key in _LINE_META_KEYS:
-        value = meta.get(key)
-        if value is None or value is False or value == "":
-            continue
-        if isinstance(value, (list, tuple, dict)) and not value:
-            # 空 injected_blocks 也要保留：它表示「baseline 已写过（可能为空）」，
-            # 丢了会被当成旧会话重新走 overlay。
-            if key == "injected_blocks":
-                line_meta[key] = []
-            continue
-        line_meta[key] = value
-    if line_meta:
-        line["meta"] = line_meta
-    created_at = meta.get("created_at")
-    if not created_at:
-        # 兜底注入（agent.add_message 等未走 session.add_message 的路径）
-        created_at = now_str()
-        if "_meta" not in msg:
-            msg["_meta"] = {}
-        msg["_meta"]["created_at"] = created_at
-    line["created_at"] = created_at
-    return line
-
-
-def message_from_line(line: dict, msg_meta: dict | None, seq: int) -> dict:
-    """从 jsonl 行 + 消息级 _meta 重建内存消息。"""
-    meta = dict(msg_meta or {})
-    line_meta = line.get("meta")
-    if isinstance(line_meta, dict):
-        meta.update(line_meta)
-    meta["id"] = line.get("id") or meta.get("id") or generate_short_id()
-    meta["seq"] = seq
-    created_at = line.get("created_at")
-    if created_at:
-        meta["created_at"] = created_at
-    return {"role": line.get("role"), "content": line.get("content"), "_meta": meta}
-
-
-def _commit_for_message(msg: dict, seq: int) -> dict:
-    """普通消息 → 提交记录（内容读 jsonl，_meta 内嵌）。
-
-    压缩元数据只存 messages.jsonl 行，不写入 commits；重载时从行恢复。
-    """
-    meta = msg.get("_meta") or {}
-    return {
-        "seq": seq,
-        "msg_meta": {
-            k: v for k, v in meta.items()
-            if k not in ("id", "seq") and k not in _HISTORY_ONLY_META
-        },
-        "blocks": _extract_block_meta(msg.get("content")),
-    }
-
-
-def _summary_commit(msg: dict) -> dict:
-    """压缩摘要消息 → 内嵌 summary 提交记录（不进 jsonl）。"""
-    meta = msg.get("_meta") or {}
-    return {
-        "summary": msg.get("content"),
-        "role": msg.get("role"),
-        "msg_meta": {k: v for k, v in meta.items() if k != "id"},
-        "blocks": {},
-    }
-
-
-def _message_from_summary_commit(commit: dict) -> dict:
-    """摘要提交记录 → 内存消息。"""
-    meta = dict(commit.get("msg_meta") or {})
-    meta["id"] = meta.get("id") or generate_short_id()
-    return {
-        "role": commit.get("role", "user"),
-        "content": commit.get("summary", ""),
-        "_meta": meta,
-    }
+_strip_block_meta = session_format.strip_block_meta
+_extract_block_meta = session_format.extract_block_meta
+_MEMORY_ONLY_META = session_format.MEMORY_ONLY_META
+_merge_block_meta = session_format.merge_block_meta
+_jsonl_line = session_format.jsonl_line
+message_from_line = session_format.message_from_line
+_commit_for_message = session_format.commit_for_message
+_summary_commit = session_format.summary_commit
+_message_from_summary_commit = session_format.message_from_summary_commit
 
 
 def _apply_model_content_rules(msg: dict) -> None:
@@ -868,9 +707,7 @@ def load_history_meta(session_dir: Path | str) -> dict:
     }
 
 
-def generate_short_id() -> str:
-    """生成 8 位十六进制短 ID。"""
-    return secrets.token_hex(4)
+generate_short_id = session_format.generate_short_id
 
 
 class ExecLogStore:

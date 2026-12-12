@@ -25,19 +25,11 @@ from pathlib import Path
 from typing import Any
 
 from core.approval_cards import apply_answer, classify_pending
-from core.config import (
-    get_workspace_cwd as workspace_cwd,
-)
-from core.config import (
-    get_workspace_meta,
-    load_config,
-)
-from core.config import (
-    get_workspace_sessions_dir as workspace_sessions_dir,
-)
+from core.config import load_config
 from core.event_bus import get_event_bus
 from core.fs_utils import keyed_lock
 from core.inbox import MAX_SYSTEM_BODY_CHARS, get_inbox_store
+from core.kernel.turn_context import as_turn_context
 from core.output_sink import OutputSink
 from core.session import SessionStore
 from core.session_registry import registry, session_key
@@ -59,6 +51,9 @@ from core.workflows.sessions import (
     ensure_panel_session,
     workflow_metadata,
 )
+from core.workspaces import get_workspace_cwd as workspace_cwd
+from core.workspaces import get_workspace_meta
+from core.workspaces import get_workspace_sessions_dir as workspace_sessions_dir
 
 logger = logging.getLogger(__name__)
 
@@ -445,7 +440,7 @@ class WorkflowRunner:
                 executor=self._tool_execute,
             )
             runner.tools.append(tool)
-            runner._apply_tool_visibility()
+            as_turn_context(runner).apply_tool_visibility()
             from core.default_sink import bind_default_sink
             bind_default_sink(runner, self.workspace_uuid, conversation.session_id)
             # 直接替换（而不是先 remove）：remove 会释放认领，给并发回合留下窗口。
@@ -540,7 +535,7 @@ class WorkflowRunner:
                 master_session_id=self._conversation_session_id or self.state.panel_session_id,
             )
             self._current_step_runner = runner
-            runner._event_publisher = lambda ev_type, **kw: self._on_step_event(
+            as_turn_context(runner).event_publisher = lambda ev_type, **kw: self._on_step_event(
                 step_def.id, ev_type, **kw)
             from core.default_sink import bind_default_sink
             bind_default_sink(runner, self.workspace_uuid, session.session_id)

@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING
 
 from core.base_session_runner import RETRY_CLEAR_SENTINEL
 from core.event_bus import get_event_bus
+from core.kernel.turn_context import as_turn_context
 from core.output_sink import OutputSink
 from core.todo_store import get_todos_from_session
 
@@ -156,7 +157,8 @@ def bind_default_sink(runner: "SessionRunner", workspace_uuid: str, session_id: 
         # 这条全局事件是界面唯一能知道「本回合结束了」的途径。
         # 计数器供 turn_runner 判断 run 的 finally 是否已经发过收尾事件
         # （aborted / run 前异常不会经过这里，需要后台任务兜底）。
-        runner._turn_complete_seq = getattr(runner, "_turn_complete_seq", 0) + 1
+        ctx = as_turn_context(runner)
+        ctx.turn_complete_seq = ctx.turn_complete_seq + 1
         bus.publish({
             "type": "turn_complete",
             "workspace_uuid": workspace_uuid,

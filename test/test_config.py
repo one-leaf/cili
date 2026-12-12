@@ -4,6 +4,8 @@ import json
 
 import pytest
 
+import core.paths as paths_mod
+
 
 class TestDirtyConfigValues:
     def test_system_and_image_int_fields_fall_back(self):
@@ -84,7 +86,7 @@ class TestConfig:
         """Test workspace data directory path ({directory}/.cili)"""
         from core import config
 
-        monkeypatch.setattr(config, "WORKSPACES_JSON", tmp_path / "workspaces.json")
+        monkeypatch.setattr(paths_mod, "workspaces_json_path", lambda: tmp_path / "workspaces.json")
         config.upsert_workspace_entry({
             "uuid": "test-uuid-123",
             "workspace_name": "Test",
@@ -416,7 +418,7 @@ class TestEnsureDefaultWorkspace:
         """全新创建：Default 默认 git_enabled/memory_enabled=True，并触发 git 初始化"""
         from core import config, workspace_migration
 
-        monkeypatch.setattr(config, "WORKSPACES_JSON", tmp_path / "workspaces.json")
+        monkeypatch.setattr(paths_mod, "workspaces_json_path", lambda: tmp_path / "workspaces.json")
         inited = []
         monkeypatch.setattr(workspace_migration, "_init_workspace_git_quietly", lambda uuid: inited.append(uuid))
 
@@ -431,7 +433,7 @@ class TestEnsureDefaultWorkspace:
         """旧条目（缺省字段）：一次性补默认开启；legacy default 顺手改名"""
         from core import config, workspace_migration
 
-        monkeypatch.setattr(config, "WORKSPACES_JSON", tmp_path / "workspaces.json")
+        monkeypatch.setattr(paths_mod, "workspaces_json_path", lambda: tmp_path / "workspaces.json")
         config.upsert_workspace_entry({
             "uuid": "old-ws",
             "workspace_name": "default",
@@ -452,7 +454,7 @@ class TestEnsureDefaultWorkspace:
         """显式关闭过的字段不回填，也不触发 git 初始化"""
         from core import config, workspace_migration
 
-        monkeypatch.setattr(config, "WORKSPACES_JSON", tmp_path / "workspaces.json")
+        monkeypatch.setattr(paths_mod, "workspaces_json_path", lambda: tmp_path / "workspaces.json")
         config.upsert_workspace_entry({
             "uuid": "off-ws",
             "workspace_name": "Default",
@@ -474,7 +476,7 @@ class TestEnsureDefaultWorkspace:
         """字段补齐后再次调用：幂等，不再触发 git 初始化"""
         from core import config, workspace_migration
 
-        monkeypatch.setattr(config, "WORKSPACES_JSON", tmp_path / "workspaces.json")
+        monkeypatch.setattr(paths_mod, "workspaces_json_path", lambda: tmp_path / "workspaces.json")
         config.upsert_workspace_entry({
             "uuid": "once-ws",
             "workspace_name": "Default",

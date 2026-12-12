@@ -12,7 +12,6 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 
 from core.config import (
-    GLOBAL_CONFIG_PATH,
     MCPConfig,
     default_base_url,
     load_config,
@@ -23,6 +22,7 @@ from core.config import (
 from core.llm.server_presets import preset_headers, preset_payloads
 from core.mcp_client import get_provider
 from core.mcp_store import load_mcp_servers, save_mcp_servers, validate_server_name
+from core.paths import global_config_path
 from core.stream_executor import get_stream_executor
 from core.teen_mode import deny_message, get_teen_mode
 from web.deps import (
@@ -365,14 +365,14 @@ def _apply_account_enabled_changes(
 @router.get("/api/config")
 async def get_config():
     """Get global model configuration."""
-    config = migrate_legacy_config(load_global_config())
+    config = migrate_legacy_config(load_global_config(), global_config_path())
     # 规范化模型键 + 掩码
     config = _normalize_model_keys(config)
     masked_config = _mask_api_key(config)
     _attach_siwc_status(masked_config)
     return {
         "config": masked_config,
-        "config_path": str(GLOBAL_CONFIG_PATH),
+        "config_path": str(global_config_path()),
         "server_presets": preset_payloads(),
     }
 
@@ -392,7 +392,7 @@ async def update_config(request: UpdateConfigRequest):
             tm.audit("deny", action="config_update", source="web")
             tm.record_denied("config_update")
             raise HTTPException(status_code=403, detail=deny_message("config_update"))
-    config = migrate_legacy_config(load_global_config())
+    config = migrate_legacy_config(load_global_config(), global_config_path())
 
     # Update providers（全量替换；api_key 留空或掩码样式 → 继承已保存值）
     if request.providers is not None:
@@ -546,7 +546,7 @@ async def update_config(request: UpdateConfigRequest):
     # 通知所有缓存的 master runner 重新加载配置（新的 API key / model 等）。
     await asyncio.to_thread(reload_all_runners)
 
-    return {"success": True, "config_path": str(GLOBAL_CONFIG_PATH)}
+    return {"success": True, "config_path": str(global_config_path())}
 
 
 @router.post("/api/config/test-email")
@@ -679,7 +679,7 @@ def _saved_provider_api_key(provider: str) -> str:
     """已保存配置里某 provider 的 api_key（未找到返回 ""）。"""
     if not provider:
         return ""
-    providers = migrate_legacy_config(load_global_config()).get("providers") or {}
+    providers = migrate_legacy_config(load_global_config(), global_config_path()).get("providers") or {}
     entry = providers.get(provider) or {}
     return str(entry.get("api_key") or "") if isinstance(entry, dict) else ""
 

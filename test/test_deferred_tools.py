@@ -306,7 +306,7 @@ class TestExecuteToolOverride:
 
         # 模拟 _execute_tool 调用延迟工具
         # 不需要真正执行（会调用浏览器），只需确认 _activate_tools 被调用
-        with patch.object(runner, "_activate_tools", wraps=runner._activate_tools) as mock_activate:
+        with patch.object(runner.turn_context, "activate_tools", wraps=runner._activate_tools) as mock_activate:
             try:
                 runner._execute_tool("browser_navigate", {"url": "about:blank"}, "test-id")
             except Exception:

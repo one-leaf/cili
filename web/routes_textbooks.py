@@ -14,7 +14,6 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 
-from core.config import get_workspace_data_dir, get_workspace_meta
 from core.teen_mode import get_teen_mode
 from core.textbooks import (
     OfficialBook,
@@ -22,6 +21,7 @@ from core.textbooks import (
     textbook_tasks,
 )
 from core.textbooks.markdown_copy import copy_textbook_markdown
+from core.workspaces import get_workspace_data_dir, get_workspace_meta
 from web.deps import _SAFE_ID_RE, csrf_protect, teen_guard
 
 router = APIRouter()

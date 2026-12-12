@@ -15,16 +15,15 @@ import os
 import threading
 import time
 import uuid
-from pathlib import Path
 
-from core.config import PROJECT_ROOT
+from core.paths import project_root
 
 logger = logging.getLogger(__name__)
 
 # 进程级启动标识：服务器重启即变化，前端据此丢弃在途状态
 BOOT_ID = uuid.uuid4().hex
 
-PRESENCE_FILE = Path(PROJECT_ROOT) / "data" / "cili" / "web_presence.json"
+PRESENCE_FILE = project_root() / "data" / "cili" / "web_presence.json"
 PRESENCE_TTL_SECONDS = 600
 LOCAL_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
 
@@ -97,7 +96,7 @@ def app_version() -> str:
     """当前运行版本（hello 帧用）；缺失时返回空串。"""
     try:
         data = json.loads(
-            (Path(PROJECT_ROOT) / "web" / "static" / "version.json")
+            (project_root() / "web" / "static" / "version.json")
             .read_text(encoding="utf-8")
         )
         return str(data.get("version") or "")

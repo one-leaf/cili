@@ -16,12 +16,9 @@ import threading
 from pathlib import Path
 from urllib.parse import quote, urlparse, urlunparse
 
-from core.config import (
-    PROJECT_ROOT,
-    find_workspace_entry,
-    get_workspace_meta,
-)
 from core.fs_utils import ensure_gitignore_entries
+from core.paths import project_root
+from core.workspaces import find_workspace_entry, get_workspace_meta
 
 logger = logging.getLogger(__name__)
 
@@ -152,9 +149,10 @@ _SECRET_SUFFIXES = (".pem", ".key", ".p12", ".pfx")
 
 def _find_git() -> str | None:
     """定位 git 可执行文件：内置 deps git 优先，其次系统 PATH。"""
+    root = project_root()
     candidates = [
-        PROJECT_ROOT / "data" / "deps" / "git" / "cmd" / "git.exe",
-        PROJECT_ROOT / "data" / "deps" / "git" / "mingw64" / "bin" / "git.exe",
+        root / "data" / "deps" / "git" / "cmd" / "git.exe",
+        root / "data" / "deps" / "git" / "mingw64" / "bin" / "git.exe",
     ]
     for candidate in candidates:
         if candidate.is_file():
@@ -491,7 +489,7 @@ def _sync_with_remote(workspace_uuid: str, workspace_dir: Path) -> tuple[bool, s
     Returns:
         (success, message)
     """
-    from core.config import get_workspace_meta
+    from core.workspaces import get_workspace_meta
     ws_config = get_workspace_meta(workspace_uuid) or {}
     if not ws_config.get("git_remote_url"):
         return False, "未配置远程仓库"
@@ -678,7 +676,7 @@ def set_git_remote(workspace_uuid: str, remote_url: str, username: str = "", tok
 
     try:
         # 更新工作区配置
-        from core.config import get_workspace_meta, save_workspace_meta
+        from core.workspaces import get_workspace_meta, save_workspace_meta
         ws_config = get_workspace_meta(workspace_uuid)
         if not ws_config:
             return False, "工作区配置不存在"
@@ -732,7 +730,7 @@ def get_git_remote_info(workspace_uuid: str) -> dict:
             "token_preview": str,   # Token 前 4 后 4 位
         }
     """
-    from core.config import get_workspace_meta
+    from core.workspaces import get_workspace_meta
     ws_config = get_workspace_meta(workspace_uuid) or {}
     remote_url = ws_config.get("git_remote_url", "")
     username = ws_config.get("git_username", "")
@@ -936,7 +934,7 @@ def _sync_remote_to_git(workspace_uuid: str) -> None:
     if not workspace_dir or not (workspace_dir / ".git").is_dir():
         return
 
-    from core.config import get_workspace_meta
+    from core.workspaces import get_workspace_meta
     ws_config = get_workspace_meta(workspace_uuid) or {}
     remote_url = ws_config.get("git_remote_url", "")
     if not remote_url:

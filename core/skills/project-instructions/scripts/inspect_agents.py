@@ -54,7 +54,7 @@ def main() -> int:
             content = ""
 
     # profile 里声明的语言优先于磁盘推断（工作区常有 vendored 的 js 压过主语言）
-    from core.config import get_workspace_meta
+    from core.workspaces import get_workspace_meta
 
     profile = (get_workspace_meta(args.uuid) or {}).get("profile") if args.uuid else {}
     facts = extract_facts(cwd, category, profile or {})

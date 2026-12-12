@@ -12,7 +12,6 @@ from typing import Any, Callable
 
 from core.config import Config
 from core.role_config import RoleConfig, load_role
-from core.tools.agent import AgentTool
 from core.tools.ask_user import AskUserTool
 from core.tools.base import Tool
 from core.tools.bash import BashTool
@@ -75,7 +74,8 @@ def _make_skill(ctx: ToolBuildContext) -> Tool:
     )
 
 
-def _factory(cls: type, *, needs_config: bool = False, needs_permission: bool = False) -> Factory:
+def tool_factory(cls: type, *, needs_config: bool = False,
+                 needs_permission: bool = False) -> Factory:
     def factory(ctx: ToolBuildContext) -> Tool:
         kwargs: dict[str, Any] = dict(
             cwd=ctx.cwd, workspace_uuid=ctx.workspace_uuid, session=ctx.session,
@@ -90,9 +90,11 @@ def _factory(cls: type, *, needs_config: bool = False, needs_permission: bool = 
     return factory
 
 
-# 全部工具类（能力集合与注册表共用同一清单）
-TOOL_CLASSES: tuple[type[Tool], ...] = (
-    AgentTool, AskUserTool, BashTool, *BROWSER_TOOL_CLASSES, ClockTool, CronTool,
+# 工具类清单（能力集合用）。AgentTool 不在此处：它依赖 session_runner，
+# 若由本模块顶层导入会形成 tools.registry ↔ tools.agent ↔ session_runner 环；
+# 改由装配点 core/tools/__init__.py 调 register_tool() 登记。
+_TOOL_CLASSES: list[type[Tool]] = [
+    AskUserTool, BashTool, *BROWSER_TOOL_CLASSES, ClockTool, CronTool,
     DeepSeekReadUrlTool, DeepSeekWebSearchTool, EditTool, GlobTool, GrepTool,
     LatexTool, MailTool, MemoryTool, MessageBusTool, Office2PDFTool,
     PDF2MarkdownTool, PwshTool, PythonTool, ReadTool,
@@ -101,61 +103,68 @@ TOOL_CLASSES: tuple[type[Tool], ...] = (
     TextbookFindTool, TextbookOutlineTool, TextbookReadTool,
     TextbookSearchTool, TodoWriteTool, ToolSearchTool, WebSearchTool, WorkflowTool,
     WriteTool,
-)
+]
 
 
 def capability_tool_names(attr: str) -> frozenset[str]:
     """按类属性汇总工具名（如 ``mutates_workspace`` / ``streams_output``）。"""
     return frozenset(
-        cls.name for cls in TOOL_CLASSES if getattr(cls, attr, False)
+        cls.name for cls in _TOOL_CLASSES if getattr(cls, attr, False)
     )
 
 
 TOOL_REGISTRY: dict[str, Factory] = {
-    "read": _factory(ReadTool, needs_permission=True),
-    "write": _factory(WriteTool, needs_permission=True),
-    "edit": _factory(EditTool, needs_permission=True),
-    "bash": _factory(BashTool, needs_permission=True),
-    "pwsh": _factory(PwshTool, needs_permission=True),
-    "grep": _factory(GrepTool, needs_permission=True),
-    "glob": _factory(GlobTool, needs_permission=True),
+    "read": tool_factory(ReadTool, needs_permission=True),
+    "write": tool_factory(WriteTool, needs_permission=True),
+    "edit": tool_factory(EditTool, needs_permission=True),
+    "bash": tool_factory(BashTool, needs_permission=True),
+    "pwsh": tool_factory(PwshTool, needs_permission=True),
+    "grep": tool_factory(GrepTool, needs_permission=True),
+    "glob": tool_factory(GlobTool, needs_permission=True),
     **{
-        cls.name: _factory(cls, needs_permission=True)
+        cls.name: tool_factory(cls, needs_permission=True)
         for cls in BROWSER_TOOL_CLASSES
     },
-    "web_search": _factory(WebSearchTool),
+    "web_search": tool_factory(WebSearchTool, needs_config=True),
     # DeepSeek 服务端联网工具（客户端包装；按模型门控，见 core/llm/deepseek_capabilities.py）
-    "deepseek_web_search": _factory(DeepSeekWebSearchTool),
-    "deepseek_read_url": _factory(DeepSeekReadUrlTool),
-    "memory": _factory(MemoryTool),
-    "python": _factory(PythonTool, needs_config=True, needs_permission=True),
-    "todo_write": _factory(TodoWriteTool),
-    "latex": _factory(LatexTool, needs_permission=True),
-    "message_bus": _factory(MessageBusTool),
-    "cron": _factory(CronTool),
-    "clock": _factory(ClockTool),
-    "read_tool_result": _factory(ReadToolResultTool),
-    "runtime_status": _factory(RuntimeStatusTool, needs_config=True),
-    "session_search": _factory(SessionSearchTool),
-    "temp": _factory(TempTool),
+    "deepseek_web_search": tool_factory(DeepSeekWebSearchTool),
+    "deepseek_read_url": tool_factory(DeepSeekReadUrlTool),
+    "memory": tool_factory(MemoryTool),
+    "python": tool_factory(PythonTool, needs_config=True, needs_permission=True),
+    "todo_write": tool_factory(TodoWriteTool),
+    "latex": tool_factory(LatexTool, needs_permission=True),
+    "message_bus": tool_factory(MessageBusTool),
+    "cron": tool_factory(CronTool),
+    "clock": tool_factory(ClockTool),
+    "read_tool_result": tool_factory(ReadToolResultTool),
+    "runtime_status": tool_factory(RuntimeStatusTool, needs_config=True),
+    "session_search": tool_factory(SessionSearchTool),
+    "temp": tool_factory(TempTool),
     # 收发邮件：无可用账号时在 create_tools 里整体裁掉（见下方门控）
-    "mail": _factory(MailTool, needs_permission=True),
-    "pdf2markdown": _factory(PDF2MarkdownTool, needs_config=True, needs_permission=True),
-    "office2pdf": _factory(Office2PDFTool, needs_permission=True),
+    "mail": tool_factory(MailTool, needs_permission=True),
+    "pdf2markdown": tool_factory(PDF2MarkdownTool, needs_config=True, needs_permission=True),
+    "office2pdf": tool_factory(Office2PDFTool, needs_permission=True),
     "skill": _make_skill,
-    "agent": _factory(AgentTool, needs_config=True, needs_permission=True),
-    "ask_user": _factory(AskUserTool),
-    "workflow": _factory(WorkflowTool),
-    "tool_search": _factory(ToolSearchTool),
-    "textbook_find": _factory(TextbookFindTool),
-    "textbook_outline": _factory(TextbookOutlineTool),
-    "textbook_read": _factory(TextbookReadTool),
-    "textbook_search": _factory(TextbookSearchTool),
+    "ask_user": tool_factory(AskUserTool),
+    "workflow": tool_factory(WorkflowTool),
+    "tool_search": tool_factory(ToolSearchTool),
+    "textbook_find": tool_factory(TextbookFindTool),
+    "textbook_outline": tool_factory(TextbookOutlineTool),
+    "textbook_read": tool_factory(TextbookReadTool),
+    "textbook_search": tool_factory(TextbookSearchTool),
     # 接口专属（按回合门控，仅声明它的接入端回合可见）：把工作区内文件发给用户
-    "send_user_file": _factory(SendUserFileTool),
+    "send_user_file": tool_factory(SendUserFileTool),
     # 全局收件箱通知（master / worker / workflow 可用）
-    "send_notification": _factory(SendNotificationTool),
+    "send_notification": tool_factory(SendNotificationTool),
 }
+
+
+def register_tool(cls: type[Tool], factory: Factory) -> None:
+    """登记一个工具类与它的工厂（供装配点延迟注册需要重依赖的工具）。"""
+    if cls in _TOOL_CLASSES:
+        return
+    _TOOL_CLASSES.append(cls)
+    TOOL_REGISTRY[cls.name] = factory
 
 
 def _workflow_tool_allowed(session) -> bool:

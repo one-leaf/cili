@@ -11,6 +11,8 @@ from pathlib import Path
 import pytest
 
 import core.config as config_mod
+import core.paths as paths_mod
+import core.workspace_migration_state as migration_state
 import core.workspace_relocation as relocation
 
 
@@ -22,9 +24,13 @@ def env(tmp_path, monkeypatch):
     (root / "data").mkdir()
     (root / "data" / "setting.json").write_text("{}", encoding="utf-8")
 
+    monkeypatch.setattr(paths_mod, "_override_root", root)
     monkeypatch.setattr(config_mod, "PROJECT_ROOT", root)
+    monkeypatch.setattr(paths_mod, "data_dir", lambda: root / "data")
+
     monkeypatch.setattr(config_mod, "DATA_DIR", root / "data")
     monkeypatch.setattr(config_mod, "GLOBAL_CONFIG_PATH", root / "data" / "setting.json")
+    monkeypatch.setattr(paths_mod, "workspaces_json_path", lambda: root / "data" / "workspaces.json")
     monkeypatch.setattr(config_mod, "WORKSPACES_JSON", root / "data" / "workspaces.json")
     monkeypatch.delenv("CILI_WORKSPACES_ROOT", raising=False)
     config_mod.reset_workspaces_root_cache()
@@ -46,7 +52,7 @@ def env(tmp_path, monkeypatch):
     yield root, src
 
     # 清理迁移模块的进程内状态，避免用例之间互相影响
-    relocation._MIGRATING.clear()
+    migration_state._MIGRATING.clear()
     relocation._CANCEL_EVENTS.clear()
     if relocation._PROCESS_LOCK.locked():
         relocation._PROCESS_LOCK.release()
@@ -169,9 +175,13 @@ def layout_env(tmp_path, monkeypatch):
     (root / "data").mkdir()
     (root / "data" / "setting.json").write_text("{}", encoding="utf-8")
 
+    monkeypatch.setattr(paths_mod, "_override_root", root)
     monkeypatch.setattr(config_mod, "PROJECT_ROOT", root)
+    monkeypatch.setattr(paths_mod, "data_dir", lambda: root / "data")
+
     monkeypatch.setattr(config_mod, "DATA_DIR", root / "data")
     monkeypatch.setattr(config_mod, "GLOBAL_CONFIG_PATH", root / "data" / "setting.json")
+    monkeypatch.setattr(paths_mod, "workspaces_json_path", lambda: root / "data" / "workspaces.json")
     monkeypatch.setattr(config_mod, "WORKSPACES_JSON", root / "data" / "workspaces.json")
     monkeypatch.delenv("CILI_WORKSPACES_ROOT", raising=False)
     config_mod.reset_workspaces_root_cache()
@@ -201,7 +211,7 @@ def layout_env(tmp_path, monkeypatch):
     })
     yield root, legacy
 
-    relocation._MIGRATING.clear()
+    migration_state._MIGRATING.clear()
     relocation._CANCEL_EVENTS.clear()
     if relocation._PROCESS_LOCK.locked():
         relocation._PROCESS_LOCK.release()

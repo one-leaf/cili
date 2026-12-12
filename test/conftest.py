@@ -12,6 +12,7 @@ import pytest
 project_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, project_dir)
 
+import core.paths as paths_mod
 from core.session_runner import SessionRunner
 from core.tools import create_tools
 from test.support import make_dgx_config  # noqa: E402
@@ -40,7 +41,10 @@ def _isolate_workspaces_index(_test_workspace_dir):
     会造成 ScopeMismatch），改为内部计算相同的测试目录路径。
     """
     import core.config as config_mod
+    import core.workspaces as workspaces_mod
+
     original = config_mod.WORKSPACES_JSON
+    original_index = paths_mod.workspaces_json_path
     test_dir = str(_test_workspace_dir)
     original_root_env = os.environ.get("CILI_WORKSPACES_ROOT")
     original_skip_migration = os.environ.get("CILI_SKIP_LAYOUT_MIGRATION")
@@ -56,6 +60,8 @@ def _isolate_workspaces_index(_test_workspace_dir):
     if os.path.exists(tmp_index):
         os.unlink(tmp_index)
     config_mod.WORKSPACES_JSON = tmp_index
+    # workspaces 现在从 paths 取索引路径；同一个重定向必须同时落在两处。
+    paths_mod.workspaces_json_path = lambda: tmp_index
     # 注册固定测试工作区（tools/temp 工具 fixture 使用），
     # 未注册 uuid 会回落真实默认工作区（PROJECT_ROOT/workspace/.cili），需避免
     for test_uuid in ("test", "test-workspace", "test-uuid"):
@@ -79,23 +85,26 @@ def _isolate_workspaces_index(_test_workspace_dir):
     })
     # 补强：拦截 get_workspace_data_dir 的回落路径，
     # 未注册 uuid 不再回落至真实 Default 工作区，而是指向测试目录
-    _original_get_workspace_data_dir = config_mod.get_workspace_data_dir
+    _original_get_workspace_data_dir = workspaces_mod.get_workspace_data_dir
 
     def _safe_get_workspace_data_dir(workspace_uuid: str) -> Path:
         result = _original_get_workspace_data_dir(workspace_uuid)
         # 已登记的工作区按索引解析，不再做兜底改写（测试自己可能临时改索引）
-        if config_mod.find_workspace_entry(workspace_uuid):
+        if workspaces_mod.find_workspace_entry(workspace_uuid):
             return result
-        real_default = config_mod.workspaces_root() / "default" / ".cili"
+        real_default = workspaces_mod.workspaces_root() / "default" / ".cili"
         if result == real_default:
             return Path(test_dir) / ".cili"
         return result
 
+    workspaces_mod.get_workspace_data_dir = _safe_get_workspace_data_dir
     config_mod.get_workspace_data_dir = _safe_get_workspace_data_dir
     yield
     config_mod.get_workspace_data_dir = _original_get_workspace_data_dir
+    workspaces_mod.get_workspace_data_dir = _original_get_workspace_data_dir
     wizard_mod.WORKSPACE_PARENT = original_parent
     config_mod.WORKSPACES_JSON = original
+    paths_mod.workspaces_json_path = original_index
     if original_root_env is None:
         os.environ.pop("CILI_WORKSPACES_ROOT", None)
     else:
@@ -189,7 +198,7 @@ def cron_env(monkeypatch, tmp_path):
         "workspace_name": ws_uuid,
         "directory": str(ws_dir),
     })
-    monkeypatch.setattr(config_mod, "SYSTEM_DATA_DIR", tmp_path / "system" / ".cili")
+    monkeypatch.setattr(paths_mod, "system_data_dir", lambda: tmp_path / "system" / ".cili")
 
     from core.cron import engine as engine_mod
 

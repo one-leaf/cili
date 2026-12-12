@@ -57,7 +57,7 @@ Examples:
 
     def _get_temp_dir(self) -> Path:
         """获取当前 session 的临时目录（工作区 .cili/tmp/{session_id}）。"""
-        from core.config import get_workspace_data_dir
+        from core.workspaces import get_workspace_data_dir
         tmp_base = get_workspace_data_dir(self.workspace_uuid) / "tmp"
 
         session_id = "no-session"

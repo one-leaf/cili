@@ -22,7 +22,7 @@ import threading
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from core.config import DATA_DIR, find_workspace_entry, load_workspaces_index
+from core import paths
 from core.fs_utils import atomic_write_json, load_json_or_backup
 from core.security.teen_primitives import (  # noqa: F401 —— 兼容旧导入
     _hash_password,
@@ -30,11 +30,12 @@ from core.security.teen_primitives import (  # noqa: F401 —— 兼容旧导入
     _parse_windows,
     _verify_password,
 )
+from core.workspaces import find_workspace_entry, load_workspaces_index
 
 logger = logging.getLogger(__name__)
 
-STATE_PATH = DATA_DIR / "teen_mode.json"
-AUDIT_DIR = DATA_DIR / "teen"
+STATE_PATH = paths.data_dir() / "teen_mode.json"
+AUDIT_DIR = paths.data_dir() / "teen"
 AUDIT_PATH = AUDIT_DIR / "audit.jsonl"
 USAGE_PATH = AUDIT_DIR / "usage.json"
 
@@ -729,9 +730,9 @@ def teen_read_allowed(resolved: str, *, is_inside) -> bool:
     if not policy_cfg.get("deny_read_outside") or tm.is_unlocked():
         return True
     # cili 自身代码（core/ 下的技能脚本、模板与提示词）是应用资源，不是用户数据
-    from core.config import PROJECT_ROOT
     from core.fs_utils import is_path_within
-    if is_path_within(resolved, str(PROJECT_ROOT / "core")):
+    from core.paths import project_root
+    if is_path_within(resolved, str(project_root() / "core")):
         return True
     return bool(is_inside(resolved))
 

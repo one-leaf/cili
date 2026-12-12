@@ -30,7 +30,8 @@ from pathlib import Path
 from typing import Any
 
 from core import config as config_mod
-from core.config import SYSTEM_WORKSPACE_UUID
+from core import paths
+from core.paths import SYSTEM_WORKSPACE_UUID
 from core.time_utils import now_str
 
 logger = logging.getLogger(__name__)
@@ -136,7 +137,7 @@ def migrate_default_workspace(*, backup: bool = True) -> str | None:
     with _process_lock:
         ws_root = Path(config_mod.workspaces_root())
         default_dir = ws_root / "default"
-        lock_path = Path(config_mod.DATA_DIR) / "workspace_migration.lock"
+        lock_path = Path(paths.data_dir()) / "workspace_migration.lock"
 
         if not _acquire_file_lock(lock_path):
             logger.info("[migration] 另一进程正在迁移默认工作区，本次跳过")
@@ -150,7 +151,7 @@ def migrate_default_workspace(*, backup: bool = True) -> str | None:
                 return None
             if backup:
                 try:
-                    from core.workspace_relocation import backup_migration_config
+                    from core.workspace_migration_state import backup_migration_config
 
                     backup_migration_config("workspace-default")
                 except Exception as e:  # noqa: BLE001 —— 备份失败时不搬数据

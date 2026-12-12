@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import logging
 
+from core.kernel.turn_context import as_turn_context
 from core.session import build_exec_log_data
 
 logger = logging.getLogger(__name__)
@@ -41,12 +42,14 @@ def snapshot(
     """
     from core.time_utils import now_str
 
+    runner = as_turn_context(runner)
+    started_at = runner.started_at
     metadata = {
-        "parent_session_id": getattr(runner, "master_session_id", ""),
-        "session_id": runner._session_id,
-        "started_at": runner._started_at.strftime("%Y-%m-%d %H:%M:%S") if runner._started_at else "",
+        "parent_session_id": runner.master_session_id,
+        "session_id": runner.session_id,
+        "started_at": started_at.strftime("%Y-%m-%d %H:%M:%S") if started_at else "",
         "ended_at": now_str() if final else None,
-        "duration_seconds": runner._elapsed_seconds(),
+        "duration_seconds": runner.elapsed_seconds(),
         "status": status,
         "phase": phase,
         "exit_reason": exit_reason,
@@ -55,14 +58,14 @@ def snapshot(
         "stats": runner.stats(iterations).to_dict(),
         # 每个 runner 只记自己的（含 epoch 播种后的累计）用量；
         # 会话总量在读取时聚合子执行记录，工具层不做任何转发
-        "usage": runner.context.get_usage(),
+        "usage": runner.get_usage(),
         "max_iterations": runner.max_iterations,
         "current_tool": current_tool,
         "model": getattr(runner.model, "name", ""),
     }
     return build_exec_log_data(
-        exec_id=runner._exec_id,
-        session_id=runner._session_id,
+        exec_id=runner.exec_id,
+        session_id=runner.session_id,
         task=runner.task,
         metadata=metadata,
         summary=summary,
@@ -78,7 +81,8 @@ def write_snapshot(runner, log_data: dict, *, summary: str = "") -> None:
     """
     from core.fs_utils import atomic_write_json
 
-    if getattr(runner, "session", None) is not None:
+    runner = as_turn_context(runner)
+    if runner.session is not None:
         # 新格式：状态写 exec 会话 metadata，三件套随 session.save() 落盘
         runner.session.metadata.update(log_data.get("metadata") or {})
         runner.session.metadata["task"] = runner.task or ""
@@ -90,7 +94,7 @@ def write_snapshot(runner, log_data: dict, *, summary: str = "") -> None:
     else:
         log_file = runner.session_dir / "index.json"
         log_data.pop("messages", None)
-        runner._persist_exec_messages()
+        runner.persist_exec_messages()
         atomic_write_json(log_file, log_data)
 
 

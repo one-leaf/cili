@@ -69,11 +69,11 @@ def _write_shared_marker(data_dir: Path) -> None:
 
 
 def _backup(data_dir: Path) -> Path:
-    from core.config import DATA_DIR
+    from core.paths import data_dir as resolve_data_dir
 
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     key = re.sub(r"[^A-Za-z0-9_.-]+", "_", data_dir.as_posix())[-40:]
-    dst = DATA_DIR / "backup" / f"layout-migration-{stamp}-{key}-{secrets.token_hex(3)}"
+    dst = resolve_data_dir() / "backup" / f"layout-migration-{stamp}-{key}-{secrets.token_hex(3)}"
     # tmp/cache 是可丢弃数据；测试/浏览器可能留下权限受限的 junction，
     # 复制它们会让备份失败，进而阻断启动。备份只保留共享内容与 runtime。
     ignore = shutil.ignore_patterns("tmp", "cache")
@@ -335,14 +335,14 @@ def migrate_data_dir(data_dir: str | Path) -> bool:
 
 
 def _data_dirs() -> list[Path]:
-    from core.config import (
-        SYSTEM_DATA_DIR,
+    from core.paths import system_data_dir
+    from core.workspaces import (
         get_all_workspace_uuids,
         get_workspace_data_dir,
         workspaces_root,
     )
 
-    dirs: list[Path] = [SYSTEM_DATA_DIR]
+    dirs: list[Path] = [system_data_dir()]
     try:
         for uuid in get_all_workspace_uuids():
             dirs.append(Path(get_workspace_data_dir(uuid)))

@@ -18,7 +18,6 @@ from fastapi import APIRouter, File, Form, HTTPException, Request, Response, Upl
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
-from core.config import load_workspaces_index
 from core.fs_utils import safe_upload_filename
 from core.teen_mode import deny_message, get_teen_mode
 from core.tools.office2pdf import (
@@ -29,6 +28,7 @@ from core.tools.office2pdf import (
     workspace_cache_dir,
 )
 from core.workflows.guards import workflow_definition_violation
+from core.workspaces import load_workspaces_index
 from web.access_control import require_localhost
 from web.deps import (
     _get_workspace_info,
@@ -47,7 +47,7 @@ def _teen_ws_guard(workspace_uuid: str) -> None:
 def _workspace_info_or_404(workspace_uuid: str) -> dict:
     """校验 UUID、取工作区信息并过青少年守卫；不存在时 404。"""
     validate_workspace_uuid(workspace_uuid)  # W9: 防路径穿越
-    from core.workspace_relocation import is_workspace_migrating
+    from core.workspace_migration_state import is_workspace_migrating
 
     if is_workspace_migrating(workspace_uuid):
         raise HTTPException(status_code=409, detail="工作区正在数据迁移，请稍后重试")

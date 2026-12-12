@@ -32,13 +32,14 @@ def build_permission_store_rules(
     permission_rules=None,
 ) -> PermissionStoreRules:
     """只构造 store 与 rules（根/子代理共享实例）。"""
-    from core.config import DATA_DIR, get_workspace_data_dir
+    from core.paths import data_dir
+    from core.workspaces import get_workspace_data_dir
 
     permission_cfg = get_permission_config(config)
     global_path = (
         Path(permission_cfg.global_rules_path)
         if permission_cfg.global_rules_path
-        else DATA_DIR / "approval_rules.json"
+        else data_dir() / "approval_rules.json"
     )
     store = permission_store if permission_store is not None else PermissionStore()
     if permission_rules is not None:

@@ -11,7 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 
-import core.config as config_mod
+import core.paths as paths_mod
 import core.workspace_migration as workspace_migration
 from core.channels import marker_metadata, session_marker
 from core.session import SessionStore, read_meta
@@ -30,9 +30,10 @@ def ws(tmp_path, monkeypatch):
         return {"uuid": u, "workspace_name": u, "directory": str(tmp_path)} \
             if u == uuid else None
 
-    # 两处都要打：core.config（state 层惰性 import）与 commands（模块级 import 已绑定）
-    monkeypatch.setattr(config_mod, "get_workspace_data_dir", lambda u: Path(tmp_path) / u)
-    monkeypatch.setattr(config_mod, "find_workspace_entry", _entry)
+    # 两处都要打：core.workspaces（state 层惰性 import）与 commands（模块级 import 已绑定）
+    import core.workspaces as workspaces_mod
+    monkeypatch.setattr(workspaces_mod, "get_workspace_data_dir", lambda u: Path(tmp_path) / u)
+    monkeypatch.setattr(workspaces_mod, "find_workspace_entry", _entry)
     monkeypatch.setattr(workspace_migration, "ensure_default_workspace", lambda: uuid)
     monkeypatch.setattr(common_commands, "get_workspace_sessions_dir", lambda u: Path(tmp_path) / u / "sessions")
     monkeypatch.setattr(common_commands, "find_workspace_entry", _entry)
@@ -251,9 +252,8 @@ def _dispatch(rt, state, chat_id, text):
 
 class TestCommands:
     def test_mode_show_and_switch(self, ws, tmp_path, monkeypatch):
-        import interfaces.qq.state as qq_state
 
-        monkeypatch.setattr(qq_state, "DATA_DIR", tmp_path)
+        monkeypatch.setattr(paths_mod, "data_dir", lambda: tmp_path)
         rt = _FakeRuntime()
         state = _qq_state()
         state.chat("u1").workspace_uuid = ws
@@ -268,9 +268,8 @@ class TestCommands:
         assert "用法" in _dispatch(rt, state, "u1", "/mode bogus")
 
     def test_locked_rejects_session_commands(self, ws, tmp_path, monkeypatch):
-        import interfaces.qq.state as qq_state
 
-        monkeypatch.setattr(qq_state, "DATA_DIR", tmp_path)
+        monkeypatch.setattr(paths_mod, "data_dir", lambda: tmp_path)
         rt = _FakeRuntime()
         rt.cfg.session_locked = True
         state = _qq_state()
@@ -287,9 +286,8 @@ class TestCommands:
         assert "已锁定会话" in _dispatch(rt, state, "u1", "/s 1")
 
     def test_s_pins_and_new_marks(self, ws, tmp_path, monkeypatch):
-        import interfaces.qq.state as qq_state
 
-        monkeypatch.setattr(qq_state, "DATA_DIR", tmp_path)
+        monkeypatch.setattr(paths_mod, "data_dir", lambda: tmp_path)
         rt = _FakeRuntime()
         state = _qq_state()
         state.chat("u1").workspace_uuid = ws

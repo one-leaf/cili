@@ -141,7 +141,7 @@ def detect_category(cwd: str, workspace_uuid: str = "") -> tuple[str, str]:
     回落成 blank 但调用方应询问用户，不要直接按空白项目写。
     """
     if workspace_uuid:
-        from core.config import get_workspace_meta
+        from core.workspaces import get_workspace_meta
 
         meta = get_workspace_meta(workspace_uuid) or {}
         declared = str(meta.get("category") or "")
