@@ -72,26 +72,32 @@ _DEPS_DIR = os.path.join(_PROJECT_ROOT, "data", "deps")
 _DEPS_GIT_BASH = os.path.join(_DEPS_DIR, "git", "bin", "bash.exe")
 _DEPS_PWSH_DIR = os.path.join(_DEPS_DIR, "pwsh")
 _DEPS_PWSH = os.path.join(_DEPS_PWSH_DIR, "pwsh.exe")
-_PWSH_VERSION = "7.7.0"
+_PWSH_VERSION = "7.6.11"   # 兜底下载用的 LTS 版本（支持到 2028-11）；镜像索引能解析时以实际版本为准
 _PWSH_ZIP = f"PowerShell-{_PWSH_VERSION}-win-x64.zip"
 _PWSH_GITHUB_URL = (
     f"https://github.com/PowerShell/PowerShell/releases/download/v{_PWSH_VERSION}/{_PWSH_ZIP}"
 )
-# 国内镜像优先（清华/南大/北外 github-release 镜像，文件与 GitHub 资产字节一致），
-# 代理链次之，GitHub 直连兜底。镜像只同步最新版本，版本漂移时该 URL 快速 404，轮到下一个源。
-_PWSH_URLS = [
-    f"https://mirrors.tuna.tsinghua.edu.cn/github-release/PowerShell/PowerShell/LatestRelease/{_PWSH_ZIP}",
-    f"https://mirrors.nju.edu.cn/github-release/PowerShell/PowerShell/LatestRelease/{_PWSH_ZIP}",
-    f"https://mirrors.bfsu.edu.cn/github-release/PowerShell/PowerShell/LatestRelease/{_PWSH_ZIP}",
+# github-release 镜像只同步最新版本目录、不留历史版本，钉死版本号会随上游发版 404。
+# 启动时先从索引页解析出实际文件名（_resolve_pwsh_download），失败再用钉住版本的代理链兜底。
+_PWSH_MIRROR_INDEX = [
+    "https://mirrors.tuna.tsinghua.edu.cn/github-release/PowerShell/PowerShell/LatestRelease/",
+    "https://mirrors.nju.edu.cn/github-release/PowerShell/PowerShell/LatestRelease/",
+    "https://mirrors.bfsu.edu.cn/github-release/PowerShell/PowerShell/LatestRelease/",
+]
+_PWSH_FALLBACK_URLS = [
     f"https://gh-proxy.com/{_PWSH_GITHUB_URL}",
     f"https://ghfast.top/{_PWSH_GITHUB_URL}",
     f"https://ghproxy.net/{_PWSH_GITHUB_URL}",
     _PWSH_GITHUB_URL,
 ]
 # 固定版本依赖包的字节数：下载后核对，拒收镜像返回的门户/错误 HTML 页或串包
-_PWSH_SIZE = 115_330_228
 _PYTHON_EMBED_VERSION = "3.11.9"
 _PYTHON_EMBED_SIZE = 11_249_023
+# 华为云偶发 403（WAF），阿里云 python-release 是同一个 embed 包（sha256 一致）
+_PYTHON_EMBED_URLS = [
+    f"https://mirrors.huaweicloud.com/python/{_PYTHON_EMBED_VERSION}/python-{_PYTHON_EMBED_VERSION}-embed-amd64.zip",
+    f"https://mirrors.aliyun.com/python-release/windows/python-{_PYTHON_EMBED_VERSION}-embed-amd64.zip",
+]
 
 # Runtime Python directory (always use data/deps/python, embeddable mode)
 _DEPS_PYTHON_DIR = os.path.join(_DEPS_DIR, "python")
@@ -608,21 +614,22 @@ def _install_deps_python() -> bool:
         shutil.rmtree(_DEPS_PYTHON_DIR, ignore_errors=True)
     os.makedirs(_DEPS_PYTHON_DIR, exist_ok=True)
 
-    # Download embeddable Python
-    python_version = _PYTHON_EMBED_VERSION
-    url = f"https://mirrors.huaweicloud.com/python/{python_version}/python-{python_version}-embed-amd64.zip"
+    # Download embeddable Python（多镜像，华为云偶发 403 时换阿里云）
     zip_path = os.path.join(_DEPS_DIR, "python-embed.zip")
-
+    downloaded = False
     try:
-        if not _download_file(url, zip_path, timeout=300):
-            print("[setup] Error: download failed")
-            return False
-        if os.path.getsize(zip_path) != _PYTHON_EMBED_SIZE:
-            print("[setup] Error: embeddable Python zip size mismatch")
-            os.remove(zip_path)
-            return False
+        for url in _PYTHON_EMBED_URLS:
+            if _download_file(url, zip_path, timeout=300):
+                if os.path.getsize(zip_path) == _PYTHON_EMBED_SIZE:
+                    downloaded = True
+                    break
+                print(f"[setup] Error: embeddable Python zip size mismatch: {url}")
+            if os.path.exists(zip_path):
+                os.remove(zip_path)
     except Exception as e:
         print(f"[setup] Error: download failed: {e}")
+    if not downloaded:
+        print("[setup] Error: download failed")
         return False
 
     # Extract
@@ -1375,6 +1382,14 @@ def _init_pwsh() -> None:
           "the pwsh tool will fall back to system PowerShell.")
 
 
+def _version_tuple(text: str) -> tuple[int, ...]:
+    """把 "7.7.1" 解析成可比较的元组；非法返回空元组（视为过低）。"""
+    try:
+        return tuple(int(p) for p in text.strip().split("."))
+    except ValueError:
+        return ()
+
+
 def _ensure_pwsh() -> bool:
     """确保便携版 PowerShell 7 存在（软依赖，失败不阻断启动）。"""
     version_file = os.path.join(_DEPS_PWSH_DIR, "VERSION")
@@ -1384,8 +1399,9 @@ def _ensure_pwsh() -> bool:
                 installed = f.read().strip()
         except OSError:
             installed = ""
-        if installed == _PWSH_VERSION:
-            print(f"[setup] Using existing portable PowerShell {_PWSH_VERSION}: {_DEPS_PWSH_DIR}")
+        installed_ver = _version_tuple(installed)
+        if installed_ver and installed_ver >= _version_tuple(_PWSH_VERSION):
+            print(f"[setup] Using existing portable PowerShell {installed}: {_DEPS_PWSH_DIR}")
             return True
         print(f"[setup] Portable PowerShell is outdated/broken, reinstalling: {_DEPS_PWSH_DIR}")
         shutil.rmtree(_DEPS_PWSH_DIR, ignore_errors=True)
@@ -1395,21 +1411,61 @@ def _ensure_pwsh() -> bool:
     return _install_pwsh()
 
 
+def _resolve_pwsh_download() -> tuple[list[str], str, int]:
+    """从镜像索引解析 PowerShell 下载地址。
+
+    镜像只同步最新版本目录，钉死版本号会随上游发版 404，所以按索引页里的实际文件名拼 URL。
+    返回 (url 列表, 版本, 期望字节数)；解析失败时返回钉住版本的代理链（期望字节数 0 表示不校验）。
+    """
+    import urllib.request
+
+    pattern = re.compile(r"PowerShell-(\d+\.\d+\.\d+)-win-x64\.zip")
+    for index_url in _PWSH_MIRROR_INDEX:
+        try:
+            with urllib.request.urlopen(index_url, timeout=30) as resp:
+                page = resp.read().decode("utf-8", "replace")
+        except Exception as e:
+            print(f"[setup] Mirror index unavailable: {index_url}: {e}")
+            continue
+        m = pattern.search(page)
+        if not m:
+            continue
+        url = index_url + m.group(0)
+        size = 0
+        try:
+            request = urllib.request.Request(url, method="HEAD")
+            with urllib.request.urlopen(request, timeout=30) as resp:
+                size = int(resp.headers.get("Content-Length") or 0)
+        except Exception:
+            size = 0
+        return [url], m.group(1), size
+    return list(_PWSH_FALLBACK_URLS), _PWSH_VERSION, 0
+
+
 def _install_pwsh() -> bool:
-    """下载并解压 Portable PowerShell 7 到 data/deps/pwsh（国内镜像优先，直连兜底）。"""
-    print(f"[setup] Downloading portable PowerShell {_PWSH_VERSION}...")
+    """下载并解压 Portable PowerShell 7 到 data/deps/pwsh（镜像索引优先，代理链兜底）。"""
+    urls, version, expected_size = _resolve_pwsh_download()
+    print(f"[setup] Downloading portable PowerShell {version}...")
     os.makedirs(_DEPS_PWSH_DIR, exist_ok=True)
     zip_path = os.path.join(_DEPS_DIR, "pwsh.zip")
 
     downloaded = False
-    for url in _PWSH_URLS:
+    for url in urls:
         try:
             if os.path.exists(zip_path):
                 os.remove(zip_path)
-            if (_download_file(url, zip_path, timeout=300)
-                    and os.path.getsize(zip_path) == _PWSH_SIZE):
+            if not _download_file(url, zip_path, timeout=600):
+                continue
+            size = os.path.getsize(zip_path)
+            # 版本随镜像漂移，字节数不固定；给了期望值就精确核对，否则至少 1MB 拒收错误页
+            if expected_size:
+                size_ok = (size == expected_size)
+            else:
+                size_ok = (size >= 1024 * 1024)
+            if size_ok:
                 downloaded = True
                 break
+            print(f"[setup] Download size mismatch ({size} bytes): {url}")
         except Exception as e:
             print(f"[setup] Download error: {e}")
         if os.path.exists(zip_path):
@@ -1436,7 +1492,7 @@ def _install_pwsh() -> bool:
             os.remove(zip_path)
 
     with open(os.path.join(_DEPS_PWSH_DIR, "VERSION"), "w", encoding="ascii") as f:
-        f.write(_PWSH_VERSION)
+        f.write(version)
 
     if not os.path.isfile(_DEPS_PWSH):
         print("[setup] Error: PowerShell installation failed: pwsh.exe not found")
@@ -1456,7 +1512,7 @@ def _install_pwsh() -> bool:
         print(f"[setup] Warning: portable PowerShell failed to start: {check.stderr.strip()[:200]}")
         return False
 
-    print(f"[setup] Portable PowerShell {_PWSH_VERSION} installed.")
+    print(f"[setup] Portable PowerShell {version} installed.")
     return True
 
 

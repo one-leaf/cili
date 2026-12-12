@@ -23,7 +23,7 @@ $FontsDir = Join-Path $DepsDir "fonts"
 $PythonVersion = "3.11.9"
 $GitVersion = "2.55.0"
 $GitBuild = "5"
-$PwshVersion = "7.7.0"
+$PwshVersion = "7.6.11"   # 兜底下载用的 LTS 版本（支持到 2028-11）；镜像索引能解析时以实际版本为准
 $TectonicVersion = "0.17.0"
 $HarmonyFontZip = "HarmonyOS-Sans.zip"
 $HarmonyFontDir = "HarmonyOS Sans"
@@ -31,17 +31,23 @@ $HarmonyFontSubDir = "HarmonyOS_Sans_SC"
 # 固定版本包的字节数：下载后核对，拒收镜像返回的门户/错误 HTML 页或串包
 $PythonEmbedSize = 11249023
 $GitSize = 58960208
-$PwshSize = 115330228
 $TectonicSize = 21060223
-$PythonUrl = "https://mirrors.huaweicloud.com/python/$PythonVersion/python-$PythonVersion-embed-amd64.zip"
+$PythonUrl = @(
+    "https://mirrors.huaweicloud.com/python/$PythonVersion/python-$PythonVersion-embed-amd64.zip",
+    "https://mirrors.aliyun.com/python-release/windows/python-$PythonVersion-embed-amd64.zip"
+)
 $GitUrl = @(
     "https://mirrors.huaweicloud.com/git-for-windows/v$GitVersion.windows.$GitBuild/PortableGit-$GitVersion.$GitBuild-64-bit.7z.exe",
     "https://github.com/git-for-windows/git/releases/download/v$GitVersion.windows.$GitBuild/PortableGit-$GitVersion.$GitBuild-64-bit.7z.exe"
 )
-$PwshUrl = @(
-    "https://mirrors.tuna.tsinghua.edu.cn/github-release/PowerShell/PowerShell/LatestRelease/PowerShell-$PwshVersion-win-x64.zip",
-    "https://mirrors.nju.edu.cn/github-release/PowerShell/PowerShell/LatestRelease/PowerShell-$PwshVersion-win-x64.zip",
-    "https://mirrors.bfsu.edu.cn/github-release/PowerShell/PowerShell/LatestRelease/PowerShell-$PwshVersion-win-x64.zip",
+# github-release 镜像只同步最新版本目录、不留历史版本，钉死版本号会随上游发版 404。
+# 启动时先从镜像索引解析出实际文件名（Resolve-PwshDownload），失败再用钉住版本的代理链兜底。
+$PwshMirrorIndex = @(
+    "https://mirrors.tuna.tsinghua.edu.cn/github-release/PowerShell/PowerShell/LatestRelease/",
+    "https://mirrors.nju.edu.cn/github-release/PowerShell/PowerShell/LatestRelease/",
+    "https://mirrors.bfsu.edu.cn/github-release/PowerShell/PowerShell/LatestRelease/"
+)
+$PwshFallbackUrl = @(
     "https://gh-proxy.com/https://github.com/PowerShell/PowerShell/releases/download/v$PwshVersion/PowerShell-$PwshVersion-win-x64.zip",
     "https://ghfast.top/https://github.com/PowerShell/PowerShell/releases/download/v$PwshVersion/PowerShell-$PwshVersion-win-x64.zip",
     "https://ghproxy.net/https://github.com/PowerShell/PowerShell/releases/download/v$PwshVersion/PowerShell-$PwshVersion-win-x64.zip",
@@ -127,14 +133,47 @@ function Test-PythonOk {
 }
 
 function Test-Pwsh {
-    # Only check deps directory; the VERSION marker lets a pinned upgrade reinstall.
+    # Only check deps directory; 已安装版本不低于 $PwshVersion 即复用（镜像同步到新版后不反复重装）。
     $exe = Join-Path $PwshDir "pwsh.exe"
     $versionFile = Join-Path $PwshDir "VERSION"
     if ((Test-Path $exe) -and (Test-Path $versionFile)) {
-        if (((Get-Content -Path $versionFile -Raw).Trim()) -eq $PwshVersion) {
-            Write-Status "PowerShell $PwshVersion found in deps: $exe"
+        $installed = (Get-Content -Path $versionFile -Raw).Trim()
+        $versionOk = $false
+        try { $versionOk = ([version]$installed -ge [version]$PwshVersion) } catch { }
+        if ($versionOk) {
+            Write-Status "PowerShell $installed found in deps: $exe"
             return $exe
         }
+    }
+    return $null
+}
+
+function Resolve-PwshDownload {
+    # github-release 镜像只同步最新版本目录，钉死版本号会随上游发版 404，
+    # 因此启动时从 LatestRelease 索引页解析出实际文件名。解析失败返回 $null。
+    $oldEAP = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+        foreach ($indexUrl in $PwshMirrorIndex) {
+            try {
+                $page = Invoke-WebRequest -Uri $indexUrl -UseBasicParsing -TimeoutSec 30
+            } catch {
+                continue
+            }
+            $m = [regex]::Match($page.Content, 'PowerShell-(\d+\.\d+\.\d+)-win-x64\.zip')
+            if ($m.Success) {
+                $url = $indexUrl + $m.Value
+                # 取 Content-Length 供下载后做字节核对（版本漂移后无法再写死字节数）
+                $size = 0
+                try {
+                    $head = Invoke-WebRequest -Uri $url -Method Head -UseBasicParsing -TimeoutSec 30
+                    $size = [long]$head.Headers['Content-Length']
+                } catch { }
+                return @{ Url = $url; Version = $m.Groups[1].Value; Size = $size }
+            }
+        }
+    } finally {
+        $ErrorActionPreference = $oldEAP
     }
     return $null
 }
@@ -152,7 +191,19 @@ function Test-PwshOk {
 }
 
 function Install-Pwsh {
-    Write-Status "Installing PowerShell $PwshVersion to deps..." "Yellow"
+    $resolved = Resolve-PwshDownload
+    if ($resolved) {
+        $urls = @($resolved.Url)
+        $version = $resolved.Version
+        $expectedSize = $resolved.Size
+    } else {
+        Write-Status "Mirror index unavailable, using pinned PowerShell $PwshVersion" "Yellow"
+        $urls = $PwshFallbackUrl
+        $version = $PwshVersion
+        $expectedSize = 0
+    }
+
+    Write-Status "Installing PowerShell $version to deps..." "Yellow"
 
     # Remove a previous partial/old extraction, then recreate the directory.
     if (Test-Path $PwshDir) {
@@ -162,7 +213,7 @@ function Install-Pwsh {
     New-Item -ItemType Directory -Path $PwshDir -Force | Out-Null
 
     $archivePath = Join-Path $DepsDir "pwsh.zip"
-    Download-File -Url $PwshUrl -OutputPath $archivePath -ExpectedSize $PwshSize
+    Download-File -Url $urls -OutputPath $archivePath -ExpectedSize $expectedSize
 
     Write-Status "Extracting PowerShell..."
     Expand-Archive -Path $archivePath -DestinationPath $PwshDir -Force
@@ -173,14 +224,14 @@ function Install-Pwsh {
         throw "PowerShell installation failed: $exe not found"
     }
 
-    # Pin the version so bumping $PwshVersion reinstalls on the next start.
-    Set-Content -Path (Join-Path $PwshDir "VERSION") -Value $PwshVersion -Encoding ASCII
+    # 记录实际安装版本，Test-Pwsh 据此判断是否需要重装
+    Set-Content -Path (Join-Path $PwshDir "VERSION") -Value $version -Encoding ASCII
 
     if (-not (Test-PwshOk $exe)) {
         throw "PowerShell installation failed: pwsh.exe cannot start"
     }
 
-    Write-Status "PowerShell $PwshVersion installed successfully." "Green"
+    Write-Status "PowerShell $version installed successfully." "Green"
     return $exe
 }
 
