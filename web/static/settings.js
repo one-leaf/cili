@@ -228,6 +228,7 @@ async function saveSettings() {
             const err = await response.json();
             throw new Error(err.detail || 'Failed to save');
         }
+        const saved = await response.json().catch(() => ({}));
 
         // ── 青少年模式策略（面板在解锁视图时随主保存一并提交） ──
         const teenPayload = collectTeenPolicyPayload();
@@ -245,7 +246,9 @@ async function saveSettings() {
             await renderTeenWorkspaceList(teenStatusCache);
         }
 
-        statusEl.textContent = '✓ 保存成功';
+        statusEl.textContent = saved.pip_ini_synced === false
+            ? '✓ 已保存，但 pip 镜像未写入托管 Python 配置'
+            : '✓ 保存成功';
         setTimeout(() => {
             document.getElementById('settings-modal').style.display = 'none';
         }, 800);

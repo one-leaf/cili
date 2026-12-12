@@ -138,6 +138,20 @@ def config():
     return make_dgx_config("anthropic")
 
 
+@pytest.fixture(autouse=True)
+def _isolate_pip_ini(tmp_path_factory, monkeypatch):
+    """把 deps Python 的 pip.ini 指向临时文件。
+
+    保存 system 段的用例会触发 pip 镜像同步，只隔离 setting.json 不够——
+    不隔离就会把开发机真实的 ``data/deps/python/pip.ini`` 覆盖成本次运行的值。
+    """
+    import core.pip_mirror as pip_mirror_mod
+
+    pip_ini = tmp_path_factory.mktemp("pip-ini") / "pip.ini"
+    monkeypatch.setattr(pip_mirror_mod, "pip_ini_path", lambda: pip_ini)
+    return pip_ini
+
+
 @pytest.fixture
 def tools(test_workspace):
     """创建工具实例"""

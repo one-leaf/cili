@@ -528,6 +528,14 @@ async def update_config(request: UpdateConfigRequest):
     if not save_global_config(config):
         raise HTTPException(status_code=500, detail="Failed to save config")
 
+    # pip 镜像源改动 → 同步 deps Python 的 site 级 pip.ini（agent 从 bash
+    # 直接调用的 pip 也走同一镜像）。写失败不阻断保存，但如实回报。
+    pip_ini_synced: bool | None = None
+    if request.system is not None:
+        from core.pip_mirror import sync_from_config
+
+        pip_ini_synced = sync_from_config(config)
+
     # 开关变化的账号 → 就地启停（不必重启 Cili，未变的账号不断连）。
     # start/stop 会等宿主线程就绪/退出（数秒），属阻塞操作 → 丢线程池。
     if qq_enable_before != qq_enable_after:
@@ -546,7 +554,10 @@ async def update_config(request: UpdateConfigRequest):
     # 通知所有缓存的 master runner 重新加载配置（新的 API key / model 等）。
     await asyncio.to_thread(reload_all_runners)
 
-    return {"success": True, "config_path": str(global_config_path())}
+    result = {"success": True, "config_path": str(global_config_path())}
+    if pip_ini_synced is not None:
+        result["pip_ini_synced"] = pip_ini_synced
+    return result
 
 
 @router.post("/api/config/test-email")

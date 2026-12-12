@@ -1824,6 +1824,22 @@ def _handle_broken_environment(exc: _EnvironmentBrokenError) -> None:
     sys.exit(1)
 
 
+def _sync_pip_ini() -> None:
+    """把 setting.json 的 pip_mirror 写到 deps Python 的 site 级 pip.ini。
+
+    配置解析失败时跳过：与 ``_save_pip_mirror`` 同一口径，不拿默认值覆盖
+    用户已有的 pip.ini。
+    """
+    from core.pip_mirror import sync_from_config
+
+    config = _load_settings_cached()
+    if _settings_load_failed:
+        print("[setup] Warning: settings failed to load; skip pip mirror write")
+        return
+    if sync_from_config(config):
+        print("[setup] pip mirror written to deps Python pip.ini")
+
+
 def _ensure_runtime() -> None:
     """阶段二：Git Bash、deps Python、依赖安装（可能需要重启）、字体与浏览器检测。"""
     # Check Git Bash in deps
@@ -1855,6 +1871,10 @@ def _ensure_runtime() -> None:
     # If packages were newly installed, need to restart for imports to work
     if pkg_installed:
         _maybe_restart_after_install()
+
+    # 把镜像源落到 deps Python 的 site 级 pip.ini：agent 从 bash 直接跑的
+    # pip / python -m pip 与设置页保持一致，不再依赖用户目录里的 pip 配置
+    _sync_pip_ini()
 
     # Initialize mplfonts for CJK font support (if not already done)
     _init_mplfonts()
