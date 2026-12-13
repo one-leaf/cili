@@ -584,8 +584,13 @@ class Workflow:
             step.sources = resolved
 
         now = now_str()
+        # id 是目录名：显式传入/请求体带来的 id 必须符合短 id；否则重生成。
+        # 不校验会让 payload 里的 "../../x" 逃出 .cili/workflows（路径穿越）。
+        explicit_id = workflow_id or data.get("id")
+        if explicit_id is not None and not is_short_id(explicit_id):
+            explicit_id = None
         return cls(
-            id=workflow_id or str(data.get("id") or new_short_id()),
+            id=explicit_id or new_short_id(),
             name=name,
             description=description,
             inputs=inputs,

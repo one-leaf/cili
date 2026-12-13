@@ -10,7 +10,7 @@ import pytest
 
 from core.event_bus import get_event_bus
 from core.output_sink import OutputSink
-from core.turn_queue import QueuedTurn, turn_queue
+from core.turn.turn_queue import QueuedTurn, turn_queue
 from web import turn_runner
 from web.deps import _bind_default_sink
 

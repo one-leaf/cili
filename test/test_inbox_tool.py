@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from core.session import SessionIdentity
+from core.session.session import SessionIdentity
 from core.tools.registry import create_tools
 from core.tools.send_notification import SendNotificationTool
 

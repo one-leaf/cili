@@ -202,7 +202,12 @@ class WechatClient:
         return self._client.stream(method, url, **kwargs)
 
     async def upload_encrypted_stream(self, url: str, chunks) -> str:
-        """流式上传：``chunks`` 可以是 bytes，也可以是异步可迭代的密文分块。"""
+        """把密文 POST 到 CDN，返回 ``x-encrypted-param``（即下载参数）。
+
+        出站文件传整段 ``bytes``：微信 CDN 不接受 ``Transfer-Encoding: chunked``
+        （异步可迭代内容会让 httpx 改用分块编码，服务端返回 500）。参数仍接受
+        可迭代对象，留给不需要 Content-Length 的场景。
+        """
         response = await self._client.post(
             url,
             content=chunks,

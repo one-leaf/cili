@@ -26,7 +26,7 @@ class TestNativeSnapshot:
   - paragraph [ref=e10]: Some welcome text"""
 
     def test_extracts_native_refs(self):
-        from core.browser_snapshot import extract_ref_map
+        from core.browser.browser_snapshot import extract_ref_map
 
         ref_map = extract_ref_map(self.SAMPLE)
         assert list(ref_map) == [f"e{i}" for i in range(1, 11)]
@@ -34,14 +34,14 @@ class TestNativeSnapshot:
         assert ref_map["e7"]["name"] == "Sign in"
 
     def test_duplicate_names_keep_distinct_refs(self):
-        from core.browser_snapshot import extract_ref_map
+        from core.browser.browser_snapshot import extract_ref_map
 
         ref_map = extract_ref_map(self.SAMPLE)
         buttons = [e for e in ref_map.values() if e["role"] == "button"]
         assert [e["ref"] for e in buttons] == ["e7", "e8"]
 
     def test_split_preserves_property_lines(self):
-        from core.browser_snapshot import split_snapshot
+        from core.browser.browser_snapshot import split_snapshot
 
         lines = split_snapshot(self.SAMPLE)
         joined = "\n".join(line for _, line in lines)
@@ -49,13 +49,13 @@ class TestNativeSnapshot:
         assert ("    ", "    - /url: /home") in lines
 
     def test_quoted_name_unescaped(self):
-        from core.browser_snapshot import extract_ref_map
+        from core.browser.browser_snapshot import extract_ref_map
 
         ref_map = extract_ref_map('- button "Save \\"file\\"" [ref=e1]')
         assert ref_map["e1"]["name"] == 'Save "file"'
 
     def test_ref_followed_by_attrs(self):
-        from core.browser_snapshot import extract_ref_map
+        from core.browser.browser_snapshot import extract_ref_map
 
         ref_map = extract_ref_map(
             '- link "锚点链接" [ref=e74] [cursor=pointer]\n'
@@ -66,42 +66,42 @@ class TestNativeSnapshot:
         assert ref_map["e75"]["role"] == "button"
 
     def test_ref_followed_by_box_attr(self):
-        from core.browser_snapshot import extract_ref_map
+        from core.browser.browser_snapshot import extract_ref_map
 
         ref_map = extract_ref_map('- button "Save" [ref=e7] [box=0,0,120,32]')
         assert ref_map["e7"]["name"] == "Save"
 
     def test_inline_text_and_multiple_attrs(self):
-        from core.browser_snapshot import extract_ref_map
+        from core.browser.browser_snapshot import extract_ref_map
 
         ref_map = extract_ref_map('- button "Menu" [disabled] [expanded] [ref=e2]: ≡')
         assert ref_map["e2"]["role"] == "button"
         assert ref_map["e2"]["name"] == "Menu"
 
     def test_iframe_ref_extracted(self):
-        from core.browser_snapshot import extract_ref_map
+        from core.browser.browser_snapshot import extract_ref_map
 
         ref_map = extract_ref_map('  - button "Inside" [ref=f1e2]')
         assert ref_map["f1e2"]["name"] == "Inside"
 
     def test_ref_like_text_is_not_a_ref(self):
-        from core.browser_snapshot import extract_ref_map
+        from core.browser.browser_snapshot import extract_ref_map
 
         assert extract_ref_map("- text: use [ref=e5]") == {}
 
     def test_inline_text_after_ref_is_ignored(self):
-        from core.browser_snapshot import extract_ref_map
+        from core.browser.browser_snapshot import extract_ref_map
 
         ref_map = extract_ref_map("- paragraph [ref=e10]: Some text [ref=e99]")
         assert list(ref_map) == ["e10"]
 
     def test_count_refs(self):
-        from core.browser_snapshot import count_refs
+        from core.browser.browser_snapshot import count_refs
 
         assert count_refs(self.SAMPLE) == 10
 
     def test_is_ref_and_normalize(self):
-        from core.browser_snapshot import is_ref, normalize_ref
+        from core.browser.browser_snapshot import is_ref, normalize_ref
 
         assert is_ref("e12")
         assert is_ref("f1e2")
@@ -113,7 +113,7 @@ class TestNativeSnapshot:
     def test_ref_locator_uses_page_not_frame(self):
         from unittest.mock import MagicMock
 
-        from core.browser_snapshot import ref_locator
+        from core.browser.browser_snapshot import ref_locator
 
         page = MagicMock()
 
@@ -127,7 +127,7 @@ class TestNativeSnapshot:
     def test_take_snapshot_requests_ai_mode(self):
         from unittest.mock import MagicMock
 
-        from core.browser_snapshot import take_snapshot
+        from core.browser.browser_snapshot import take_snapshot
 
         page = MagicMock()
         page.aria_snapshot.return_value = "- button [ref=e1]"
@@ -139,7 +139,7 @@ class TestActionableGuard:
     """fill/type/select 前拒绝 text 节点或其他非表单 ref，避免 10s 超时。"""
 
     def test_text_node_rejected_for_fill(self):
-        from core.browser_service import (
+        from core.browser.browser_service import (
             _EDITABLE_ROLES,
             RefNotActionable,
             ensure_actionable,
@@ -150,7 +150,7 @@ class TestActionableGuard:
                               "e2", _EDITABLE_ROLES, "fill")
 
     def test_button_rejected_for_fill(self):
-        from core.browser_service import (
+        from core.browser.browser_service import (
             _EDITABLE_ROLES,
             RefNotActionable,
             ensure_actionable,
@@ -162,13 +162,13 @@ class TestActionableGuard:
 
     def test_text_mode_editable_role_allowed(self):
         """- textbox: foo（无名 textarea）是 text 定位，但 role 可编辑，不能拒。"""
-        from core.browser_service import _EDITABLE_ROLES, ensure_actionable
+        from core.browser.browser_service import _EDITABLE_ROLES, ensure_actionable
 
         ensure_actionable({"mode": "text", "role": "textbox", "name": "foo"},
                           "r1", _EDITABLE_ROLES, "fill")
 
     def test_textbox_and_combobox_allowed(self):
-        from core.browser_service import (
+        from core.browser.browser_service import (
             _EDITABLE_ROLES,
             _SELECTABLE_ROLES,
             ensure_actionable,
@@ -190,7 +190,7 @@ class TestBrowserToolDispatch:
 
     def _execute(self, svc, **kwargs):
         from core.tools.browser_actions import BrowserTool
-        with patch("core.browser_service.get_service", return_value=svc):
+        with patch("core.browser.browser_service.get_service", return_value=svc):
             return BrowserTool().execute(**kwargs)
 
     def test_snapshot(self):
@@ -287,7 +287,7 @@ class TestEnhancedDispatch:
 
     def _execute(self, svc, **kwargs):
         from core.tools.browser_actions import BrowserTool
-        with patch("core.browser_service.get_service", return_value=svc):
+        with patch("core.browser.browser_service.get_service", return_value=svc):
             return BrowserTool().execute(**kwargs)
 
     def test_scroll(self):
@@ -351,7 +351,7 @@ class TestEnhancedDispatch:
         from core.tools.result import Await
         url = "http://127.0.0.1:8885/f.bin"
         svc = self._service()
-        with patch("core.browser_service.get_service", return_value=svc):
+        with patch("core.browser.browser_service.get_service", return_value=svc):
             result = BrowserTool(permission_store=PermissionStore()).execute(
                 action="download", url=url)
         assert result.conclusion == Await(kind="approval")
@@ -366,7 +366,7 @@ class TestEnhancedDispatch:
         store = PermissionStore()
         store.approve(permission_decision_id(url), url, kind="browser:navigate")
         svc = self._service()
-        with patch("core.browser_service.get_service", return_value=svc):
+        with patch("core.browser.browser_service.get_service", return_value=svc):
             BrowserTool(permission_store=store).execute(action="download", url=url)
         assert svc.download.call_args.kwargs["approved_non_public"] is True
         assert svc.download.call_args.kwargs["url"] == url
@@ -420,7 +420,7 @@ class TestEnhancedDispatch:
         from core.tools.permission import META_KEY, PermissionStore
         from core.tools.result import Await
         svc = self._service()
-        with patch("core.browser_service.get_service", return_value=svc):
+        with patch("core.browser.browser_service.get_service", return_value=svc):
             result = BrowserTool(permission_store=PermissionStore()).execute(
                 action="navigate", url="http://127.0.0.1:8885/tcmp-war/")
         assert result.conclusion == Await(kind="approval")
@@ -437,7 +437,7 @@ class TestEnhancedDispatch:
         store = PermissionStore()
         store.approve(permission_decision_id(url), url, kind="browser:navigate")
         svc = self._service()
-        with patch("core.browser_service.get_service", return_value=svc):
+        with patch("core.browser.browser_service.get_service", return_value=svc):
             BrowserTool(permission_store=store).execute(action="navigate", url=url)
         svc.navigate.assert_called_once_with(url, tab_index=None, approved_non_public=True)
 
@@ -454,7 +454,7 @@ class TestEnhancedDispatch:
         from core.tools.result import Await
 
         svc = self._service()
-        with patch("core.browser_service.get_service", return_value=svc):
+        with patch("core.browser.browser_service.get_service", return_value=svc):
             result = BrowserTool(permission_store=PermissionStore()).execute(
                 action="api_request", url="http://127.0.0.1:8885/api")
         assert result.conclusion == Await(kind="approval")
@@ -466,7 +466,7 @@ class TestEnhancedDispatch:
         from core.tools.permission import PermissionStore
 
         svc = self._service()
-        with patch("core.browser_service.get_service", return_value=svc):
+        with patch("core.browser.browser_service.get_service", return_value=svc):
             result = BrowserTool(permission_store=PermissionStore()).execute(
                 action="api_request", url="file:///etc/passwd")
         assert result.error
@@ -495,7 +495,7 @@ class TestEnhancedDispatch:
         for url in ("file:///etc/passwd", "http://169.254.169.254/latest/meta-data/"):
             # 即便规则已批准，也应直接硬拒绝、不调用 service
             store.approve(permission_decision_id(url), url, kind="browser:navigate")
-            with patch("core.browser_service.get_service", return_value=svc):
+            with patch("core.browser.browser_service.get_service", return_value=svc):
                 result = BrowserTool(permission_store=store).execute(action="navigate", url=url)
             assert result.error
             assert META_KEY not in (result.meta or {})
@@ -522,7 +522,7 @@ class TestEnhancedDispatch:
         bt = next(t for t in tools if t.name == "browser_navigate")
         assert bt.permission_store is store
         svc = self._service()
-        with patch("core.browser_service.get_service", return_value=svc):
+        with patch("core.browser.browser_service.get_service", return_value=svc):
             bt.execute(url=url)
         svc.navigate.assert_called_once_with(url, tab_index=None, approved_non_public=True)
 

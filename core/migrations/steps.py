@@ -8,6 +8,7 @@ from pathlib import Path
 
 from core.fs_utils import atomic_write_json, atomic_write_text
 from core.paths import to_storage_path
+from core.session.session_format import INDEX_FILE
 
 logger = logging.getLogger(__name__)
 
@@ -88,7 +89,7 @@ def migrate_placeholder_meta(workspaces_json: Path, get_data_dir) -> int:
         for session_dir in sessions_dir.iterdir():
             if not session_dir.is_dir():
                 continue
-            if _rewrite_index_json(session_dir / "index.json"):
+            if _rewrite_index_json(session_dir / INDEX_FILE):
                 changed += 1
             if _rewrite_messages_jsonl(session_dir / "messages.jsonl"):
                 changed += 1
@@ -136,7 +137,7 @@ def migrate_session_meta_completed(workspaces_json: Path, get_data_dir) -> int:
         for session_dir in sessions_dir.iterdir():
             if not session_dir.is_dir():
                 continue
-            if _rewrite_index_json(session_dir / "index.json", _retire_completed):
+            if _rewrite_index_json(session_dir / INDEX_FILE, _retire_completed):
                 changed += 1
             if _rewrite_messages_jsonl(session_dir / "messages.jsonl", _retire_completed):
                 changed += 1

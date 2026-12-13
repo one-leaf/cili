@@ -7,7 +7,7 @@ Web 页面通过 ``/api/events`` 消费。
 import queue
 from types import SimpleNamespace
 
-from core.base_session_runner import RETRY_CLEAR_SENTINEL
+from core.session.base_session_runner import RETRY_CLEAR_SENTINEL
 from core.event_bus import get_event_bus
 from web.deps import _bind_default_sink
 

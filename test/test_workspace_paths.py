@@ -9,8 +9,8 @@ import pytest
 
 import core.config as config_mod
 import core.paths as paths_mod
-import core.workspace_migration as workspace_migration
-import core.workspaces as workspaces_mod
+import core.workspace.workspace_migration as workspace_migration
+import core.workspace.workspaces as workspaces_mod
 from core.paths import (
     reset_project_root,
     resolve_storage_path,
@@ -31,7 +31,7 @@ def project(tmp_path, monkeypatch):
     monkeypatch.setattr(config_mod, "WORKSPACES_JSON", root / "data" / "workspaces.json")
     monkeypatch.delenv("CILI_WORKSPACES_ROOT", raising=False)
     set_project_root(root)
-    # 查询实现已移到 core.workspaces，经 core.paths 取路径；两处重定向保持一致。
+    # 查询实现已移到 core.workspace.workspaces，经 core.paths 取路径；两处重定向保持一致。
     monkeypatch.setattr(paths_mod, "data_dir", lambda: root / "data")
     monkeypatch.setattr(paths_mod, "global_config_path", lambda: root / "data" / "setting.json")
     monkeypatch.setattr(paths_mod, "workspaces_json_path", lambda: root / "data" / "workspaces.json")
@@ -182,7 +182,7 @@ def test_ensure_default_workspace_uses_root(project, monkeypatch):
 
 
 def test_updater_excludes_configured_root(project, monkeypatch):
-    from core import updater
+    from core.platform import updater
 
     monkeypatch.setattr(updater, "PROJECT_ROOT", project)
     config_mod.GLOBAL_CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)

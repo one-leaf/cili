@@ -14,10 +14,10 @@ from core.cron.runtime import cron_run_active
 from core.cron.sessions import ensure_cron_session
 from core.paths import SYSTEM_WORKSPACE_UUID
 from core.text_extract import message_text
-from core.workspaces import get_workspace_cwd
+from core.workspace.workspaces import get_workspace_cwd
 
 if TYPE_CHECKING:  # 仅类型标注：SessionRunner 在装配点按需延迟导入
-    from core.session_runner import SessionRunner
+    from core.session.session_runner import SessionRunner
 
 logger = logging.getLogger(__name__)
 
@@ -59,8 +59,11 @@ def any_running_for_workspace(workspace_uuid: str) -> bool:
 
 
 def _get_runner(workspace_uuid: str) -> "SessionRunner | None":
+    # 延迟导入：SessionRunner 依赖 tools 全量注册，放在函数内避免启动期成环。
+    from core.session.session_runner import SessionRunner
+
     try:
-        from core.workspace_migration_state import is_workspace_migrating
+        from core.workspace.workspace_migration_state import is_workspace_migrating
 
         if is_workspace_migrating(workspace_uuid):
             return None

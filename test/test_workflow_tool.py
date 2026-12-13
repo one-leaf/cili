@@ -387,7 +387,7 @@ def test_update_forbidden_is_reported():
 
 def test_workflow_tool_only_mounted_in_panel_session(runner):
     """普通 master 会话不挂 workflow 工具；面板会话才动态注入。"""
-    from core.session import SessionStore
+    from core.session.session import SessionStore
     from core.tools import get_tool_by_name
 
     assert get_tool_by_name(runner.tools, "workflow") is None

@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 import logging
-import os
 import re
 from pathlib import Path
 from typing import Any
 
 from core.event_bus import get_event_bus
-from core.session_owner import is_mine, owner_fields, owner_label
+from core.fs_utils import is_path_within
+from core.session.session_owner import is_mine, owner_fields, owner_label
 from core.workflows import runner as runner_mod
 from core.workflows import store
 from core.workflows.model import (
@@ -20,7 +20,7 @@ from core.workflows.model import (
     resolve_step_index,
     validate_run_inputs,
 )
-from core.workspaces import get_workspace_cwd
+from core.workspace.workspaces import get_workspace_cwd
 
 logger = logging.getLogger(__name__)
 
@@ -129,7 +129,7 @@ def collect_result_files(workspace_uuid: str, workflow_id: str) -> list[dict[str
     path = cwd / state.results_dir / "summary.md"
     try:
         resolved = path.resolve()
-        inside = os.path.commonpath([str(resolved), str(cwd.resolve())]) == str(cwd.resolve())
+        inside = is_path_within(str(resolved), str(cwd.resolve()))
     except (OSError, ValueError):
         return []
     if not inside or not resolved.is_file():
@@ -153,7 +153,7 @@ def _mark_interrupted(workspace_uuid: str, workflow_id: str, state: WorkflowStat
     # 进程重启导致的中断也要进收件箱（与 runner 正常终态通知同一模型）。
     try:
         from core.inbox import MAX_SYSTEM_BODY_CHARS, get_inbox_store
-        from core.workspaces import get_workspace_meta
+        from core.workspace.workspaces import get_workspace_meta
 
         workflow = store.load_workflow(workspace_uuid, workflow_id)
         name = workflow.name if workflow else workflow_id

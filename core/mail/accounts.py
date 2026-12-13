@@ -24,7 +24,7 @@ from dataclasses import dataclass, field, fields
 from core.coerce import INVALID as _INVALID
 from core.coerce import coerce_value as _coerce
 from core.config import load_global_config
-from core.session_modes import normalize_session_mode
+from core.session.session_modes import normalize_session_mode
 
 logger = logging.getLogger(__name__)
 

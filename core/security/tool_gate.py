@@ -13,14 +13,10 @@ from __future__ import annotations
 
 import os
 
-from core.browser_url_policy import check_navigate_url, hard_deny_reason
+from core.browser.browser_url_policy import check_navigate_url, hard_deny_reason
 from core.fs_utils import PathDenied, is_path_within, normalize_bash_path
 from core.permission_settings import PermissionConfig
-from core.security.path_policy import PathPolicy
-from core.security.path_target import OP_DELETE, OP_READ, OP_WRITE, PathTarget
-from core.security.permission_policy import PermissionResolver, PermissionVerdict
-from core.teen_mode import guard_tool_command, guard_tool_read
-from core.tools.permission import (
+from core.permission_text import (
     META_KEY,
     denied_rule_text,
     no_channel_text,
@@ -28,6 +24,10 @@ from core.tools.permission import (
     permission_placeholder_text,
     relative_escape_text,
 )
+from core.security.path_policy import PathPolicy
+from core.security.path_target import OP_DELETE, OP_READ, OP_WRITE, PathTarget
+from core.security.permission_policy import PermissionResolver, PermissionVerdict
+from core.teen_mode import guard_tool_command, guard_tool_read
 from core.tools.result import Await, ToolResult
 
 
@@ -480,11 +480,3 @@ class PathFence:
             _, result = self._gate.write_intent(resolved, self._action, resolved=resolved)
         if result is not None:
             raise FenceRejected(resolved, result)
-
-    def check(self, resolved: str) -> ToolResult | None:
-        """返回式复核（不抛异常），供不想用 try/except 的原语路径使用。"""
-        if self._mode == "read":
-            _, result = self._gate.read_intent(resolved)
-        else:
-            _, result = self._gate.write_intent(resolved, self._action, resolved=resolved)
-        return result

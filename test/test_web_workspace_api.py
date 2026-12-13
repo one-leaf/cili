@@ -45,7 +45,7 @@ class TestWorkspaceMigrationApi:
 
         from fastapi import HTTPException
 
-        import core.workspace_relocation as relocation
+        import core.workspace.workspace_relocation as relocation
         import web.routes_workspace as routes
 
         def _raise(uuid, target):
@@ -122,7 +122,7 @@ class TestWorkspaceMigrationApi:
 
         from web.deps import require_workspace_data_dir
 
-        monkeypatch.setattr("core.workspace_migration_state.is_workspace_migrating", lambda uuid: True)
+        monkeypatch.setattr("core.workspace.workspace_migration_state.is_workspace_migrating", lambda uuid: True)
         # deps 在函数内导入该符号，需让 system 条目存在以越过 404
         monkeypatch.setattr(
             "web.deps.find_workspace_entry", lambda uuid: {"uuid": uuid, "directory": "x"}
@@ -191,7 +191,7 @@ class TestCreateWorkspaceDefaults:
         from web.routes_workspace import CreateWorkspaceRequest, create_workspace
 
         monkeypatch.setattr(paths_mod, "workspaces_json_path", lambda: tmp_path / "workspaces.json")
-        monkeypatch.setattr("core.workspace_git.is_git_initialized", lambda uuid: False)
+        monkeypatch.setattr("core.workspace.workspace_git.is_git_initialized", lambda uuid: False)
 
         inited = []
 
@@ -199,7 +199,7 @@ class TestCreateWorkspaceDefaults:
             inited.append(uuid)
             return True, "ok"
 
-        monkeypatch.setattr("core.workspace_git.init_workspace_git", _fake_init)
+        monkeypatch.setattr("core.workspace.workspace_git.init_workspace_git", _fake_init)
 
         result = asyncio.run(create_workspace(
             CreateWorkspaceRequest(name="测试工作区", directory=str(tmp_path / "ws"))
@@ -217,8 +217,8 @@ class TestCreateWorkspaceDefaults:
         from web.routes_workspace import CreateWorkspaceRequest, create_workspace
 
         monkeypatch.setattr(paths_mod, "workspaces_json_path", lambda: tmp_path / "workspaces.json")
-        monkeypatch.setattr("core.workspace_git.is_git_initialized", lambda uuid: False)
-        monkeypatch.setattr("core.workspace_git.init_workspace_git", lambda uuid: (False, "Git 未安装"))
+        monkeypatch.setattr("core.workspace.workspace_git.is_git_initialized", lambda uuid: False)
+        monkeypatch.setattr("core.workspace.workspace_git.init_workspace_git", lambda uuid: (False, "Git 未安装"))
 
         result = asyncio.run(create_workspace(
             CreateWorkspaceRequest(name="测试工作区", directory=str(tmp_path / "ws"))
@@ -349,11 +349,11 @@ class TestSessionDeleteNoGhost:
     """
 
     def _snapshot(self):
-        from core.session_registry import registry
+        from core.session.session_registry import registry
         return dict(registry._hosted), dict(registry._access)
 
     def _restore(self, snapshot):
-        from core.session_registry import registry
+        from core.session.session_registry import registry
         hosted, access = snapshot
         registry._hosted.clear()
         registry._hosted.update(hosted)
@@ -368,8 +368,8 @@ class TestSessionDeleteNoGhost:
         """
         import time
 
-        from core.session import SessionStore
-        from core.session_registry import HostedSession, registry, session_key
+        from core.session.session import SessionStore
+        from core.session.session_registry import HostedSession, registry, session_key
 
         store = SessionStore.create_new_session(sessions_dir, "待删会话")
         store.add_message("user", "你好", flush=True)
@@ -391,7 +391,7 @@ class TestSessionDeleteNoGhost:
         import asyncio
 
         from core.config import get_workspace_data_dir
-        from core.session_registry import registry
+        from core.session.session_registry import registry
         from web.routes_workspace import delete_session
 
         ws_dir = get_workspace_data_dir("test-workspace")
@@ -411,7 +411,7 @@ class TestSessionDeleteNoGhost:
         import asyncio
 
         from core.config import get_workspace_data_dir
-        from core.session_registry import registry
+        from core.session.session_registry import registry
         from web.routes_workspace import BatchSessionRequest, batch_session_operation
 
         ws_dir = get_workspace_data_dir("test-workspace")
@@ -432,7 +432,7 @@ class TestSessionDeleteNoGhost:
         """兜底：会话目录被外部删除后，save 不经 mkdir 重建空壳。"""
         import shutil
 
-        from core.session import SessionStore
+        from core.session.session import SessionStore
 
         store = SessionStore.create_new_session(tmp_path / "sessions", "x")
         store.add_message("user", "你好", flush=True)
@@ -452,7 +452,7 @@ class TestSessionExportImport:
         import asyncio
 
         from core.config import get_workspace_data_dir
-        from core.session import SessionStore
+        from core.session.session import SessionStore
         from web.routes_workspace import export_session, import_session
 
         ws_dir = get_workspace_data_dir("test-workspace")
@@ -574,7 +574,7 @@ class TestSessionActivityFields:
     """侧栏运行态：list_sessions 带 running/background，activity 端点给轮询用。"""
 
     def _make_session(self, sessions_dir, name):
-        from core.session import SessionStore
+        from core.session.session import SessionStore
         store = SessionStore.create_new_session(sessions_dir, name)
         store.add_message("user", "你好", flush=True)
         store.save()
@@ -627,8 +627,8 @@ class TestRenameMarksUserSource:
     def test_rename_via_runner_sets_user_source(self, tmp_path):
         import asyncio
 
-        from core.session import SessionStore
-        from core.session_registry import HostedSession, registry
+        from core.session.session import SessionStore
+        from core.session.session_registry import HostedSession, registry
         from web.routes_workspace import RenameSessionRequest, rename_session
 
         ws_dir = tmp_path / ".cili"
@@ -659,7 +659,7 @@ class TestRenameMarksUserSource:
         import asyncio
         import json
 
-        from core.session import META_FILE, SessionStore
+        from core.session.session import META_FILE, SessionStore
         from web.routes_workspace import RenameSessionRequest, rename_session
 
         ws_dir = tmp_path / ".cili"

@@ -26,7 +26,6 @@ from core.compression import (
     truncate_middle_with_offset,
     truncate_result,
 )
-from core.handoff import build_handoff_document
 from core.image_pipeline import (
     collect_current_turn_image_keys,
     collect_image_keys,
@@ -50,14 +49,15 @@ from core.runtime.providers import (
     llm_retry,
     tool_result_images,
 )
-from core.session import INTERNAL_META_FIELDS as INTERNAL_META
-from core.session import USER_TEXT_SKIP_META, generate_short_id
+from core.session.session import INTERNAL_META_FIELDS as INTERNAL_META
+from core.session.session import USER_TEXT_SKIP_META, generate_short_id
 from core.text_extract import real_user_text
 from core.time_utils import now_str
 from core.tool_limits import LARGE_OUTPUT_EXTERNALIZE_BYTES
 from core.tools.base import Tool, ToolResult
 from core.tools.permission import META_KEY as PERMISSION_META_KEY
 from core.tools.result import Await
+from core.turn.handoff import build_handoff_document
 from core.usage import format_usage_summary
 
 logger = logging.getLogger(__name__)
@@ -73,7 +73,7 @@ def _log_call_usage(runner, usage, protocol: str, model: str) -> None:
         summary = format_usage_summary(usage.to_dict(), protocol)
         logger.info(
             "[LLM] role=%s iter=%d model=%s %s",
-            getattr(runner, "role", ""), getattr(runner, "_turn_iterations", 0),
+            getattr(runner, "role", ""), as_turn_context(runner).turn_iterations,
             model or getattr(getattr(runner, "client", None), "model_name", ""),
             summary,
         )
@@ -222,7 +222,7 @@ class TurnExecutor:
 
     def _effective_turn_id(self) -> str:
         """当前回合 id；恢复路径从最近 user 消息的 meta.turn_id 推导。"""
-        turn_id = getattr(self.runner, "current_turn_id", "")
+        turn_id = self.ctx.current_turn_id
         if turn_id:
             return str(turn_id)
         for msg in reversed(self.runner.messages):
@@ -233,7 +233,7 @@ class TurnExecutor:
 
     def _current_last_prefix(self) -> dict:
         """返回仍与当前客户端匹配的 _last_request_prefix；换模型/端点后返回空。"""
-        prefix = getattr(self.runner, "_last_request_prefix", None)
+        prefix = self.ctx.last_request_prefix
         if not isinstance(prefix, dict):
             return {}
         client = self.runner.client
@@ -252,8 +252,8 @@ class TurnExecutor:
             return state
         return {
             "turn_id": live_turn,
-            "demoted_paths": set(getattr(self.runner, "_demoted_image_paths", set())),
-            "retired_ids": set(getattr(self.runner, "_retired_image_carriers", set())),
+            "demoted_paths": set(self.ctx.demoted_image_paths or set()),
+            "retired_ids": set(self.ctx.retired_image_carriers or set()),
         }
 
     def _resolved_messages(self) -> list[dict]:
@@ -285,7 +285,7 @@ class TurnExecutor:
                 messages,
                 self._effective_turn_id(),
                 force_reference=force_reference,
-                demoted_paths=getattr(self.runner, "_demoted_image_paths", set()),
+                demoted_paths=self.ctx.demoted_image_paths or set(),
             )
         if not force_reference:
             messages = self._apply_image_budget(messages, latch=latch_budget)
@@ -316,7 +316,11 @@ class TurnExecutor:
         candidates = self._collect_current_turn_image_keys(resolved)
         if not candidates:
             return 0
-        demoted = getattr(self.runner, "_demoted_image_paths", set())
+        demoted = self.ctx.demoted_image_paths
+        if demoted is None:
+            # 宿主（测试/极简运行器）未初始化该集合：经契约写回，后续调用得以共享
+            demoted = set()
+            self.ctx.demoted_image_paths = demoted
         added = 0
         for key in candidates:
             if max_body_size > 0 and self._estimate_request_body_size(
@@ -344,7 +348,7 @@ class TurnExecutor:
                 resolved,
                 self._effective_turn_id(),
                 force_reference=False,
-                demoted_paths=getattr(self.runner, "_demoted_image_paths", set()),
+                demoted_paths=self.ctx.demoted_image_paths or set(),
             )
         resolved = self._apply_image_budget(resolved, latch=False)
         return collect_image_keys(resolved, turn_id=None)
@@ -356,7 +360,7 @@ class TurnExecutor:
         max_tokens = int(getattr(self.runner.model, "max_context_tokens", 0) or 0)
         if soft_limit is None:
             soft_limit = int(max_tokens * IMAGE_DEMOTE_RATIO)
-        demoted = getattr(self.runner, "_demoted_image_paths", None)
+        demoted = self.ctx.demoted_image_paths
         if not isinstance(demoted, set):
             demoted = set()
             self.ctx.demoted_image_paths = demoted
@@ -602,7 +606,7 @@ class TurnExecutor:
             "content": inline_content,
             "is_error": result.error,
         }
-        result_dict.setdefault("_meta", {})["turn_id"] = getattr(self.runner, "current_turn_id", "")
+        result_dict.setdefault("_meta", {})["turn_id"] = self.ctx.current_turn_id
         if image_refs:
             result_dict["_meta"]["image_refs"] = image_refs
 
@@ -638,11 +642,11 @@ class TurnExecutor:
 
     def _tool_output_dir(self):
         """工具输出目录：优先 cache/tool_output/{session|exec}，旧工作区回退 session_dir。"""
-        session_dir = getattr(self.runner, "session_dir", None)
-        workspace_uuid = str(getattr(self.runner, "workspace_uuid", "") or "")
-        key = str(getattr(self.runner, "_session_id", "") or "")
+        session_dir = self.ctx.session_dir
+        workspace_uuid = self.ctx.workspace_uuid or ""
+        key = self.ctx.session_id
         if workspace_uuid and key:
-            from core.workspace_layout import tool_output_dir
+            from core.workspace.workspace_layout import tool_output_dir
             path = tool_output_dir(workspace_uuid, key)
             path.mkdir(parents=True, exist_ok=True)
             return path
@@ -697,14 +701,12 @@ class TurnExecutor:
                     # M3 兼容：新路径在 cache/tool_output/{session|exec}/。
                     from core.tool_output import find_tool_output_file
                     key = str(
-                        getattr(self.runner, "_session_id", "")
-                        or getattr(self.runner, "current_session_id", "")
-                        or ""
+                        self.ctx.session_id
                     )
                     found = find_tool_output_file(
                         self.runner.session_dir,
                         output_path,
-                        workspace_uuid=str(getattr(self.runner, "workspace_uuid", "") or ""),
+                        workspace_uuid=self.ctx.workspace_uuid or "",
                         key=key,
                     )
                     if found is None:
@@ -813,7 +815,7 @@ class TurnExecutor:
 
     def _record_compaction_event(self, content: str, event: dict) -> None:
         """把 L1/L3 压缩记为仅 UI 可见的事件行（有 SessionStore 时）。"""
-        session = getattr(self.runner, "session", None)
+        session = self.ctx.session
         append = getattr(session, "append_ui_event", None)
         if not callable(append):
             return
@@ -823,7 +825,7 @@ class TurnExecutor:
             logger.warning("[上下文] 记录压缩事件失败: %s", exc)
 
     def _compact_keep_tokens(self) -> int:
-        cfg = getattr(getattr(self.runner, "config", None), "context", None)
+        cfg = getattr(self.ctx.config, "context", None)
         keep = int(getattr(cfg, "keep_tokens", 20000) or 20000)
         max_tokens = int(getattr(self.runner.model, "max_context_tokens", 0) or 0)
         if max_tokens > 0:
@@ -837,12 +839,12 @@ class TurnExecutor:
         try:
             from core.compression import count_prompt_overhead
 
-            build = getattr(self.runner, "_build_system_prompt", None)
+            build = getattr(self.ctx, "build_system_prompt", None)
             if not callable(build):
                 return 0
             system_text = "\n".join(build())
             return count_prompt_overhead(
-                system_text, getattr(self.runner, "tool_schemas", None)
+                system_text, self.ctx.tool_schemas
             )["overhead_tokens"]
         except Exception:
             return 0
@@ -850,7 +852,7 @@ class TurnExecutor:
     def _measure_context(self, messages: list[dict]) -> int:
         """完整请求 token 估算：usage 锚点 + 新增消息；不满足条件时全量估算。"""
         overhead = self._prompt_overhead_tokens()
-        anchor = getattr(self.runner, "_last_usage_anchor", None)
+        anchor = self.ctx.last_usage_anchor
         client = self.runner.client
         if anchor and len(messages) >= int(anchor.get("message_count") or 0):
             try:
@@ -926,15 +928,15 @@ class TurnExecutor:
     def _maybe_subagent_wrapup(self, ratio: float) -> bool:
         """worker/lite 的 90% 收尾提示（token 或迭代任一达到 90%，每次执行一次）。"""
         runner = self.runner
-        iterations = int(getattr(runner, "_turn_iterations", 0) or 0)
+        iterations = int(self.ctx.turn_iterations or 0)
         max_iter = int(getattr(runner, "max_iterations", 0) or 0)
         iter_ratio = iterations / max_iter if max_iter > 0 else 0.0
         if ratio < SUBAGENT_WRAPUP_RATIO and iter_ratio < SUBAGENT_WRAPUP_RATIO:
             return False
-        if getattr(runner, "_wrapup_triggered", False):
+        if self.ctx.wrapup_triggered:
             return False
         self.ctx.wrapup_triggered = True
-        from core import dynamic_context
+        from core.prompt import dynamic_context
         from core.session_runner_runtime.prompts import SUBAGENT_WRAPUP_PROMPT
 
         # 尾部可能刚插入 system 事件（预算 / 循环警告）：先转 pending，
@@ -961,7 +963,7 @@ class TurnExecutor:
             return False
 
         # worker/lite：不做 full compact，达到 90% token 或 90% 迭代时插入收尾提示
-        if getattr(self.runner, "_mode", "") == "autonomous":
+        if self.ctx.mode == "autonomous":
             return self._maybe_subagent_wrapup(ratio)
 
         if ratio < IMAGE_DEMOTE_RATIO:
@@ -971,7 +973,7 @@ class TurnExecutor:
         logger.info(f"[上下文] 压力检查: {tokens:,} / {max_tokens:,} ({ratio:.0%})")
 
         if ratio < CONTEXT_FORCE_COMPACT_RATIO:
-            if not getattr(self.runner, "_pending_compact_notified", False):
+            if not self.ctx.pending_compact_notified:
                 self.ctx.pending_compact_notified = True
                 from core.session_runner_runtime.events import add_system_event
 
@@ -984,7 +986,7 @@ class TurnExecutor:
                 )
             return False
 
-        if getattr(self.runner, "_force_compact_failed", False):
+        if self.ctx.force_compact_failed:
             return False
 
         _, user_text = self._last_user_input_message()
@@ -1180,8 +1182,8 @@ class TurnExecutor:
         """Build a handoff document with cache-aware prefix sharing."""
         instruction = build_handoff_document(next_steps, reason)
         system_prompt = None
-        if getattr(self.runner, "_mode", "interactive") == "autonomous":
-            system_prompt = getattr(self.runner, "_system_prompt", None)
+        if self.ctx.mode == "autonomous":
+            system_prompt = self.ctx.system_prompt or None
         return self._summarize_messages(
             instruction=instruction,
             pending_tool_use_id=pending_tool_use_id,
@@ -1450,7 +1452,7 @@ class TurnExecutor:
         # 图片投影/预算依赖 _meta（turn_id/path），必须在剥离内部元数据之前执行
         demoted = (
             demoted_paths if demoted_paths is not None
-            else getattr(self.runner, "_demoted_image_paths", set())
+            else (self.ctx.demoted_image_paths or set())
         )
         if self._image_mode() == "current_turn" or force_reference or demoted:
             # full 模式不按 turn 投影，只应用 demoted/超大图；current_turn 才按回合
@@ -1510,7 +1512,7 @@ class TurnExecutor:
 
     def _persist_before_retry(self) -> None:
         """413 去图重试前落盘：autonomous 写 exec 进度，interactive 写会话 schema。"""
-        if getattr(self.runner, "_mode", "interactive") == "autonomous":
+        if self.ctx.mode == "autonomous":
             self.ctx.save_progress(self.ctx.turn_iterations, phase="running")
         else:
             self.runner.save_messages()
@@ -1522,7 +1524,7 @@ class TurnExecutor:
             return [system_prompt]
         if not isinstance(system_prompt, list):
             return []
-        from core.prompt_builder import DYNAMIC_BOUNDARY
+        from core.prompt.prompt_builder import DYNAMIC_BOUNDARY
 
         parts: list[str] = []
         for part in system_prompt:
@@ -1561,10 +1563,10 @@ class TurnExecutor:
                 "image_state": {
                     "turn_id": self._effective_turn_id(),
                     "demoted_paths": set(
-                        getattr(self.runner, "_demoted_image_paths", set())
+                        self.ctx.demoted_image_paths or set()
                     ),
                     "retired_ids": set(
-                        getattr(self.runner, "_retired_image_carriers", set())
+                        self.ctx.retired_image_carriers or set()
                     ),
                 },
             }
@@ -1596,7 +1598,7 @@ class TurnExecutor:
                     "captured_at": now_str(),
                 }
                 self.ctx.last_server_usage = server_usage
-                session = getattr(self.runner, "session", None)
+                session = self.ctx.session
                 if session is not None:
                     session.metadata["last_server_usage"] = dict(server_usage)
         except Exception:  # noqa: BLE001 —— 捕获失败不影响主流程

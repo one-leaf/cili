@@ -18,9 +18,8 @@ from core.paths import data_dir
 from core.permission_settings import PermissionConfig
 from core.security.permission_rules import PermissionRules, new_rule_id
 from core.time_utils import now_str
-from core.workspaces import get_workspace_data_dir, load_workspaces_index
+from core.workspace.workspaces import get_workspace_data_dir, load_workspaces_index
 from web.deps import (
-    csrf_protect,
     reload_all_runners,
     require_workspace_data_dir,
     teen_guard,
@@ -111,7 +110,6 @@ async def judge_stats():
 @router.put("/api/permissions",
             dependencies=[Depends(teen_guard("config_update"))])
 async def update_permissions(request: Request, body: PermissionUpdateRequest):
-    csrf_protect(request)
     cfg = PermissionConfig.from_dict(body.permissions or {})
     raw = load_global_config()
     # to_dict() 只输出已知字段；保留迁移标记，避免用户保存一次设置就重启
@@ -144,7 +142,6 @@ async def list_permission_rules(scope: str = "global", decision: str = "all"):
              dependencies=[Depends(teen_guard("config_update"))])
 async def create_permission_rule(request: Request, scope: str = "global",
                                  body: RuleCreateRequest | None = None):
-    csrf_protect(request)
     if body is None:
         raise HTTPException(status_code=400, detail="缺少规则内容")
     store = _rules_store(scope)
@@ -173,7 +170,6 @@ async def create_permission_rule(request: Request, scope: str = "global",
 async def update_permission_rule(rule_id: str, request: Request,
                                  scope: str = "global",
                                  body: RuleUpdateRequest | None = None):
-    csrf_protect(request)
     if body is None:
         raise HTTPException(status_code=400, detail="缺少规则内容")
     updates = body.model_dump(exclude_none=True)
@@ -188,7 +184,6 @@ async def update_permission_rule(rule_id: str, request: Request,
 @router.delete("/api/permissions/rules/{rule_id}",
                dependencies=[Depends(teen_guard("config_update"))])
 async def delete_permission_rule(rule_id: str, request: Request, scope: str = "global"):
-    csrf_protect(request)
     store = _rules_store(scope)
     if not store.delete_rule(rule_id, scope):
         raise HTTPException(status_code=404, detail="规则不存在或不可删除")
@@ -199,7 +194,6 @@ async def delete_permission_rule(rule_id: str, request: Request, scope: str = "g
 @router.post("/api/permissions/rules/revoke-ai",
              dependencies=[Depends(teen_guard("config_update"))])
 async def revoke_ai_rules(request: Request, scope: str = "global"):
-    csrf_protect(request)
     store = _rules_store(scope)
     removed = store.revoke_judge_rules(scope)
     await asyncio.to_thread(reload_all_runners)

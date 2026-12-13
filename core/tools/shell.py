@@ -17,7 +17,7 @@ import time
 
 from core.compression import truncate_tail
 from core.paths import project_root
-from core.temp_dirs import temp_root
+from core.platform.temp_dirs import temp_root
 from core.tool_limits import BASH_MAX_OUTPUT_TOKENS, BASH_RESULT_MAX_CHARS
 from core.tools.result import ToolResult
 
@@ -331,7 +331,7 @@ class ShellMixin:
         可写的临时目录（data/tmp 已废弃，技能脚本通过 $CILI_TMP 引用）。
         """
         try:
-            from core.workspaces import get_workspace_data_dir
+            from core.workspace.workspaces import get_workspace_data_dir
             tmp_dir = get_workspace_data_dir(workspace_uuid) / "tmp"
             tmp_dir.mkdir(parents=True, exist_ok=True)
             return str(tmp_dir)

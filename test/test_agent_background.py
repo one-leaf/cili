@@ -109,7 +109,7 @@ class TestSessionRunnerLifecycleBroadcast:
         mock_bus = MagicMock()
         mock_bus.publish.side_effect = published.append
 
-        with patch("core.session_runner.SessionRunner", return_value=mock_agent), \
+        with patch("core.session.session_runner.SessionRunner", return_value=mock_agent), \
              patch("core.event_bus.get_event_bus", return_value=mock_bus):
             agent_tool.execute(task="test task")
 
@@ -145,7 +145,7 @@ class TestSessionRunnerLifecycleBroadcast:
         mock_bus = MagicMock()
         mock_bus.publish.side_effect = published.append
 
-        with patch("core.session_runner.SessionRunner", return_value=mock_agent),              patch("core.event_bus.get_event_bus", return_value=mock_bus):
+        with patch("core.session.session_runner.SessionRunner", return_value=mock_agent),              patch("core.event_bus.get_event_bus", return_value=mock_bus):
             agent_tool.execute(task="test task")
 
         complete = next(e for e in published if e["type"] == "session_complete")

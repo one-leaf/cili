@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import re
 
-import core.node_identity as ni
+import core.platform.node_identity as ni
 
 
 def test_ensure_generates_and_reuses(tmp_path, monkeypatch):

@@ -81,7 +81,7 @@ def test_find_matches_body_and_orders_by_usage(tools):
 
 
 def test_consolidate_only_calls_current_workspace(tools, monkeypatch):
-    from core import memory_pipeline
+    from core.memory import memory_pipeline
 
     t = _tool(tools)
     seen = []

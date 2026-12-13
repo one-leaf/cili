@@ -9,8 +9,8 @@ from __future__ import annotations
 
 import pytest
 
-from core.exec_state import TERMINAL, ExecStatus, is_terminal
-from core.session_runner import TERMINAL_STATUSES
+from core.turn.exec_state import TERMINAL, ExecStatus, is_terminal
+from core.session.session_runner import TERMINAL_STATUSES
 
 # ─── 词表同源 ───────────────────────────────────────────────────────
 
@@ -45,7 +45,7 @@ def test_unknown_status_is_not_terminal():
 def _runner_stub(finalized, status=""):
     from types import SimpleNamespace
 
-    from core.session_runner import SessionRunner
+    from core.session.session_runner import SessionRunner
 
     stub = SimpleNamespace(_finalized=finalized, _final_status=status)
     return stub, SessionRunner.is_terminal
@@ -72,7 +72,7 @@ def test_is_terminal_false_for_handoff():
 # ─── _finalize 入参校验 ─────────────────────────────────────────────
 
 def test_finalize_rejects_unknown_status(tmp_path):
-    from core.session_runner import SessionRunner
+    from core.session.session_runner import SessionRunner
 
     stub = _stub_for_finalize(tmp_path, "_finalized", "_final_status")
     with pytest.raises(ValueError, match="未知 status"):
@@ -81,7 +81,7 @@ def test_finalize_rejects_unknown_status(tmp_path):
 
 def test_finalize_rejects_handoff(tmp_path):
     """handoff 曾是非终态例外；续任机制移除后它不再是合法 status。"""
-    from core.session_runner import SessionRunner
+    from core.session.session_runner import SessionRunner
 
     stub = _stub_for_finalize(tmp_path, "_finalized", "_final_status")
     with pytest.raises(ValueError, match="未知 status"):

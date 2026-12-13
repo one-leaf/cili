@@ -30,32 +30,32 @@ class AppContext:
 
         # 节点身份必须最先就绪：cron owner、课件记录、prompt 和后续布局迁移都依赖它。
         try:
-            from core.node_identity import ensure_node_identity
+            from core.platform.node_identity import ensure_node_identity
             ensure_node_identity()
         except Exception as e:
             logger.warning(f"[AppContext] 初始化节点身份失败: {e}")
 
         # 布局迁移必须在任何会读写 .cili 的服务之前；失败停止启动，避免混合状态。
-        from core.layout_migration import ensure_layout_migrated
+        from core.workspace.layout_migration import ensure_layout_migrated
         ensure_layout_migrated()
 
         # 旧 MEMORY.md 索引已废弃：备份后一次性删除（幂等）。
         try:
-            from core.memory_service import cleanup_legacy_index
+            from core.memory.memory_service import cleanup_legacy_index
             cleanup_legacy_index()
         except Exception as e:
             logger.warning(f"[AppContext] 清理旧记忆索引失败: {e}")
 
         # 记忆月度维护检查（后台，每 6 小时；共享 lease 决定执行者）
         try:
-            from core.memory_service import schedule_maintenance_check
+            from core.memory.memory_service import schedule_maintenance_check
             schedule_maintenance_check()
         except Exception as e:
             logger.warning(f"[AppContext] 启动记忆维护检查失败: {e}")
 
         # 浏览器服务实例（Playwright 延迟到首次操作时启动）
         try:
-            from core.browser_service import get_service
+            from core.browser.browser_service import get_service
             get_service()
         except Exception as e:
             logger.warning(f"[AppContext] 初始化浏览器服务失败: {e}")
@@ -147,7 +147,7 @@ class AppContext:
 
         # runner 池（master runner 实例）
         try:
-            from core.session_registry import registry
+            from core.session.session_registry import registry
             logger.info(f"[AppContext] 正在关闭，清理 {len(registry)} 个 master runner...")
             registry.shutdown_all()
         except Exception as e:
@@ -181,7 +181,7 @@ class AppContext:
 
     @staticmethod
     def _stop_browser() -> None:
-        from core.browser_service import stop_browser_service
+        from core.browser.browser_service import stop_browser_service
         stop_browser_service()
 
     @staticmethod

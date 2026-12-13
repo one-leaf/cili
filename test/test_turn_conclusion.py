@@ -16,8 +16,8 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from core.session_format import MEMORY_ONLY_META as _MEMORY_ONLY_META
-from core.session_format import extract_block_meta as _extract_block_meta
+from core.session.session_format import MEMORY_ONLY_META as _MEMORY_ONLY_META
+from core.session.session_format import extract_block_meta as _extract_block_meta
 from core.tools.result import Await, Conclude, ToolResult
 
 # ─── 结论类型 ───────────────────────────────────────────────────────

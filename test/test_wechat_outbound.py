@@ -424,7 +424,7 @@ class TestWechatSink:
         assert "2. 乙" in text
 
     def test_retry_clear_sentinel_resets_buffer(self):
-        from core.base_session_runner import RETRY_CLEAR_SENTINEL
+        from core.session.base_session_runner import RETRY_CLEAR_SENTINEL
         sink, outbound, _, loop = _sink()
         sink.on_text("要被丢弃的内容")
         sink.on_text(RETRY_CLEAR_SENTINEL)

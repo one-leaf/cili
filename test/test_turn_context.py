@@ -105,6 +105,18 @@ class _Host:
     def _image_history_mode(self):
         return "current_turn"
 
+    def _demote_all_current_turn_images(self):
+        return 2
+
+    def _mark_all_images_invalid(self):
+        self.calls.append(("mark_all_images_invalid",))
+
+    def _last_user_input_text(self):
+        return "最后输入"
+
+    def _check_and_compress(self):
+        self.calls.append(("check_and_compress",))
+
     def _save_progress(self, iterations, **kwargs):
         self.calls.append(("save_progress", iterations, kwargs))
 
@@ -128,13 +140,6 @@ class _Host:
 
     def stats(self, iterations):
         return SimpleNamespace(iterations=iterations)
-
-    executor = SimpleNamespace(
-        _demote_all_current_turn_images=lambda: 2,
-        _mark_all_images_invalid=lambda: None,
-        _last_user_input_text=lambda: "最后输入",
-    )
-
 
 def _ctx():
     host = _Host()
@@ -220,7 +225,7 @@ class TestExplicitMutations:
         ctx.stop()
         assert ctx.is_stopped is True
 
-    def test_image_demote_delegates_to_executor(self):
+    def test_image_demote_delegates_to_host(self):
         host, ctx = _ctx()
         assert ctx.demote_all_current_turn_images() == 2
         assert ctx.last_user_input_text() == "最后输入"

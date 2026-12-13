@@ -19,11 +19,11 @@ import copy
 import logging
 import time
 
-from core.compression import approx_token_count
-from core.handoff import build_handoff_document
+from core.compression import count_tokens_approx
 from core.kernel.turn_context import as_turn_context
 from core.llm import Message, TextBlock, ToolResultBlock
 from core.time_utils import now_str
+from core.turn.handoff import build_handoff_document
 from core.usage import format_usage_summary
 
 logger = logging.getLogger(__name__)
@@ -197,10 +197,13 @@ def perform_full_compact(
         return total_tokens, total_tokens
 
     old_tokens = runner.count_messages_tokens(old_messages)
-    if approx_token_count(summary) >= old_tokens:
+    # 与 count_messages_tokens 同口径（CJK 2.5 字符/token）；用字节/4 会把
+    # 中文摘要系统性高估约 1.75 倍，导致「摘要未缩小」误判而跳过压缩。
+    summary_tokens = count_tokens_approx(summary)
+    if summary_tokens >= old_tokens:
         logger.warning(
             "[上下文] 摘要未缩小旧区间（%s >= %s），跳过压缩",
-            approx_token_count(summary), old_tokens,
+            summary_tokens, old_tokens,
         )
         return total_tokens, total_tokens
 
@@ -209,7 +212,7 @@ def perform_full_compact(
         # 压缩前备份完整历史；旧会话在这里回填 initial_preview
         session.backup_history()
         if not session.metadata.get("initial_preview"):
-            from core.session import first_real_user_text
+            from core.session.session import first_real_user_text
             preview = first_real_user_text(all_messages)
             if preview:
                 session.metadata["initial_preview"] = preview
@@ -253,7 +256,7 @@ def perform_full_compact(
     )
     summary_msg = runner.messages[0]
 
-    from core import dynamic_context
+    from core.prompt import dynamic_context
     dynamic_context.refresh_after_compact(runner.host)
     runner.invalidate_message_cache()
     runner.last_usage_anchor = None

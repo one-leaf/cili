@@ -13,7 +13,7 @@ SCRIPTS = ROOT / "core" / "skills" / "courseware" / "scripts"
 sys.path.insert(0, str(ROOT))
 
 from core.courseware_records import record_quiz_result  # noqa: E402
-from core.node_identity import get_node_id  # noqa: E402
+from core.platform.node_identity import get_node_id  # noqa: E402
 
 
 def _minimal_plan() -> dict:

@@ -32,7 +32,7 @@ class TestAgentToolExecute:
         mock_agent.close.return_value = None
         mock_agent.messages = []
 
-        with patch("core.session_runner.SessionRunner", return_value=mock_agent):
+        with patch("core.session.session_runner.SessionRunner", return_value=mock_agent):
             result = agent_tool.execute(task="test task")
 
         # Should return completed result directly (no placeholder)
@@ -50,7 +50,7 @@ class TestAgentToolExecute:
         mock_agent.close.return_value = None
         mock_agent.messages = []
 
-        with patch("core.session_runner.SessionRunner", return_value=mock_agent):
+        with patch("core.session.session_runner.SessionRunner", return_value=mock_agent):
             result = agent_tool.execute(task="test")
 
         # Should return error result directly
@@ -71,7 +71,7 @@ class TestAgentToolExecute:
         mock_agent.close.return_value = None
         mock_agent.messages = []
 
-        with patch("core.session_runner.SessionRunner", return_value=mock_agent):
+        with patch("core.session.session_runner.SessionRunner", return_value=mock_agent):
             agent_tool.execute(task="test")
 
         # execute() waits synchronously, no need to wait for background thread
@@ -84,7 +84,7 @@ class TestAgentToolExecute:
         mock_agent.close.return_value = None
         mock_agent.messages = []
 
-        with patch("core.session_runner.SessionRunner", return_value=mock_agent):
+        with patch("core.session.session_runner.SessionRunner", return_value=mock_agent):
             agent_tool.execute(task="test")
 
         # execute() waits synchronously, no need to wait for background thread
@@ -100,7 +100,7 @@ class TestAgentToolExecute:
         mock_agent.close.return_value = None
         mock_agent.messages = []
 
-        with patch("core.session_runner.SessionRunner", return_value=mock_agent):
+        with patch("core.session.session_runner.SessionRunner", return_value=mock_agent):
             agent_tool.execute(task="test")
 
         agent_tool.session.update_usage.assert_not_called()
@@ -118,7 +118,7 @@ class TestAgentToolExecute:
         }
         mock_agent.close.return_value = None
 
-        with patch("core.session_runner.SessionRunner", return_value=mock_agent):
+        with patch("core.session.session_runner.SessionRunner", return_value=mock_agent):
             agent_tool.execute(task="test task description")
 
         agent_tool.on_session_start.assert_called_once()
@@ -138,7 +138,7 @@ class TestAgentToolExecute:
         mock_agent.close.return_value = None
 
         plan = ["step 1", "step 2", "step 3"]
-        with patch("core.session_runner.SessionRunner", return_value=mock_agent) as MockSessionRunner:
+        with patch("core.session.session_runner.SessionRunner", return_value=mock_agent) as MockSessionRunner:
             agent_tool.execute(task="test", plan=plan)
 
         # Verify SessionRunner was created with plan
@@ -157,7 +157,7 @@ class TestAgentToolExecute:
         mock_agent.close.return_value = None
         mock_agent.messages = []
 
-        with patch("core.session_runner.SessionRunner", return_value=mock_agent):
+        with patch("core.session.session_runner.SessionRunner", return_value=mock_agent):
             agent_tool.execute(task="test")
 
         # execute() waits synchronously, session is saved before return
@@ -201,7 +201,7 @@ class TestDelegationDepthLimit:
     def test_depth_1_worker_blocked(self, agent_tool):
         """depth=1 的子代理委派 worker → 报错，不构造子 SessionRunner（depth1 仅可委派 lite）。"""
         agent_tool.delegation_depth = 1
-        with patch("core.session_runner.SessionRunner") as MockSessionRunner:
+        with patch("core.session.session_runner.SessionRunner") as MockSessionRunner:
             result = agent_tool.execute(task="delegate me")
         assert result.error is True
         assert "lite" in result.output.lower()
@@ -211,7 +211,7 @@ class TestDelegationDepthLimit:
         """depth=1 的 worker 委派 lite → 允许，子 SessionRunner 收到 depth=2 且 role=lite。"""
         agent_tool.delegation_depth = 1
         mock_agent = self._mock_agent_run()
-        with patch("core.session_runner.SessionRunner", return_value=mock_agent) as MockSessionRunner:
+        with patch("core.session.session_runner.SessionRunner", return_value=mock_agent) as MockSessionRunner:
             result = agent_tool.execute(task="delegate me", subagent_type="lite")
         assert result.error is not True
         assert MockSessionRunner.call_args.kwargs["delegation_depth"] == 2
@@ -220,7 +220,7 @@ class TestDelegationDepthLimit:
     def test_depth_2_blocked(self, agent_tool):
         """depth=2 的子代理（lite）再委派 → 报错，不构造子 SessionRunner。"""
         agent_tool.delegation_depth = 2
-        with patch("core.session_runner.SessionRunner") as MockSessionRunner:
+        with patch("core.session.session_runner.SessionRunner") as MockSessionRunner:
             result = agent_tool.execute(task="delegate me", subagent_type="lite")
         assert result.error is True
         assert "depth" in result.output.lower()
@@ -229,7 +229,7 @@ class TestDelegationDepthLimit:
     def test_depth_2_background_blocked(self, agent_tool):
         """depth=2 background 委派同样受限制。"""
         agent_tool.delegation_depth = 2
-        with patch("core.session_runner.SessionRunner") as MockSessionRunner:
+        with patch("core.session.session_runner.SessionRunner") as MockSessionRunner:
             result = agent_tool.execute(task="delegate me", run_in_background=True, subagent_type="lite")
         assert result.error is True
         MockSessionRunner.assert_not_called()
@@ -238,7 +238,7 @@ class TestDelegationDepthLimit:
         """depth=1 background 委派 lite → 允许，子 SessionRunner 收到 depth=2。"""
         agent_tool.delegation_depth = 1
         mock_agent = self._mock_agent_run()
-        with patch("core.session_runner.SessionRunner", return_value=mock_agent) as MockSessionRunner:
+        with patch("core.session.session_runner.SessionRunner", return_value=mock_agent) as MockSessionRunner:
             result = agent_tool.execute(task="delegate me", run_in_background=True, subagent_type="lite")
         assert result.error is not True
         assert MockSessionRunner.call_args.kwargs["delegation_depth"] == 2
@@ -246,7 +246,7 @@ class TestDelegationDepthLimit:
     def test_depth_0_forwards_depth_1(self, agent_tool):
         """master（depth=0）正常委派 worker，子 SessionRunner 收到 depth=1。"""
         mock_agent = self._mock_agent_run()
-        with patch("core.session_runner.SessionRunner", return_value=mock_agent) as MockSessionRunner:
+        with patch("core.session.session_runner.SessionRunner", return_value=mock_agent) as MockSessionRunner:
             result = agent_tool.execute(task="test")
         assert result.error is not True
         assert MockSessionRunner.call_args.kwargs["delegation_depth"] == 1
@@ -254,7 +254,7 @@ class TestDelegationDepthLimit:
     def test_depth_0_lite_allowed(self, agent_tool):
         """master（depth=0）可委派 lite，子 SessionRunner 收到 depth=1 且 role=lite。"""
         mock_agent = self._mock_agent_run()
-        with patch("core.session_runner.SessionRunner", return_value=mock_agent) as MockSessionRunner:
+        with patch("core.session.session_runner.SessionRunner", return_value=mock_agent) as MockSessionRunner:
             result = agent_tool.execute(task="test", subagent_type="lite")
         assert result.error is not True
         assert MockSessionRunner.call_args.kwargs["delegation_depth"] == 1
@@ -265,7 +265,8 @@ class TestAgentToolHardSwitch:
     """硬切换：注册表/白名单不再接受 session 工具名。"""
 
     def test_registry_has_agent_not_session(self):
-        from core.tools.registry import TOOL_REGISTRY
+        # 包初始化不再即时装配；取包入口的符号时完成登记（懒装配）。
+        from core.tools import TOOL_REGISTRY
 
         assert "agent" in TOOL_REGISTRY
         assert "session" not in TOOL_REGISTRY
@@ -314,7 +315,7 @@ def test_no_continuation_chain_in_result(agent_tool):
     mock_agent._started_at = None
     mock_agent.max_iterations = 200
 
-    with patch("core.session_runner.SessionRunner", return_value=mock_agent):
+    with patch("core.session.session_runner.SessionRunner", return_value=mock_agent):
         result = agent_tool.execute(task="test task")
 
     assert result.meta["status"] == "timeout"

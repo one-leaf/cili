@@ -11,7 +11,7 @@ class TestFindBrowser:
     """_find_browser() platform-specific path lookup."""
 
     def test_returns_string_or_none(self):
-        from core.browser_service import BrowserService
+        from core.browser.browser_service import BrowserService
         service = BrowserService.__new__(BrowserService)
         result = service._find_browser()
         # Returns a path string or None
@@ -20,7 +20,7 @@ class TestFindBrowser:
     @pytest.mark.skipif(sys.platform != "win32", reason="Windows only")
     def test_windows_chrome_path_format(self):
         """On Windows, Chrome paths should be .exe files."""
-        from core.browser_service import BrowserService
+        from core.browser.browser_service import BrowserService
         service = BrowserService.__new__(BrowserService)
         result = service._find_browser()
         if result is not None:
@@ -29,7 +29,7 @@ class TestFindBrowser:
     @pytest.mark.skipif(sys.platform != "win32", reason="Windows only")
     def test_windows_edge_when_configured(self):
         """When browser_path is set to Edge path, should return that path."""
-        from core.browser_service import BrowserService
+        from core.browser.browser_service import BrowserService
         service = BrowserService.__new__(BrowserService)
         mock_config = MagicMock()
         # Use actual Edge path on Windows
@@ -46,13 +46,13 @@ class TestIsPortListening:
     """_is_port_listening() socket check."""
 
     def test_returns_false_for_unused_port(self):
-        from core.browser_service import BrowserService
+        from core.browser.browser_service import BrowserService
         service = BrowserService.__new__(BrowserService)
         # Port 1 is almost certainly not listening
         assert service._is_port_listening(1) is False
 
     def test_returns_bool(self):
-        from core.browser_service import BrowserService
+        from core.browser.browser_service import BrowserService
         service = BrowserService.__new__(BrowserService)
         result = service._is_port_listening(65535)
         assert isinstance(result, bool)
@@ -62,14 +62,14 @@ class TestBrowserServiceInit:
     """BrowserService initialization."""
 
     def test_default_state(self):
-        from core.browser_service import BrowserService
+        from core.browser.browser_service import BrowserService
         service = BrowserService()
         assert service._playwright is None
         assert service._browser is None
         assert service._running is False
 
     def test_is_running_false_by_default(self):
-        from core.browser_service import BrowserService
+        from core.browser.browser_service import BrowserService
         service = BrowserService()
         assert service.is_running() is False
 
@@ -79,8 +79,8 @@ class TestGetService:
 
     def test_returns_same_instance(self):
         # Reset module state for test isolation
-        import core.browser_service as bs_module
-        from core.browser_service import get_service
+        import core.browser.browser_service as bs_module
+        from core.browser.browser_service import get_service
         original = bs_module._service
         try:
             bs_module._service = None
@@ -95,7 +95,7 @@ class TestDisconnectInternal:
     """_disconnect_internal() resets connection state."""
 
     def test_resets_references(self):
-        from core.browser_service import BrowserService
+        from core.browser.browser_service import BrowserService
         service = BrowserService()
         # Pretend we have connections
         service._browser = MagicMock()
@@ -113,7 +113,7 @@ class TestDisconnectInternal:
 
     def test_handles_close_error(self):
         """browser.close() failure should not raise."""
-        from core.browser_service import BrowserService
+        from core.browser.browser_service import BrowserService
         service = BrowserService()
         service._browser = MagicMock()
         service._browser.close.side_effect = Exception("close failed")
@@ -126,7 +126,7 @@ class TestDefaultCdpPort:
     """DEFAULT_CDP_PORT constant."""
 
     def test_port_value(self):
-        from core.browser_service import DEFAULT_CDP_PORT
+        from core.browser.browser_service import DEFAULT_CDP_PORT
         assert DEFAULT_CDP_PORT == 9222
 
 
@@ -134,7 +134,7 @@ class TestTabIdleTimeout:
     """TAB_IDLE_TIMEOUT constant."""
 
     def test_timeout_value(self):
-        from core.browser_service import TAB_IDLE_TIMEOUT
+        from core.browser.browser_service import TAB_IDLE_TIMEOUT
         assert TAB_IDLE_TIMEOUT == 600  # 10 minutes
 
 
@@ -142,13 +142,13 @@ class TestPagePool:
     """Page pool initialization."""
 
     def test_default_pool_empty(self):
-        from core.browser_service import BrowserService
+        from core.browser.browser_service import BrowserService
         service = BrowserService()
         assert service._page_pool == {}
         assert service._active_tab_index is None
 
     def test_next_tab_index_starts_at_1(self):
-        from core.browser_service import BrowserService
+        from core.browser.browser_service import BrowserService
         service = BrowserService()
         assert service._next_tab_index == 1
 
@@ -157,7 +157,7 @@ class TestGetPage:
     """_get_page() with tab_index parameter."""
 
     def test_get_page_with_valid_tab_index(self):
-        from core.browser_service import BrowserService
+        from core.browser.browser_service import BrowserService
         service = BrowserService()
         mock_page = MagicMock()
         mock_page.is_closed.return_value = False
@@ -167,13 +167,13 @@ class TestGetPage:
         assert result is mock_page
 
     def test_get_page_with_invalid_tab_index(self):
-        from core.browser_service import BrowserService
+        from core.browser.browser_service import BrowserService
         service = BrowserService()
         result = service._get_page(999)
         assert result is None
 
     def test_get_page_with_none_uses_active(self):
-        from core.browser_service import BrowserService
+        from core.browser.browser_service import BrowserService
         service = BrowserService()
         mock_page = MagicMock()
         mock_page.is_closed.return_value = False
@@ -184,7 +184,7 @@ class TestGetPage:
         assert result is mock_page
 
     def test_get_page_with_none_no_active(self):
-        from core.browser_service import BrowserService
+        from core.browser.browser_service import BrowserService
         service = BrowserService()
         result = service._get_page(None)
         assert result is None
@@ -194,7 +194,7 @@ class TestClosePageInternal:
     """_close_page_internal() removes from pool and closes page."""
 
     def test_removes_from_pool(self):
-        from core.browser_service import BrowserService
+        from core.browser.browser_service import BrowserService
         service = BrowserService()
         mock_page = MagicMock()
         mock_page.is_closed.return_value = False
@@ -212,7 +212,7 @@ class TestGetCookiesScope:
     """get_cookies 只读当前站点，敏感值掩码。"""
 
     def _service(self, page):
-        from core.browser_service import BrowserService
+        from core.browser.browser_service import BrowserService
         service = BrowserService()
         service._execute_operation = lambda name, func, tab_index=None: func(page)
         return service
@@ -277,7 +277,7 @@ class TestExecuteScriptErrors:
     """execute_script 对顶层 return 给出可操作提示。"""
 
     def test_illegal_return_hint(self):
-        from core.browser_service import BrowserService
+        from core.browser.browser_service import BrowserService
         page = MagicMock()
         page.evaluate.side_effect = Exception("SyntaxError: Illegal return statement")
         service = BrowserService()
@@ -295,7 +295,7 @@ class TestCloseTabDefault:
     def test_defaults_to_active_tab(self):
         from unittest.mock import MagicMock
 
-        from core.browser_service import BrowserService
+        from core.browser.browser_service import BrowserService
         service = BrowserService()
         page = MagicMock()
         page.is_closed.return_value = False
@@ -311,7 +311,7 @@ class TestCloseTabDefault:
         assert 1 not in service._page_pool
 
     def test_no_active_tab_returns_error(self):
-        from core.browser_service import BrowserService
+        from core.browser.browser_service import BrowserService
         service = BrowserService()
         service._run_in_worker = lambda func: func()
 
@@ -325,7 +325,7 @@ class TestValidateNavigateUrl:
     """check_navigate_url() scheme/SSRF 过滤（A30/SEC-17）。"""
 
     def _validate(self, url):
-        from core.browser_url_policy import check_navigate_url
+        from core.browser.browser_url_policy import check_navigate_url
         return check_navigate_url(url)
 
     def test_public_http_https_allowed(self):
@@ -375,18 +375,18 @@ class TestValidateNavigateUrl:
     # ─── 批准（allow_non_public）只解锁私网判定 ───────────────────
 
     def test_private_allowed_when_approved(self):
-        from core.browser_url_policy import check_navigate_url
+        from core.browser.browser_url_policy import check_navigate_url
         for url in ("http://127.0.0.1:8080/", "http://192.168.1.5/", "http://localhost:9000/"):
             assert check_navigate_url(url, allow_non_public=True) is None
 
     def test_scheme_still_rejected_when_approved(self):
-        from core.browser_url_policy import check_navigate_url
+        from core.browser.browser_url_policy import check_navigate_url
         for url in ("file:///etc/passwd", "data:text/html,x", "javascript:alert(1)"):
             reason = check_navigate_url(url, allow_non_public=True)
             assert reason and "scheme" in reason
 
     def test_metadata_endpoints_rejected_even_when_approved(self):
-        from core.browser_url_policy import check_navigate_url
+        from core.browser.browser_url_policy import check_navigate_url
         for url in (
             "http://169.254.169.254/latest/meta-data/",
             "http://metadata.google.internal/",
@@ -400,12 +400,12 @@ class TestCdpPortFallback:
     """W11/W12: CDP 端口占用/冲突处理（不启动真实 Chrome）。"""
 
     def test_cdp_port_defaults_to_9222(self):
-        from core.browser_service import DEFAULT_CDP_PORT, BrowserService
+        from core.browser.browser_service import DEFAULT_CDP_PORT, BrowserService
         service = BrowserService()
         assert service._cdp_port == DEFAULT_CDP_PORT
 
     def test_pick_free_port_returns_unlistening_port(self):
-        from core.browser_service import BrowserService
+        from core.browser.browser_service import BrowserService
         service = BrowserService()
         with patch.object(service, "_is_port_listening", return_value=False):
             port = service._pick_free_port()
@@ -413,45 +413,45 @@ class TestCdpPortFallback:
 
     def test_find_pid_by_port_parses_netstat(self):
         """从 netstat 输出解析出监听端口的 PID（Windows）。"""
-        from core.browser_service import BrowserService
+        from core.browser.browser_service import BrowserService
         service = BrowserService()
         fake_output = (
             "  TCP    127.0.0.1:9222    0.0.0.0:0    LISTENING    4321\n"
             "  TCP    127.0.0.1:8080    0.0.0.0:0    LISTENING    1234\n"
         )
-        with patch("core.browser_chrome.sys.platform", "win32"), \
-             patch("core.browser_chrome.subprocess.run") as mock_run:
+        with patch("core.browser.browser_chrome.sys.platform", "win32"), \
+             patch("core.browser.browser_chrome.subprocess.run") as mock_run:
             mock_run.return_value = MagicMock(stdout=fake_output, text=True)
             assert service._find_pid_by_port(9222) == 4321
             assert service._find_pid_by_port(9999) is None
 
     def test_pid_uses_our_profile_true_when_matching(self):
         """进程命令行包含本项目 profile 时判定为自有 Chrome。"""
-        from core.browser_service import BrowserService
+        from core.browser.browser_service import BrowserService
         service = BrowserService()
         profile = service._chrome_profile_dir.replace("/", "\\").lower()
         cmdline = f'"C:\\fake\\chrome.exe" --user-data-dir={profile}'
-        with patch("core.browser_chrome.sys.platform", "win32"), \
-             patch("core.browser_chrome.subprocess.run") as mock_run:
+        with patch("core.browser.browser_chrome.sys.platform", "win32"), \
+             patch("core.browser.browser_chrome.subprocess.run") as mock_run:
             mock_run.return_value = MagicMock(stdout=cmdline, text=True)
             assert service._pid_uses_our_profile(4321) is True
 
     def test_pid_uses_our_profile_false_when_foreign(self):
         """进程命令行是用户个人 Chrome profile 时判定为外部进程。"""
-        from core.browser_service import BrowserService
+        from core.browser.browser_service import BrowserService
         service = BrowserService()
         cmdline = (
             '"C:\\Users\\me\\chrome.exe" '
             '--user-data-dir=C:\\Users\\me\\AppData\\Local\\Google\\Chrome\\User Data'
         )
-        with patch("core.browser_chrome.sys.platform", "win32"), \
-             patch("core.browser_chrome.subprocess.run") as mock_run:
+        with patch("core.browser.browser_chrome.sys.platform", "win32"), \
+             patch("core.browser.browser_chrome.subprocess.run") as mock_run:
             mock_run.return_value = MagicMock(stdout=cmdline, text=True)
             assert service._pid_uses_our_profile(4321) is False
 
     def test_start_chrome_foreign_chrome_switches_to_random_port(self, tmp_path):
         """W12: 端口上是非本项目 Chrome（foreign profile）时，切换到随机端口启动自己的 Chrome。"""
-        from core.browser_service import BrowserService
+        from core.browser.browser_service import BrowserService
         service = BrowserService()
         service._chrome_process = None
         service._cdp_port = 9222
@@ -465,8 +465,8 @@ class TestCdpPortFallback:
              patch.object(service, "_find_chrome_process_by_profile", return_value=None), \
              patch.object(service, "_pick_free_port", return_value=9500), \
              patch.object(service, "_find_browser", return_value="C:\\fake\\chrome.exe"), \
-             patch("core.browser_service.subprocess.Popen", return_value=mock_proc), \
-             patch("core.browser_service.time.sleep"):
+             patch("core.browser.browser_service.subprocess.Popen", return_value=mock_proc), \
+             patch("core.browser.browser_service.time.sleep"):
             success, _msg = service._start_chrome(9222)
 
         assert success is True
@@ -475,7 +475,7 @@ class TestCdpPortFallback:
 
     def test_start_chrome_kills_stale_own_chrome_on_cdp_failure(self):
         """W11: 端口被本项目 profile 的旧 Chrome 占用且 CDP 连不上时，记录 PID 并 kill。"""
-        from core.browser_service import BrowserService
+        from core.browser.browser_service import BrowserService
         service = BrowserService()
         service._chrome_process = None
         service._cdp_port = 9222
@@ -494,7 +494,7 @@ class TestCdpPortFallback:
 
     def test_start_chrome_launcher_exit_waits_for_browser(self, tmp_path):
         """launcher 以 code 0 退出后继续等 CDP：reset 后首次启动的偶发失败。"""
-        from core.browser_service import BrowserService
+        from core.browser.browser_service import BrowserService
         service = BrowserService()
         service._chrome_process = None
         service._cdp_port = 9222
@@ -510,8 +510,8 @@ class TestCdpPortFallback:
              patch.object(service, "_find_chrome_process_by_profile",
                           return_value=browser_ref), \
              patch.object(service, "_find_browser", return_value="C:\\fake\\chrome.exe"), \
-             patch("core.browser_service.subprocess.Popen", return_value=mock_proc), \
-             patch("core.browser_service.time.sleep"):
+             patch("core.browser.browser_service.subprocess.Popen", return_value=mock_proc), \
+             patch("core.browser.browser_service.time.sleep"):
             success, msg = service._start_chrome(9222)
 
         assert success is True, msg
@@ -519,7 +519,7 @@ class TestCdpPortFallback:
 
     def test_start_chrome_foreign_process_not_killed_switches_port(self):
         """W11: 端口被非本项目进程占用且 CDP 连不上时，不误杀，改用随机端口。"""
-        from core.browser_service import BrowserService
+        from core.browser.browser_service import BrowserService
         service = BrowserService()
         service._chrome_process = None
         service._cdp_port = 9222
@@ -541,7 +541,7 @@ class TestWaitForTimeoutAlignment:
     """wait_for 的等待必须小于 worker 预算，否则结果被丢弃、线程继续被占住。"""
 
     def test_clamps_model_timeout_to_worker_budget(self):
-        from core.browser_service import _WAIT_FOR_MAX_TIMEOUT_MS, BrowserService
+        from core.browser.browser_service import _WAIT_FOR_MAX_TIMEOUT_MS, BrowserService
 
         service = BrowserService.__new__(BrowserService)
         captured = {}
@@ -559,7 +559,7 @@ class TestWaitForTimeoutAlignment:
         assert captured["worker_timeout"] < 120
 
     def test_short_timeout_kept(self):
-        from core.browser_service import BrowserService
+        from core.browser.browser_service import BrowserService
 
         service = BrowserService.__new__(BrowserService)
         captured = {}
@@ -577,7 +577,7 @@ class TestWorkerTimeoutMessaging:
     """worker 超时返回可操作错误（弹窗提示 + reset 指引）。"""
 
     def test_operation_timeout_returns_actionable_error(self):
-        from core.browser_service import BrowserService
+        from core.browser.browser_service import BrowserService
 
         service = BrowserService()
         with patch.object(service, "_run_in_worker",
@@ -588,7 +588,7 @@ class TestWorkerTimeoutMessaging:
         assert "native dialog" in result.output
 
     def test_navigate_timeout_returns_actionable_error(self):
-        from core.browser_service import BrowserService
+        from core.browser.browser_service import BrowserService
 
         service = BrowserService()
         with patch.object(service, "_run_in_worker",
@@ -599,7 +599,7 @@ class TestWorkerTimeoutMessaging:
 
     def test_navigate_worker_budget_follows_timeout_ms(self):
         """显式传入的 timeout_ms 必须放大 worker 预算，否则在默认 80s 就被截断。"""
-        from core.browser_service import BrowserService
+        from core.browser.browser_service import BrowserService
 
         service = BrowserService()
         with patch.object(service, "_run_in_worker",
@@ -618,8 +618,8 @@ class TestWorkerRecovery:
         import threading as _threading
         import time
 
-        import core.browser_service as mod
-        from core.browser_service import BrowserService
+        import core.browser.browser_service as mod
+        from core.browser.browser_service import BrowserService
 
         service = BrowserService()
         block = _threading.Event()
@@ -650,7 +650,7 @@ class TestResetAction:
     """browser(action='reset')：手动恢复入口。"""
 
     def test_reset_invalidates_and_returns_ok(self):
-        from core.browser_service import BrowserService
+        from core.browser.browser_service import BrowserService
 
         service = BrowserService()
         with patch.object(service, "_kill_chrome_internal") as kill, \
@@ -661,7 +661,7 @@ class TestResetAction:
         kill.assert_called_once()
 
     def test_reset_while_recovering_is_rejected(self):
-        from core.browser_service import BrowserService
+        from core.browser.browser_service import BrowserService
 
         service = BrowserService()
         service._recovering = True
@@ -680,7 +680,7 @@ class TestKillChromeSafety:
 
     @staticmethod
     def _service_with_process(pid=4321, alive=True):
-        from core.browser_service import BrowserService
+        from core.browser.browser_service import BrowserService
 
         service = BrowserService()
         proc = MagicMock()
@@ -691,7 +691,7 @@ class TestKillChromeSafety:
 
     def test_returns_false_when_nothing_to_kill(self):
         """没有可杀的进程：返回 False（调用方据此决定是否报「关闭浏览器」）。"""
-        from core.browser_service import BrowserService
+        from core.browser.browser_service import BrowserService
         service = BrowserService()
         with patch.object(service, "_find_chrome_process_by_profile", return_value=None), \
              patch.object(service, "_is_port_listening", return_value=False), \
@@ -702,7 +702,7 @@ class TestKillChromeSafety:
         service = self._service_with_process()
         with patch.object(service, "_pid_uses_our_profile", return_value=False), \
              patch.object(service, "_remove_chrome_locks") as locks, \
-             patch("core.browser_chrome.subprocess.run") as run:
+             patch("core.browser.browser_chrome.subprocess.run") as run:
             service._kill_chrome_internal()
 
         run.assert_not_called()  # 没有 taskkill / os.kill
@@ -713,7 +713,7 @@ class TestKillChromeSafety:
         service = self._service_with_process(alive=False)
         with patch.object(service, "_pid_uses_our_profile") as profile, \
              patch.object(service, "_remove_chrome_locks"), \
-             patch("core.browser_chrome.subprocess.run") as run:
+             patch("core.browser.browser_chrome.subprocess.run") as run:
             service._kill_chrome_internal()
 
         profile.assert_not_called()  # 已退出：不再按旧 PID 探测/杀
@@ -726,7 +726,7 @@ class TestKillChromeSafety:
         with patch.object(service, "_pid_uses_our_profile", return_value=True), \
              patch.object(service, "_is_port_listening", return_value=False), \
              patch.object(service, "_remove_chrome_locks"), \
-             patch("core.browser_chrome.subprocess.run") as run:
+             patch("core.browser.browser_chrome.subprocess.run") as run:
             run.return_value = MagicMock(returncode=0)
             service._kill_chrome_internal()
 
@@ -739,7 +739,7 @@ class TestKillChromeSafety:
 
 class TestIdleCloseAndExternalAttach:
     def test_disconnect_does_not_close_external_browser(self):
-        from core.browser_service import BrowserService
+        from core.browser.browser_service import BrowserService
         service = BrowserService()
         browser = MagicMock()
         service._browser = browser
@@ -750,12 +750,12 @@ class TestIdleCloseAndExternalAttach:
         assert service._external_cdp is False
 
     def test_close_idle_browser_kills_chrome(self, caplog):
-        from core.browser_service import BrowserService
+        from core.browser.browser_service import BrowserService
         service = BrowserService()
         service._browser = MagicMock()
         service._chrome_process = MagicMock()
         with patch.object(service, "_kill_chrome_internal", return_value=True) as kill, \
-             caplog.at_level(logging.INFO, logger="core.browser_service"):
+             caplog.at_level(logging.INFO, logger="core.browser.browser_service"):
             service._close_idle_browser()
         kill.assert_called_once()
         assert "关闭浏览器" in caplog.text
@@ -763,18 +763,18 @@ class TestIdleCloseAndExternalAttach:
 
     def test_close_idle_browser_no_log_when_nothing_killed(self, caplog):
         """浏览器没开（未杀到 Chrome）：不能打印「关闭浏览器」。"""
-        from core.browser_service import BrowserService
+        from core.browser.browser_service import BrowserService
         service = BrowserService()
         service._playwright = MagicMock()  # 只有 Playwright 驱动在跑
         with patch.object(service, "_kill_chrome_internal", return_value=False), \
-             caplog.at_level(logging.INFO, logger="core.browser_service"):
+             caplog.at_level(logging.INFO, logger="core.browser.browser_service"):
             service._close_idle_browser()
         assert "关闭浏览器" not in caplog.text
 
 
 class TestAttachedBrowserLifecycle:
     def test_connect_browser_records_existing_pid(self):
-        from core.browser_service import BrowserService
+        from core.browser.browser_service import BrowserService
         service = BrowserService()
         ref = MagicMock()
         service._playwright = MagicMock()
@@ -786,7 +786,7 @@ class TestAttachedBrowserLifecycle:
         assert service._external_cdp is False
 
     def test_new_page_retries_after_target_closed(self):
-        from core.browser_service import BrowserService
+        from core.browser.browser_service import BrowserService
         service = BrowserService()
         old_context = MagicMock()
         old_context.new_page.side_effect = Exception(
@@ -808,7 +808,7 @@ class TestSessionIsolation:
     """Phase 3：会话各自的 tab 池 / worker；超时只复位本会话。"""
 
     def test_sessions_have_separate_tabs_and_workers(self):
-        from core.browser_service import BrowserService
+        from core.browser.browser_service import BrowserService
 
         service = BrowserService()
         a = service._session_for("session-a")
@@ -826,7 +826,7 @@ class TestSessionIsolation:
         assert 1 not in b.tabs.pages
 
     def test_release_session_stops_worker_and_forgets_state(self):
-        from core.browser_service import BrowserService
+        from core.browser.browser_service import BrowserService
 
         service = BrowserService()
         sess = service._session_for("session-to-release")
@@ -843,8 +843,8 @@ class TestSessionIsolation:
         import threading as _threading
         import time
 
-        import core.browser_service as mod
-        from core.browser_service import BrowserService
+        import core.browser.browser_service as mod
+        from core.browser.browser_service import BrowserService
 
         service = BrowserService()
         a = service._session_for("session-a")
@@ -875,13 +875,13 @@ class TestChromeCommand:
     """浏览器启动参数：HTTPS-First 与同步弹窗关闭。"""
 
     def test_disables_https_first_upgrade(self):
-        from core.browser_chrome import build_chrome_command
+        from core.browser.browser_chrome import build_chrome_command
         cmd = build_chrome_command("msedge.exe", 9222, "C:/profile")
         features = next(a for a in cmd if a.startswith("--disable-features="))
         assert "HttpsFirstBalancedModeAutoEnable" in features
 
     def test_disables_sync_and_sync_consent(self):
-        from core.browser_chrome import build_chrome_command
+        from core.browser.browser_chrome import build_chrome_command
         cmd = build_chrome_command("msedge.exe", 9222, "C:/profile")
         features = next(a for a in cmd if a.startswith("--disable-features="))
         assert "msEdgeSyncConsent" in features

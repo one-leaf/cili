@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Callable
 
 from core.fs_utils import atomic_write_json, keyed_lock, load_json_or_backup
-from core.session_modes import SESSION_MODES
+from core.session.session_modes import SESSION_MODES
 
 logger = logging.getLogger(__name__)
 
@@ -178,3 +178,42 @@ def save_account_state(
     except OSError as e:
         logger.warning(f"[{log_tag}] 保存状态失败: {e}")
         return False
+
+
+@dataclass
+class ChannelStateStore:
+    """一个接入端的账号状态库（路径 / 旧字段名 / 日志前缀 / 会话标题）。
+
+    QQ 与微信的 ``state.py`` 曾经是 76 行逐字相同的转发样板，只差四个常量；
+    用这个对象把差异收成数据，两个接入端各建一个实例即可。
+    子类化的 Chat/Account 类型保持独立（各自 dataclass 名出现在类型标注里）。
+    """
+
+    state_path: Callable[[], Path]
+    account_cls: type[AccountState]
+    legacy_owner_key: str
+    log_tag: str
+    channel: str
+    session_title: str
+
+    def load(self, account_id: str) -> AccountState:
+        return load_account_state(
+            account_id, state_path=self.state_path,
+            account_cls=self.account_cls, legacy_owner_key=self.legacy_owner_key,
+        )
+
+    def save(self, account_id: str, account: AccountState) -> bool:
+        return save_account_state(
+            account_id, account, state_path=self.state_path,
+            legacy_owner_key=self.legacy_owner_key, log_tag=self.log_tag,
+        )
+
+    def ensure_session(self, account: AccountState, chat_id: str, cfg, *,
+                       account_id: str = "") -> ChatState:
+        from interfaces.common.session_routing import ensure_session
+
+        return ensure_session(
+            account, chat_id, cfg,
+            session_title=self.session_title, log_tag=self.log_tag,
+            channel=self.channel, account_id=account_id,
+        )

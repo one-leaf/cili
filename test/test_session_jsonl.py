@@ -10,7 +10,7 @@ import threading
 from pathlib import Path
 
 from core.migration import migrate_session_to_new_layout
-from core.session import (
+from core.session.session import (
     MESSAGES_FILE,
     SessionStore,
     build_model_messages,

@@ -5,6 +5,8 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
+from core.fs_utils import is_path_within
+
 
 class MediaError(Exception):
     """出站媒体处理失败（文案可直接给用户看）。"""
@@ -18,11 +20,7 @@ def validate_media_path(path: str | Path, workspace_root: str | Path) -> Path:
     """
     target = Path(os.path.realpath(str(path)))
     root = Path(os.path.realpath(str(workspace_root)))
-    try:
-        inside = os.path.commonpath([str(target), str(root)]) == str(root)
-    except ValueError:
-        inside = False
-    if not inside:
+    if not is_path_within(str(target), str(root)):
         raise MediaError(f"文件不在工作区内：{path}")
     if not target.is_file():
         raise MediaError(f"文件不存在：{path}")

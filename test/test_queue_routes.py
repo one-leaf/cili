@@ -8,7 +8,7 @@ import pytest
 from fastapi import HTTPException
 
 import web.routes_chat as routes_chat
-from core.turn_queue import QueuedTurn, turn_queue
+from core.turn.turn_queue import QueuedTurn, turn_queue
 
 
 def _key():

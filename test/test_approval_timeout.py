@@ -232,7 +232,7 @@ class TestPrepareTurn:
         )
 
     def test_abort_text_ends_turn(self, tmp_path):
-        from core.turn_dispatch import prepare_turn
+        from core.turn.turn_dispatch import prepare_turn
         messages, permission = _approval_messages(deadline_ts=time.time() + 3600)
         session = FakeSession(messages, tmp_path)
         runner = self._runner(session)
@@ -244,7 +244,7 @@ class TestPrepareTurn:
         assert session.messages[1]["content"][0]["_meta"]["outcome"] == "aborted"
 
     def test_expired_falls_back_to_new_message(self, tmp_path):
-        from core.turn_dispatch import prepare_turn
+        from core.turn.turn_dispatch import prepare_turn
         messages, permission = _approval_messages(deadline_ts=time.time() - 1)
         session = FakeSession(messages, tmp_path)
         runner = self._runner(session)
@@ -256,7 +256,7 @@ class TestPrepareTurn:
 
     def test_unknown_text_is_new_message_and_keeps_card(self, tmp_path):
         """P2-11：非审批 label 的输入是普通指令，不能被「未知文本=拒绝」吞掉。"""
-        from core.turn_dispatch import prepare_turn
+        from core.turn.turn_dispatch import prepare_turn
         messages, permission = _approval_messages(deadline_ts=time.time() + 3600)
         session = FakeSession(messages, tmp_path)
         runner = self._runner(session)
@@ -401,7 +401,7 @@ class TestPermissionCard:
         from core.permission_settings import PermissionConfig
 
         monkeypatch.setattr(
-            "core.session_runner.get_permission_config",
+            "core.session.session_runner.get_permission_config",
             lambda _cfg: PermissionConfig.from_dict({
                 "approval": {"timeout_seconds": 120, "auto_resume": "web"}
             }),

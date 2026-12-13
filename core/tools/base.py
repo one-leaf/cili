@@ -24,9 +24,7 @@ from core.tool_limits import (
     TOOL_RESULT_MAX_CHARS,
 )
 from core.tool_output import save_tool_output
-from core.tools.background import BackgroundMixin
 from core.tools.result import ToolResult
-from core.tools.shell import ShellMixin
 
 # 提示注入防护（SEC-18）：UNTRUSTED_DATA_BEGIN/END 定义在 core/untrusted.py，
 # 这里 import 后继续作为兼容出口（工具与测试从 core.tools.base 引用）。
@@ -51,7 +49,7 @@ class SessionHandle(Protocol):
     session_dir: Path | None
 
 
-class Tool(ShellMixin, BackgroundMixin):
+class Tool:
     """Base class for all tools."""
 
     name: str = ""

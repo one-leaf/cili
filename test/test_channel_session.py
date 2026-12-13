@@ -12,9 +12,9 @@ from types import SimpleNamespace
 import pytest
 
 import core.paths as paths_mod
-import core.workspace_migration as workspace_migration
+import core.workspace.workspace_migration as workspace_migration
 from core.channels import marker_metadata, session_marker
-from core.session import SessionStore, read_meta
+from core.session.session import SessionStore, read_meta
 
 # ─── 工具 ─────────────────────────────────────────────────────────────
 
@@ -30,8 +30,8 @@ def ws(tmp_path, monkeypatch):
         return {"uuid": u, "workspace_name": u, "directory": str(tmp_path)} \
             if u == uuid else None
 
-    # 两处都要打：core.workspaces（state 层惰性 import）与 commands（模块级 import 已绑定）
-    import core.workspaces as workspaces_mod
+    # 两处都要打：core.workspace.workspaces（state 层惰性 import）与 commands（模块级 import 已绑定）
+    import core.workspace.workspaces as workspaces_mod
     monkeypatch.setattr(workspaces_mod, "get_workspace_data_dir", lambda u: Path(tmp_path) / u)
     monkeypatch.setattr(workspaces_mod, "find_workspace_entry", _entry)
     monkeypatch.setattr(workspace_migration, "ensure_default_workspace", lambda: uuid)
@@ -116,7 +116,7 @@ class TestResolve:
         hidden_sid = _make_session(
             tmp_path, "隐藏", {**marker_metadata("web"), "hidden": True})
         # 让 hidden 的 updated_at 最新（list_sessions 已按它排序）
-        from core.session import SessionStore as SS
+        from core.session.session import SessionStore as SS
         store = SS.load_session(hidden_sid, _sessions_dir(tmp_path))
         store.rename("隐藏最新")
         store.set_hidden(True)

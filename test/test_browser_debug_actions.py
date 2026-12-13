@@ -6,7 +6,7 @@ import time
 from collections import deque
 from unittest.mock import MagicMock, patch
 
-from core.browser_service import (
+from core.browser.browser_service import (
     _capture_failed_request,
     _log_route,
     _route_logged,
@@ -14,7 +14,7 @@ from core.browser_service import (
 
 
 def _service(tmp_path="C:\\proj"):
-    from core.browser_service import BrowserService
+    from core.browser.browser_service import BrowserService
 
     service = BrowserService.__new__(BrowserService)
     # 会话容器必须先建立，否则 _SESSION_ATTR_MAP 中的字段会被写成实例属性、
@@ -304,7 +304,7 @@ class TestStorageActions:
 
     def test_sensitive_key_rules_consistent_across_kinds(self):
         """同一键名在 localStorage 与 cookie 下应得到相同判定（tt_sess 曾相反）。"""
-        from core.browser_service import _cookie_sensitive, _storage_sensitive
+        from core.browser.browser_service import _cookie_sensitive, _storage_sensitive
         for name in ("tt_sess", "tt_session", "tt_csrf", "tt_login"):
             assert _storage_sensitive(name) is True
             assert _cookie_sensitive(name, http_only=False) is True

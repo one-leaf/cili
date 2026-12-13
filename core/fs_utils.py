@@ -60,7 +60,7 @@ WINDOWS_RESERVED_NAMES = frozenset({
 
 def os_temp_root() -> str:
     """进程环境的临时目录根（realpath 后），作为路径白名单安全区。"""
-    from core.temp_dirs import temp_root
+    from core.platform.temp_dirs import temp_root
 
     return temp_root()
 

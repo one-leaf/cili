@@ -10,7 +10,7 @@ import logging
 import os
 
 from core.outbox import OutboxFile, drain_files
-from core.session import session_key
+from core.session.session import session_key
 
 logger = logging.getLogger(__name__)
 

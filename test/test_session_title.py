@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import pytest
 
 from core.llm.types import LLMResponse, TextBlock
-from core.session_title import (
+from core.session.session_title import (
     _clean_title,
     _strip_code_fence,
     _trim_to_budget,

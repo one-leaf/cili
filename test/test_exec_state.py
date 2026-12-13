@@ -8,7 +8,7 @@ import json
 
 import pytest
 
-from core.exec_state import TERMINAL, ExecPhase, ExecStatus, is_terminal
+from core.turn.exec_state import TERMINAL, ExecPhase, ExecStatus, is_terminal
 
 
 def test_status_values_match_contract():

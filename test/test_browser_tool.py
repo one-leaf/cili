@@ -106,13 +106,13 @@ class TestBrowserToolSchemaAndParsing:
 
     def test_upload_schema_exposes_path(self):
         """upload 实现要求 path，schema 必须暴露它，否则模型无从传参（曾整条不可用）。"""
-        from core.tools.browser_actions import BrowserTool
+        from core.tools.browser.tools import BrowserFileTool
 
-        assert "path" in BrowserTool.parameters["properties"]
+        assert "path" in BrowserFileTool.parameters["properties"]
 
     def test_nameless_interactive_element_gets_ref(self):
         """原生 AI 快照会给无名交互元素也分配 ref（可见即可寻址）。"""
-        from core.browser_snapshot import extract_ref_map
+        from core.browser.browser_snapshot import extract_ref_map
 
         yaml_text = "\n".join([
             "- banner [ref=e1]:",
@@ -136,7 +136,7 @@ class TestBrowserToolSchemaAndParsing:
         TypeError（Page.evaluate() takes from 2 to 3 positional arguments but 5
         were given），功能整条不可用。这里用与 Playwright 同签名的假 page 钉住。
         """
-        from core import browser_service as bs
+        from core.browser import browser_service as bs
 
         captured = {}
 
@@ -162,7 +162,7 @@ class TestBrowserToolSchemaAndParsing:
         """ref 定位走 Playwright aria-ref，iframe 的 f1e2 也在 page 级解析。"""
         from unittest.mock import MagicMock
 
-        from core import browser_service as bs
+        from core.browser import browser_service as bs
 
         page = MagicMock()
 
@@ -179,6 +179,6 @@ class TestBrowserToolSchemaAndParsing:
 
     def test_reset_action_exposed(self):
         """被原生弹窗/渲染器卡死时的恢复入口必须对模型可见。"""
-        from core.tools.browser_actions import BrowserTool
+        from core.tools.browser.tools import BrowserResetTool
 
-        assert "reset" in BrowserTool.parameters["properties"]["action"]["enum"]
+        assert BrowserResetTool.action == "reset"

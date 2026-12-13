@@ -1,52 +1,22 @@
 """统一工具注册表：角色白名单驱动的工具实例化。
 
-TOOL_REGISTRY 把工具名映射到工厂函数；create_tools() 按角色配置中的
-tools 白名单顺序实例化。取代旧的 shared/root/sub 分层硬编码工厂。
+工具以声明表（``TOOL_SPECS``）描述：名字 → (模块, 类名, 是否需要 config,
+是否需要权限)。``TOOL_REGISTRY`` 是惰性映射，只有真正取用某个工具时才导入它的
+模块——这样 ``from core.tools import create_tools`` 不会把 34 个工具的重依赖
+（pypdf / requests / imaplib / browser）全部拉起。create_tools() 按角色配置中的
+tools 白名单顺序实例化。
 """
 
 from __future__ import annotations
 
 import logging
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from typing import Any, Callable
 
 from core.config import Config
 from core.role_config import RoleConfig, load_role
-from core.tools.ask_user import AskUserTool
 from core.tools.base import Tool
-from core.tools.bash import BashTool
-from core.tools.browser import BROWSER_TOOL_CLASSES
-from core.tools.clock import ClockTool
-from core.tools.cron import CronTool
-from core.tools.deepseek_web import DeepSeekReadUrlTool, DeepSeekWebSearchTool
-from core.tools.edit import EditTool
-from core.tools.glob import GlobTool
-from core.tools.grep import GrepTool
-from core.tools.latex import LatexTool
-from core.tools.mail import MailTool, usable_accounts
-from core.tools.memory import MemoryTool
-from core.tools.message_bus import MessageBusTool
-from core.tools.office2pdf import Office2PDFTool
-from core.tools.pdf2markdown import PDF2MarkdownTool
-from core.tools.pwsh import PwshTool
-from core.tools.python import PythonTool
-from core.tools.read import ReadTool
-from core.tools.read_tool_result import ReadToolResultTool
-from core.tools.runtime_status import RuntimeStatusTool
-from core.tools.send_notification import SendNotificationTool
-from core.tools.send_user_file import SendUserFileTool
-from core.tools.session_search import SessionSearchTool
-from core.tools.skill import SkillTool
-from core.tools.temp import TempTool
-from core.tools.textbook_find import TextbookFindTool
-from core.tools.textbook_outline import TextbookOutlineTool
-from core.tools.textbook_read import TextbookReadTool
-from core.tools.textbook_search import TextbookSearchTool
-from core.tools.todo import TodoWriteTool
-from core.tools.tool_search import ToolSearchTool
-from core.tools.web_search import WebSearchTool
-from core.tools.workflow import WorkflowTool
-from core.tools.write import WriteTool
 
 logger = logging.getLogger(__name__)
 
@@ -68,6 +38,8 @@ Factory = Callable[[ToolBuildContext], Tool]
 
 
 def _make_skill(ctx: ToolBuildContext) -> Tool:
+    from core.tools.skill import SkillTool
+
     return SkillTool(
         role=ctx.role_cfg.name,
         cwd=ctx.cwd, workspace_uuid=ctx.workspace_uuid, session=ctx.session,
@@ -90,81 +62,166 @@ def tool_factory(cls: type, *, needs_config: bool = False,
     return factory
 
 
-# 工具类清单（能力集合用）。AgentTool 不在此处：它依赖 session_runner，
-# 若由本模块顶层导入会形成 tools.registry ↔ tools.agent ↔ session_runner 环；
-# 改由装配点 core/tools/__init__.py 调 register_tool() 登记。
-_TOOL_CLASSES: list[type[Tool]] = [
-    AskUserTool, BashTool, *BROWSER_TOOL_CLASSES, ClockTool, CronTool,
-    DeepSeekReadUrlTool, DeepSeekWebSearchTool, EditTool, GlobTool, GrepTool,
-    LatexTool, MailTool, MemoryTool, MessageBusTool, Office2PDFTool,
-    PDF2MarkdownTool, PwshTool, PythonTool, ReadTool,
-    ReadToolResultTool, RuntimeStatusTool, SendNotificationTool, SendUserFileTool, SessionSearchTool,
-    SkillTool, TempTool,
-    TextbookFindTool, TextbookOutlineTool, TextbookReadTool,
-    TextbookSearchTool, TodoWriteTool, ToolSearchTool, WebSearchTool, WorkflowTool,
-    WriteTool,
-]
+# 工具声明表：工具名 → (所在模块, 类名, 是否需要 config, 是否需要权限)。
+TOOL_SPECS: dict[str, tuple[str, str, bool, bool]] = {
+    "read": ("core.tools.read", "ReadTool", False, True),
+    "write": ("core.tools.write", "WriteTool", False, True),
+    "edit": ("core.tools.edit", "EditTool", False, True),
+    "bash": ("core.tools.bash", "BashTool", False, True),
+    "pwsh": ("core.tools.pwsh", "PwshTool", False, True),
+    "grep": ("core.tools.grep", "GrepTool", False, True),
+    "glob": ("core.tools.glob", "GlobTool", False, True),
+    "web_search": ("core.tools.web_search", "WebSearchTool", True, False),
+    # DeepSeek 服务端联网工具（客户端包装；按模型门控，见 core/llm/deepseek_capabilities.py）
+    "deepseek_web_search": ("core.tools.deepseek_web", "DeepSeekWebSearchTool", False, False),
+    "deepseek_read_url": ("core.tools.deepseek_web", "DeepSeekReadUrlTool", False, False),
+    "memory": ("core.tools.memory", "MemoryTool", False, False),
+    "python": ("core.tools.python", "PythonTool", True, True),
+    "todo_write": ("core.tools.todo", "TodoWriteTool", False, False),
+    "latex": ("core.tools.latex", "LatexTool", False, True),
+    "message_bus": ("core.tools.message_bus", "MessageBusTool", False, False),
+    "cron": ("core.tools.cron", "CronTool", False, False),
+    "clock": ("core.tools.clock", "ClockTool", False, False),
+    "read_tool_result": ("core.tools.read_tool_result", "ReadToolResultTool", False, False),
+    "runtime_status": ("core.tools.runtime_status", "RuntimeStatusTool", True, False),
+    "session_search": ("core.tools.session_search", "SessionSearchTool", False, False),
+    "temp": ("core.tools.temp", "TempTool", False, False),
+    # 收发邮件：无可用账号时在 create_tools 里整体裁掉（见下方门控）
+    "mail": ("core.tools.mail", "MailTool", False, True),
+    "pdf2markdown": ("core.tools.pdf2markdown", "PDF2MarkdownTool", True, True),
+    "office2pdf": ("core.tools.office2pdf", "Office2PDFTool", False, True),
+    "skill": ("core.tools.skill", "SkillTool", False, False),
+    "ask_user": ("core.tools.ask_user", "AskUserTool", False, False),
+    "workflow": ("core.tools.workflow", "WorkflowTool", False, False),
+    "tool_search": ("core.tools.tool_search", "ToolSearchTool", False, False),
+    "textbook_find": ("core.tools.textbook_find", "TextbookFindTool", False, False),
+    "textbook_outline": ("core.tools.textbook_outline", "TextbookOutlineTool", False, False),
+    "textbook_read": ("core.tools.textbook_read", "TextbookReadTool", False, False),
+    "textbook_search": ("core.tools.textbook_search", "TextbookSearchTool", False, False),
+    # 接口专属（按回合门控，仅声明它的接入端回合可见）：把工作区内文件发给用户
+    "send_user_file": ("core.tools.send_user_file", "SendUserFileTool", False, False),
+    # 全局收件箱通知（master / worker / workflow 可用）
+    "send_notification": ("core.tools.send_notification", "SendNotificationTool", False, False),
+}
+
+# 不能按声明表造工厂的工具：需要额外的构造参数。
+_SPECIAL_FACTORIES: dict[str, Factory] = {"skill": _make_skill}
+
+# 浏览器工具是一组同类工具（一动作一工具）：模块给出类清单，批量展开。
+_BROWSER_SPECS: dict[str, tuple[str, str, bool, bool]] = {}
+
+# 由 register_tool() 登记的类（AgentTool 等：声明式表里没有，因依赖 session_runner
+# 而不能被本模块顶层导入）。
+_EXTRA_CLASSES: dict[str, type[Tool]] = {}
+
+_CLASS_CACHE: dict[str, type[Tool]] = {}
+_FACTORY_CACHE: dict[str, Factory] = {}
+
+
+def _browser_specs() -> dict[str, tuple[str, str, bool, bool]]:
+    """浏览器工具名 → 声明（首次取用该组工具时才导入浏览器模块）。"""
+    if not _BROWSER_SPECS:
+        from core.tools.browser.tools import BROWSER_TOOL_CLASSES
+
+        _BROWSER_SPECS.update({
+            cls.name: ("core.tools.browser.tools", cls.__name__, False, True)
+            for cls in BROWSER_TOOL_CLASSES
+        })
+    return _BROWSER_SPECS
+
+
+def _spec(name: str) -> tuple[str, str, bool, bool] | None:
+    return TOOL_SPECS.get(name) or _browser_specs().get(name)
+
+
+def _load_class(name: str) -> type[Tool] | None:
+    """按声明导入工具类（结果缓存）；未声明返回 None。"""
+    cls = _CLASS_CACHE.get(name) or _EXTRA_CLASSES.get(name)
+    if cls is not None:
+        return cls
+    spec = _spec(name)
+    if spec is None:
+        return None
+    from importlib import import_module
+
+    cls = getattr(import_module(spec[0]), spec[1])
+    _CLASS_CACHE[name] = cls
+    return cls
+
+
+def _all_names() -> Iterator[str]:
+    yield from TOOL_SPECS
+    yield from _browser_specs()
+    yield from _EXTRA_CLASSES
 
 
 def capability_tool_names(attr: str) -> frozenset[str]:
     """按类属性汇总工具名（如 ``mutates_workspace`` / ``streams_output``）。"""
-    return frozenset(
-        cls.name for cls in _TOOL_CLASSES if getattr(cls, attr, False)
-    )
+    names: set[str] = set()
+    for name in _all_names():
+        cls = _load_class(name)
+        if cls is not None and getattr(cls, attr, False):
+            names.add(name)
+    return frozenset(names)
 
 
-TOOL_REGISTRY: dict[str, Factory] = {
-    "read": tool_factory(ReadTool, needs_permission=True),
-    "write": tool_factory(WriteTool, needs_permission=True),
-    "edit": tool_factory(EditTool, needs_permission=True),
-    "bash": tool_factory(BashTool, needs_permission=True),
-    "pwsh": tool_factory(PwshTool, needs_permission=True),
-    "grep": tool_factory(GrepTool, needs_permission=True),
-    "glob": tool_factory(GlobTool, needs_permission=True),
-    **{
-        cls.name: tool_factory(cls, needs_permission=True)
-        for cls in BROWSER_TOOL_CLASSES
-    },
-    "web_search": tool_factory(WebSearchTool, needs_config=True),
-    # DeepSeek 服务端联网工具（客户端包装；按模型门控，见 core/llm/deepseek_capabilities.py）
-    "deepseek_web_search": tool_factory(DeepSeekWebSearchTool),
-    "deepseek_read_url": tool_factory(DeepSeekReadUrlTool),
-    "memory": tool_factory(MemoryTool),
-    "python": tool_factory(PythonTool, needs_config=True, needs_permission=True),
-    "todo_write": tool_factory(TodoWriteTool),
-    "latex": tool_factory(LatexTool, needs_permission=True),
-    "message_bus": tool_factory(MessageBusTool),
-    "cron": tool_factory(CronTool),
-    "clock": tool_factory(ClockTool),
-    "read_tool_result": tool_factory(ReadToolResultTool),
-    "runtime_status": tool_factory(RuntimeStatusTool, needs_config=True),
-    "session_search": tool_factory(SessionSearchTool),
-    "temp": tool_factory(TempTool),
-    # 收发邮件：无可用账号时在 create_tools 里整体裁掉（见下方门控）
-    "mail": tool_factory(MailTool, needs_permission=True),
-    "pdf2markdown": tool_factory(PDF2MarkdownTool, needs_config=True, needs_permission=True),
-    "office2pdf": tool_factory(Office2PDFTool, needs_permission=True),
-    "skill": _make_skill,
-    "ask_user": tool_factory(AskUserTool),
-    "workflow": tool_factory(WorkflowTool),
-    "tool_search": tool_factory(ToolSearchTool),
-    "textbook_find": tool_factory(TextbookFindTool),
-    "textbook_outline": tool_factory(TextbookOutlineTool),
-    "textbook_read": tool_factory(TextbookReadTool),
-    "textbook_search": tool_factory(TextbookSearchTool),
-    # 接口专属（按回合门控，仅声明它的接入端回合可见）：把工作区内文件发给用户
-    "send_user_file": tool_factory(SendUserFileTool),
-    # 全局收件箱通知（master / worker / workflow 可用）
-    "send_notification": tool_factory(SendNotificationTool),
-}
+class _LazyToolRegistry(Mapping[str, Factory]):
+    """工具名 → 工厂的惰性映射：取用某个名字时才导入对应工具模块。"""
+
+    def __getitem__(self, name: str) -> Factory:
+        factory = _FACTORY_CACHE.get(name)
+        if factory is not None:
+            return factory
+        if name in _SPECIAL_FACTORIES:
+            factory = _SPECIAL_FACTORIES[name]
+        else:
+            spec = _spec(name)
+            cls = _load_class(name)
+            if spec is None or cls is None:
+                raise KeyError(name)
+            factory = tool_factory(
+                cls, needs_config=spec[2], needs_permission=spec[3],
+            )
+        _FACTORY_CACHE[name] = factory
+        return factory
+
+    def __iter__(self) -> Iterator[str]:
+        return _all_names()
+
+    def __len__(self) -> int:
+        return len(TOOL_SPECS) + len(_browser_specs()) + len(_EXTRA_CLASSES)
+
+    def __contains__(self, name: object) -> bool:
+        return isinstance(name, str) and (
+            name in _FACTORY_CACHE or name in _SPECIAL_FACTORIES
+            or _spec(name) is not None or name in _EXTRA_CLASSES
+        )
+
+
+TOOL_REGISTRY: Mapping[str, Factory] = _LazyToolRegistry()
 
 
 def register_tool(cls: type[Tool], factory: Factory) -> None:
     """登记一个工具类与它的工厂（供装配点延迟注册需要重依赖的工具）。"""
-    if cls in _TOOL_CLASSES:
+    if _EXTRA_CLASSES.get(cls.name) is cls:
         return
-    _TOOL_CLASSES.append(cls)
-    TOOL_REGISTRY[cls.name] = factory
+    _EXTRA_CLASSES[cls.name] = cls
+    _CLASS_CACHE[cls.name] = cls
+    _FACTORY_CACHE[cls.name] = factory
+
+
+def _ensure_external_tools() -> None:
+    """补登记 registry 不能自己导入的工具（目前只有 AgentTool）。
+
+    正常路径由 ``core.tools`` 包入口的 ``__getattr__`` 完成；直接导入本模块的
+    调用方（测试、脚本）没有经过包入口，``create_tools`` 取不到时再补一次。
+    延迟导入：agent → session_runner → ... → registry，顶层导入会成环。
+    """
+    if "agent" in _EXTRA_CLASSES:
+        return
+    from core.tools import _ensure_registry
+
+    _ensure_registry()
 
 
 def _workflow_tool_allowed(session) -> bool:
@@ -205,16 +262,26 @@ def create_tools(
     )
     tools: list[Tool] = []
     for name in role_cfg.tools:
-        factory = TOOL_REGISTRY.get(name)
-        if factory is None:
-            logger.warning(f"[registry] 角色 {role_cfg.name!r} 白名单中的工具 {name!r} 未注册，已跳过")
-            continue
+        try:
+            factory = TOOL_REGISTRY[name]
+        except KeyError:
+            # AgentTool 不能写进声明表（依赖 session_runner，会成环）：由包入口的
+            # PEP 562 装配点登记。直接 import 本模块的调用方没经过那次登记，这里补一次。
+            _ensure_external_tools()
+            try:
+                factory = TOOL_REGISTRY[name]
+            except KeyError:
+                logger.warning(f"[registry] 角色 {role_cfg.name!r} 白名单中的工具 {name!r} 未注册，已跳过")
+                continue
         if name == "workflow" and not _workflow_tool_allowed(session):
             continue
         # 没有任何可用邮箱账号时工具整体不出现（有账号但都绑定其他工作区仍显示，
         # 调用时再返回「当前工作区无可用账号」，让模型能向用户解释原因）
-        if name == "mail" and not usable_accounts():
-            continue
+        if name == "mail":
+            from core.tools.mail import usable_accounts
+
+            if not usable_accounts():
+                continue
         try:
             tool = factory(ctx)
             tool.agent_role = role_cfg.name

@@ -9,7 +9,7 @@ import pytest
 
 pytestmark = pytest.mark.skipif(sys.platform != "win32", reason="仅 Windows")
 
-from core.win_locks import describe_holders  # noqa: E402
+from core.platform.win_locks import describe_holders  # noqa: E402
 
 
 def test_detect_own_open_file(tmp_path):
@@ -43,7 +43,7 @@ def test_detect_process_cwd_inside(tmp_path):
 
 def test_log_holders_only_for_lock_winerrors(monkeypatch, tmp_path):
     """只有 WinError 5/32 的 OSError 才触发占用诊断。"""
-    from core import workspace_relocation as relocation
+    from core.workspace import workspace_relocation as relocation
 
     calls = []
     monkeypatch.setattr(

@@ -129,7 +129,7 @@ def test_progress_emit_force_bypasses_throttle():
 
 def test_session_runner_methods_delegate(tmp_path):
     """三个方法仍可在 SessionRunner 上调用（薄委托，测试 patch 点不变）。"""
-    from core.session_runner import SessionRunner
+    from core.session.session_runner import SessionRunner
 
     runner = _runner(tmp_path)
     # 直接借用 SessionRunner 的方法实现

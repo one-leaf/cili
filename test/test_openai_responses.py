@@ -151,7 +151,7 @@ def test_serialize_default_reasoning_level():
 
 
 def test_serialize_filters_dynamic_boundary():
-    from core.prompt_builder import DYNAMIC_BOUNDARY
+    from core.prompt.prompt_builder import DYNAMIC_BOUNDARY
 
     adapter = OpenAIResponsesAdapter(make_config())
     body = adapter.serialize(

@@ -290,7 +290,7 @@ class TestPromptSection:
         _write_skill(builtin, "excel", name="Excel", description="表格")
         _write_skill(workspace, "report", name="周报", description="写周报")
 
-        from core.prompt_sections import _build_skills_section
+        from core.prompt.prompt_sections import _build_skills_section
 
         section = _build_skills_section("master", None, "test")
         assert "2 skills are installed" in section
@@ -303,7 +303,7 @@ class TestPromptSection:
     def test_prompt_skill_cache_invalidates_on_install(self, roots, monkeypatch):
         _, workspace = roots
 
-        from core.prompt_builder import _gen_skills
+        from core.prompt.prompt_builder import _gen_skills
 
         class Runner:
             role = "master"

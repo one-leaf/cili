@@ -5,11 +5,10 @@ from __future__ import annotations
 import asyncio
 import logging
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
 from core.org.service import get_org_service
-from web.deps import csrf_protect
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -69,7 +68,7 @@ async def org_status():
     return await asyncio.to_thread(get_org_service().status)
 
 
-@router.post("/api/org/discover", dependencies=[Depends(csrf_protect)])
+@router.post("/api/org/discover", dependencies=[])
 async def org_discover(payload: DiscoverRequest):
     try:
         orgs = await asyncio.to_thread(
@@ -80,7 +79,7 @@ async def org_discover(payload: DiscoverRequest):
         raise _http_error(exc) from exc
 
 
-@router.post("/api/org/sms/send", dependencies=[Depends(csrf_protect)])
+@router.post("/api/org/sms/send", dependencies=[])
 async def org_send_sms(payload: SmsSendRequest):
     try:
         data = await asyncio.to_thread(
@@ -94,7 +93,7 @@ async def org_send_sms(payload: SmsSendRequest):
         raise _http_error(exc) from exc
 
 
-@router.post("/api/org/login", dependencies=[Depends(csrf_protect)])
+@router.post("/api/org/login", dependencies=[])
 async def org_login(payload: OrgLoginRequest):
     try:
         status = await asyncio.to_thread(
@@ -110,11 +109,11 @@ async def org_login(payload: OrgLoginRequest):
         raise _http_error(exc) from exc
 
 
-@router.post("/api/org/sync", dependencies=[Depends(csrf_protect)])
+@router.post("/api/org/sync", dependencies=[])
 async def org_sync():
     return await asyncio.to_thread(get_org_service().sync, force=True, wait=True)
 
 
-@router.post("/api/org/logout", dependencies=[Depends(csrf_protect)])
+@router.post("/api/org/logout", dependencies=[])
 async def org_logout():
     return await asyncio.to_thread(get_org_service().logout)

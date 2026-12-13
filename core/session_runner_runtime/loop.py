@@ -25,7 +25,7 @@ from core.permission_settings import PermissionConfig, get_permission_config
 from core.security.permission_judge import JudgeDecision
 from core.security.permission_rules import build_granted_rule, implied_path_rules
 from core.security.permission_state import append_permission_audit
-from core.session import get_turn_user_intent, recent_user_texts
+from core.session.session import get_turn_user_intent, recent_user_texts
 from core.session_runner_runtime import hooks_bridge, prompts
 from core.session_runner_runtime.tool_batch import execute_tool_calls
 from core.tools.permission import (
@@ -133,7 +133,7 @@ class LoopPolicy:
 class LoopTurnState:
     """循环内的跨轮临时状态（不落盘，每次 _run_loop 重建）。
 
-    与 ``core.exec_state.ExecStatus`` 无关：后者是落盘的执行生命周期，
+    与 ``core.turn.exec_state.ExecStatus`` 无关：后者是落盘的执行生命周期，
     这里是熔断计数、审批待答等循环局部量。
     """
 
@@ -299,7 +299,7 @@ class Loop:
         ctx.reset_budget_flags()
         # 构建 pinned 任务消息（任务+计划，压缩免疫）
         ctx.add_message("user", ctx.build_task_message(), meta={"pinned": True})
-        from core import dynamic_context
+        from core.prompt import dynamic_context
         # pinned 任务落盘后写记忆/接口 baseline 与环境 system（与 interactive 同形）
         dynamic_context.ensure_baseline(runner)
         # 载荷与交互路径同形：严格签名 (state, reason, ...) 的监听器两个路径都能收
@@ -945,7 +945,7 @@ class Loop:
 
     def _steer_into_turn(self, steer: list[str]) -> None:
         """把 steer 文本写成 user 消息；下一轮 ``agent/pre-step`` 就会带上它。"""
-        from core import dynamic_context
+        from core.prompt import dynamic_context
 
         for text in steer:
             text = str(text or "").strip()

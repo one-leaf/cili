@@ -8,7 +8,7 @@ import threading
 import time
 from unittest.mock import MagicMock, patch
 
-from core.session_runner import SessionRunner
+from core.session.session_runner import SessionRunner
 
 
 def _make_mock_config(max_iterations=200):
@@ -22,8 +22,8 @@ def _make_runner(config=None, tools=None, **kwargs):
     """构造 Lite Agent，mock 掉工具实例化与 LLM client。"""
     if config is None:
         config = _make_mock_config()
-    with patch("core.session_runner.create_tools") as mock_tools, \
-         patch("core.session_runner.create_llm_client") as mock_client:
+    with patch("core.session.session_runner.create_tools") as mock_tools, \
+         patch("core.session.session_runner.create_llm_client") as mock_client:
         mock_tools.return_value = tools if tools is not None else []
         mock_client.return_value = MagicMock()
         return SessionRunner(config, role="lite", **kwargs)
@@ -181,7 +181,7 @@ class TestLiteRunFlow:
         config.model = MagicMock()
         config.system.max_iterations = 50
         config.workspaces = []
-        with patch("core.session_runner.create_llm_client", return_value=MagicMock()):
+        with patch("core.session.session_runner.create_llm_client", return_value=MagicMock()):
             runner = SessionRunner(config, role="lite", task="t", cwd=".")
         names = {t.name for t in runner.tools}
         assert names == {

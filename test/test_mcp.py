@@ -262,7 +262,7 @@ def test_agent_injection_deferred(tmp_path, echo_server_url, monkeypatch):
             lambda workspace_uuid: {"echo": echo_cfg} if workspace_uuid == current_uuid else {},
         )
 
-        from core.session_runner import SessionRunner
+        from core.session.session_runner import SessionRunner
 
         ws_uuid = secrets.token_hex(4)
         current_uuid = ws_uuid

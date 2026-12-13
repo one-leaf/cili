@@ -24,8 +24,8 @@ import threading
 from contextlib import suppress
 from typing import Any
 
-from core.base_session_runner import RETRY_CLEAR_SENTINEL
 from core.output_sink import OutputSink
+from core.session.base_session_runner import RETRY_CLEAR_SENTINEL
 from core.text_chunk import chunk_markdown
 from interfaces.common.ask_user import render_questions
 from interfaces.wechat.protocol import WechatApiError, WechatAuthError

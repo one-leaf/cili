@@ -5,7 +5,7 @@
 """
 
 
-from core.session_runner import SessionRunner
+from core.session.session_runner import SessionRunner
 
 
 class TestIterContentBlocks:
@@ -272,7 +272,7 @@ class TestAttachSessionResetsServerUsage:
     def test_attach_clears_last_server_usage(self, runner, test_workspace):
         from pathlib import Path
 
-        from core.session import SessionStore
+        from core.session.session import SessionStore
 
         store = SessionStore.create_new_session(
             Path(test_workspace) / "sessions-attach", "切换目标"
@@ -286,7 +286,7 @@ class TestAttachmentOnlyTurn:
     """纯附件回合没有正文：不落空 user 消息（空文本块会被 provider 拒绝）。"""
 
     def test_no_empty_user_message(self, runner, monkeypatch):
-        from core import dynamic_context
+        from core.prompt import dynamic_context
 
         monkeypatch.setattr(
             runner.runner, "maybe_full_compact_for_user_input", lambda text: False
@@ -311,7 +311,7 @@ class TestOldSessionCompactionOrder:
     """旧格式会话：full compact 之前必须已建立只读 overlay，否则重建丢 baseline。"""
 
     def test_overlay_built_before_compaction(self, runner, monkeypatch):
-        from core import dynamic_context
+        from core.prompt import dynamic_context
 
         runner.add_message("user", "旧会话首条")
         runner.session.save(force=True)  # 拿到 seq，走旧会话 overlay 路径

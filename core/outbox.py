@@ -156,7 +156,14 @@ def build_delivery_notice(
 def record_delivery_notice(
     session, delivered: list[str], skipped: list[str], reason: str = ""
 ) -> None:
-    """把交付回执落进会话（UI 可见、不进 LLM 上下文）。失败只记日志，不打断交付。"""
+    """把交付回执落进会话（UI 可见、不进 LLM 上下文）。失败只记日志，不打断交付。
+
+    ``skipped`` 为空时不写：部分失败**由逐件发送当场告知用户**（「⚠️ …」文案），
+    这里只承担「有文件真的没送出去」的留痕，避免同一件事写两遍。
+    与重构前一致——旧实现只在 ``skipped`` 非空时调用（全部失败已在配额分支处理）。
+    """
+    if not skipped:
+        return
     content, meta = build_delivery_notice(delivered, skipped, reason)
     if not content:
         return

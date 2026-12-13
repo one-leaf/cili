@@ -50,6 +50,22 @@ def test_explicit_ids_are_preserved():
     assert [s.id for s in workflow.steps] == ["1a2b3c4d", "5e6f7a8b", "9c0d1e2f"]
 
 
+@pytest.mark.parametrize("bad_id", ["../../../escape", "a/../../b", "not-an-id", "../x"])
+def test_unsafe_explicit_id_is_regenerated(bad_id):
+    """回归 D4：显式 id 必须是 8 位短 id，否则重生成，防止目录穿越。"""
+    data = payload()
+    data["id"] = bad_id
+    workflow = Workflow.from_dict(data)
+    assert workflow.id != bad_id
+    assert is_short_id(workflow.id)
+
+
+def test_explicit_valid_workflow_id_kept():
+    data = payload()
+    data["id"] = "abcdef12"
+    assert Workflow.from_dict(data).id == "abcdef12"
+
+
 @pytest.mark.parametrize("sources", [[1], [2], [0, 0], [9], ["deadbeef"], [True]])
 def test_invalid_sources_rejected(sources):
     data = payload()

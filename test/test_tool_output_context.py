@@ -2,7 +2,7 @@
 
 import json
 
-import core.workspace_layout as layout
+import core.workspace.workspace_layout as layout
 from core.tool_output import resolve_tool_results_for_context
 
 

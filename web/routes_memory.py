@@ -9,16 +9,17 @@ from pathlib import Path
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
-from core.memory_pipeline import run_consolidation
-from core.memory_service import memory_enabled
-from core.memory_store import Journal, MemoryStore
+from core.memory.memory_journal import Journal
+from core.memory.memory_pipeline import run_consolidation
+from core.memory.memory_service import memory_enabled
+from core.memory.memory_store import MemoryStore
 from core.teen_mode import deny_message, get_teen_mode
-from core.workspaces import (
+from core.workspace.workspaces import (
     get_workspace_data_dir,
     get_workspace_meta,
     save_workspace_meta,
 )
-from web.deps import _SAFE_ID_RE, csrf_protect, validate_workspace_uuid
+from web.deps import _SAFE_ID_RE, validate_workspace_uuid
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -96,7 +97,7 @@ async def list_memory(workspace_uuid: str, memory_type: str = "", status: str = 
         asyncio.to_thread(journal.pending_count),
     )
     try:
-        from core.memory_maintenance import load_state
+        from core.memory.memory_maintenance import load_state
         maintenance = load_state(workspace_uuid)
     except Exception:
         maintenance = {}
@@ -124,7 +125,6 @@ async def get_memory_entry(workspace_uuid: str, name: str):
 @router.put("/api/workspaces/{workspace_uuid}/memory/entries/{name}")
 async def update_memory_entry(workspace_uuid: str, name: str, request: UpdateMemoryEntryRequest, request_raw: Request = None):
     """编辑条目字段。"""
-    csrf_protect(request_raw)
     _validate_memory_name(name)
     if all(value is None for value in (
         request.title, request.description, request.tags, request.content,
@@ -152,7 +152,6 @@ async def archive_memory_entry(workspace_uuid: str, name: str, request_raw: Requ
     青少年模式 deny_memory_delete：归档移出索引等同隐藏记录，与
     「记录不可抹除」一致，需解锁窗口（§2.4）。
     """
-    csrf_protect(request_raw)
     _validate_memory_name(name)
     _require_memory_delete_allowed(name)
     md = _memory_dir(workspace_uuid)
@@ -166,7 +165,6 @@ async def archive_memory_entry(workspace_uuid: str, name: str, request_raw: Requ
 @router.post("/api/workspaces/{workspace_uuid}/memory/entries/{name}/restore")
 async def restore_memory_entry(workspace_uuid: str, name: str, request_raw: Request = None):
     """从归档恢复条目。"""
-    csrf_protect(request_raw)
     _validate_memory_name(name)
     md = _memory_dir(workspace_uuid)
     try:
@@ -179,7 +177,6 @@ async def restore_memory_entry(workspace_uuid: str, name: str, request_raw: Requ
 @router.post("/api/workspaces/{workspace_uuid}/memory/entries/{name}/delete")
 async def delete_memory_entry(workspace_uuid: str, name: str, request_raw: Request = None):
     """永久删除条目（不可恢复）。青少年模式 deny_memory_delete 下需解锁。"""
-    csrf_protect(request_raw)
     _validate_memory_name(name)
     _require_memory_delete_allowed(name)
     md = _memory_dir(workspace_uuid)
@@ -193,7 +190,6 @@ async def delete_memory_entry(workspace_uuid: str, name: str, request_raw: Reque
 @router.post("/api/workspaces/{workspace_uuid}/memory/consolidate")
 async def consolidate_memory(workspace_uuid: str, request_raw: Request = None):
     """手动触发记忆整合（journal → 条目）。"""
-    csrf_protect(request_raw)
     _memory_dir(workspace_uuid)
     # 手动整合一次清空待整合队列（每批 limit=20，最多 4 批）
     result = await asyncio.to_thread(run_consolidation, workspace_uuid, max_batches=4)
@@ -203,7 +199,6 @@ async def consolidate_memory(workspace_uuid: str, request_raw: Request = None):
 @router.put("/api/workspaces/{workspace_uuid}/memory/settings")
 async def update_memory_settings(workspace_uuid: str, request: MemorySettingsRequest, request_raw: Request = None):
     """开/关工作区记忆功能（提取钩子 + cron 整合都受此开关控制）。"""
-    csrf_protect(request_raw)
     validate_workspace_uuid(workspace_uuid)
     cfg = get_workspace_meta(workspace_uuid)
     if not cfg:

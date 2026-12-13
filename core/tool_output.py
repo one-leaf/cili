@@ -34,7 +34,7 @@ def find_tool_output_file(
     if not workspace_uuid or not key:
         return None
     try:
-        from core.workspace_layout import tool_output_dir
+        from core.workspace.workspace_layout import tool_output_dir
 
         root = tool_output_dir(workspace_uuid, key).resolve()
         candidate = (root / name).resolve()
@@ -175,7 +175,7 @@ def read_tool_output_chunk(session_dir, tool_use_id: str, offset: int,
             matches.extend(exec_dir.glob(f"{tool_use_id}_*.txt"))
     if not matches and workspace_uuid and key:
         try:
-            from core.workspace_layout import tool_output_dir
+            from core.workspace.workspace_layout import tool_output_dir
             cache_dir = tool_output_dir(workspace_uuid, key)
             matches = list(cache_dir.glob(f"{tool_use_id}.txt"))
             matches += list(cache_dir.glob(f"{tool_use_id}_*.txt"))

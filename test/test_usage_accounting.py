@@ -10,8 +10,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
-from core.session import SessionStore, usage_total_for_session_dir
-from core.session_runner import SessionRunner
+from core.session.session import SessionStore, usage_total_for_session_dir
+from core.session.session_runner import SessionRunner
 from core.usage import add_usage, format_usage_summary
 
 
@@ -128,8 +128,8 @@ class TestRunnerUsageRecord:
     def _runner(self, tmp_path, **kwargs):
         config = MagicMock()
         config.system.max_iterations = 20
-        with patch("core.session_runner.create_tools") as tools, \
-             patch("core.session_runner.create_llm_client") as client:
+        with patch("core.session.session_runner.create_tools") as tools, \
+             patch("core.session.session_runner.create_llm_client") as client:
             tools.return_value = []
             client.return_value = MagicMock()
             runner = SessionRunner(config, role="worker", task="t", exec_id="exec_t", **kwargs)

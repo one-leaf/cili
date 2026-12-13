@@ -46,7 +46,7 @@ def legacy_account_path() -> Path:
 
 def account_path(account_id: str) -> Path:
     """某账号的凭证文件路径。"""
-    from core.account_ids import validate_account_id
+    from core.platform.account_ids import validate_account_id
 
     return accounts_dir() / f"{validate_account_id(account_id)}.json"
 

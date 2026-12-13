@@ -3,9 +3,9 @@
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
-from core.handoff import build_handoff_document, user_input_text
+from core.turn.handoff import build_handoff_document, user_input_text
 from core.llm import Message, ToolCallBlock, ToolResultBlock
-from core.session import default_branch_name
+from core.session.session import default_branch_name
 from core.session_runner_runtime.executor import TurnExecutor
 
 
@@ -144,8 +144,8 @@ def test_all_roles_have_no_handoff():
 
 class TestRegisterHosted:
     def test_register_and_claim(self, monkeypatch):
-        import core.session_registry as reg_mod
-        from core.session_registry import SessionRegistry
+        import core.session.session_registry as reg_mod
+        from core.session.session_registry import SessionRegistry
 
         fake_teen = MagicMock()
         fake_teen.guard_workspace.return_value = None
@@ -166,7 +166,7 @@ class TestRegisterHosted:
 
 class TestFullCompactInstruction:
     def test_next_steps_used_in_summary(self, tmp_path):
-        from core.base_session_runner import BaseSessionRunner
+        from core.session.base_session_runner import BaseSessionRunner
         from test.support import make_dgx_config
 
         runner = BaseSessionRunner(
@@ -197,14 +197,14 @@ class TestFullCompactInstruction:
 
 class TestMasterInitialSession:
     def test_initial_session_attached(self, tmp_path):
-        from core.session import SessionStore
-        from core.session_runner import SessionRunner
+        from core.session.session import SessionStore
+        from core.session.session_runner import SessionRunner
         from test.support import make_dgx_config
 
         store = SessionStore.create_new_session(tmp_path, "Branch")
         config = make_dgx_config("anthropic")
-        with patch("core.session_runner.create_llm_client", return_value=MagicMock()), \
-             patch("core.session_runner.create_tools", return_value=[]):
+        with patch("core.session.session_runner.create_llm_client", return_value=MagicMock()), \
+             patch("core.session.session_runner.create_tools", return_value=[]):
             runner = SessionRunner(
                 config,
                 role="master",

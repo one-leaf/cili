@@ -14,9 +14,7 @@ from interfaces.qq import profile as _profile  # noqa: F401  —— import 副�
 from interfaces.qq.config import (
     QQConfig,
     load_qq_accounts,
-    load_qq_config,
     save_qq_accounts,
-    save_qq_config,
 )
 from interfaces.qq.service import (
     qq_interface_running,
@@ -27,9 +25,7 @@ from interfaces.qq.service import (
 __all__ = [
     "QQConfig",
     "load_qq_accounts",
-    "load_qq_config",
     "save_qq_accounts",
-    "save_qq_config",
     "start_qq_interface",
     "stop_qq_interface",
     "qq_interface_running",

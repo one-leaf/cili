@@ -491,7 +491,7 @@ def test_terminal_notification_prefers_origin_session(monkeypatch):
         seen["session_id"] = session_id
         return FakeStore()
 
-    monkeypatch.setattr("core.session.SessionStore.load_session", staticmethod(fake_load))
+    monkeypatch.setattr("core.session.session.SessionStore.load_session", staticmethod(fake_load))
     runner._notify_maintenance("done")
     assert seen["session_id"] == "chat1"
     assert "done" in seen["content"]

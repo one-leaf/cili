@@ -16,6 +16,7 @@ from pathlib import Path
 from core import paths
 from core.config import load_global_config, save_global_config
 from core.fs_utils import atomic_write_json
+from core.session.session_format import INDEX_FILE
 
 logger = logging.getLogger(__name__)
 
@@ -40,7 +41,7 @@ def migrate_session_file(session_file: Path, workspace_uuid: str | None = None) 
         return False
 
     if workspace_uuid is None:
-        from core.workspaces import workspace_uuid_for_sessions_dir
+        from core.workspace.workspaces import workspace_uuid_for_sessions_dir
         workspace_uuid = workspace_uuid_for_sessions_dir(session_file.parent.parent)
 
     modified = False
@@ -235,7 +236,8 @@ def migrate_session_to_new_layout(session_dir: Path, workspace_uuid: str | None 
     Returns:
         True 表示执行了迁移。
     """
-    from core.session_format import (
+    from core.session.session_format import (
+        INDEX_FILE,
         MESSAGES_FILE,
         META_FILE,
         SCHEMA_VERSION,
@@ -247,7 +249,7 @@ def migrate_session_to_new_layout(session_dir: Path, workspace_uuid: str | None 
     )
 
     session_dir = Path(session_dir)
-    index_file = session_dir / "index.json"
+    index_file = session_dir / INDEX_FILE
     if not index_file.exists():
         return False
 
@@ -328,7 +330,7 @@ def migrate_sessions_dir(sessions_dir: Path, workspace_uuid: str | None = None) 
         if not session_dir.is_dir():
             continue
 
-        session_file = session_dir / "index.json"
+        session_file = session_dir / INDEX_FILE
         if not session_file.exists():
             continue
 
@@ -350,7 +352,7 @@ def migrate_legacy_data_dir_tools_and_cron() -> None:
     into the system workspace's local directories. Idempotent — skips if already done.
     """
 
-    from core.workspaces import get_system_workspace_data_dir
+    from core.workspace.workspaces import get_system_workspace_data_dir
 
     old_tools_dir = paths.data_dir() / "tools"
     old_cron_dir = paths.data_dir() / "cron.d"

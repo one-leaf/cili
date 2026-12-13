@@ -5,9 +5,9 @@ from __future__ import annotations
 import logging
 
 from core.event_bus import get_event_bus
-from core.session import SessionStore
+from core.session.session import SessionStore
 from core.workflows import store
-from core.workspaces import get_workspace_sessions_dir
+from core.workspace.workspaces import get_workspace_sessions_dir
 
 logger = logging.getLogger(__name__)
 

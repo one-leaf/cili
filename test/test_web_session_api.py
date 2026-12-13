@@ -11,11 +11,11 @@ class TestEvictIdleAgent:
     """SessionRegistry.evict_idle() LRU eviction logic."""
 
     def _snapshot(self):
-        from core.session_registry import registry
+        from core.session.session_registry import registry
         return dict(registry._hosted), dict(registry._access)
 
     def _restore(self, snapshot):
-        from core.session_registry import registry
+        from core.session.session_registry import registry
         hosted, access = snapshot
         registry._hosted.clear()
         registry._hosted.update(hosted)
@@ -23,7 +23,7 @@ class TestEvictIdleAgent:
         registry._access.update(access)
 
     def test_no_eviction_when_under_limit(self):
-        from core.session_registry import registry
+        from core.session.session_registry import registry
         snap = self._snapshot()
         try:
             registry._hosted.clear()
@@ -33,7 +33,7 @@ class TestEvictIdleAgent:
             self._restore(snap)
 
     def test_evicts_oldest_idle(self):
-        from core.session_registry import HostedSession, registry
+        from core.session.session_registry import HostedSession, registry
         snap = self._snapshot()
         try:
             registry._hosted.clear()
@@ -58,7 +58,7 @@ class TestEvictIdleAgent:
             self._restore(snap)
 
     def test_does_not_evict_running_agent(self):
-        from core.session_registry import HostedSession, registry
+        from core.session.session_registry import HostedSession, registry
         snap = self._snapshot()
         try:
             registry._hosted.clear()
@@ -79,7 +79,7 @@ class TestEvictIdleAgent:
 
     def test_any_running_with_claims(self):
         """any_running：claims 命中即视为忙（覆盖认领到运行之间的窗口）"""
-        from core.session_registry import registry
+        from core.session.session_registry import registry
         snap = self._snapshot()
         try:
             registry._hosted.clear()
@@ -96,7 +96,7 @@ class TestEvictIdleAgent:
 
     def test_any_running_with_runner_state(self):
         """any_running：无 claims 时逐个检查 runner 的 is_running"""
-        from core.session_registry import HostedSession, registry
+        from core.session.session_registry import HostedSession, registry
         snap = self._snapshot()
         try:
             registry._hosted.clear()
@@ -231,11 +231,11 @@ class TestGlobalEvents:
         (tmp_path / "sessions").mkdir(exist_ok=True)
         monkeypatch.setattr(web_api, "_get_workspace_info", lambda uuid: {"directory": str(tmp_path)})
         # runner 池建 runner 时会 load_config()；CI 无 setting.json，注入测试配置
-        monkeypatch.setattr("core.session_registry.load_config", lambda: config)
+        monkeypatch.setattr("core.session.session_registry.load_config", lambda: config)
         # Agent._init_interactive 内部通过 get_workspace_data_dir 解析数据目录
         monkeypatch.setattr("core.config.get_workspace_data_dir", lambda uuid: tmp_path)
         # 测试结束后清理全局 runner 池，避免泄漏
-        from core.session_registry import registry
+        from core.session.session_registry import registry
         monkeypatch.setattr(registry, "_hosted", {})
 
         async def run():
@@ -464,7 +464,7 @@ class TestAskUserDirectInput:
             return agent
 
         monkeypatch.setattr(web_api, "_get_or_create_runner", fake_get_agent)
-        monkeypatch.setattr("core.memory_service.memory_enabled", lambda *a: False)
+        monkeypatch.setattr("core.memory.memory_service.memory_enabled", lambda *a: False)
         monkeypatch.setattr(
             web_api, "start_turn",
             lambda runner, prepared, key: _run_turn_sync(runner, prepared, key),
@@ -536,7 +536,7 @@ class TestSendMessageAck:
             return agent
 
         monkeypatch.setattr(web_api, "_get_or_create_runner", fake_get_agent)
-        monkeypatch.setattr("core.memory_service.memory_enabled", lambda *a: False)
+        monkeypatch.setattr("core.memory.memory_service.memory_enabled", lambda *a: False)
         self._sync_start(monkeypatch, web_api)
 
         request = SimpleNamespace(content="hi", images=None)
@@ -625,7 +625,7 @@ class TestListSessionsMetaOnly:
         """升级前写的 meta.json 缺 preview/message_count → 一次性回退 jsonl 扫描，不回写。"""
         import asyncio
 
-        from core.session import MESSAGES_FILE
+        from core.session.session import MESSAGES_FILE
         from web import routes_workspace as web_api
 
         sdir = self._make_new_session(tmp_path)

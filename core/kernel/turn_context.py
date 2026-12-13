@@ -40,6 +40,17 @@ class TurnContext:
     def __init__(self, host: Any) -> None:
         self._host = host
 
+    def _delegate(self, name: str):
+        """取执行器方法的转发：优先宿主同名方法，退回宿主的 ``executor``。
+
+        宿主（``BaseSessionRunner``）对执行器能力做了转发，但「只有 executor
+        的极简宿主/测试替身」也仍要能用——退回旧路径，不硬性要求转发存在。
+        """
+        fn = getattr(self._host, name, None)
+        if callable(fn):
+            return fn
+        return getattr(self._host.executor, name)
+
     @property
     def host(self) -> Any:
         """被包装的宿主对象。
@@ -179,6 +190,11 @@ class TurnContext:
     @turn_iterations.setter
     def turn_iterations(self, value: int) -> None:
         self._host._turn_iterations = int(value)
+
+    @property
+    def tool_call_count(self) -> int:
+        """本执行累计工具调用数（workflow 步骤统计用）。"""
+        return int(getattr(self._host, "_tool_call_count", 0) or 0)
 
     def count_messages_tokens(self, messages: list[dict]) -> int:
         return self._host._count_messages_tokens(messages)
@@ -345,10 +361,10 @@ class TurnContext:
                 container.clear()
 
     def demote_all_current_turn_images(self) -> int:
-        return self._host.executor._demote_all_current_turn_images()
+        return self._delegate("_demote_all_current_turn_images")()
 
     def mark_all_images_invalid(self) -> None:
-        self._host.executor._mark_all_images_invalid()
+        self._delegate("_mark_all_images_invalid")()
 
     # ─── 运行时状态 ─────────────────────────────────────────────────
 
@@ -407,7 +423,7 @@ class TurnContext:
 
     def check_and_compress(self) -> None:
         """三层压缩（回合单位 ``run_round`` 在 LLM 调用前执行）。"""
-        self._host.executor._check_and_compress()
+        self._delegate("_check_and_compress")()
 
     def prepare_messages_for_llm(self, **kwargs: Any) -> list:
         return self._host._prepare_messages_for_llm(**kwargs)
@@ -441,7 +457,7 @@ class TurnContext:
         return getattr(self._host, "stop_check", None)
 
     def last_user_input_text(self) -> str:
-        return self._host.executor._last_user_input_text()
+        return self._delegate("_last_user_input_text")()
 
     # ─── 钩子总线与 overlay ────────────────────────────────────────
 
@@ -472,6 +488,16 @@ class TurnContext:
     @overlay_env.setter
     def overlay_env(self, value: str) -> None:
         self._host._overlay_env = value
+
+    @property
+    def active_tools(self) -> list:
+        """本回合对模型可见的工具（deferred 之外）；未构建时为 None。"""
+        return getattr(self._host, "_active_tools", None)
+
+    @property
+    def deferred_tools(self) -> list:
+        """本回合放进 tool_search 的工具；未构建时为 None。"""
+        return getattr(self._host, "_deferred_tools", None)
 
     @property
     def prompt_section_cache(self) -> dict:

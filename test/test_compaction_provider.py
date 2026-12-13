@@ -134,6 +134,38 @@ def test_compact_aborts_when_summary_not_smaller():
     assert before == after
 
 
+def test_compact_not_fooled_by_cjk_byte_measure():
+    """回归 D3：中文摘要按 CJK 口径估算应判为「缩小」，不能被字节/4 误判跳过。
+
+    旧代码用 approx_token_count（UTF-8 字节/4）对比 count_messages_tokens
+    （CJK 2.5 字符/token），中文场景高估约 1.75 倍。取旧区间 500 个中文字、
+    摘要 400 个中文字：CJK 口径下摘要(160) < 原文(200) 应压缩；字节口径下
+    摘要(300) >= 原文(200) 会误判跳过。
+    """
+    from core.compression import count_messages_tokens
+
+    old_text = "旧" * 500
+    summary_text = "摘要" * 200  # 400 个中文字
+
+    messages = [
+        {"role": "user", "content": old_text},
+        {"role": "assistant", "content": "a1"},
+        {"role": "user", "content": "tail"},
+    ]
+    runner = _runner(messages)
+    runner._count_messages_tokens = count_messages_tokens
+    runner._summarize_messages = lambda **kw: summary_text
+    executor = _executor()
+
+    compaction.perform_full_compact(
+        runner, executor, keep_user_messages=1, keep_tokens=0,
+    )
+    # 压缩发生 = 首条被替换为摘要消息
+    first = messages[0]
+    assert isinstance(first.get("content"), list)
+    assert first["_meta"].get("summary") is True
+
+
 def test_compact_passes_only_old_region_snapshot():
     messages = [
         {"role": "user", "content": "最初的请求"},

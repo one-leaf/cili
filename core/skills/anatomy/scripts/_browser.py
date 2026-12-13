@@ -81,7 +81,7 @@ def find_browser(explicit: str | None = None) -> str:
     try:
         if str(PROJECT_ROOT) not in sys.path:
             sys.path.insert(0, str(PROJECT_ROOT))
-        from core.browser_paths import detect_browser_path
+        from core.browser.browser_paths import detect_browser_path
 
         detected = detect_browser_path()
         if detected and Path(detected).is_file():

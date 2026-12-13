@@ -197,7 +197,7 @@ class TestSessionSearch:
     """session_search 只索引真实用户文本。"""
 
     def test_skips_injected_blocks(self, tmp_path, monkeypatch):
-        from core.session import SessionStore
+        from core.session.session import SessionStore
         from core.tools.session_search import SessionSearchTool
 
         sessions_dir = tmp_path / "sessions"

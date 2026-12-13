@@ -24,8 +24,8 @@ from core.workflows.model import (
     is_short_id,
     new_short_id,
 )
-from core.workspace_layout import workspace_runtime_dir
-from core.workspaces import get_workspace_data_dir
+from core.workspace.workspace_layout import workspace_runtime_dir
+from core.workspace.workspaces import get_workspace_data_dir
 
 logger = logging.getLogger(__name__)
 
@@ -101,7 +101,7 @@ def create_workflow(workspace_uuid: str, payload: dict[str, Any]) -> Workflow:
     """从 payload 创建工作流（id 冲突时重新生成）；创建者归属当前节点/用户。"""
     workflow = Workflow.from_dict(payload)
     workflow.id = new_workflow_id(workspace_uuid) if workflow_dir(workspace_uuid, workflow.id).exists() else workflow.id
-    from core.session_owner import owner_metadata
+    from core.session.session_owner import owner_metadata
     # 创建者一律取当前身份，忽略请求体里自带的 owner（防止伪造归属）。
     workflow.owner = owner_metadata()
     workflow_dir(workspace_uuid, workflow.id).mkdir(parents=True, exist_ok=True)

@@ -268,7 +268,7 @@ class TestMessageBusTool:
         import tempfile
         from pathlib import Path
 
-        from core.session import SessionStore
+        from core.session.session import SessionStore
         from core.tools.message_bus import MessageBusTool
         tmp = Path(tempfile.mkdtemp())
         sm = SessionStore(session_id, tmp)

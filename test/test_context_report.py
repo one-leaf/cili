@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 
-from core.context_report import build_context_report
+from core.prompt.context_report import build_context_report
 
 
 class _Session:
@@ -163,7 +163,7 @@ def test_model_switch_below_hard_line_not_marked():
 
 def test_exec_scan_cached_within_ttl(tmp_path, monkeypatch):
     """轮询取报告不重复扫 exec 目录；超过 TTL 才重新扫描（设计 5.10.10）。"""
-    from core import context_report
+    from core.prompt import context_report
 
     exec_dir = tmp_path / "exec_1"
     exec_dir.mkdir()

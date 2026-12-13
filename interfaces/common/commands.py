@@ -9,15 +9,15 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Awaitable, Callable
 
-import core.session_control as session_control
-from core.session import SessionStore
-from core.session_modes import (
+import core.session.session_control as session_control
+from core.session.session import SessionStore
+from core.session.session_modes import (
     SESSION_MODE_DEDICATED,
     SESSION_MODE_LATEST,
     SESSION_MODES,
 )
-from core.session_registry import registry, session_key
-from core.workspaces import (
+from core.session.session_registry import registry, session_key
+from core.workspace.workspaces import (
     find_workspace_entry,
     get_workspace_sessions_dir,
     load_workspaces_index,

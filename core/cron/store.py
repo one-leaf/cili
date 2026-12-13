@@ -16,8 +16,8 @@ from pathlib import Path
 
 from core.cron.model import JOB_ID_RE, CronValidationError, Job, JobState
 from core.fs_utils import atomic_write_json, keyed_lock, load_json_or_backup
-from core.workspace_layout import workspace_runtime_dir
-from core.workspaces import get_workspace_data_dir
+from core.workspace.workspace_layout import workspace_runtime_dir
+from core.workspace.workspaces import get_workspace_data_dir
 
 logger = logging.getLogger(__name__)
 

@@ -16,7 +16,8 @@ from __future__ import annotations
 import logging
 
 from core.kernel.turn_context import as_turn_context
-from core.session import build_exec_log_data
+from core.session.session import build_exec_log_data
+from core.session.session_format import INDEX_FILE
 
 logger = logging.getLogger(__name__)
 
@@ -92,7 +93,7 @@ def write_snapshot(runner, log_data: dict, *, summary: str = "") -> None:
         runner.session.mark_dirty()
         runner.session.save()
     else:
-        log_file = runner.session_dir / "index.json"
+        log_file = runner.session_dir / INDEX_FILE
         log_data.pop("messages", None)
         runner.persist_exec_messages()
         atomic_write_json(log_file, log_data)

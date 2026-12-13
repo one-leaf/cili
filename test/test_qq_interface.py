@@ -18,9 +18,9 @@ import interfaces.qq.profile  # noqa: F401
 import web.profile  # noqa: F401
 from core import outbox
 from core.attachment import Attachment
-from core.session_runner import SessionRunner
+from core.session.session_runner import SessionRunner
 from core.tools.send_user_file import SendUserFileTool
-from core.turn_dispatch import PreparedTurn, prepare_turn
+from core.turn.turn_dispatch import PreparedTurn, prepare_turn
 
 # ─── 接口门控（共享会话下的核心回归点） ───────────────────────────────
 
@@ -92,7 +92,7 @@ class TestInterfaceCapsPromptBlock:
     """
 
     def _prompt_text(self, runner) -> str:
-        from core.dynamic_context import gather
+        from core.prompt.dynamic_context import gather
         return "\n".join(gather(runner)["user_blocks"])
 
     def test_absent_when_undeclared(self, runner):
@@ -376,7 +376,7 @@ class TestPrepareTurn:
 
     def test_execute_turn_skips_hooks_when_disabled(self, runner, monkeypatch):
         """after_turn_hooks=False 时不跑收尾钩子（Web ask-user/answers 的历史行为）。"""
-        from core import turn_dispatch
+        from core.turn import turn_dispatch
 
         called = []
         monkeypatch.setattr(turn_dispatch, "schedule_after_turn_hooks",
@@ -394,9 +394,9 @@ class TestPrepareTurn:
 
     def test_execute_turn_skips_hooks_while_pending_card(self, runner, monkeypatch):
         """审批/ask_user 暂停不是回合结束：仍有待答卡片时不跑收尾钩子。"""
-        from core import turn_dispatch
+        from core.turn import turn_dispatch
         from core.approval_cards import find_pending_ask_user
-        from core.turn_dispatch import PreparedTurn
+        from core.turn.turn_dispatch import PreparedTurn
 
         called = []
         monkeypatch.setattr(turn_dispatch, "schedule_after_turn_hooks",
@@ -439,10 +439,10 @@ class TestAttachment:
         assert b.meta == {}
 
     def test_registry_attach_carries_meta(self, runner):
-        from core.session_registry import registry
+        from core.session.session_registry import registry
         key = f"{runner.workspace_uuid}:{runner.current_session_id}"
         # 直接注入 hosted session（避免真实 get_or_create 的开销）
-        from core.session_registry import HostedSession
+        from core.session.session_registry import HostedSession
         with registry._data_lock:
             registry._hosted[key] = HostedSession(key=key, runner=runner)
         try:

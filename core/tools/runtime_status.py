@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from core.context_report import build_context_report
+from core.prompt.context_report import build_context_report
 from core.time_utils import parse_ts
 from core.tools.base import Tool, ToolResult
 from core.usage import COUNTER_KEYS
@@ -143,7 +143,7 @@ class RuntimeStatusTool(Tool):
                 "storage cookie/local/session."
             )
             try:
-                from core.browser_service import get_service
+                from core.browser.browser_service import get_service
 
                 status = get_service().session_status(session_id)
                 if status.get("active"):

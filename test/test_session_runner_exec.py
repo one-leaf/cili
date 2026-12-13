@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 import pytest
 
-from core.base_session_runner import BaseSessionRunner
+from core.session.base_session_runner import BaseSessionRunner
 from core.compression import count_messages_tokens
 from core.session_runner_runtime.executor import TurnExecutor
 from core.tools.base import ToolResult
@@ -367,15 +367,15 @@ def test_autonomous_exec_uses_session_store(tmp_path):
     """worker/lite 的 exec 目录与主会话同构：messages/index/meta 三件套。"""
     from unittest.mock import MagicMock
 
-    from core.session import SessionStore
-    from core.session_runner import SessionRunner
+    from core.session.session import SessionStore
+    from core.session.session_runner import SessionRunner
     from test.support import make_dgx_config
 
     master = SessionStore.create_new_session(tmp_path, "M")
     exec_id = "exec_ab12"
     exec_dir = master.session_dir / exec_id
-    with patch("core.session_runner.create_tools", return_value=[]), \
-         patch("core.session_runner.create_llm_client", return_value=MagicMock()):
+    with patch("core.session.session_runner.create_tools", return_value=[]), \
+         patch("core.session.session_runner.create_llm_client", return_value=MagicMock()):
         runner = SessionRunner(
             make_dgx_config("anthropic"), role="worker", task="测试任务",
             exec_id=exec_id, session_dir=exec_dir,

@@ -24,7 +24,7 @@ class TestPrompts:
 
     def test_environment_context_basic(self):
         """context 层包含 workspace/cwd 与会话开始日期；精确时间走 clock。"""
-        from core.prompt_sections import build_environment_context
+        from core.prompt.prompt_sections import build_environment_context
         ctx = build_environment_context(
             "test-uuid-123", "/test/workspace", session_date="2026-12-04",
         )
@@ -36,12 +36,12 @@ class TestPrompts:
 
     def test_env_context_cache_key_is_stable(self):
         """日期冻结在会话开始日，缓存 key 不按天变化（设计 5.10.12）。"""
-        from core.prompt_builder import _env_context_cache_key
+        from core.prompt.prompt_builder import _env_context_cache_key
         assert _env_context_cache_key() == _env_context_cache_key() == "env_context"
 
     def test_environment_context_excludes_memory_section(self):
         """记忆已拆成独立 block，不再跟环境段一起缓存。"""
-        from core.prompt_sections import build_environment_context
+        from core.prompt.prompt_sections import build_environment_context
         ctx = build_environment_context("test-uuid", "/cwd")
         assert "## Memory" not in ctx
         assert "clock" in ctx
@@ -49,13 +49,13 @@ class TestPrompts:
 
     def test_memory_section_gating(self):
         """没有 memory 工具或没有工作区时不注入记忆段。"""
-        from core.prompt_sections import build_memory_section
+        from core.prompt.prompt_sections import build_memory_section
         assert build_memory_section("test-uuid", ["bash"]) == ""
         assert build_memory_section("", ["memory"]) == ""
 
     def test_environment_context_shell_table(self):
         """context 层含三个 shell 环境的区分表格。"""
-        from core.prompt_sections import build_environment_context
+        from core.prompt.prompt_sections import build_environment_context
         ctx = build_environment_context("u", "/cwd")
         assert "bash" in ctx
         assert "pwsh" in ctx
@@ -63,7 +63,7 @@ class TestPrompts:
 
     def test_environment_context_filters_unavailable_tools(self):
         """lite 等角色没有 pwsh/temp 时，环境段不应描述这些工具。"""
-        from core.prompt_sections import build_environment_context
+        from core.prompt.prompt_sections import build_environment_context
         ctx = build_environment_context("u", "/cwd", tools=["bash", "python"])
         assert "bash" in ctx
         assert "python" in ctx
@@ -119,7 +119,7 @@ class TestPrompts:
 
     def test_system_prompt_text_block_only(self):
         """纯 text 块：按 content 原样输出（返回 list[str]）。"""
-        from core.prompt_builder import build_system_prompt
+        from core.prompt.prompt_builder import build_system_prompt
         runner = self._make_fake_runner([
             {"id": "role", "type": "text", "content": "你是通用助手。"},
         ])
@@ -127,7 +127,7 @@ class TestPrompts:
 
     def test_system_prompt_text_block_lines(self):
         """text 块 content 为行数组时按行拼装。"""
-        from core.prompt_builder import build_system_prompt
+        from core.prompt.prompt_builder import build_system_prompt
         runner = self._make_fake_runner([
             {"id": "role", "type": "text", "content": ["line one", "line two"]},
         ])
@@ -135,7 +135,7 @@ class TestPrompts:
 
     def test_system_prompt_disabled_block_skipped(self):
         """enabled=false 的块被跳过。"""
-        from core.prompt_builder import build_system_prompt
+        from core.prompt.prompt_builder import build_system_prompt
         runner = self._make_fake_runner([
             {"id": "a", "type": "text", "content": "A", "enabled": False},
             {"id": "b", "type": "text", "content": "B"},
@@ -144,7 +144,7 @@ class TestPrompts:
 
     def test_system_prompt_joins_blocks(self):
         """多个启用块按顺序放入列表（不再拼接为单字符串）。"""
-        from core.prompt_builder import build_system_prompt
+        from core.prompt.prompt_builder import build_system_prompt
         runner = self._make_fake_runner([
             {"id": "a", "type": "text", "content": "AAA"},
             {"id": "b", "type": "text", "content": "BBB"},
@@ -155,7 +155,7 @@ class TestPrompts:
         """tools 块列出工具名与首行描述。"""
         from types import SimpleNamespace
 
-        from core.prompt_builder import build_system_prompt
+        from core.prompt.prompt_builder import build_system_prompt
         tool1 = SimpleNamespace(name="read", description="read a file\nmultiline")
         tool2 = SimpleNamespace(name="bash", description="run commands")
         runner = self._make_fake_runner(
@@ -170,7 +170,7 @@ class TestPrompts:
         """rules 块汇总 active 工具的 guidelines，去重保序。"""
         from types import SimpleNamespace
 
-        from core.prompt_builder import build_system_prompt
+        from core.prompt.prompt_builder import build_system_prompt
         tool1 = SimpleNamespace(name="read", description="read", prompt_guidelines=("rule A", "rule B"))
         tool2 = SimpleNamespace(name="bash", description="bash", prompt_guidelines=("rule B", "rule C"))
         runner = self._make_fake_runner([{"id": "rules", "type": "rules"}], tools=[tool1, tool2])
@@ -181,8 +181,8 @@ class TestPrompts:
 
     def test_memory_basic_summary_lists_recent_titles_without_descriptions(self, tmp_path):
         """系统提示只给基础摘要（最近条目标题 + name），description 走 memory find。"""
-        from core.memory_store import MemoryStore
-        from core.prompt_sections import _render_memory_section
+        from core.memory.memory_store import MemoryStore
+        from core.prompt.prompt_sections import _render_memory_section
 
         mem = tmp_path / "memory"
         (mem / "entries").mkdir(parents=True)
@@ -197,8 +197,8 @@ class TestPrompts:
 
     def test_memory_basic_summary_budget(self, tmp_path):
         """基础摘要只列最近 10 条，不随条目数线性膨胀。"""
-        from core.memory_store import MemoryStore
-        from core.prompt_sections import _render_memory_section
+        from core.memory.memory_store import MemoryStore
+        from core.prompt.prompt_sections import _render_memory_section
 
         mem = tmp_path / "memory"
         (mem / "entries").mkdir(parents=True)
@@ -213,8 +213,8 @@ class TestPrompts:
 
     def test_memory_summary_cache_invalidates_on_cache_write(self, tmp_path):
         """详细摘要写入 cache/memory/ 后，记忆段缓存必须失效并重新渲染。"""
-        from core.memory_store import MemoryStore
-        from core.prompt_sections import _render_memory_section
+        from core.memory.memory_store import MemoryStore
+        from core.prompt.prompt_sections import _render_memory_section
 
         mem = tmp_path / ".cili" / "memory"
         (mem / "entries").mkdir(parents=True)
@@ -232,7 +232,7 @@ class TestPrompts:
 
     def test_system_prompt_skills_block(self):
         """skills 块只给搜索指引，不常驻技能清单。"""
-        from core.prompt_builder import build_system_prompt
+        from core.prompt.prompt_builder import build_system_prompt
         runner = self._make_fake_runner(
             [{"id": "skills", "type": "skills"}], role="master")
         parts = build_system_prompt(runner)
@@ -244,7 +244,7 @@ class TestPrompts:
 
     def test_system_prompt_unknown_block_type_skipped(self):
         """未知块类型跳过，不影响其他块。"""
-        from core.prompt_builder import build_system_prompt
+        from core.prompt.prompt_builder import build_system_prompt
         runner = self._make_fake_runner([
             {"id": "x", "type": "bogus", "content": "X"},
             {"id": "role", "type": "text", "content": "OK"},
@@ -255,7 +255,7 @@ class TestPrompts:
         """master 固定文案不含动态占位符（动态内容走 context 层）。"""
         from types import SimpleNamespace
 
-        from core.prompt_builder import build_system_prompt
+        from core.prompt.prompt_builder import build_system_prompt
         from core.role_config import load_role
         config = SimpleNamespace(model=SimpleNamespace(),
                                  system=SimpleNamespace(max_iterations=50))
@@ -442,7 +442,7 @@ class TestSkillTool:
         r = tool.execute(action="read", skill_id="demo", file="scripts/run.py")
         assert not r.error and "script-content" in r.output
         # 系统提示只给数量与搜索指引，不列技能清单
-        from core.prompt_sections import _build_skills_section
+        from core.prompt.prompt_sections import _build_skills_section
 
         section = _build_skills_section("master")
         assert "1 skills are installed" in section

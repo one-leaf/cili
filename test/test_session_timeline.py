@@ -5,9 +5,9 @@ from __future__ import annotations
 from pathlib import Path
 from unittest.mock import patch
 
-from core.base_session_runner import BaseSessionRunner
-from core.session import SessionStore, load_history_messages, read_jsonl, read_view
-from core.session_timeline import build_timeline
+from core.session.base_session_runner import BaseSessionRunner
+from core.session.session import SessionStore, load_history_messages, read_jsonl, read_view
+from core.session.session_timeline import build_timeline
 from test.support import make_dgx_config
 
 

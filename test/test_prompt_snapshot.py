@@ -6,7 +6,7 @@
 
 from types import SimpleNamespace
 
-from core.prompt_builder import _env_context_cache_key, build_system_prompt
+from core.prompt.prompt_builder import _env_context_cache_key, build_system_prompt
 from core.role_config import load_role
 
 

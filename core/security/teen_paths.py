@@ -19,7 +19,7 @@ from pathlib import Path
 
 from core import paths
 from core.fs_utils import is_path_within, path_key
-from core.workspaces import load_workspaces_index, workspaces_root
+from core.workspace.workspaces import load_workspaces_index, workspaces_root
 
 logger = logging.getLogger(__name__)
 

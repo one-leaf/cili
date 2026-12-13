@@ -16,7 +16,7 @@ from core.teen_mode import TeenModeDenied
 @pytest.fixture
 def ws_session(test_workspace):
     """在测试工作区里建一个真实会话目录（含 index.json/messages.jsonl）。"""
-    from core.session import SessionStore
+    from core.session.session import SessionStore
 
     sessions_dir = os.path.join(test_workspace, ".cili", "sessions")
     os.makedirs(sessions_dir, exist_ok=True)
@@ -62,7 +62,7 @@ class TestSessionStoreGuards:
             ws_session.agent_logs.delete_agent_log("exec_abc12345")
 
     def test_delete_session_dir_guard(self, teen, test_workspace):
-        from core.session import SessionStore, delete_session_dir
+        from core.session.session import SessionStore, delete_session_dir
 
         sessions_dir = os.path.join(test_workspace, ".cili", "sessions")
         store = SessionStore.create_new_session(sessions_dir, "guard-test")
@@ -291,7 +291,7 @@ class TestPromptBlock:
     def _build(self, teen):
         from types import SimpleNamespace
 
-        from core.prompt_builder import build_system_prompt
+        from core.prompt.prompt_builder import build_system_prompt
 
         runner = SimpleNamespace(
             role_cfg=SimpleNamespace(

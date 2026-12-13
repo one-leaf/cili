@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 from core.agent_run import AgentRunStore
 from core.agent_stats import AgentStats
-from core.session import ExecLogStore
+from core.session.session import ExecLogStore
 
 
 def _exec_store(tmp_path):
@@ -78,7 +78,7 @@ def test_missing_exec_dir_returns_none(tmp_path):
 
 def test_append_exec_messages_appends_and_rewrites_on_insert(tmp_path):
     """追加游标：尾部增长只追加；中段插入（压缩摘要）触发整文件重写"""
-    from core.session import append_exec_messages
+    from core.session.session import append_exec_messages
 
     path = tmp_path / "msgs.jsonl"
     state = {"count": None, "last": None}

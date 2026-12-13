@@ -5,7 +5,7 @@ from core.editor_context import (
     expand_file_mentions,
     format_attachment,
 )
-from core.turn_queue import QueuedTurn, merge_queued_turns
+from core.turn.turn_queue import QueuedTurn, merge_queued_turns
 
 
 class TestFormatAttachment:
@@ -49,7 +49,7 @@ class TestFormatAttachment:
         assert "read_image" not in block["text"]
 
     def test_block_meta_persists_via_commit(self):
-        from core.session import _commit_for_message, _merge_block_meta
+        from core.session.session import _commit_for_message, _merge_block_meta
         block = format_attachment({"path": "uploads/a.png", "media_type": "image/png"})
         msg = {"role": "user", "content": [block], "_meta": {"id": "m1"}}
         commit = _commit_for_message(msg, 1)

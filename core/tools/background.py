@@ -15,9 +15,9 @@ import time
 from dataclasses import dataclass, field
 from typing import Any
 
-from core.exec_state import is_terminal
 from core.tools.result import ToolResult
 from core.tools.shell import _GIT_BASH_PATH, _PWSH_PATH, _VENV_DIR, _VENV_SCRIPTS
+from core.turn.exec_state import is_terminal
 
 logger = logging.getLogger(__name__)
 

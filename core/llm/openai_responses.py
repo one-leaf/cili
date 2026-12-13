@@ -320,7 +320,7 @@ class OpenAIResponsesAdapter(Adapter):
         """Serialize to OpenAI Responses API format."""
         messages = merge_consecutive_same_role(messages)
 
-        from core.prompt_builder import DYNAMIC_BOUNDARY
+        from core.prompt.prompt_builder import DYNAMIC_BOUNDARY
         if isinstance(system, list):
             instructions = "\n\n".join(s for s in system if s and s != DYNAMIC_BOUNDARY)
         else:

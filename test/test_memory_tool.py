@@ -305,8 +305,8 @@ class TestMemoryToolListStat:
 
 class TestMemoryToolConsolidate:
     def test_consolidate_delegates(self, monkeypatch, tools, test_workspace):
-        """consolidate 动作委托 core.memory_service.consolidate_all（方法内 import）。"""
-        from core import memory_pipeline
+        """consolidate 动作委托 core.memory.memory_service.consolidate_all（方法内 import）。"""
+        from core.memory import memory_pipeline
 
         fake_result = {
             "processed": 2,
@@ -323,7 +323,7 @@ class TestMemoryToolConsolidate:
         assert "0 archived" in result.output
 
     def test_consolidate_no_workspaces(self, monkeypatch, tools, test_workspace):
-        from core import memory_pipeline
+        from core.memory import memory_pipeline
 
         monkeypatch.setattr(memory_pipeline, "run_consolidation", lambda *a, **kw: {})
         result = _memory_tool(tools).execute(action="consolidate")

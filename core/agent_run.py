@@ -15,9 +15,9 @@ from pathlib import Path
 from typing import Any
 
 from core.agent_stats import AgentStats
-from core.exec_state import is_terminal
 from core.fs_utils import atomic_write_json, atomic_write_text
 from core.time_utils import now_str
+from core.turn.exec_state import is_terminal
 
 logger = logging.getLogger(__name__)
 
@@ -42,7 +42,7 @@ def root_session_dir(workspace_uuid: str, session: Any) -> Path | None:
     """
     if session is None:
         return None
-    from core.session import SessionIdentity
+    from core.session.session import SessionIdentity
 
     if not isinstance(session, SessionIdentity):
         # master 的 SessionStore：session_dir 已是根目录。
@@ -56,7 +56,7 @@ def root_session_dir(workspace_uuid: str, session: Any) -> Path | None:
     )
     if not master_sid:
         return None
-    from core.workspaces import get_workspace_sessions_dir
+    from core.workspace.workspaces import get_workspace_sessions_dir
     return get_workspace_sessions_dir(workspace_uuid) / master_sid
 
 
@@ -113,24 +113,6 @@ class AgentRunRecord:
         for epoch in self.epochs:
             total = total + epoch.stats
         return total
-
-
-@dataclass
-class ContinuationRequest:
-    """Worker -> parent request to continue the same AgentRun in a new epoch."""
-
-    exec_id: str
-    epoch: int
-    exit_reason: str
-    truncated: bool
-    document: str
-    next_steps: str
-    summary: str
-    max_iterations: int
-    stats: AgentStats = field(default_factory=AgentStats)
-
-    def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
 
 
 class AgentRunStore:

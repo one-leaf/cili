@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from core.session import SessionStore
+from core.session.session import SessionStore
 
 
 class TestSessionManagement:
@@ -202,34 +202,34 @@ class TestSessionDisplayName:
     """会话展示名（core/session.py::session_display_name）—— Web 与 QQ 共用的唯一一份。"""
 
     def test_placeholder_name_falls_back_to_preview(self):
-        from core.session import session_display_name
+        from core.session.session import session_display_name
         assert session_display_name("新会话", "帮我看下这个报错") == "帮我看下这个报错"
 
     def test_placeholder_without_preview_keeps_name(self):
         """刚建、还没说话的会话没有预览，此时「新会话」就是最准确的展示名。"""
-        from core.session import session_display_name
+        from core.session.session import session_display_name
         assert session_display_name("新会话", "") == "新会话"
 
     def test_explicit_name_wins_over_preview(self):
-        from core.session import session_display_name
+        from core.session.session import session_display_name
         assert session_display_name("我的项目", "随便一句话") == "我的项目"
 
     def test_empty_name_uses_preview(self):
-        from core.session import session_display_name
+        from core.session.session import session_display_name
         assert session_display_name("", "预览文本") == "预览文本"
 
     def test_all_empty_is_unnamed(self):
-        from core.session import session_display_name
+        from core.session.session import session_display_name
         assert session_display_name("", "") == "未命名"
 
     def test_whitespace_is_normalized(self):
         """浏览器原逻辑不 strip，空白预览会渲染出一个空白条目——这里规范化掉。"""
-        from core.session import session_display_name
+        from core.session.session import session_display_name
         assert session_display_name("  项目  ", "") == "项目"
         assert session_display_name("新会话", "   ") == "新会话"
 
     def test_none_inputs_are_tolerated(self):
-        from core.session import session_display_name
+        from core.session.session import session_display_name
         assert session_display_name(None, None) == "未命名"
 
     def test_list_sessions_exposes_display_name(self, tmp_path):
@@ -238,7 +238,7 @@ class TestSessionDisplayName:
         preview 由消息推导（meta.json 里是顶层 preview 字段，不是 metadata 里的），
         所以要真加一条 user 消息，不能直接塞 metadata。
         """
-        from core.session import SessionStore
+        from core.session.session import SessionStore
         sessions_dir = tmp_path / "sessions"
         sessions_dir.mkdir()
         s = SessionStore.create_new_session(sessions_dir, "新会话")
@@ -252,7 +252,7 @@ class TestSessionDisplayName:
 
     def test_list_sessions_order_is_deterministic(self, tmp_path):
         """同一秒创建的会话，排序必须稳定（否则「按序号切换」会切错）。"""
-        from core.session import SessionStore
+        from core.session.session import SessionStore
         sessions_dir = tmp_path / "sessions"
         sessions_dir.mkdir()
         for name in ("甲", "乙", "丙"):
@@ -267,7 +267,7 @@ class TestPreviewFromMessages:
     """会话列表预览（core/session.py::preview_from_messages）——合成消息不算用户输入。"""
 
     def test_takes_last_user_text(self):
-        from core.session import preview_from_messages
+        from core.session.session import preview_from_messages
         msgs = [
             {"role": "user", "content": "第一句"},
             {"role": "assistant", "content": "回复"},
@@ -277,7 +277,7 @@ class TestPreviewFromMessages:
 
     def test_skips_background_notification(self):
         """[子 Runner 完成通知] 等合成 user 消息不算输入，继续往前找。"""
-        from core.session import preview_from_messages
+        from core.session.session import preview_from_messages
         msgs = [
             {"role": "user", "content": "真正的输入"},
             {"role": "user", "content": "[子 Runner 完成通知] exec_id=x, status=completed",
@@ -287,7 +287,7 @@ class TestPreviewFromMessages:
 
     def test_skips_loop_warning(self):
         """循环重复检测警告（交互/自主共用注入）是合成消息，不进预览。"""
-        from core.session import preview_from_messages
+        from core.session.session import preview_from_messages
         msgs = [
             {"role": "user", "content": "查看日志"},
             {"role": "user", "content": "## ⚠️ 操作重复警告 ...",
@@ -297,14 +297,14 @@ class TestPreviewFromMessages:
 
     def test_notification_only_falls_back_empty(self):
         """只有通知消息时没有可用预览，返回空串（展示名回退会话名）。"""
-        from core.session import preview_from_messages
+        from core.session.session import preview_from_messages
         msgs = [{"role": "user", "content": "[子 Runner 完成通知] x",
                  "_meta": {"background_notification": True}}]
         assert preview_from_messages(msgs) == ""
 
     def test_block_content_takes_first_text(self):
         """content 为块列表时取第一个文本块（新消息正文块在最前）。"""
-        from core.session import preview_from_messages
+        from core.session.session import preview_from_messages
         msgs = [{"role": "user", "content": [
             {"type": "text", "text": "帮我看下", "_valid": True},
             {"type": "text", "text": "[Attachment] `uploads/a.png` (image)",
@@ -313,7 +313,7 @@ class TestPreviewFromMessages:
         assert preview_from_messages(msgs) == "帮我看下"
 
     def test_skips_summary_and_error_notice(self):
-        from core.session import preview_from_messages
+        from core.session.session import preview_from_messages
         msgs = [
             {"role": "user", "content": "早先输入"},
             {"role": "user", "content": "摘要文本", "_meta": {"summary": True}},
@@ -384,7 +384,7 @@ class TestRealUserText:
         assert real_user_text(msg, join_all=True) == "第一段\n第二段"
 
     def test_preview_skips_injected_blocks(self):
-        from core.session import preview_from_messages
+        from core.session.session import preview_from_messages
         msgs = [{
             "role": "user",
             "content": [
@@ -396,7 +396,7 @@ class TestRealUserText:
         assert preview_from_messages(msgs) == "帮我重构登录"
 
     def test_jsonl_line_keeps_injection_meta(self):
-        from core.session import _jsonl_line
+        from core.session.session import _jsonl_line
         msg = {
             "role": "user",
             "content": [{"type": "text", "text": "hi"}],
@@ -412,7 +412,7 @@ class TestRealUserText:
 
     def test_jsonl_line_keeps_zero_index(self):
         """block 下标 0 不能被 `if value` 当成空值丢掉。"""
-        from core.session import _jsonl_line
+        from core.session.session import _jsonl_line
         msg = {
             "role": "user",
             "content": [{"type": "text", "text": "hi"}],
@@ -481,7 +481,7 @@ class TestTitleSource:
 
     def test_placeholder_names_both_variants(self):
         """前端传「新会话」、接口默认「New Session」，两个都要认作占位名。"""
-        from core.session import is_placeholder_session_name
+        from core.session.session import is_placeholder_session_name
 
         assert is_placeholder_session_name("新会话") is True
         assert is_placeholder_session_name("New Session") is True
@@ -491,7 +491,7 @@ class TestTitleSource:
 
     def test_display_name_treats_both_placeholders_as_unnamed(self):
         """展示名逻辑：占位名 + 有预览 → 用预览（此前只认「新会话」）。"""
-        from core.session import session_display_name
+        from core.session.session import session_display_name
 
         assert session_display_name("新会话", "首条消息") == "首条消息"
         assert session_display_name("New Session", "首条消息") == "首条消息"
@@ -499,7 +499,7 @@ class TestTitleSource:
 
     def test_title_source_defaults_to_derived(self):
         """未标注来源的旧会话按 derived 处理，允许自动标题接管。"""
-        from core.session import title_source
+        from core.session.session import title_source
 
         assert title_source({}) == "derived"
         assert title_source(None) == "derived"
@@ -509,7 +509,7 @@ class TestTitleSource:
 
     def test_can_auto_title_respects_user(self):
         """只有 user 级挡住自动标题；derived / auto 都可以被覆盖。"""
-        from core.session import can_auto_title
+        from core.session.session import can_auto_title
 
         assert can_auto_title({}) is True
         assert can_auto_title({"title_source": "derived"}) is True

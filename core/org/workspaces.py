@@ -9,13 +9,13 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 from core.time_utils import now_str
-from core.workspace_git import (
+from core.workspace.workspace_git import (
     ensure_git_exclude,
     init_workspace_git,
     set_git_remote,
     sync_remote_wins,
 )
-from core.workspaces import (
+from core.workspace.workspaces import (
     find_workspace_entry,
     get_workspace_meta,
     load_workspaces_index,
@@ -141,7 +141,7 @@ def apply_workspaces(
                 raise RuntimeError(remote_error)
             directory.mkdir(parents=True, exist_ok=True)
             (directory / ".cili" / "sessions").mkdir(parents=True, exist_ok=True)
-            from core.layout_migration import write_layout_marker
+            from core.workspace.layout_migration import write_layout_marker
             write_layout_marker(directory / ".cili")
             (directory / ".cili" / "config" / "approval_rules").mkdir(parents=True, exist_ok=True)
             (directory / ".cili" / "config" / "sensitive_words" / "rules").mkdir(parents=True, exist_ok=True)

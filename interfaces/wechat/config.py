@@ -21,7 +21,7 @@ import logging
 from dataclasses import dataclass, fields
 
 from core.config import load_global_config
-from core.session_modes import normalize_session_mode
+from core.session.session_modes import normalize_session_mode
 from interfaces.common.coerce import INVALID as _INVALID
 from interfaces.common.coerce import coerce_value as _coerce
 
@@ -178,22 +178,3 @@ def save_wechat_accounts(accounts: list[WechatConfig]) -> bool:
         )
     )
 
-
-def load_wechat_config() -> WechatConfig:
-    """兼容入口：第一个 enabled 账号；无则返回默认（未启用）。"""
-    for cfg in load_wechat_accounts():
-        if cfg.enabled:
-            return cfg
-    return WechatConfig()
-
-
-def save_wechat_config(cfg: WechatConfig) -> bool:
-    """兼容入口：按 id 替换（无此 id 则追加）。"""
-    accounts = load_wechat_accounts()
-    for i, a in enumerate(accounts):
-        if a.id == cfg.id:
-            accounts[i] = cfg
-            break
-    else:
-        accounts.append(cfg)
-    return save_wechat_accounts(accounts)

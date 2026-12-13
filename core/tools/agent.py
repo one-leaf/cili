@@ -12,13 +12,13 @@ from core.agent_stats import AgentStats
 from core.kernel.turn_context import as_turn_context
 from core.output_sink import OutputSink
 from core.tools.agent_background import AgentBackgroundMixin
-from core.tools.background import owner_session_id
+from core.tools.background import BackgroundMixin, owner_session_id
 from core.tools.base import Tool, ToolResult
 
 logger = logging.getLogger(__name__)
 
 
-class AgentTool(AgentBackgroundMixin, Tool):
+class AgentTool(AgentBackgroundMixin, BackgroundMixin, Tool):
     placeholder_output = True
     name = "agent"
     prompt_guidelines = (
@@ -308,7 +308,7 @@ class AgentTool(AgentBackgroundMixin, Tool):
             )
 
         # Deferred import to avoid circular dependency
-        from core.session_runner import SessionRunner
+        from core.session.session_runner import SessionRunner
 
         # Generate exec_id upfront so we can notify the UI immediately
         # SessionIdentity（worker/lite 的 session 引用）无 agent_logs，
@@ -405,7 +405,7 @@ class AgentTool(AgentBackgroundMixin, Tool):
             try:
                 entry["result"] = runner.run()
                 # 用量不在这里转发：每个 runner 把自己的累计用量写进 exec 日志
-                # metadata.usage，会话总量由读取端聚合（core.session.
+                # metadata.usage，会话总量由读取端聚合（core.session.session.
                 # usage_total_for_session_dir），工具层不接触会话状态。
 
             except Exception as e:
@@ -414,7 +414,7 @@ class AgentTool(AgentBackgroundMixin, Tool):
             finally:
                 runner.close()
                 try:
-                    from core.browser_service import release_browser_session
+                    from core.browser.browser_service import release_browser_session
                     release_browser_session(
                         getattr(runner, "_session_id", "")
                         or getattr(runner, "current_session_id", ""))

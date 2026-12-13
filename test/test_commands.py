@@ -1,7 +1,9 @@
 """命令行命令测试"""
 
+import os
 from unittest.mock import patch
 
+from bootstrap import shell_runtime
 from core.config import ResolvedModel
 from core.llm import AnthropicAdapter, LLMClient, OpenAIAdapter, create_llm_client
 
@@ -95,47 +97,42 @@ class TestGitBashDetection:
 
     def test_find_system_git_bash_from_git_path(self):
         """从 PATH 上的 git 反推出 Git\bin\bash.exe。"""
-        import main as main_mod
         with patch("shutil.which", return_value=r"C:\Program Files\Git\cmd\git.exe"), \
              patch("os.path.isfile",
                    side_effect=lambda p: p == r"C:\Program Files\Git\bin\bash.exe"):
-            result = main_mod._find_system_git_bash()
+            result = shell_runtime.find_system_git_bash()
         assert result == r"C:\Program Files\Git\bin\bash.exe"
 
     def test_find_system_git_bash_returns_none_when_absent(self):
         """系统没有 Git 时返回 None。"""
-        import main as main_mod
         with patch("shutil.which", return_value=None), \
              patch("os.path.isfile", return_value=False), \
-             patch.dict(main_mod.os.environ, {
+             patch.dict(os.environ, {
                  "ProgramFiles": r"C:\Program Files",
                  "ProgramFiles(x86)": r"C:\Program Files (x86)",
                  "LOCALAPPDATA": r"C:\Users\me\AppData\Local",
              }, clear=False):
-            result = main_mod._find_system_git_bash()
+            result = shell_runtime.find_system_git_bash()
         assert result is None
 
     def test_init_git_bash_prefers_deps(self):
         """deps 目录存在时优先使用（不触发系统探测）。"""
-        import main as main_mod
         with patch("os.path.isfile", return_value=True), \
-             patch.dict(main_mod.os.environ, {}, clear=True):
-            assert main_mod._init_git_bash() is True
-            assert main_mod.os.environ["GIT_BASH_PATH"] == main_mod._DEPS_GIT_BASH
+             patch.dict(os.environ, {}, clear=True):
+            assert shell_runtime.init_git_bash() is True
+            assert os.environ["GIT_BASH_PATH"] == shell_runtime.DEPS_GIT_BASH
 
     def test_init_git_bash_system_fallback(self):
         """deps 缺失时回退到系统 Git Bash。"""
-        import main as main_mod
         with patch("os.path.isfile", return_value=False), \
-             patch("main._find_system_git_bash",
+             patch("bootstrap.shell_runtime.find_system_git_bash",
                    return_value=r"C:\Program Files\Git\bin\bash.exe"), \
-             patch.dict(main_mod.os.environ, {}, clear=True):
-            assert main_mod._init_git_bash() is True
-            assert main_mod.os.environ["GIT_BASH_PATH"] == r"C:\Program Files\Git\bin\bash.exe"
+             patch.dict(os.environ, {}, clear=True):
+            assert shell_runtime.init_git_bash() is True
+            assert os.environ["GIT_BASH_PATH"] == r"C:\Program Files\Git\bin\bash.exe"
 
     def test_init_git_bash_fatal_when_no_bash(self):
         """deps 与系统都找不到时返回 False。"""
-        import main as main_mod
         with patch("os.path.isfile", return_value=False), \
-             patch("main._find_system_git_bash", return_value=None):
-            assert main_mod._init_git_bash() is False
+             patch("bootstrap.shell_runtime.find_system_git_bash", return_value=None):
+            assert shell_runtime.init_git_bash() is False

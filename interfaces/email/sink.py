@@ -14,8 +14,8 @@ from __future__ import annotations
 
 import threading
 
-from core.base_session_runner import RETRY_CLEAR_SENTINEL
 from core.output_sink import OutputSink
+from core.session.base_session_runner import RETRY_CLEAR_SENTINEL
 from interfaces.common.ask_user import render_questions
 
 

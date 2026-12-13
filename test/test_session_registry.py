@@ -8,7 +8,7 @@ claim() 可插队成功，随后 runner 仍被淘汰清理，调用方拿着失�
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
-from core.session_registry import HostedSession, SessionRegistry
+from core.session.session_registry import HostedSession, SessionRegistry
 
 
 def _make_registry(keys=("ws:a", "ws:b")):

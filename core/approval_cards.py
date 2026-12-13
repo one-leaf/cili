@@ -34,10 +34,12 @@ def _serialized(fn):
             return fn(*args, **kwargs)
     return wrapper
 
-APPROVE_LABEL = "允许本次会话"
-REMEMBER_LABEL = "一直允许（此类操作）"
-REJECT_LABEL = "拒绝"
-ABORT_LABEL = "终止任务"
+from core.approval_labels import (  # noqa: E402 —— 常量与流程分离，见模块文档
+    ABORT_LABEL,
+    APPROVE_LABEL,
+    REJECT_LABEL,
+    REMEMBER_LABEL,
+)
 
 APPROVAL_META_KEY = "pending_approval"
 DECISION_APPROVE = "approve"

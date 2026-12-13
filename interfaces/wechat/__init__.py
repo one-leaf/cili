@@ -23,9 +23,7 @@ from interfaces.wechat.account import (
 from interfaces.wechat.config import (
     WechatConfig,
     load_wechat_accounts,
-    load_wechat_config,
     save_wechat_accounts,
-    save_wechat_config,
 )
 from interfaces.wechat.service import (
     start_wechat_interface,
@@ -40,10 +38,8 @@ __all__ = [
     "list_account_ids",
     "load_account",
     "load_wechat_accounts",
-    "load_wechat_config",
     "save_account",
     "save_wechat_accounts",
-    "save_wechat_config",
     "start_wechat_interface",
     "stop_wechat_interface",
     "wechat_interface_running",

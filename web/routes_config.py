@@ -26,7 +26,6 @@ from core.paths import global_config_path
 from core.stream_executor import get_stream_executor
 from core.teen_mode import deny_message, get_teen_mode
 from web.deps import (
-    csrf_protect,
     reload_all_runners,
     require_workspace_data_dir,
     teen_guard,
@@ -88,19 +87,19 @@ class NodeNameRequest(BaseModel):
 @router.get("/api/system/node")
 async def get_system_node():
     """当前节点身份（非凭证，可展示给用户/模型）。"""
-    from core.node_identity import get_node_identity
+    from core.platform.node_identity import get_node_identity
     return get_node_identity()
 
 
-@router.put("/api/system/node", dependencies=[Depends(csrf_protect)])
+@router.put("/api/system/node", dependencies=[])
 async def update_system_node(request: NodeNameRequest):
-    from core.node_identity import update_node_name
+    from core.platform.node_identity import update_node_name
     return update_node_name(request.name)
 
 
-@router.post("/api/system/node/regenerate", dependencies=[Depends(csrf_protect)])
+@router.post("/api/system/node/regenerate", dependencies=[])
 async def regenerate_system_node():
-    from core.node_identity import regenerate_node_identity
+    from core.platform.node_identity import regenerate_node_identity
     return regenerate_node_identity()
 
 
@@ -532,7 +531,7 @@ async def update_config(request: UpdateConfigRequest):
     # 直接调用的 pip 也走同一镜像）。写失败不阻断保存，但如实回报。
     pip_ini_synced: bool | None = None
     if request.system is not None:
-        from core.pip_mirror import sync_from_config
+        from core.platform.pip_mirror import sync_from_config
 
         pip_ini_synced = sync_from_config(config)
 
@@ -620,7 +619,6 @@ async def get_mcp_servers(workspace: str = ""):
             dependencies=[Depends(teen_guard("config_update"))])
 async def update_mcp_servers(request: Request, body: McpServersUpdateRequest):
     """全量保存工作区 MCP 配置并重连；随后重建缓存的 runner。"""
-    csrf_protect(request)
     require_workspace_data_dir(body.workspace)
 
     current = await asyncio.to_thread(load_mcp_servers, body.workspace)

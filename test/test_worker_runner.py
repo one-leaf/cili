@@ -4,7 +4,7 @@ import os
 from unittest.mock import MagicMock, patch
 
 from core.output_sink import OutputSink
-from core.session_runner import SessionRunner
+from core.session.session_runner import SessionRunner
 
 
 def _make_mock_config(max_iterations=200):
@@ -19,8 +19,8 @@ def _make_runner(config=None, tools=None, **kwargs):
     """构造 Worker Agent，mock 掉工具实例化与 LLM client。"""
     if config is None:
         config = _make_mock_config()
-    with patch("core.session_runner.create_tools") as mock_tools, \
-         patch("core.session_runner.create_llm_client") as mock_client:
+    with patch("core.session.session_runner.create_tools") as mock_tools, \
+         patch("core.session.session_runner.create_llm_client") as mock_client:
         mock_tools.return_value = tools or []
         mock_client.return_value = MagicMock()
         return SessionRunner(config, role="worker", **kwargs)
@@ -439,7 +439,7 @@ class TestWorkerEventCallbacks:
 class TestAutonomousDynamicContext:
     def test_baseline_and_environment_written(self, tmp_path, monkeypatch):
         """worker 有 exec 会话时：pinned 任务前写 baseline，环境走中途 system。"""
-        from core import dynamic_context
+        from core.prompt import dynamic_context
 
         runner = _make_runner(task="t", exec_id="exec_dyn", session_dir=tmp_path)
         monkeypatch.setattr(

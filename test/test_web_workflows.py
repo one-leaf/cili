@@ -111,7 +111,7 @@ def test_panel_session_without_workflow_creates_reusable_draft():
 
 def test_legacy_unbound_panel_session_is_adopted():
     from core.config import get_workspace_sessions_dir
-    from core.session import SessionStore
+    from core.session.session import SessionStore
     from core.workflows.sessions import ensure_panel_session
 
     sessions_dir = get_workspace_sessions_dir(WS)
@@ -166,7 +166,7 @@ def test_empty_draft_cannot_run():
 
 
 def test_step_execution_fallback_slices_step_prompt():
-    from core.session import SessionStore
+    from core.session.session import SessionStore
     from web.routes_workspace import _step_session_execution
     sessions_dir = get_workspace_data_dir(WS) / "sessions"
     sessions_dir.mkdir(parents=True, exist_ok=True)
@@ -280,7 +280,7 @@ def test_hidden_flag_roundtrip_and_update_preserves():
 def test_owner_only_can_modify_and_others_can_fork():
     from fastapi import HTTPException
 
-    from core.session_owner import is_mine
+    from core.session.session_owner import is_mine
     from core.workflows import service
 
     workflow = service.create_workflow(WS, {
@@ -321,7 +321,7 @@ def test_owner_only_can_modify_and_others_can_fork():
 
 
 def test_draft_does_not_reuse_other_users_draft():
-    from core.session_owner import is_mine
+    from core.session.session_owner import is_mine
     from core.workflows import service
 
     draft = service.create_workflow(WS, {
@@ -339,7 +339,7 @@ def test_draft_does_not_reuse_other_users_draft():
 
 
 def test_create_ignores_spoofed_owner_and_copies_are_unique():
-    from core.session_owner import is_mine
+    from core.session.session_owner import is_mine
     from core.workflows import service
 
     workflow = service.create_workflow(WS, {

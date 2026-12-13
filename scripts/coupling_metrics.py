@@ -26,11 +26,12 @@ TARGETS = {
     "runner_private": 0,          # R1：全仓 core/ 的 runner._* 归零
     "provider_private": 0,        # R1：providers 里归零（防「挪进 providers 刷指标」）
     "test_private_patches": 10,   # R1：测试对私有方法的 patch ≤ 10
+    "private_getattr": 30,        # R1：跨对象 getattr(obj, "_x") 私有访问（B1/B3 后基线）
     "gate_calls": 0,              # R2：工具内门禁调用归零
     "base_gate_methods": 0,       # R2：Tool 基类的门禁转发方法归零
     "config_tool_users": 0,       # R2：依赖 core.config 的工具归零
-    "scc_groups": 2,              # R3：循环依赖组数 ≤ 2
-    "cycle_breaking_edges": 5,    # R3：破环必需的延迟导入边 ≤ 5
+    "scc_groups": 0,              # R3：循环依赖组数（B5/B6 后归零，后续不得回涨）
+    "cycle_breaking_edges": 0,    # R3：破环必需的延迟导入边（环已消除）
     "consumed_waterfalls": 4,     # R4：被消费的 waterfall 点 ≥ 4
     "lifecycle_emit_points": 4,   # R5：生命周期 emit 钩子点 ≥ 4
     "paths_imports_config": 0,    # R7：paths 不得 import config（0 = 不得依赖）
@@ -48,8 +49,8 @@ GATE_PATTERN = re.compile(
     r"_relative_escape_guard|_teen_[a-z_]*guard|_workflow_definition_guard)"
 )
 INFRA_PREFIXES = {
-    "core.config", "core.security", "core.llm", "core.session", "core.browser_service",
-    "core.agent_mailbox", "core.tool_limits", "core.memory_service", "core.textbooks",
+    "core.config", "core.security", "core.llm", "core.session.session", "core.browser.browser_service",
+    "core.agent_mailbox", "core.tool_limits", "core.memory.memory_service", "core.textbooks",
     "core.workflows", "core.cron",
 }
 
@@ -221,6 +222,47 @@ def runner_private() -> dict[str, int]:
     return dict(buckets)
 
 
+def private_getattr() -> dict[str, int]:
+    """全仓 ``getattr(<obj>, "_x")`` 形式的跨对象私有访问，按顶层目录分桶。
+
+    ``runner_private`` 只数 ``runner._*`` 字面量；契约化过程中大量访问改成了
+    ``getattr(runner, "_x", ...)``，字面量指标因此「形式达标」。这项把它们
+    计入，避免再用 getattr 把私有依赖藏回来。
+
+    不计入：
+    - ``core/kernel/``：``TurnContext`` 的职责就是把宿主私有状态包成契约，
+      它对 ``self._host`` 的 getattr 是契约实现本身，不是绕过。
+    - ``getattr(self, "_x")`` / ``getattr(cls, ...)``：本类读自己的可选属性。
+    """
+    buckets: collections.Counter = collections.Counter()
+    for path in CORE.rglob("*.py"):
+        if "__pycache__" in path.parts:
+            continue
+        rel = path.relative_to(CORE).as_posix()
+        if rel.startswith("kernel/"):
+            continue
+        try:
+            tree = ast.parse(path.read_text(encoding="utf-8", errors="replace"))
+        except SyntaxError:
+            continue
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            func = node.func
+            if not (isinstance(func, ast.Name) and func.id == "getattr"):
+                continue
+            if len(node.args) < 2:
+                continue
+            target, name = node.args[0], node.args[1]
+            if not (isinstance(name, ast.Constant) and isinstance(name.value, str)
+                    and name.value.startswith("_") and len(name.value) > 1):
+                continue
+            if isinstance(target, ast.Name) and target.id in ("self", "cls"):
+                continue
+            buckets[rel.split("/")[0] if "/" in rel else rel] += 1
+    return dict(buckets)
+
+
 def tool_metrics() -> tuple[dict[str, int], int, int]:
     gate_per_file = {}
     infra_files = 0
@@ -364,6 +406,7 @@ def main() -> int:
     groups = strongly_connected(edges)
     cyc_edges, cyc_statements = cycle_breaking(deferred, groups)
     private = runner_private()
+    getattr_private = private_getattr()
     gate_per_file, infra_files, tool_count = tool_metrics()
 
     fan_in = collections.Counter()
@@ -384,6 +427,7 @@ def main() -> int:
         "runner_private": sum(private.values()),
         "provider_private": private.get("providers", 0),
         "test_private_patches": test_private_patches(),
+        "private_getattr": sum(getattr_private.values()),
         "gate_calls": sum(gate_per_file.values()),
         "gate_files": len(gate_per_file),
         "infra_tool_files": infra_files,
@@ -415,6 +459,8 @@ def main() -> int:
     print(f"C5 runner._* 全仓   {metrics['runner_private']}"
           f"（providers {metrics['provider_private']}）")
     print(f"R1 测试私有 patch    {metrics['test_private_patches']}")
+    detail = " ".join(f"{k}={v}" for k, v in sorted(getattr_private.items(), key=lambda kv: -kv[1])[:5])
+    print(f"R1 getattr 私有访问  {metrics['private_getattr']}（{detail}）")
     print(f"R4 被消费的 waterfall {metrics['consumed_waterfalls']}")
     print(f"R5 生命周期 emit 点   {metrics['lifecycle_emit_points']}")
     print(f"R7 config fan-in     {metrics['config_fan_in']}"
@@ -440,6 +486,7 @@ def main() -> int:
         ("R1 runner_private", metrics["runner_private"], TARGETS["runner_private"], "le"),
         ("R1 provider_private", metrics["provider_private"], TARGETS["provider_private"], "le"),
         ("R1 test_private_patches", metrics["test_private_patches"], TARGETS["test_private_patches"], "le"),
+        ("R1 private_getattr", metrics["private_getattr"], TARGETS["private_getattr"], "le"),
         ("R2 gate_calls", metrics["gate_calls"], TARGETS["gate_calls"], "le"),
         ("R2 base_gate_methods", metrics["base_gate_methods"], TARGETS["base_gate_methods"], "le"),
         ("R2 config_tool_users", metrics["config_tool_users"], TARGETS["config_tool_users"], "le"),

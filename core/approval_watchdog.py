@@ -109,7 +109,7 @@ class ApprovalWatchdog:
         if not self._sweep_lock.acquire(blocking=False):
             return 0  # 上一轮尚未结束（正常不会发生：扫描本身很快）
         try:
-            from core.session_registry import registry as default_registry
+            from core.session.session_registry import registry as default_registry
             registry = registry_obj or default_registry
             from core.approval_cards import (
                 find_pending_approval,

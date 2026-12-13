@@ -8,7 +8,7 @@ PhaseMachine 检查开关/检查轮次上限/额度兜底跳过检查。
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
-from core.session_runner import SessionRunner
+from core.session.session_runner import SessionRunner
 from core.session_runner_runtime.loop import LoopTurnState, PhaseMachine
 from core.untrusted import TRUSTED_COMMAND_HEADER, split_inbox_messages
 
@@ -77,8 +77,8 @@ def _make_mock_config(max_iterations=200):
 def _make_agent(role="worker", **kwargs):
     """构造指定角色 Agent，mock 掉工具实例化与 LLM client。"""
     config = kwargs.pop("config", None) or _make_mock_config()
-    with patch("core.session_runner.create_tools") as mock_tools, \
-         patch("core.session_runner.create_llm_client") as mock_client:
+    with patch("core.session.session_runner.create_tools") as mock_tools, \
+         patch("core.session.session_runner.create_llm_client") as mock_client:
         mock_tools.return_value = []
         mock_client.return_value = MagicMock()
         return SessionRunner(config, role=role, **kwargs)

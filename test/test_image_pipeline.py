@@ -359,7 +359,7 @@ def test_project_mutation_does_not_reach_disk(tmp_path):
     注意 jsonl 是追加式：已落盘的行不会重写，所以必须用「尚未落盘」的消息
     才能暴露这个破坏（正常回合里本回合新产生的工具输出正是这种状态）。
     """
-    from core.session import SessionStore
+    from core.session.session import SessionStore
     from core.session_runner_runtime.conversation import ConversationStore
 
     store = SessionStore.create_new_session(tmp_path, "t")

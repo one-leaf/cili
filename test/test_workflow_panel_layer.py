@@ -2,7 +2,7 @@
 
 from types import SimpleNamespace
 
-from core.prompt_builder import _gen_workflow_panel
+from core.prompt.prompt_builder import _gen_workflow_panel
 from core.workflows import store
 
 WS = "test"

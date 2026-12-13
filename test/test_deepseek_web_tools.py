@@ -535,7 +535,7 @@ class TestServerBlockParsing:
 
 class TestRunnerVisibility:
     def _runner(self, model):
-        from core.session_runner import SessionRunner
+        from core.session.session_runner import SessionRunner
 
         runner = object.__new__(SessionRunner)
         runner.tools = [

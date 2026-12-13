@@ -117,7 +117,7 @@ class TestBrowserDownloadDefault:
                 calls.update(kwargs)
                 return ToolResult("ok")
 
-        monkeypatch.setattr("core.browser_service.get_service", lambda: _FakeService())
+        monkeypatch.setattr("core.browser.browser_service.get_service", lambda: _FakeService())
         tool = BrowserTool(cwd=test_workspace, workspace_uuid="test-workspace")
         result = tool.execute(action="download", url="https://example.com/file.bin")
         assert not result.error
@@ -137,7 +137,7 @@ class TestBrowserDownloadDefault:
                 calls.update(kwargs)
                 return ToolResult("ok")
 
-        monkeypatch.setattr("core.browser_service.get_service", lambda: _FakeService())
+        monkeypatch.setattr("core.browser.browser_service.get_service", lambda: _FakeService())
         tool = BrowserTool(cwd=test_workspace, workspace_uuid="test-workspace")
         result = tool.execute(
             action="download", url="https://example.com/file.bin",
@@ -157,7 +157,7 @@ class TestBrowserDownloadDefault:
             def save_pdf(self, *args, **kwargs):
                 raise AssertionError("should not reach save_pdf")
 
-        monkeypatch.setattr("core.browser_service.get_service", lambda: _FakeService())
+        monkeypatch.setattr("core.browser.browser_service.get_service", lambda: _FakeService())
         tool = BrowserTool(cwd=test_workspace, workspace_uuid="test-workspace")
         for action, key in (("screenshot", "screenshot_path"), ("save_pdf", "pdf_path")):
             result = tool.execute(action=action, **{key: "../escape.bin"})
@@ -175,7 +175,7 @@ class TestBrowserDownloadDefault:
             def session_scope(self, key):
                 return nullcontext()
 
-        monkeypatch.setattr("core.browser_service.get_service", lambda: _FakeService())
+        monkeypatch.setattr("core.browser.browser_service.get_service", lambda: _FakeService())
         outside = _outside_file(test_workspace, "browser_out.txt")
         tool = BrowserTool(cwd=test_workspace, workspace_uuid="test-workspace")
 

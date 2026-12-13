@@ -1,5 +1,6 @@
 """Tests for /api/open-in-explorer — 本机系统资源管理器打开。"""
 
+import asyncio
 from types import SimpleNamespace
 
 import pytest
@@ -111,13 +112,18 @@ class TestOpenInExplorer:
         assert exc.value.status_code == 403
         assert popen_calls == []
 
-    def test_cross_site_origin_rejected(self, tmp_path, monkeypatch, popen_calls):
+    def test_cross_site_origin_rejected_by_middleware(self, tmp_path, monkeypatch):
+        """跨站来源由 web_api 全局 CSRF 中间件统一拒绝（路由不再各写一遍）。"""
         _prepare(tmp_path, monkeypatch)
 
-        with pytest.raises(HTTPException) as exc:
-            _call("", origin="http://evil.example")
-        assert exc.value.status_code == 403
-        assert popen_calls == []
+        from fastapi.responses import JSONResponse
+        import web.web_api as wa
+
+        async def call_next(req):
+            return JSONResponse({"ok": True})
+
+        req = _request(origin="http://evil.example")
+        assert asyncio.run(wa.csrf_middleware(req, call_next)).status_code == 403
 
     def test_path_traversal_rejected(self, tmp_path, monkeypatch, popen_calls):
         _prepare(tmp_path, monkeypatch)

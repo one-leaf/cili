@@ -85,7 +85,7 @@ def flush_pending_system_events(runner) -> None:
     if last is None or last.get("role") != "user":
         return
     if session is not None:
-        from core.dynamic_context import insert_pending_system
+        from core.prompt.dynamic_context import insert_pending_system
         insert_pending_system(session, messages)
     else:
         texts = "\n\n".join(str(e.get("text") or "") for e in pending if e.get("text"))

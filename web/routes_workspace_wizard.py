@@ -17,7 +17,7 @@ from core.textbooks import (
     textbook_tasks,
 )
 from core.textbooks.markdown_copy import copy_textbook_markdown
-from core.workspace_wizard import (
+from core.workspace.workspace_wizard import (
     CATEGORIES,
     CODE_LANGUAGES,
     CODE_PROJECT_TYPES,
@@ -30,8 +30,8 @@ from core.workspace_wizard import (
     stage_options,
     study_subjects_by_stage,
 )
-from core.workspaces import get_workspace_data_dir, workspaces_root
-from web.deps import _list_all_workspaces, csrf_protect, teen_guard
+from core.workspace.workspaces import get_workspace_data_dir, workspaces_root
+from web.deps import _list_all_workspaces, teen_guard
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -224,7 +224,6 @@ def _launch_textbook_task(catalog: OfficialCatalog,
              dependencies=[Depends(teen_guard("config_update"))])
 async def workspace_wizard_create(request: Request, body: WorkspaceWizardCreateRequest):
     """创建一个或多个工作区；学习项目可自动启动教材下载。"""
-    csrf_protect(request)
     try:
         result = await asyncio.to_thread(
             create_workspaces,

@@ -23,7 +23,7 @@ from core.config import (
     SystemConfig,
 )
 from core.llm.types import LLMResponse, TextBlock, ToolCallBlock
-from core.session_runner import SessionRunner
+from core.session.session_runner import SessionRunner
 from core.tools import get_tool_by_name
 from core.tools.base import ToolResult
 from core.tools.result import Await
@@ -913,7 +913,7 @@ class TestAnswerReachesModel:
 
         from core.approval_cards import find_pending_ask_user
         from core.output_sink import OutputSink
-        from core.turn_dispatch import execute_turn, prepare_turn
+        from core.turn.turn_dispatch import execute_turn, prepare_turn
 
         tool_use_id = self._ask(runner, make_test_questions())
         assert find_pending_ask_user(runner.session) == tool_use_id

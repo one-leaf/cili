@@ -1,40 +1,42 @@
 """main.py 启动端口解析的接线测试（不启动真实服务）。"""
 
 import json
+import sys
 from types import SimpleNamespace
 
-import main as main_mod
+from bootstrap import app as app_mod
+from bootstrap import paths, settings, web_launcher
 
 
 class TestDefaultPort:
     def test_default_is_1618(self, monkeypatch):
-        monkeypatch.setattr(main_mod.sys, "argv", ["main.py"])
-        assert main_mod.parse_args().port == 1618
+        monkeypatch.setattr(sys, "argv", ["main.py"])
+        assert web_launcher.parse_args().port == 1618
 
     def test_cli_port_overrides_default(self, monkeypatch):
-        monkeypatch.setattr(main_mod.sys, "argv", ["main.py", "--port", "9000"])
-        assert main_mod.parse_args().port == 9000
+        monkeypatch.setattr(sys, "argv", ["main.py", "--port", "9000"])
+        assert web_launcher.parse_args().port == 9000
 
     def test_no_browser_flag(self, monkeypatch):
-        monkeypatch.setattr(main_mod.sys, "argv", ["main.py", "--no-browser"])
-        assert main_mod.parse_args().no_browser is True
+        monkeypatch.setattr(sys, "argv", ["main.py", "--no-browser"])
+        assert web_launcher.parse_args().no_browser is True
 
     def test_force_open_browser_flag(self, monkeypatch):
-        monkeypatch.setattr(main_mod.sys, "argv", ["main.py", "--force-open-browser"])
-        assert main_mod.parse_args().force_open_browser is True
+        monkeypatch.setattr(sys, "argv", ["main.py", "--force-open-browser"])
+        assert web_launcher.parse_args().force_open_browser is True
 
 
 class TestAutoOpenBrowser:
     def test_no_browser_flag_suppresses(self):
-        assert main_mod._should_open_browser(SimpleNamespace(no_browser=True)) is False
+        assert web_launcher.should_open_browser(SimpleNamespace(no_browser=True)) is False
 
     def test_restart_env_suppresses(self, monkeypatch):
         monkeypatch.setenv("CILI_LAUNCH_RESTART", "1")
-        assert main_mod._should_open_browser(SimpleNamespace(no_browser=False)) is False
+        assert web_launcher.should_open_browser(SimpleNamespace(no_browser=False)) is False
 
     def test_opens_on_first_launch(self, monkeypatch):
         monkeypatch.delenv("CILI_LAUNCH_RESTART", raising=False)
-        assert main_mod._should_open_browser(SimpleNamespace(no_browser=False)) is True
+        assert web_launcher.should_open_browser(SimpleNamespace(no_browser=False)) is True
 
 
 class TestOpenUrlInBrowser:
@@ -48,40 +50,40 @@ class TestOpenUrlInBrowser:
     def test_prefers_configured_browser(self, monkeypatch):
         launched = []
         monkeypatch.setattr(
-            main_mod, "_load_settings_cached",
+            settings, "load_settings_cached",
             lambda: {"system": {"browser_path": __file__}},
         )
         self._patch_detection(monkeypatch, "")
         monkeypatch.setattr(
-            main_mod.subprocess, "Popen",
+            web_launcher.subprocess, "Popen",
             lambda args, **kwargs: launched.append(args),
         )
-        main_mod._open_url_in_browser("http://localhost:1618")
+        web_launcher.open_url_in_browser("http://localhost:1618")
         assert launched == [[__file__, "http://localhost:1618"]]
 
     def test_detects_browser_when_unconfigured(self, monkeypatch):
         launched = []
         monkeypatch.setattr(
-            main_mod, "_load_settings_cached",
+            settings, "load_settings_cached",
             lambda: {"system": {"browser_path": ""}},
         )
         self._patch_detection(monkeypatch, __file__)
         monkeypatch.setattr(
-            main_mod.subprocess, "Popen",
+            web_launcher.subprocess, "Popen",
             lambda args, **kwargs: launched.append(args),
         )
-        main_mod._open_url_in_browser("http://localhost:1618")
+        web_launcher.open_url_in_browser("http://localhost:1618")
         assert launched == [[__file__, "http://localhost:1618"]]
 
     def test_falls_back_to_default_browser(self, monkeypatch):
         opened = []
         monkeypatch.setattr(
-            main_mod, "_load_settings_cached",
+            settings, "load_settings_cached",
             lambda: {"system": {"browser_path": ""}},
         )
         self._patch_detection(monkeypatch, "")
-        monkeypatch.setattr(main_mod.webbrowser, "open", lambda url: opened.append(url))
-        main_mod._open_url_in_browser("http://localhost:1618")
+        monkeypatch.setattr(web_launcher.webbrowser, "open", lambda url: opened.append(url))
+        web_launcher.open_url_in_browser("http://localhost:1618")
         assert opened == ["http://localhost:1618"]
 
     def test_falls_back_when_launch_fails(self, monkeypatch):
@@ -91,13 +93,13 @@ class TestOpenUrlInBrowser:
             raise OSError("launch failed")
 
         monkeypatch.setattr(
-            main_mod, "_load_settings_cached",
+            settings, "load_settings_cached",
             lambda: {"system": {"browser_path": __file__}},
         )
         self._patch_detection(monkeypatch, "")
-        monkeypatch.setattr(main_mod.subprocess, "Popen", _boom)
-        monkeypatch.setattr(main_mod.webbrowser, "open", lambda url: opened.append(url))
-        main_mod._open_url_in_browser("http://localhost:1618")
+        monkeypatch.setattr(web_launcher.subprocess, "Popen", _boom)
+        monkeypatch.setattr(web_launcher.webbrowser, "open", lambda url: opened.append(url))
+        web_launcher.open_url_in_browser("http://localhost:1618")
         assert opened == ["http://localhost:1618"]
 
 
@@ -107,7 +109,7 @@ class TestStartWebInterfacePortResolution:
     ):
         import uvicorn
 
-        import core.port_guard
+        import core.platform.port_guard
         import web.deps
 
         captured = {}
@@ -130,33 +132,33 @@ class TestStartWebInterfacePortResolution:
                     info_path.read_text(encoding="utf-8")
                 )
 
-        monkeypatch.setattr(core.port_guard, "resolve_web_port", _resolve)
-        monkeypatch.setattr(main_mod, "_check_web_auth", lambda host: None)
+        monkeypatch.setattr(core.platform.port_guard, "resolve_web_port", _resolve)
+        monkeypatch.setattr(web_launcher, "check_web_auth", lambda host: None)
         monkeypatch.setattr(
-            main_mod,
-            "_load_settings_cached",
+            settings,
+            "load_settings_cached",
             lambda: {"system": {"access_token": "tok"}},
         )
-        monkeypatch.setattr(main_mod, "_PROJECT_ROOT", str(tmp_path))
+        monkeypatch.setattr(paths, "PROJECT_ROOT", str(tmp_path))
         # 日志路径是 import 时算好的常量：一并指到 tmp，避免依赖仓库里的 data/cili/logs
         (tmp_path / "logs").mkdir()
-        monkeypatch.setattr(main_mod, "_LOG_DIR", str(tmp_path / "logs"))
-        monkeypatch.setattr(main_mod, "_LOG_FILE", str(tmp_path / "logs" / "cili.log"))
-        monkeypatch.setattr(main_mod, "_ERROR_LOG_FILE", str(tmp_path / "logs" / "error.log"))
-        monkeypatch.setattr(main_mod, "_ACCESS_LOG_FILE", str(tmp_path / "logs" / "access.log"))
+        monkeypatch.setattr(paths, "LOG_DIR", str(tmp_path / "logs"))
+        monkeypatch.setattr(paths, "LOG_FILE", str(tmp_path / "logs" / "cili.log"))
+        monkeypatch.setattr(paths, "ERROR_LOG_FILE", str(tmp_path / "logs" / "error.log"))
+        monkeypatch.setattr(paths, "ACCESS_LOG_FILE", str(tmp_path / "logs" / "access.log"))
         monkeypatch.setattr(web.deps, "init_web_deps", lambda: None)
         monkeypatch.setattr(
-            main_mod.threading,
+            web_launcher.threading,
             "Thread",
             lambda *args, **kwargs: SimpleNamespace(start=lambda: None),
         )
-        monkeypatch.setattr(main_mod.webbrowser, "open", lambda url: None)
+        monkeypatch.setattr(web_launcher.webbrowser, "open", lambda url: None)
         monkeypatch.setattr(uvicorn, "Server", _FakeServer)
         # 端口解析发生在 _start_services 里（核心服务启动前），这里验证整条接线
-        monkeypatch.setattr(main_mod, "_start_core_services", lambda: None)
+        monkeypatch.setattr(app_mod, "start_core_services", lambda: None)
 
         args = SimpleNamespace(host="127.0.0.1", port=8000, no_browser=True)
-        main_mod._start_services(args)
+        app_mod.start_services(args)
 
         assert args.port == 8123
         assert captured["probe_token"] == "tok"

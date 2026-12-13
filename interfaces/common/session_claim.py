@@ -17,9 +17,9 @@ from pathlib import Path
 from typing import Any, Awaitable, Callable, NamedTuple
 
 from core.default_sink import bind_default_sink
-from core.session_registry import registry, session_key
+from core.session.session_registry import registry, session_key
 from core.teen_mode import TeenModeDenied, get_teen_mode
-from core.workspaces import find_workspace_entry
+from core.workspace.workspaces import find_workspace_entry
 
 logger = logging.getLogger(__name__)
 

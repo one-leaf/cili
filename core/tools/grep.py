@@ -16,7 +16,7 @@ from core.tools.git_visible import (
     is_git_ignored,
     literal_dir_prefix,
 )
-from core.tools.shell import shell_escape
+from core.tools.shell import ShellMixin, shell_escape
 
 # 嵌套量词检测（ReDoS 风险模式）
 _REDOS_PATTERN = re.compile(
@@ -70,7 +70,7 @@ def _sanitize_regex(pattern: str) -> str:
     return "".join(out)
 
 
-class GrepTool(Tool):
+class GrepTool(ShellMixin, Tool):
     name = "grep"
     concurrency_safe = True
     description = (

@@ -18,12 +18,13 @@ from core.security.shell_targets import (
     collect_shell_targets,
     find_relative_escapes,
 )
+from core.tools.background import BackgroundMixin
 from core.tools.base import Tool, ToolResult
 from core.tools.permission import (
     permission_decision_id,
     relative_escape_text,
 )
-from core.tools.shell import _strip_shell_strings
+from core.tools.shell import ShellMixin, _strip_shell_strings
 
 # bash / pwsh 共用的静态证据模式（避免两份表逐渐漂移）
 COMMON_DESTRUCTIVE_PATTERNS = [
@@ -35,7 +36,7 @@ COMMON_DESTRUCTIVE_PATTERNS = [
 ]
 
 
-class ShellToolBase(Tool):
+class ShellToolBase(ShellMixin, BackgroundMixin, Tool):
     """Common implementation for bash/pwsh command tools."""
 
     shell_kind = "bash"

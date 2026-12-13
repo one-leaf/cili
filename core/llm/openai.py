@@ -87,7 +87,7 @@ class OpenAIAdapter(Adapter):
         if system:
             # OpenAI 不支持 cache_control，list[str] 直接 join 为单字符串
             # 过滤掉 DYNAMIC_BOUNDARY 标记（仅 Anthropic 使用）
-            from core.prompt_builder import DYNAMIC_BOUNDARY
+            from core.prompt.prompt_builder import DYNAMIC_BOUNDARY
             if isinstance(system, list):
                 system = "\n\n".join(s for s in system if s != DYNAMIC_BOUNDARY)
             openai_messages.append({"role": "system", "content": system})
@@ -414,7 +414,7 @@ class OpenAIAdapter(Adapter):
 
         # 处理 system 消息：如果启用 cache_control，转为 list 格式
         if self.cache_enabled:
-            from core.prompt_builder import DYNAMIC_BOUNDARY
+            from core.prompt.prompt_builder import DYNAMIC_BOUNDARY
             if isinstance(system, list):
                 sys_list = [{"type": "text", "text": s} for s in system if s != DYNAMIC_BOUNDARY and s]
             elif system:

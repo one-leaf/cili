@@ -15,8 +15,13 @@ from pathlib import Path
 from typing import Any
 
 from core.fs_utils import atomic_write_json
-from core.session import INTERNAL_META_FIELDS as INTERNAL_META
-from core.session import USER_TEXT_SKIP_META, generate_short_id, is_message_in_context
+from core.session.session import INTERNAL_META_FIELDS as INTERNAL_META
+from core.session.session import (
+    USER_TEXT_SKIP_META,
+    generate_short_id,
+    is_message_in_context,
+)
+from core.session.session_format import INDEX_FILE
 from core.time_utils import now_str
 from core.usage import COUNTER_KEYS, add_usage
 
@@ -125,7 +130,7 @@ class ConversationStore:
 
     @staticmethod
     def is_message_in_context(msg: dict) -> bool:
-        """保留为静态入口；规则定义在 ``core.session.is_message_in_context``。"""
+        """保留为静态入口；规则定义在 ``core.session.session.is_message_in_context``。"""
         return is_message_in_context(msg)
 
     def get_valid_messages(self, strip_meta: bool = True) -> list[dict]:
@@ -292,7 +297,7 @@ class ConversationStore:
             return
 
         self.session_dir.mkdir(parents=True, exist_ok=True)
-        session_file = self.session_dir / "index.json"
+        session_file = self.session_dir / INDEX_FILE
 
         existing: dict = {}
         if session_file.exists():
@@ -319,7 +324,7 @@ class ConversationStore:
         if not self.session_dir:
             return False
 
-        session_file = self.session_dir / "index.json"
+        session_file = self.session_dir / INDEX_FILE
         if not session_file.exists():
             return False
 

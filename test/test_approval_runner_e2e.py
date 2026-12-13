@@ -61,7 +61,7 @@ class TestRunnerEndToEnd:
         from core.permission_settings import PermissionConfig
 
         monkeypatch.setattr(
-            "core.session_runner.get_permission_config",
+            "core.session.session_runner.get_permission_config",
             lambda _cfg: PermissionConfig.from_dict({
                 "approval": {"timeout_seconds": timeout_seconds, "auto_resume": "web"}
             }),
@@ -104,7 +104,7 @@ class TestRunnerEndToEnd:
     def test_abort_ends_turn_without_llm(self, runner, monkeypatch):
         """终止：结算为 aborted、不调 LLM、不恢复循环、给出终止提示。"""
         from core.output_sink import OutputSink
-        from core.turn_dispatch import execute_turn, prepare_turn
+        from core.turn.turn_dispatch import execute_turn, prepare_turn
 
         permission = self._card(runner, monkeypatch)
         llm_calls = []
@@ -132,7 +132,7 @@ class TestRunnerEndToEnd:
         import json as _json
 
         from core.output_sink import OutputSink
-        from core.turn_dispatch import execute_turn, prepare_turn
+        from core.turn.turn_dispatch import execute_turn, prepare_turn
         from test.test_session_runner_exec import _FakeLLMResponse
 
         permission = self._card(runner, monkeypatch)
@@ -167,7 +167,7 @@ class TestRestartRoundTrip:
 
     @staticmethod
     def _reload(session):
-        from core.session import SessionStore
+        from core.session.session import SessionStore
 
         store = SessionStore(session.session_id, session.sessions_dir)
         assert store.load() is True

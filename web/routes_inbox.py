@@ -10,7 +10,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from fastapi import APIRouter, Body, Depends, HTTPException
+from fastapi import APIRouter, Body, HTTPException
 
 from core.inbox import (
     ITEM_ID_RE,
@@ -18,7 +18,6 @@ from core.inbox import (
     InboxItem,
     get_inbox_store,
 )
-from web.deps import csrf_protect
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -111,7 +110,7 @@ async def get_inbox_item(item_id: str):
 
 
 @router.post("/api/inbox/{item_id}/read")
-async def mark_inbox_read(item_id: str, _: None = Depends(csrf_protect)):
+async def mark_inbox_read(item_id: str):
     allowed = _allowed_workspace_uuids()
     item = _get_visible(item_id, allowed)
     get_inbox_store().mark_read([item.id])
@@ -124,7 +123,7 @@ async def mark_inbox_read(item_id: str, _: None = Depends(csrf_protect)):
 
 
 @router.post("/api/inbox/{item_id}/unread")
-async def mark_inbox_unread(item_id: str, _: None = Depends(csrf_protect)):
+async def mark_inbox_unread(item_id: str):
     allowed = _allowed_workspace_uuids()
     item = _get_visible(item_id, allowed)
     get_inbox_store().mark_unread([item.id])
@@ -139,7 +138,6 @@ async def mark_inbox_unread(item_id: str, _: None = Depends(csrf_protect)):
 @router.post("/api/inbox/read-all")
 async def mark_inbox_all_read(
     payload: dict[str, Any] | None = Body(default=None),
-    _: None = Depends(csrf_protect),
 ):
     body = payload if isinstance(payload, dict) else {}
     workspace_uuid = str(body.get("workspace_uuid") or "")
@@ -156,7 +154,6 @@ async def mark_inbox_all_read(
 async def delete_inbox_item(
     item_id: str,
     permanent: bool = False,
-    _: None = Depends(csrf_protect),
 ):
     allowed = _allowed_workspace_uuids()
     item = _get_visible(item_id, allowed)
@@ -171,7 +168,7 @@ async def delete_inbox_item(
 
 
 @router.post("/api/inbox/{item_id}/restore")
-async def restore_inbox_item(item_id: str, _: None = Depends(csrf_protect)):
+async def restore_inbox_item(item_id: str):
     allowed = _allowed_workspace_uuids()
     item = _get_visible(item_id, allowed)
     get_inbox_store().restore([item.id])

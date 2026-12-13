@@ -4,7 +4,7 @@
 import pytest
 
 import core.paths as paths_mod
-from core.account_ids import is_valid_account_id, validate_account_id
+from core.platform.account_ids import is_valid_account_id, validate_account_id
 
 
 def test_valid_account_ids():

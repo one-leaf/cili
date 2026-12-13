@@ -4,12 +4,15 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends
 
 from core.paths import sessions_dir_for_data_dir
-from core.session import INDEX_FILE
-from core.session_timeline import build_timeline
-from web.deps import require_workspace_data_dir, validate_session_id
+from core.session.session_timeline import build_timeline
+from web.deps import (
+    require_session_dir,
+    require_workspace_data_dir,
+    validate_session_id,
+)
 
 router = APIRouter()
 
@@ -23,8 +26,7 @@ async def get_session_timeline(
 ):
     validate_session_id(session_id)
     session_dir = sessions_dir_for_data_dir(ws_dir) / session_id
-    if not (session_dir / INDEX_FILE).exists():
-        raise HTTPException(status_code=404, detail="Session not found")
+    require_session_dir(session_dir)
 
     data = build_timeline(session_dir)
     data["session"]["workspace_uuid"] = workspace_uuid

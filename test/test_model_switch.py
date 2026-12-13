@@ -5,8 +5,8 @@ from types import SimpleNamespace
 import pytest
 
 from core.config import AgentConfig, Config, ModelSpec, ProviderConfig, SystemConfig
-from core.session import SessionStore
-from core.session_runner import SessionRunner
+from core.session.session import SessionStore
+from core.session.session_runner import SessionRunner
 from web.routes_chat import _model_payload
 
 

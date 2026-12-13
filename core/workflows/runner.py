@@ -31,9 +31,9 @@ from core.fs_utils import keyed_lock
 from core.inbox import MAX_SYSTEM_BODY_CHARS, get_inbox_store
 from core.kernel.turn_context import as_turn_context
 from core.output_sink import OutputSink
-from core.session import SessionStore
-from core.session_registry import registry, session_key
-from core.session_runner import SessionRunner
+from core.session.session import SessionStore
+from core.session.session_registry import registry, session_key
+from core.session.session_runner import SessionRunner
 from core.text_extract import message_text
 from core.time_utils import now_str
 from core.tools.result import ToolResult
@@ -51,9 +51,11 @@ from core.workflows.sessions import (
     ensure_panel_session,
     workflow_metadata,
 )
-from core.workspaces import get_workspace_cwd as workspace_cwd
-from core.workspaces import get_workspace_meta
-from core.workspaces import get_workspace_sessions_dir as workspace_sessions_dir
+from core.workspace.workspaces import get_workspace_cwd as workspace_cwd
+from core.workspace.workspaces import get_workspace_meta
+from core.workspace.workspaces import (
+    get_workspace_sessions_dir as workspace_sessions_dir,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -616,11 +618,12 @@ class WorkflowRunner:
         state_step.current_tool = ""
         if runner is not None:
             from core.agent_stats import AgentStats
-            state_step.iterations = int(getattr(runner, "_turn_iterations", 0) or 0)
+            stats_ctx = as_turn_context(runner)
+            state_step.iterations = int(stats_ctx.turn_iterations or 0)
             state_step.stats = AgentStats(
                 iterations=state_step.iterations,
                 message_count=len(runner.session.messages),
-                tool_call_count=int(getattr(runner, "_tool_call_count", 0) or 0),
+                tool_call_count=stats_ctx.tool_call_count,
             ).to_dict()
         self._save_state()
         self._publish_workflow_changed("step_finished")
@@ -697,7 +700,7 @@ class WorkflowRunner:
                      step_def: WorkflowStep, index: int) -> tuple[str, str, str]:
         if self._step_timed_out:
             return "failed", f"步骤超时（>{STEP_TIMEOUT_SECONDS}s）", ""
-        if self._stop.is_set() or (runner is not None and getattr(runner, "_stopped", False)):
+        if self._stop.is_set() or (runner is not None and as_turn_context(runner).is_stopped):
             return "stopped", "", ""
         if runner is not None:
             pending = classify_pending(runner.session, runner.permission_store)
@@ -720,7 +723,7 @@ class WorkflowRunner:
                 except Exception as exc:  # noqa: BLE001
                     logger.warning("[workflow] 结算待答占位失败: %s", exc)
                 return "failed", "步骤在等待用户输入，工作流无人值守", ""
-            iterations = int(getattr(runner, "_turn_iterations", 0) or 0)
+            iterations = int(as_turn_context(runner).turn_iterations or 0)
             limit = int(getattr(runner, "max_iterations", 0) or 0)
             if limit and iterations >= limit:
                 return "failed", "达到最大迭代次数，本步未完成", ""
@@ -1077,11 +1080,9 @@ class WorkflowRunner:
             except Exception:  # noqa: BLE001
                 pass
             try:
-                from core.browser_service import release_browser_session
+                from core.browser.browser_service import release_browser_session
 
-                release_browser_session(
-                    getattr(runner, "_session_id", "")
-                    or getattr(runner, "current_session_id", ""))
+                release_browser_session(as_turn_context(runner).session_id)
             except Exception:  # noqa: BLE001
                 pass
 

@@ -30,7 +30,7 @@ class TestEnhancedActions:
 
     @staticmethod
     def _service(tmp_path="C:\\proj"):
-        from core.browser_service import BrowserService
+        from core.browser.browser_service import BrowserService
         service = BrowserService.__new__(BrowserService)
         # 会话容器必须先建立，否则 _SESSION_ATTR_MAP 中的字段会被写成
         # 实例属性、遮蔽会话代理。
@@ -148,7 +148,7 @@ class TestEnhancedActions:
         page.locator.return_value.drag_to.assert_called_once()
 
     def test_upload(self):
-        from core.browser_service import _ACTION_TIMEOUT_MS
+        from core.browser.browser_service import _ACTION_TIMEOUT_MS
         service = self._service()
         page = MagicMock()
         service._snapshot_refs[(0, 0)] = {"r1": self._ref()}
@@ -234,7 +234,7 @@ class TestEnhancedActions:
         assert "Close unnecessary tabs" not in result.output
 
     def test_type_non_editable_text_node_rejected(self):
-        from core.browser_service import RefNotActionable
+        from core.browser.browser_service import RefNotActionable
         service = self._service()
         page = MagicMock()
         service._snapshot_refs[(0, 0)] = {
@@ -777,7 +777,7 @@ class TestEnhancedActions:
     def test_capture_response_large_body_skipped(self):
         from collections import deque
 
-        from core.browser_service import _BODY_CAPTURE_MAX_CHARS
+        from core.browser.browser_service import _BODY_CAPTURE_MAX_CHARS
         service = self._service()
         buf = deque()
         resp = MagicMock()
@@ -1051,7 +1051,7 @@ class TestEnhancedActions:
 
     def test_upload_receipt_normalizes_path(self):
         """上传回执用规范路径（/ 与重复分隔符归一），实际传给 Playwright 的仍是原值。"""
-        from core.browser_service import _ACTION_TIMEOUT_MS
+        from core.browser.browser_service import _ACTION_TIMEOUT_MS
         service = self._service()
         page = MagicMock()
         service._snapshot_refs[(0, 0)] = {"r1": self._ref()}
@@ -1064,7 +1064,7 @@ class TestEnhancedActions:
 
     def test_evidence_report_omits_trace_without_tracing(self, tmp_path):
         """失败留证没有 tracing，report.md 不应声称存在 trace.zip。"""
-        from core.browser_service import _write_evidence_files
+        from core.browser.browser_service import _write_evidence_files
         page = MagicMock()
         page.url = "https://example.com"
         page.title.return_value = "Example"
@@ -1076,7 +1076,7 @@ class TestEnhancedActions:
 
     def test_evidence_report_lists_trace_when_tracing(self, tmp_path):
         """evidence_stop 导出了 trace.zip，report.md 才列出它。"""
-        from core.browser_service import _write_evidence_files
+        from core.browser.browser_service import _write_evidence_files
         page = MagicMock()
         page.url = "https://example.com"
         page.title.return_value = "Example"
@@ -1113,7 +1113,7 @@ class TestEnhancedActions:
 
     def test_evidence_report_reports_missing_screenshot(self, tmp_path):
         """截图失败必须写进报告，不能静默留一个空目录。"""
-        from core.browser_service import _write_evidence_files
+        from core.browser.browser_service import _write_evidence_files
         page = MagicMock()
         page.url = "https://example.com"
         page.title.return_value = "Example"
@@ -1131,7 +1131,7 @@ class TestEnhancedActions:
         """整页截图卡住时回退可视区域，仍应产出截图而不是记缺失。"""
         from pathlib import Path
 
-        from core.browser_service import _write_evidence_files
+        from core.browser.browser_service import _write_evidence_files
         page = MagicMock()
         page.url = "https://example.com"
         page.title.return_value = "Example"
@@ -1161,7 +1161,7 @@ class TestEnhancedActions:
         """后台页连续整页超时后切前台重试，成功后把原页面切回来。"""
         from pathlib import Path
 
-        from core.browser_service import _write_evidence_files
+        from core.browser.browser_service import _write_evidence_files
         page = MagicMock()
         page.url = "https://example.com"
         page.title.return_value = "Example"

@@ -11,7 +11,7 @@ from core.security.permission_judge import (
     PermissionJudge,
     _path_metadata,
 )
-from core.session import recent_user_texts
+from core.session.session import recent_user_texts
 from core.session_runner_runtime.loop import should_persist_judge_decision
 from core.tools.permission import PermissionStore
 

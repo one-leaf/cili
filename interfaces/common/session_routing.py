@@ -10,7 +10,8 @@ import logging
 from pathlib import Path
 
 from core.channels import get_channel, marker_metadata, session_marker
-from core.session_modes import (
+from core.session.session_format import INDEX_FILE
+from core.session.session_modes import (
     DEFAULT_SESSION_MODE,
     SESSION_MODE_DEDICATED,
     SESSION_MODES,
@@ -25,14 +26,14 @@ logger = logging.getLogger(__name__)
 
 
 def _sessions_dir(workspace_uuid: str) -> Path:
-    from core.workspaces import get_workspace_sessions_dir
+    from core.workspace.workspaces import get_workspace_sessions_dir
 
     return get_workspace_sessions_dir(workspace_uuid)
 
 
 def _list_sessions(workspace_uuid: str) -> list[dict]:
     """工作区会话摘要（已按 updated_at 倒序；metadata 已摊平）。"""
-    from core.session import SessionStore
+    from core.session.session import SessionStore
 
     if not workspace_uuid:
         return []
@@ -43,7 +44,7 @@ def _session_exists(workspace_uuid: str, session_id: str) -> bool:
     """绑定的会话是否仍存在（可能已被 Web 删除）。"""
     if not workspace_uuid or not session_id:
         return False
-    return (_sessions_dir(workspace_uuid) / session_id / "index.json").exists()
+    return (_sessions_dir(workspace_uuid) / session_id / INDEX_FILE).exists()
 
 
 def newest_visible_session(workspace_uuid: str) -> str:
@@ -79,7 +80,7 @@ def create_marked_session(
     account_id: str = "", chat_id: str = "", log_tag: str = "",
 ) -> str:
     """新建会话并盖通道归属标记（§3.6：没有合适会话就新建）。"""
-    from core.session import SessionStore
+    from core.session.session import SessionStore
 
     sessions_dir = _sessions_dir(workspace_uuid)
     sessions_dir.mkdir(parents=True, exist_ok=True)
@@ -95,7 +96,7 @@ def create_marked_session(
 
 
 def _session_meta(workspace_uuid: str, session_id: str) -> dict:
-    from core.session import read_meta
+    from core.session.session import read_meta
 
     return read_meta(_sessions_dir(workspace_uuid) / session_id)
 
@@ -111,7 +112,7 @@ def _stamp_marker(
     """
     marker = marker_metadata(channel, account_id, chat_id)
     try:
-        from core.session_registry import registry, session_key
+        from core.session.session_registry import registry, session_key
 
         runner = registry.get(session_key(workspace_uuid, session_id))
         session = getattr(runner, "session", None) if runner is not None else None
@@ -122,7 +123,7 @@ def _stamp_marker(
     except Exception:  # noqa: BLE001 — 标记失败不该阻断回合
         logger.warning("[channel/state] 经 runner 补写会话标记失败，改走 meta.json", exc_info=True)
 
-    from core.session import mark_session_meta
+    from core.session.session import mark_session_meta
 
     mark_session_meta(_sessions_dir(workspace_uuid) / session_id, marker)
 
@@ -165,8 +166,8 @@ def bind_workspace(account: AccountState, chat_id: str, cfg) -> ChatState:
     绑定失效（会话被删）时清空会话与 pin——**不再回退到「工作区最新会话」**，
     那条旧路径正是 QQ/微信串进 Web 会话的来源。
     """
-    from core.workspace_migration import ensure_default_workspace
-    from core.workspaces import find_workspace_entry
+    from core.workspace.workspace_migration import ensure_default_workspace
+    from core.workspace.workspaces import find_workspace_entry
 
     def _valid_ws(uuid: str) -> bool:
         return bool(uuid) and find_workspace_entry(uuid) is not None

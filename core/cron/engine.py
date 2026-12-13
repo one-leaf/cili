@@ -12,9 +12,9 @@ from typing import Any
 from core.cron import delivery, executor, schedule, store
 from core.cron.model import CronValidationError, Job, JobState, RunResult, now_str
 from core.inbox import MAX_SYSTEM_BODY_CHARS, get_inbox_store
-from core.node_identity import get_node_identity
 from core.paths import SYSTEM_WORKSPACE_UUID
-from core.workspaces import get_all_workspace_uuids, get_workspace_meta
+from core.platform.node_identity import get_node_identity
+from core.workspace.workspaces import get_all_workspace_uuids, get_workspace_meta
 
 logger = logging.getLogger(__name__)
 
@@ -102,7 +102,7 @@ class CronEngine:
                         continue
                     if not job.owner_node_id and node["id"]:
                         # 旧任务没有 owner：由当前节点接管并持久化，避免多机重复执行。
-                        from core.session_owner import owner_metadata
+                        from core.session.session_owner import owner_metadata
                         meta = owner_metadata()
                         job.owner_node_id = meta["owner_node_id"]
                         job.owner_node_name = meta["owner_node_name"]

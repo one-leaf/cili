@@ -18,11 +18,11 @@ from fastapi import HTTPException, Request
 from core.config import CONFIG_RELOAD_LOCK, load_config
 from core.default_sink import bind_default_sink
 from core.paths import global_config_path, project_root
-from core.session_registry import registry
-from core.session_runner import SessionRunner
+from core.session.session_registry import registry
+from core.session.session_runner import SessionRunner
 from core.teen_mode import get_teen_mode
-from core.workspace_migration import ensure_default_workspace
-from core.workspaces import (
+from core.workspace.workspace_migration import ensure_default_workspace
+from core.workspace.workspaces import (
     find_workspace_entry,
     get_workspace_data_dir,
     get_workspace_meta,
@@ -70,6 +70,18 @@ def validate_session_id(session_id: str) -> None:
         raise HTTPException(status_code=400, detail="Invalid session_id format")
 
 
+def require_session_dir(session_dir: Path) -> Path:
+    """会话目录存在性校验：缺 ``index.json`` 即 404，返回会话目录。
+
+    7 处路由（导出/执行日志/关于页等）原本各写一遍同一个判断与文案。
+    """
+    from core.session.session_format import INDEX_FILE
+
+    if not (session_dir / INDEX_FILE).exists():
+        raise HTTPException(status_code=404, detail="Session not found")
+    return session_dir
+
+
 def validate_workspace_uuid(workspace_uuid: str) -> None:
     """Validate workspace_uuid format to prevent path traversal."""
     if not _SAFE_ID_RE.match(workspace_uuid):
@@ -78,7 +90,7 @@ def validate_workspace_uuid(workspace_uuid: str) -> None:
 
 def validate_account_id(account_id: str) -> str:
     """账号 id 会被拼进数据目录/凭证文件名，Web 路由入口统一挡路径分隔与 ..。"""
-    from core.account_ids import validate_account_id as _validate
+    from core.platform.account_ids import validate_account_id as _validate
 
     try:
         return _validate(account_id)
@@ -161,7 +173,7 @@ def require_workspace_data_dir(workspace_uuid: str) -> Path:
         raise HTTPException(status_code=400, detail="Invalid workspace_uuid format")
     if not find_workspace_entry(workspace_uuid):
         raise HTTPException(status_code=404, detail="Workspace not found")
-    from core.workspace_migration_state import is_workspace_migrating
+    from core.workspace.workspace_migration_state import is_workspace_migrating
 
     if is_workspace_migrating(workspace_uuid):
         raise HTTPException(status_code=409, detail="工作区正在数据迁移，请稍后重试")
@@ -177,7 +189,7 @@ def _new_short_id() -> str:
 
 
 def _ensure_default_workspace() -> str | None:
-    """确保默认工作区存在（实现在 ``core.workspace_migration.ensure_default_workspace``）。
+    """确保默认工作区存在（实现在 ``core.workspace.workspace_migration.ensure_default_workspace``）。
 
     QQ 接入端启动时也要做同一件事，故下沉共用；此处保留同名薄封装。
     青少年模式：Default 受限时兜底改为白名单内第一个工作区（§3.13）。
@@ -330,9 +342,9 @@ async def interface_restart(module: str, stop_func: str, start_func: str,
 async def _get_or_create_runner(workspace_uuid: str, session_id: str) -> SessionRunner:
     """Get or create a runner for a given workspace and session.
 
-    池与生命周期由 core.session_registry 统一管理（接口无关）。
+    池与生命周期由 core.session.session_registry 统一管理（接口无关）。
     """
-    from core.workspace_migration_state import is_workspace_migrating
+    from core.workspace.workspace_migration_state import is_workspace_migrating
 
     if is_workspace_migrating(workspace_uuid):
         raise HTTPException(status_code=409, detail="工作区正在数据迁移，请稍后重试")
@@ -355,7 +367,7 @@ async def _get_or_create_runner(workspace_uuid: str, session_id: str) -> Session
 
 
 # ---------- 会话运行认领（防 send_message/answer_ask_user 双循环 TOCTOU） ----------
-# 认领状态随 runner 池一起下沉至 core.session_registry（接口无关）。
+# 认领状态随 runner 池一起下沉至 core.session.session_registry（接口无关）。
 
 
 def _claim_session_run(key: str) -> bool:

@@ -115,7 +115,7 @@ class WebSearchTool(Tool):
             )
 
         # 获取浏览器服务
-        from core.browser_service import get_service
+        from core.browser.browser_service import get_service
 
         service = get_service()
         if not service.is_running():

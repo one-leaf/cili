@@ -8,7 +8,7 @@ BaseSessionRunner 属性转发（messages/_usage 与 context 同引用）、
 
 import json
 
-from core.base_session_runner import BaseSessionRunner
+from core.session.base_session_runner import BaseSessionRunner
 from core.session_runner_runtime.conversation import ConversationStore
 from test.support import make_dgx_config
 

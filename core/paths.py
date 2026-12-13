@@ -9,7 +9,7 @@
    相对编码只发生在写盘/读盘的边界。
 
 只处理「持久化到磁盘」的路径；临时路径、上传路径等运行时值不经过这里。
-工作区索引查询（``get_workspace_data_dir`` 等）在 ``core.workspaces``。
+工作区索引查询（``get_workspace_data_dir`` 等）在 ``core.workspace.workspaces``。
 """
 
 from __future__ import annotations

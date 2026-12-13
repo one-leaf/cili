@@ -12,7 +12,6 @@ import os
 import re
 import secrets
 import shutil
-import stat as stat_mod
 import threading
 import time
 import zipfile
@@ -20,12 +19,16 @@ from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import quote, unquote, urlsplit
 
-import httpx
-
 from core import skills_catalog
-from core.fs_utils import WINDOWS_RESERVED_NAMES as _WINDOWS_RESERVED
+from core.archive.safe_extract import (
+    ArchiveRejected,
+    ensure_no_links,
+    is_reparse_point,
+    safe_extract_zip,
+)
 from core.fs_utils import atomic_write_json, is_path_within
 from core.interface_profile import registered_profile_names
+from core.net.download import DownloadError, download_stream
 
 # 下载与解压上限（技能是文本 + 少量脚本，超过这个量级通常不是技能包）
 MAX_DOWNLOAD_BYTES = 64 * 1024 * 1024
@@ -179,33 +182,35 @@ def _download_urls(addr: SkillAddress) -> list[str]:
 
 
 def _download_to(url: str, dest: Path) -> None:
-    headers = {"User-Agent": "cili-skill-install"}
-    timeout = httpx.Timeout(120.0, connect=10.0)
-    try:
-        with httpx.Client(
-            follow_redirects=True, max_redirects=5, timeout=timeout, headers=headers
-        ) as client, client.stream("GET", url) as resp:
-            if resp.status_code in (401, 403, 404):
-                raise SkillInstallError(
-                    f"HTTP {resp.status_code}（私有仓库暂不支持）",
-                    code="download_failed",
-                )
-            resp.raise_for_status()
-            if resp.url.scheme not in ("http", "https"):
-                raise SkillInstallError("下载地址重定向到了非 HTTP(S) 协议", code="download_failed")
-            length = resp.headers.get("content-length")
-            if length and length.isdigit() and int(length) > MAX_DOWNLOAD_BYTES:
-                raise SkillInstallError("下载内容超过 64 MB 上限", code="too_large")
+    """下载单个地址到 ``dest``；失败翻译成 ``SkillInstallError``。
 
-            total = 0
-            with open(dest, "wb") as f:
-                for chunk in resp.iter_bytes(64 * 1024):
-                    total += len(chunk)
-                    if total > MAX_DOWNLOAD_BYTES:
-                        raise SkillInstallError("下载内容超过 64 MB 上限", code="too_large")
-                    f.write(chunk)
+    传输循环在 ``core.net.download``；本函数只提供技能包的策略——自定义 UA、
+    拒绝 401/403/404（私有或不存在的仓库）与超过 64MB 的内容。
+    """
+
+    def _on_response(resp) -> None:
+        # 404 与 401/403 同归「不可用」：GitHub 对不存在/私有仓库都回 404，
+        # 不能让换源逻辑把它当可重试错误（旧实现即如此）。
+        if resp.status_code in (401, 403, 404):
+            raise SkillInstallError(
+                f"HTTP {resp.status_code}（私有仓库暂不支持）",
+                code="download_failed",
+            )
+
+    try:
+        download_stream(
+            url, str(dest),
+            timeout=120.0,
+            headers={"User-Agent": "cili-skill-install"},
+            max_bytes=MAX_DOWNLOAD_BYTES,
+            on_response=_on_response,
+        )
     except SkillInstallError:
         raise
+    except DownloadError as e:
+        if "上限" in str(e):
+            raise SkillInstallError("下载内容超过 64 MB 上限", code="too_large") from e
+        raise SkillInstallError(f"下载失败：{e}", code="download_failed") from e
     except Exception as e:  # httpx.InvalidURL / 编码异常等，统一转成可读错误
         raise SkillInstallError(f"下载失败：{e}", code="download_failed") from e
 
@@ -237,101 +242,19 @@ def _download_zip(addr: SkillAddress, dest: Path) -> None:
 # ─── ZIP 校验与解压 ──────────────────────────────────────────────────
 
 
-def _validate_zip_name(raw_name: str) -> list[str]:
-    """校验 zip 条目路径，返回规范化后的路径分段。"""
-    name = raw_name.replace("\\", "/")
-    if "\x00" in name:
-        raise SkillInstallError("ZIP 包含非法文件名（空字符）", code="invalid_archive")
-    if name.startswith("/") or re.match(r"^[A-Za-z]:", name):
-        raise SkillInstallError("ZIP 包含绝对路径", code="invalid_archive")
-
-    parts = [p for p in name.split("/") if p not in ("", ".")]
-    if len(parts) > MAX_PATH_DEPTH + 1:
-        raise SkillInstallError("ZIP 目录层级过深", code="invalid_archive")
-    for part in parts:
-        if part == "..":
-            raise SkillInstallError("ZIP 包含 ../ 路径穿越", code="invalid_archive")
-        if part.endswith((" ", ".")):
-            raise SkillInstallError(f"ZIP 包含 Windows 非法文件名：{part!r}", code="invalid_archive")
-        if part.split(".")[0].upper() in _WINDOWS_RESERVED:
-            raise SkillInstallError(f"ZIP 包含 Windows 保留文件名：{part!r}", code="invalid_archive")
-        if len(part) > 255:
-            raise SkillInstallError("ZIP 包含过长文件名", code="invalid_archive")
-    if any(part.lower() == ".git" for part in parts):
-        raise SkillInstallError("ZIP 不能包含 .git 目录", code="invalid_archive")
-    return parts
-
-
-def _is_reparse_point(path: Path) -> bool:
+def _extract_archive(zip_path: Path, dest_dir: Path) -> None:
+    """按技能包的严控口径安全解压；拒绝时翻译成 ``SkillInstallError``。"""
     try:
-        st = os.lstat(path)
-    except OSError:
-        return False
-    attrs = getattr(st, "st_file_attributes", 0)
-    flag = getattr(stat_mod, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
-    return bool(attrs & flag)
-
-
-def _safe_extract_zip(zip_path: Path, dest_dir: Path) -> None:
-    dest_dir.mkdir(parents=True, exist_ok=True)
-    root = os.path.realpath(dest_dir)
-    seen: set[str] = set()
-    total_bytes = 0
-
-    entry_count = 0
-    try:
-        with zipfile.ZipFile(zip_path) as zf:
-            for info in zf.infolist():
-                parts = _validate_zip_name(info.filename)
-                if not parts:
-                    continue
-                key = "/".join(parts).casefold()
-                if key in seen:
-                    raise SkillInstallError("ZIP 包含重复路径（大小写冲突）", code="invalid_archive")
-                seen.add(key)
-
-                entry_count += 1
-                if entry_count > MAX_SKILL_FILES:
-                    raise SkillInstallError("ZIP 条目数超过 1000 上限", code="too_large")
-                if info.flag_bits & 0x1:
-                    raise SkillInstallError("不支持加密 ZIP", code="invalid_archive")
-                mode = (info.external_attr >> 16) & 0xFFFF
-                if stat_mod.S_ISLNK(mode):
-                    raise SkillInstallError("ZIP 包含符号链接", code="invalid_archive")
-
-                if info.is_dir():
-                    target = dest_dir.joinpath(*parts)
-                    target.mkdir(parents=True, exist_ok=True)
-                    continue
-
-                if info.file_size > MAX_SKILL_FILE_BYTES:
-                    raise SkillInstallError("ZIP 内单个文件超过 20 MB", code="too_large")
-                total_bytes += info.file_size
-                if total_bytes > MAX_SKILL_BYTES:
-                    raise SkillInstallError("ZIP 解压后超过 50 MB 上限", code="too_large")
-
-                target = dest_dir.joinpath(*parts)
-                target.parent.mkdir(parents=True, exist_ok=True)
-                with zf.open(info) as src, open(target, "wb") as out:
-                    shutil.copyfileobj(src, out)
-
-                if not is_path_within(os.path.realpath(target), root):
-                    raise SkillInstallError("ZIP 解压路径越界", code="invalid_archive")
-    except zipfile.BadZipFile as e:
-        raise SkillInstallError("ZIP 文件损坏或格式不支持", code="invalid_archive") from e
-    except OSError as e:
-        raise SkillInstallError(f"ZIP 解压失败：{e}", code="invalid_archive") from e
-
-    _ensure_no_links(dest_dir)
-
-
-def _ensure_no_links(root: Path) -> None:
-    """解压后再查一遍符号链接/junction，防止平台差异漏网。"""
-    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
-        for name in dirnames + filenames:
-            path = Path(dirpath) / name
-            if path.is_symlink() or _is_reparse_point(path):
-                raise SkillInstallError(f"技能包包含链接：{name}", code="invalid_archive")
+        safe_extract_zip(
+            zip_path, dest_dir,
+            max_entries=MAX_SKILL_FILES,
+            max_file_bytes=MAX_SKILL_FILE_BYTES,
+            max_total_bytes=MAX_SKILL_BYTES,
+            max_depth=MAX_PATH_DEPTH + 1,
+            label="ZIP ",
+        )
+    except ArchiveRejected as e:
+        raise SkillInstallError(e.message, code=e.reason) from e
 
 
 def _content_root(extract_dir: Path) -> Path:
@@ -507,7 +430,7 @@ def preview(workspace_uuid: str, address: str) -> dict:
         src.mkdir(parents=True)
         archive = staging / "archive.zip"
         _download_zip(addr, archive)
-        _safe_extract_zip(archive, src)
+        _extract_archive(archive, src)
         archive.unlink(missing_ok=True)
 
         content_root = _content_root(src)
@@ -618,8 +541,12 @@ def install(workspace_uuid: str, token: str, select: str = "",
     tmp = staging / f"dest-{final_id}"
     if tmp.exists():
         shutil.rmtree(tmp, ignore_errors=True)
-    shutil.copytree(skill_dir, tmp)
-    _ensure_no_links(tmp)
+    try:
+        shutil.copytree(skill_dir, tmp)
+        ensure_no_links(tmp, label="技能包")
+    except ArchiveRejected as e:
+        shutil.rmtree(tmp, ignore_errors=True)
+        raise SkillInstallError(e.message, code=e.reason) from e
 
     with _lock_for(workspace_uuid):
         if target.exists():
@@ -655,7 +582,7 @@ def delete(workspace_uuid: str, skill_id: str) -> None:
 
     with _lock_for(workspace_uuid):
         if target.exists() or target.is_symlink():
-            if target.is_symlink() or _is_reparse_point(target):
+            if target.is_symlink() or is_reparse_point(target):
                 raise SkillInstallError("技能目录是链接，拒绝删除", code="invalid_id")
             if not target.is_dir():
                 raise SkillInstallError("技能路径不是目录，拒绝删除", code="invalid_id")

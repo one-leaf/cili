@@ -22,15 +22,19 @@ import httpx
 logger = logging.getLogger(__name__)
 
 # ---- 错误语义 kind ----
-KIND_TIMEOUT = "timeout"
-KIND_CONNECTION = "connection"
-KIND_AUTH = "auth"
-KIND_QUOTA = "quota"
-KIND_RATE_LIMIT = "rate_limit"
-KIND_SERVER = "server"
-KIND_CONTEXT_LENGTH = "context_length"
-KIND_BAD_REQUEST = "bad_request"
-KIND_UNKNOWN = "unknown"
+# 定义在 errors_kinds 里：chatgpt_oauth.errors 也要用它做码表，若留在此处，
+# 本模块按需导入 lookup_error 就与它成环。
+from core.llm.errors_kinds import (  # noqa: E402
+    KIND_AUTH,
+    KIND_BAD_REQUEST,
+    KIND_CONNECTION,
+    KIND_CONTEXT_LENGTH,
+    KIND_QUOTA,
+    KIND_RATE_LIMIT,
+    KIND_SERVER,
+    KIND_TIMEOUT,
+    KIND_UNKNOWN,
+)
 
 # 429 细分：不可重试（配额/余额/欠费）——error.type / error.code token 标记
 _NON_RETRYABLE_429_TOKENS = frozenset({

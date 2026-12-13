@@ -135,7 +135,7 @@ class TestWebSearchRetry:
             pass
 
     def _run(self, service, monkeypatch):
-        import core.browser_service as browser_service
+        import core.browser.browser_service as browser_service
         import core.config as config_mod
         from core.tools.web_search import WebSearchTool
 

@@ -13,10 +13,11 @@ import tempfile
 import time
 from typing import Any
 
-from core.fs_utils import read_text_fenced
+from core.fs_utils import is_path_within, read_text_fenced
 from core.security.tool_gate import PathFence
+from core.tools.background import BackgroundMixin
 from core.tools.base import Tool, ToolResult
-from core.tools.shell import _VENV_DIR
+from core.tools.shell import _VENV_DIR, ShellMixin
 
 
 def _resolve_python_exe() -> str:
@@ -49,7 +50,7 @@ _BG_SCRIPT_PREFIX = "cili_bg_"
 _BG_SCRIPT_MAX_AGE_SECONDS = 24 * 3600
 
 
-class PythonTool(Tool):
+class PythonTool(ShellMixin, BackgroundMixin, Tool):
     streams_output = True
     mutates_workspace = True
     name = "python"
@@ -285,11 +286,7 @@ class PythonTool(Tool):
         from core import skills_catalog
 
         root = os.path.realpath(skills_catalog.SKILLS_DIR)
-        real = os.path.realpath(path)
-        try:
-            return os.path.commonpath([real, root]) == root
-        except ValueError:
-            return False
+        return is_path_within(os.path.realpath(path), root)
 
     def _execute_code(self, code: str, run_in_background: bool = False) -> ToolResult:
         """Execute Python code (no LLM injection — main agent is the LLM itself)."""

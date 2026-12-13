@@ -31,8 +31,8 @@ import logging
 import threading
 from typing import Any
 
-from core.base_session_runner import RETRY_CLEAR_SENTINEL
 from core.output_sink import OutputSink
+from core.session.base_session_runner import RETRY_CLEAR_SENTINEL
 from core.text_sanitize import strip_scaffolding
 from interfaces.common.ask_user import render_questions
 from interfaces.qq import stream_api

@@ -8,14 +8,14 @@ from typing import Any
 
 from fastapi import APIRouter, Body, Depends, HTTPException
 
-from core.session import SessionStore
+from core.session.session import SessionStore
 from core.workflows import service, store
 from core.workflows.model import WorkflowValidationError
 from core.workflows.sessions import (
     ensure_panel_session,
     find_workflow_by_panel_session,
 )
-from core.workspaces import get_workspace_sessions_dir
+from core.workspace.workspaces import get_workspace_sessions_dir
 from web.deps import require_workspace_data_dir, validate_session_id
 
 router = APIRouter()

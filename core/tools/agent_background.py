@@ -167,7 +167,7 @@ class AgentBackgroundMixin:
                 except Exception:
                     pass
                 try:
-                    from core.browser_service import release_browser_session
+                    from core.browser.browser_service import release_browser_session
                     release_browser_session(
                         getattr(runner, "_session_id", "")
                         or getattr(runner, "current_session_id", ""))

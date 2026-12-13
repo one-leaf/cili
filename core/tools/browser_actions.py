@@ -38,187 +38,6 @@ Frames: iframe refs look like 'f1e2'; pass them directly to actions (no frame in
 Tabs: navigate opens a tab; inactive tabs auto-close after 10 minutes; close_tab when done.
 Use web_search for simple lookups; use browser when results are insufficient or the site needs a real browser.
 """
-    parameters = {
-        "type": "object",
-        "properties": {
-            "action": {
-                "type": "string",
-                "enum": ["navigate", "snapshot", "find", "click", "fill", "type", "press",
-                         "go_back", "go_forward", "reload", "console", "requests",
-                         "screenshot", "save_pdf", "execute", "get_text",
-                         "get_links", "wait_for", "switch_tab", "list_tabs", "close_tab",
-                         "scroll", "download", "fill_form", "select_option", "extract", "extract_table",
-                         "dialogs", "upload", "hover", "drag", "get_frames",
-                         "get_cookies", "clear_cookies", "set_cookie", "remove_cookie", "reset",
-                         "page_errors", "request_detail", "websocket",
-                         "storage_get", "storage_set", "storage_remove", "storage_clear",
-                         "api_request", "route", "emulate", "evidence_start", "evidence_stop",
-                         "verify", "context_new", "context_close", "context_list",
-                         "context_export"],
-                "description": "Action to perform on the browser.",
-            },
-            "url": {
-                "type": "string",
-                "description": "URL to navigate to (required for 'navigate'). For get_cookies: optional "
-                               "same-site URL; defaults to the current page.",
-            },
-            "wait_until": {
-                "type": "string",
-                "enum": ["load", "domcontentloaded", "networkidle", "commit"],
-                "description": "Navigation wait condition for 'navigate' (default: load). Use "
-                               "domcontentloaded for pages with slow ads/trackers.",
-            },
-            "timeout_ms": {
-                "type": "integer",
-                "description": "Navigation timeout for 'navigate' in milliseconds (default: 60000).",
-            },
-            "ref": {
-                "type": "string",
-                "description": "Target element: a ref from the 'snapshot' action like "
-                               "'e12' (iframe: 'f1e2'), 'aria-ref=e12', or a CSS/role "
-                               "selector like '#submit' or 'button[type=submit]'. Used by "
-                               "click/fill/type/press/hover/drag/upload/select_option.",
-            },
-            "text": {
-                "type": "string",
-                "description": "Text to fill or type into the element (used with 'fill'/'type').",
-            },
-            "pattern": {
-                "type": "string",
-                "description": "Pattern (regex or substring) to match element role or name "
-                               "in the snapshot (used with 'find').",
-            },
-            "key": {
-                "type": "string",
-                "description": "Key to press (Enter/Tab/Escape/ArrowDown/Backspace, etc.). "
-                               "Used with 'press'. Omit ref to press at page level.",
-            },
-            "clear": {
-                "type": "boolean",
-                "description": "Clear the console/request buffer after reading "
-                               "(used with 'console'/'requests').",
-            },
-            "script": {
-                "type": "string",
-                "description": "JavaScript code to execute (required for 'execute' action).",
-            },
-            "selector": {
-                "type": "string",
-                "description": "CSS selector (required for 'extract' and 'wait_for'; "
-                               "optional for 'get_text' to read a single element).",
-            },
-            "timeout": {
-                "type": "integer",
-                "description": "Timeout in milliseconds for wait_for action (default: 10000).",
-            },
-            "screenshot_path": {
-                "type": "string",
-                "description": "Path to save screenshot (default: screenshot.png).",
-            },
-            "pdf_path": {
-                "type": "string",
-                "description": "Path to save PDF (default: page.pdf).",
-            },
-            "tab_index": {
-                "type": "integer",
-                "description": "Tab index to operate on. If omitted, uses the current active tab. "
-                               "Returned by 'navigate' action.",
-            },
-            "frame": {
-                "type": "integer",
-                "description": "Deprecated. AI snapshots are page-wide and iframe refs "
-                               "already look like 'f1e2'; pass the ref directly. This value "
-                               "is only range-checked when snapshot/find is called.",
-            },
-            "button": {
-                "type": "string",
-                "enum": ["left", "right", "middle"],
-                "description": "Mouse button for 'click' (default: left; right = right-click).",
-            },
-            "direction": {
-                "type": "string",
-                "enum": ["down", "up", "top", "bottom", "to_element"],
-                "description": "Scroll direction for 'scroll' action (default: down). "
-                               "'to_element' scrolls the ref element into view.",
-            },
-            "amount": {
-                "type": "integer",
-                "description": "Pixels to scroll for 'scroll' down/up (default: 800).",
-            },
-            "fields": {
-                "type": "array",
-                "items": {
-                    "type": "object",
-                    "properties": {
-                        "ref": {"type": "string"},
-                        "value": {"type": "string"},
-                    },
-                },
-                "description": "List of {ref, value} to fill for 'fill_form' action.",
-            },
-            "attribute": {
-                "type": "string",
-                "description": "Attribute to extract for 'extract' action (default: 'text').",
-            },
-            "limit": {
-                "type": "integer",
-                "description": "Max elements for 'extract' action (default: 50).",
-            },
-            "index": {
-                "type": "integer",
-                "description": "Table index for 'extract_table' action (default: 0).",
-            },
-            "cookie": {
-                "type": "object",
-                "description": "Cookie to set for 'set_cookie' action: {name, value, domain, path, ...}.",
-            },
-            "details": {
-                "type": "boolean",
-                "description": "Expand request/response headers for 'requests' action.",
-            },
-            "body": {
-                "type": "boolean",
-                "description": "Include captured response bodies for 'requests' action (with details).",
-            },
-            "include_extensions": {
-                "type": "boolean",
-                "description": "Include chrome-extension:// requests for 'requests' action (default false: hidden and counted).",
-            },
-            "console_type": {
-                "type": "string",
-                "description": "Filter console messages by type for 'console' action, e.g. error/warning/info/log/debug.",
-            },
-            "save_path": {
-                "type": "string",
-                "description": "File path to save the download to (default: suggested filename under workspace downloads/). "
-                               "Relative paths resolve against the working directory.",
-            },
-            "path": {
-                "type": "string",
-                "description": "Local file path to upload (required for 'upload' action). "
-                               "Relative paths resolve against the working directory.",
-            },
-            "target_ref": {
-                "type": "string",
-                "description": "Target element ref for 'drag' action (drop target).",
-            },
-            "value": {
-                "type": "string",
-                "description": "Option value for 'select_option' action. For multiple selects, "
-                               "pass values as a JSON array via 'values'.",
-            },
-            "values": {
-                "type": "array",
-                "items": {"type": "string"},
-                "description": "Option values for a multiple-select ('select_option').",
-            },
-            "label": {
-                "type": "string",
-                "description": "Visible option label for 'select_option' (alternative to value).",
-            },
-        },
-        "required": ["action"],
-    }
 
     @property
     def _session_key(self) -> str:
@@ -231,7 +50,7 @@ Use web_search for simple lookups; use browser when results are insufficient or 
 
     def execute(self, **kwargs) -> ToolResult:
         """执行浏览器操作，并把本次调用标记到当前 cili 会话。"""
-        from core.browser_service import get_service
+        from core.browser.browser_service import get_service
 
         service = get_service()
         # 测试/独立工具可能注入不含会话作用域的 duck-typed service。
@@ -252,8 +71,8 @@ Use web_search for simple lookups; use browser when results are insufficient or 
         **kwargs,
     ) -> ToolResult:
         """动作分发（由 execute 包一层会话作用域）。"""
-        # 懒导入避免 core.browser_service → core.tools.base 触发 registry 的循环依赖
-        from core.browser_service import get_service
+        # 懒导入避免 core.browser.browser_service → core.tools.base 触发 registry 的循环依赖
+        from core.browser.browser_service import get_service
 
         service = get_service()
         if not service.is_running():

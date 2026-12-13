@@ -11,7 +11,7 @@ from pydantic import BaseModel
 from core import skill_store, skills_catalog
 from core.skill_store import SkillInstallError
 from core.teen_mode import get_teen_mode
-from web.deps import csrf_protect, teen_guard, validate_workspace_uuid
+from web.deps import teen_guard, validate_workspace_uuid
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -83,7 +83,6 @@ async def get_skill(skill_id: str, workspace: str = ""):
 @router.post("/api/skills/preview", dependencies=[Depends(teen_guard("skill_install"))])
 async def preview_skill(req: PreviewRequest, request: Request):
     """下载并解析地址，返回 staging token 与候选技能。"""
-    csrf_protect(request)
     _check_workspace(req.workspace)
     try:
         return await asyncio.to_thread(skill_store.preview, req.workspace, req.address)
@@ -94,7 +93,6 @@ async def preview_skill(req: PreviewRequest, request: Request):
 @router.post("/api/skills/install", dependencies=[Depends(teen_guard("skill_install"))])
 async def install_skill(req: InstallRequest, request: Request):
     """安装 preview 选中的候选技能。"""
-    csrf_protect(request)
     _check_workspace(req.workspace)
     try:
         return await asyncio.to_thread(
@@ -112,7 +110,6 @@ async def install_skill(req: InstallRequest, request: Request):
 @router.delete("/api/skills/{skill_id}", dependencies=[Depends(teen_guard("skill_delete"))])
 async def delete_skill(skill_id: str, request: Request, workspace: str = ""):
     """删除工作区技能（内置只读）。"""
-    csrf_protect(request)
     _check_workspace(workspace)
     try:
         await asyncio.to_thread(skill_store.delete, workspace, skill_id)

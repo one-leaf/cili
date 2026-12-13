@@ -14,10 +14,10 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING
 
-from core.base_session_runner import RETRY_CLEAR_SENTINEL
 from core.event_bus import get_event_bus
 from core.kernel.turn_context import as_turn_context
 from core.output_sink import OutputSink
+from core.session.base_session_runner import RETRY_CLEAR_SENTINEL
 from core.todo_store import get_todos_from_session
 
 logger = logging.getLogger(__name__)
@@ -37,7 +37,7 @@ def _file_mutating_tools() -> frozenset[str]:
     return _FILE_MUTATING_TOOLS
 
 if TYPE_CHECKING:  # 避免运行时循环导入
-    from core.session_runner import SessionRunner
+    from core.session.session_runner import SessionRunner
 
 
 def _agent_action(runner, tool_use_id: str) -> str:

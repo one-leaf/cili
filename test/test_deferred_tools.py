@@ -12,9 +12,9 @@
 
 from unittest.mock import MagicMock, patch
 
-from core.prompt_sections import _build_deferred_tools_section
+from core.prompt.prompt_sections import _build_deferred_tools_section
 from core.role_config import load_role
-from core.session_runner import SessionRunner
+from core.session.session_runner import SessionRunner
 from core.tools import get_tool_by_name
 from core.tools.browser import BROWSER_TOOL_CLASSES
 from core.tools.tool_search import ToolSearchTool
@@ -32,7 +32,7 @@ def _make_mock_config():
 def _make_master_runner():
     """构造 master Agent，使用真实工具实例化（但 mock LLM client）。"""
     config = _make_mock_config()
-    with patch("core.session_runner.create_llm_client") as mock_client:
+    with patch("core.session.session_runner.create_llm_client") as mock_client:
         mock_client.return_value = MagicMock()
         return SessionRunner(config, role="master")
 

@@ -13,13 +13,11 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
-import core.session_control as session_control
-from core import dynamic_context
+import core.session.session_control as session_control
 from core.approval_cards import find_pending_ask_user
 from core.attachment_context import attachment_messages
 from core.compression import count_messages_tokens, count_prompt_overhead
 from core.config import load_config
-from core.context_report import build_context_report
 from core.editor_context import expand_file_mentions
 from core.event_bus import get_event_bus
 from core.image_pipeline import (
@@ -30,13 +28,15 @@ from core.image_pipeline import (
     save_image_payload,
 )
 from core.paths import sessions_dir_for_data_dir
-from core.session import (
+from core.prompt import dynamic_context
+from core.prompt.context_report import build_context_report
+from core.session.session import (
     SessionStore,
     is_real_user_input,
     read_meta,
     session_key,
 )
-from core.session_owner import is_mine, owner_label
+from core.session.session_owner import is_mine, owner_label
 from core.session_runner_runtime.conversation import ConversationStore
 from core.session_runner_runtime.executor import (
     FULL_COMPACT_TOKEN_RATIO,
@@ -45,9 +45,9 @@ from core.session_runner_runtime.executor import (
 from core.stream_executor import get_stream_executor
 from core.teen_mode import TeenModeDenied, get_teen_mode
 from core.tool_output import resolve_tool_results_for_context
-from core.turn_dispatch import PreparedTurn, prepare_turn
-from core.turn_queue import QueuedTurn, QueueError, merge_queued_turns, turn_queue
-from core.workspaces import get_workspace_sessions_dir
+from core.turn.turn_dispatch import PreparedTurn, prepare_turn
+from core.turn.turn_queue import QueuedTurn, QueueError, merge_queued_turns, turn_queue
+from core.workspace.workspaces import get_workspace_sessions_dir
 from web import presence
 from web.deps import (
     _SAFE_ID_RE,
@@ -56,6 +56,7 @@ from web.deps import (
     _is_session_idle,
     _release_session_run,
     registry,
+    require_session_dir,
     require_workspace_data_dir,
     teen_guard,
     validate_session_id,
@@ -486,7 +487,7 @@ async def send_message(workspace_uuid: str, session_id: str, request: SendMessag
             detail=f"这是 {owner} 的会话；请先创建副本再发送",
         )
 
-    # 本轮是「普通消息」还是「ask_user 的答案」——判定与注入逻辑在 core.turn_dispatch
+    # 本轮是「普通消息」还是「ask_user 的答案」——判定与注入逻辑在 core.turn.turn_dispatch
     # （接口无关，Web 与 QQ 共用）。多模态入参在这里构造好一并传入。
     runner_cwd = getattr(runner, "cwd", "")
     uploads_dir = Path(runner_cwd) / "uploads" if runner_cwd else None
@@ -694,8 +695,7 @@ async def fork_session(
     """Fork the current master session into a sibling session (UI「分支会话」)."""
     validate_session_id(session_id)
     session_dir = sessions_dir_for_data_dir(ws_dir) / session_id
-    if not (session_dir / "index.json").exists():
-        raise HTTPException(status_code=404, detail="Session not found")
+    require_session_dir(session_dir)
 
     runner = await _get_or_create_runner(workspace_uuid, session_id)
     key = session_key(workspace_uuid, session_id)

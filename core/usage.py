@@ -6,7 +6,7 @@
 
 使用方：
 - ``ConversationStore.merge_usage``：子代理用量并回父 runner（epoch 续任播种）
-- ``core.session.usage_total_for_session_dir``：会话级用量聚合（读取时）
+- ``core.session.session.usage_total_for_session_dir``：会话级用量聚合（读取时）
 """
 
 from __future__ import annotations

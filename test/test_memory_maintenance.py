@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from core.config import upsert_workspace_entry
-from core.memory_maintenance import (
+from core.memory.memory_maintenance import (
     apply_merges,
     claim,
     ensure_schedule,
@@ -18,13 +18,13 @@ from core.memory_maintenance import (
     run,
     state_path,
 )
-from core.memory_store import MemoryStore
+from core.memory.memory_store import MemoryStore
 
 
 @pytest.fixture
 def ws(tmp_path, monkeypatch):
     """临时工作区 + 记忆目录；维护备份/节点身份都隔离到 tmp。"""
-    import core.memory_maintenance as mm
+    import core.memory.memory_maintenance as mm
     import core.paths as paths_mod
 
     monkeypatch.setattr(paths_mod, "data_dir", lambda: tmp_path / "data")
@@ -110,7 +110,7 @@ def test_apply_merges_archives_and_keeps_user(ws):
 
 
 def test_run_merges_and_updates_state(ws, monkeypatch):
-    import core.memory_maintenance as mm
+    import core.memory.memory_maintenance as mm
 
     store = _seed_duplicate(ws)
     monkeypatch.setattr(mm, "run_summary_refresh", lambda uuid: {"skipped": True})

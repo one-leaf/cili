@@ -10,8 +10,8 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from core.memory_journal import Journal
-from core.memory_store import (
+from core.memory.memory_journal import Journal
+from core.memory.memory_store import (
     MAX_DESCRIPTION_LEN,
     MEMORY_TYPES,
     SOURCES,
@@ -19,8 +19,8 @@ from core.memory_store import (
 )
 from core.time_utils import now_str
 from core.tools.base import UNTRUSTED_DATA_BEGIN, UNTRUSTED_DATA_END, Tool, ToolResult
-from core.workspace_layout import memory_session_state_dir
-from core.workspaces import get_workspace_data_dir
+from core.workspace.workspace_layout import memory_session_state_dir
+from core.workspace.workspaces import get_workspace_data_dir
 
 
 class MemoryTool(Tool):
@@ -314,7 +314,7 @@ class MemoryTool(Tool):
         if not name:
             return ToolResult("Error: name is required for read", error=True)
         fm, body = self.store.read(name)
-        from core.memory_store import serialize_frontmatter
+        from core.memory.memory_store import serialize_frontmatter
         text = "\n".join(serialize_frontmatter(fm)) + "\n\n" + body
         note = self.store.stale_note(fm)
         if note:
@@ -420,7 +420,7 @@ class MemoryTool(Tool):
         stats = self.store.stat()
         pending = self.journal.pending_count()
         if self.workspace_uuid:
-            from core.memory_pipeline import _journal_dirs
+            from core.memory.memory_pipeline import _journal_dirs
             pending = sum(Journal(str(d)).pending_count() for d in _journal_dirs(self.workspace_uuid))
         by_type = "  ".join(f"{t}: {stats['by_type'][t]}" for t in MEMORY_TYPES)
         lines = [
@@ -442,7 +442,7 @@ class MemoryTool(Tool):
             except (OSError, ValueError):
                 lines.append("- basic summary: missing")
             try:
-                from core.memory_maintenance import load_state
+                from core.memory.memory_maintenance import load_state
                 state = load_state(self.workspace_uuid)
                 lines.append(
                     f"- maintenance: last {state.get('last_run_at') or 'never'} | "
@@ -454,7 +454,7 @@ class MemoryTool(Tool):
 
     def _maintain(self) -> ToolResult:
         """手动触发月度维护（去重/合并/归档 + 全量摘要）。"""
-        from core.memory_maintenance import run
+        from core.memory.memory_maintenance import run
 
         result = run(self.workspace_uuid, force=True)
         if result.get("skipped"):
@@ -471,7 +471,7 @@ class MemoryTool(Tool):
 
     def _consolidate(self) -> ToolResult:
         """只整合当前工作区；跨工作区整合由 cron/显式服务触发。"""
-        from core.memory_pipeline import run_consolidation
+        from core.memory.memory_pipeline import run_consolidation
 
         if not self.workspace_uuid:
             return ToolResult("No workspace context for consolidate.", error=True)

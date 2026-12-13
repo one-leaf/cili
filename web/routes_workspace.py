@@ -24,7 +24,7 @@ from core.fs_utils import atomic_write_json, load_json_or_backup
 from core.image_pipeline import build_history_view, ui_image_content
 from core.paths import project_root, sessions_dir_for_data_dir
 from core.project_instructions import PROJECT_INSTRUCTION_FILES
-from core.session import (
+from core.session.session import (
     MESSAGES_FILE,
     META_FILE,
     TITLE_SOURCE_USER,
@@ -40,22 +40,23 @@ from core.session import (
     session_key,
     title_source,
 )
-from core.session_control import activity_map as session_activity_map
-from core.session_events import publish_session_changed
-from core.session_owner import is_mine, owner_fields, owner_label
+from core.session.session_control import activity_map as session_activity_map
+from core.session.session_events import publish_session_changed
+from core.session.session_format import INDEX_FILE
+from core.session.session_owner import is_mine, owner_fields, owner_label
 from core.teen_mode import deny_message, get_teen_mode
 from core.text_extract import real_user_text
 from core.time_utils import now_str
-from core.workspace_relocation import (
+from core.workspace.workspace_relocation import (
     MigrationError,
     cancel_workspace_migration,
     get_migration_status,
     start_workspace_migration,
 )
-from core.workspace_relocation import (
+from core.workspace.workspace_relocation import (
     preflight_workspace_migration as preflight_workspace_relocation,
 )
-from core.workspaces import (
+from core.workspace.workspaces import (
     find_workspace_entry,
     get_workspace_data_dir,
     get_workspace_meta,
@@ -70,8 +71,8 @@ from web.deps import (
     _list_all_workspaces,
     _new_short_id,
     _sessions_lock,
-    csrf_protect,
     registry,
+    require_session_dir,
     require_workspace_data_dir,
     teen_guard,
     validate_exec_id,
@@ -195,7 +196,7 @@ async def create_workspace(request: CreateWorkspaceRequest):
     # Create .cili data directory (workspace-local, mirrors directory in index)
     ws_data_dir = get_workspace_data_dir(workspace_uuid)
     ws_data_dir.mkdir(parents=True, exist_ok=True)
-    from core.layout_migration import write_layout_marker
+    from core.workspace.layout_migration import write_layout_marker
     write_layout_marker(ws_data_dir)
     (ws_data_dir / "config" / "approval_rules").mkdir(parents=True, exist_ok=True)
     (ws_data_dir / "config" / "sensitive_words" / "rules").mkdir(parents=True, exist_ok=True)
@@ -207,7 +208,7 @@ async def create_workspace(request: CreateWorkspaceRequest):
     # 默认开启版本管理：立即初始化 Git 仓库（子进程阻塞，放线程执行；
     # 失败不阻断创建——首个回合结束的自动提交会再次尝试）
     try:
-        from core.workspace_git import init_workspace_git, is_git_initialized
+        from core.workspace.workspace_git import init_workspace_git, is_git_initialized
         if not await asyncio.to_thread(is_git_initialized, workspace_uuid):
             ok, msg = await asyncio.to_thread(init_workspace_git, workspace_uuid)
             if not ok:
@@ -273,7 +274,7 @@ async def update_workspace(workspace_uuid: str, request: UpdateWorkspaceRequest)
 # ----- Workspace data migration -----
 
 @router.post("/api/workspaces/{workspace_uuid}/migration/preflight",
-             dependencies=[Depends(teen_guard("config_update")), Depends(csrf_protect)])
+             dependencies=[Depends(teen_guard("config_update"))])
 async def workspace_migration_preflight(workspace_uuid: str,
                                         request: WorkspaceMigrationRequest):
     """只读预检：目标合法性、体积、文件数、同/跨卷与可用空间。"""
@@ -288,7 +289,7 @@ async def workspace_migration_preflight(workspace_uuid: str,
 
 
 @router.post("/api/workspaces/{workspace_uuid}/migration",
-             dependencies=[Depends(teen_guard("config_update")), Depends(csrf_protect)])
+             dependencies=[Depends(teen_guard("config_update"))])
 async def workspace_migration_start(workspace_uuid: str,
                                     request: WorkspaceMigrationRequest):
     """启动后台迁移；立即返回迁移 ID 与预检结果。"""
@@ -311,7 +312,7 @@ async def workspace_migration_status(workspace_uuid: str):
 
 
 @router.delete("/api/workspaces/{workspace_uuid}/migration",
-               dependencies=[Depends(teen_guard("config_update")), Depends(csrf_protect)])
+               dependencies=[Depends(teen_guard("config_update"))])
 async def workspace_migration_cancel(workspace_uuid: str):
     """取消迁移（仅复制/校验阶段）。"""
     validate_workspace_uuid(workspace_uuid)
@@ -366,7 +367,7 @@ async def update_git_settings(workspace_uuid: str, request: GitSettingsRequest):
     # 如果启用且未初始化，自动初始化 Git 仓库；已有仓库补齐 .gitignore
     init_result = None
     if request.git_enabled:
-        from core.workspace_git import (
+        from core.workspace.workspace_git import (
             ensure_workspace_gitignore,
             init_workspace_git,
             is_git_initialized,
@@ -380,7 +381,7 @@ async def update_git_settings(workspace_uuid: str, request: GitSettingsRequest):
     # 设置远程仓库（三个字段任一变化则更新）
     remote_result = None
     if request.git_remote_url is not None or request.git_username is not None or request.git_token is not None:
-        from core.workspace_git import get_git_remote_info, set_git_remote
+        from core.workspace.workspace_git import get_git_remote_info, set_git_remote
         remote_url = request.git_remote_url or ""
         username = request.git_username or ""
         token = request.git_token or ""
@@ -409,7 +410,10 @@ async def get_git_status(workspace_uuid: str):
     if not find_workspace_entry(workspace_uuid):
         raise HTTPException(status_code=404, detail="Workspace not found")
 
-    from core.workspace_git import get_git_remote_info, get_workspace_git_status
+    from core.workspace.workspace_git import (
+        get_git_remote_info,
+        get_workspace_git_status,
+    )
     status = await asyncio.to_thread(get_workspace_git_status, workspace_uuid)
     status["remote_info"] = await asyncio.to_thread(get_git_remote_info, workspace_uuid)
     return status
@@ -422,7 +426,7 @@ async def git_pull(workspace_uuid: str):
     if not find_workspace_entry(workspace_uuid):
         raise HTTPException(status_code=404, detail="Workspace not found")
 
-    from core.workspace_git import git_pull as do_pull
+    from core.workspace.workspace_git import git_pull as do_pull
     ok, msg = await asyncio.to_thread(do_pull, workspace_uuid)
     if not ok:
         raise HTTPException(status_code=400, detail=msg)
@@ -436,7 +440,7 @@ async def git_push(workspace_uuid: str):
     if not find_workspace_entry(workspace_uuid):
         raise HTTPException(status_code=404, detail="Workspace not found")
 
-    from core.workspace_git import git_push as do_push
+    from core.workspace.workspace_git import git_push as do_push
     ok, msg = await asyncio.to_thread(do_push, workspace_uuid)
     if not ok:
         raise HTTPException(status_code=400, detail=msg)
@@ -515,7 +519,7 @@ def _collect_session_list(sessions_dir: Path) -> list[dict]:
     for session_dir in sessions_dir.iterdir():
         if not session_dir.is_dir():
             continue
-        index_file = session_dir / "index.json"
+        index_file = session_dir / INDEX_FILE
         if not index_file.exists():
             continue
         meta_file = session_dir / META_FILE
@@ -595,7 +599,7 @@ async def get_session(
     """
     validate_session_id(session_id)
     session_dir = sessions_dir_for_data_dir(ws_dir) / session_id
-    index_file = session_dir / "index.json"
+    index_file = session_dir / INDEX_FILE
     if not index_file.exists():
         raise HTTPException(status_code=404, detail="Session not found")
 
@@ -661,8 +665,7 @@ async def export_session(workspace_uuid: str, session_id: str,
     """导出会话为可再次导入的 JSON（完整历史，工具结果内容内联）。"""
     validate_session_id(session_id)
     session_dir = sessions_dir_for_data_dir(ws_dir) / session_id
-    if not (session_dir / "index.json").exists():
-        raise HTTPException(status_code=404, detail="Session not found")
+    require_session_dir(session_dir)
     try:
         meta = await asyncio.to_thread(load_history_meta, session_dir)
         messages = await asyncio.to_thread(load_history_messages, session_dir)
@@ -1015,8 +1018,8 @@ def _ensure_session_owned(session_dir: Path) -> None:
 
 
 def _purge_session(workspace_uuid: str, session_id: str, sessions_dir: Path) -> None:
-    """停止并摘除会话编排/队列/runner，再删目录（实现见 core.session_purge）。"""
-    from core.session_purge import purge_session
+    """停止并摘除会话编排/队列/runner，再删目录（实现见 core.session.session_purge）。"""
+    from core.session.session_purge import purge_session
 
     purge_session(workspace_uuid, session_id, sessions_dir)
 
@@ -1043,8 +1046,7 @@ async def rename_session(workspace_uuid: str, session_id: str, request: RenameSe
     """Rename a session (atomic write)."""
     validate_session_id(session_id)
     session_dir = sessions_dir_for_data_dir(ws_dir) / session_id
-    if not (session_dir / "index.json").exists():
-        raise HTTPException(status_code=404, detail="Session not found")
+    require_session_dir(session_dir)
     _ensure_session_owned(session_dir)
 
     now = now_str()
@@ -1056,7 +1058,7 @@ async def rename_session(workspace_uuid: str, session_id: str, request: RenameSe
             # runner 已加载：改内存后必须立即落盘——列表/其他页面按 meta.json
             # 重拉，不 save 会读到旧名（重启后重命名也会丢）
             runner.session.rename(request.name)
-            # 用户手打的名字：自动标题此后永久让位（core.session.can_auto_title）
+            # 用户手打的名字：自动标题此后永久让位（core.session.session.can_auto_title）
             runner.session.metadata["title_source"] = TITLE_SOURCE_USER
             runner.session.save(force=True)
             publish_session_changed(workspace_uuid, session_id, "renamed")
@@ -1088,8 +1090,7 @@ async def set_session_hidden(workspace_uuid: str, session_id: str, request: SetH
         raise HTTPException(status_code=403, detail=deny_message("session_hide"))
     validate_session_id(session_id)
     session_dir = sessions_dir_for_data_dir(ws_dir) / session_id
-    if not (session_dir / "index.json").exists():
-        raise HTTPException(status_code=404, detail="Session not found")
+    require_session_dir(session_dir)
     _ensure_session_owned(session_dir)
 
     now = now_str()
@@ -1133,7 +1134,7 @@ async def batch_session_operation(workspace_uuid: str, request: BatchSessionRequ
             results.append({"session_id": session_id, "success": False, "error": "Invalid session_id format"})
             continue
         session_dir = sessions_dir / session_id
-        index_file = session_dir / "index.json"
+        index_file = session_dir / INDEX_FILE
         if not index_file.exists():
             results.append({"session_id": session_id, "success": False, "error": "Not found"})
             continue
@@ -1178,8 +1179,7 @@ async def list_executions(workspace_uuid: str, session_id: str, ws_dir: Path = D
     """List all sub-agent executions for a session."""
     validate_session_id(session_id)
     sessions_dir = sessions_dir_for_data_dir(ws_dir)
-    if not (sessions_dir / session_id / "index.json").exists():
-        raise HTTPException(status_code=404, detail="Session not found")
+    require_session_dir(sessions_dir / session_id)
     sm = await asyncio.to_thread(SessionStore.load_session, session_id, sessions_dir)
     if not sm:
         raise HTTPException(status_code=404, detail="Session not found")
@@ -1196,8 +1196,7 @@ async def get_execution(workspace_uuid: str, session_id: str, exec_id: str, ws_d
     validate_session_id(session_id)
     validate_exec_id(exec_id)
     sessions_dir = sessions_dir_for_data_dir(ws_dir)
-    if not (sessions_dir / session_id / "index.json").exists():
-        raise HTTPException(status_code=404, detail="Session not found")
+    require_session_dir(sessions_dir / session_id)
     sm = await asyncio.to_thread(SessionStore.load_session, session_id, sessions_dir)
     if not sm:
         raise HTTPException(status_code=404, detail="Session not found")

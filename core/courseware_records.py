@@ -63,7 +63,7 @@ def _node_id(value: str | None = None) -> str:
     raw = str(value or "").strip()
     if not raw:
         try:
-            from core.node_identity import get_node_id
+            from core.platform.node_identity import get_node_id
             raw = get_node_id()
         except Exception:
             raw = "node-unknown"

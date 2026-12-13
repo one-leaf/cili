@@ -15,7 +15,7 @@ from core.config import Config, ImageConfig
 from core.image_pipeline import normalize_image_block, write_tool_image_sidecar
 from core.image_read import read_image_file
 from core.llm.types import ImageBlock, TextBlock
-from core.session import SessionStore
+from core.session.session import SessionStore
 from core.session_runner_runtime.executor import TurnExecutor
 
 

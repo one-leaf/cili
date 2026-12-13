@@ -13,7 +13,7 @@ project_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, project_dir)
 
 import core.paths as paths_mod
-from core.session_runner import SessionRunner
+from core.session.session_runner import SessionRunner
 from core.tools import create_tools
 from test.support import make_dgx_config  # noqa: E402
 
@@ -41,7 +41,7 @@ def _isolate_workspaces_index(_test_workspace_dir):
     会造成 ScopeMismatch），改为内部计算相同的测试目录路径。
     """
     import core.config as config_mod
-    import core.workspaces as workspaces_mod
+    import core.workspace.workspaces as workspaces_mod
 
     original = config_mod.WORKSPACES_JSON
     original_index = paths_mod.workspaces_json_path
@@ -52,7 +52,7 @@ def _isolate_workspaces_index(_test_workspace_dir):
     os.environ["CILI_SKIP_LAYOUT_MIGRATION"] = "1"
     config_mod.reset_workspaces_root_cache()
 
-    import core.workspace_wizard as wizard_mod
+    import core.workspace.workspace_wizard as wizard_mod
     original_parent = wizard_mod.WORKSPACE_PARENT
     wizard_mod.WORKSPACE_PARENT = Path(test_dir)
 
@@ -145,7 +145,7 @@ def _isolate_pip_ini(tmp_path_factory, monkeypatch):
     保存 system 段的用例会触发 pip 镜像同步，只隔离 setting.json 不够——
     不隔离就会把开发机真实的 ``data/deps/python/pip.ini`` 覆盖成本次运行的值。
     """
-    import core.pip_mirror as pip_mirror_mod
+    import core.platform.pip_mirror as pip_mirror_mod
 
     pip_ini = tmp_path_factory.mktemp("pip-ini") / "pip.ini"
     monkeypatch.setattr(pip_mirror_mod, "pip_ini_path", lambda: pip_ini)

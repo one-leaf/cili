@@ -21,7 +21,7 @@ from typing import Any, Callable, Iterable
 import httpx
 
 from core.llm.errors import StreamErrorEvent, _classify_429, classify_llm_error
-from core.updater import get_local_version
+from core.platform.updater import get_local_version
 
 logger = logging.getLogger(__name__)
 

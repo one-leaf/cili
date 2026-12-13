@@ -9,7 +9,7 @@ from typing import Any
 from core.cron import schedule
 from core.cron.model import Job, JobState, now_str
 from core.fs_utils import load_json_or_backup
-from core.workspaces import get_workspace_data_dir
+from core.workspace.workspaces import get_workspace_data_dir
 
 logger = logging.getLogger(__name__)
 

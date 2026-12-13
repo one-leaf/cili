@@ -8,7 +8,10 @@ from typing import Any
 
 from core.cron import schedule, store
 from core.cron.model import CronValidationError, Job, JobState, now_str
-from core.workspaces import get_all_workspace_uuids, get_default_workspace_uuid
+from core.workspace.workspaces import (
+    get_all_workspace_uuids,
+    get_default_workspace_uuid,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -48,7 +51,7 @@ def _ensure_not_managed(job: Job) -> None:
 
 
 def _ensure_owner(job: Job) -> None:
-    from core.session_owner import is_mine, owner_label
+    from core.session.session_owner import is_mine, owner_label
 
     data = job.to_dict()
     if is_mine(data) is False:
@@ -57,7 +60,7 @@ def _ensure_owner(job: Job) -> None:
 
 
 def _enrich(workspace_uuid: str, job: Job, state: JobState) -> dict[str, Any]:
-    from core.session_owner import owner_fields
+    from core.session.session_owner import owner_fields
 
     item = job.to_dict()
     item.update(owner_fields(item))   # 平坦归属字段 + owner_mine，与会话列表一致
@@ -119,7 +122,7 @@ def create_job(
     data["workspace_uuid"] = workspace_uuid
     data["scope"] = "workspace"
     data["managed"] = False
-    from core.session_owner import owner_metadata
+    from core.session.session_owner import owner_metadata
     # 创建者一律取当前身份，忽略请求体里自带的 owner（防止伪造归属）。
     data.update(owner_metadata())
     if origin and not data.get("delivery"):

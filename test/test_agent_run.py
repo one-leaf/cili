@@ -5,7 +5,7 @@ from unittest.mock import MagicMock, patch
 
 from core.agent_run import AgentRunManager, AgentRunRecord, AgentRunStore
 from core.agent_stats import AgentStats
-from core.session_runner import SessionRunner
+from core.session.session_runner import SessionRunner
 from test.support import make_dgx_config
 
 
@@ -57,11 +57,11 @@ def test_agent_run_manager_delivery(tmp_path):
 
 
 def test_fork_session_snapshot(tmp_path):
-    from core.session import SessionStore
+    from core.session.session import SessionStore
 
     config = make_dgx_config("anthropic")
     store = SessionStore.create_new_session(tmp_path, "source")
-    with patch("core.session_runner.create_llm_client", return_value=MagicMock()),          patch("core.session_runner.create_tools", return_value=[]):
+    with patch("core.session.session_runner.create_llm_client", return_value=MagicMock()),          patch("core.session.session_runner.create_tools", return_value=[]):
         runner = SessionRunner(
             config, role="master", cwd=str(tmp_path),
             workspace_uuid="test-workspace", initial_session=store,
@@ -83,13 +83,13 @@ def test_fork_session_snapshot(tmp_path):
 def test_fork_session_copies_todos(tmp_path, monkeypatch):
     """fork 出的新会话继承源会话 todo（分支安全）。"""
     import core.todo_store as todo_mod
-    from core.session import SessionStore
+    from core.session.session import SessionStore
 
     monkeypatch.setattr(todo_mod, "_get_todo_dir", lambda ws="": tmp_path / "todo")
     config = make_dgx_config("anthropic")
     store = SessionStore.create_new_session(tmp_path, "source")
-    with patch("core.session_runner.create_llm_client", return_value=MagicMock()), \
-         patch("core.session_runner.create_tools", return_value=[]):
+    with patch("core.session.session_runner.create_llm_client", return_value=MagicMock()), \
+         patch("core.session.session_runner.create_tools", return_value=[]):
         runner = SessionRunner(
             config, role="master", cwd=str(tmp_path),
             workspace_uuid="test-workspace", initial_session=store,
@@ -106,11 +106,11 @@ def test_fork_session_copies_todos(tmp_path, monkeypatch):
 
 def test_fork_empty_next_steps_is_plain_copy_even_over_token_cap(tmp_path):
     """空下一阶段任务只复制会话，不生成 handoff 文档、不自动执行。"""
-    from core.session import SessionStore
+    from core.session.session import SessionStore
 
     config = make_dgx_config("anthropic")
     store = SessionStore.create_new_session(tmp_path, "source")
-    with patch("core.session_runner.create_llm_client", return_value=MagicMock()),          patch("core.session_runner.create_tools", return_value=[]):
+    with patch("core.session.session_runner.create_llm_client", return_value=MagicMock()),          patch("core.session.session_runner.create_tools", return_value=[]):
         runner = SessionRunner(
             config, role="master", cwd=str(tmp_path),
             workspace_uuid="test-workspace", initial_session=store,
@@ -130,13 +130,13 @@ def test_fork_empty_next_steps_is_plain_copy_even_over_token_cap(tmp_path):
 
 def test_fork_session_inherits_model_ref(tmp_path):
     """fork 的新会话继承父会话的模型覆盖（元数据随 fork 带走）。"""
-    from core.session import SessionStore
+    from core.session.session import SessionStore
 
     config = make_dgx_config("anthropic")
     store = SessionStore.create_new_session(tmp_path, "source")
     store.set_model_ref("dgx/dgx")
-    with patch("core.session_runner.create_llm_client", return_value=MagicMock()), \
-         patch("core.session_runner.create_tools", return_value=[]):
+    with patch("core.session.session_runner.create_llm_client", return_value=MagicMock()), \
+         patch("core.session.session_runner.create_tools", return_value=[]):
         runner = SessionRunner(
             config, role="master", cwd=str(tmp_path),
             workspace_uuid="test-workspace", initial_session=store,
@@ -152,12 +152,12 @@ def test_fork_session_inherits_model_ref(tmp_path):
 def test_fork_without_override_does_not_pin_default_model(tmp_path):
     """无会话级覆盖的会话 fork 后不应写入 model_ref：否则会被钉死在当时的
     默认模型上，之后全局改默认模型跟随不到。"""
-    from core.session import SessionStore
+    from core.session.session import SessionStore
 
     config = make_dgx_config("anthropic")
     store = SessionStore.create_new_session(tmp_path, "source")
-    with patch("core.session_runner.create_llm_client", return_value=MagicMock()), \
-         patch("core.session_runner.create_tools", return_value=[]):
+    with patch("core.session.session_runner.create_llm_client", return_value=MagicMock()), \
+         patch("core.session.session_runner.create_tools", return_value=[]):
         runner = SessionRunner(
             config, role="master", cwd=str(tmp_path),
             workspace_uuid="test-workspace", initial_session=store,
@@ -177,8 +177,8 @@ def test_worker_inherits_parent_model_ref(tmp_path):
     config = make_dgx_config("anthropic")
     config.providers["dgx"].models["alt"] = ModelSpec(
         name="alt-model", max_output_tokens=4096, max_context_tokens=256000)
-    with patch("core.session_runner.create_llm_client", return_value=MagicMock()), \
-         patch("core.session_runner.create_tools", return_value=[]):
+    with patch("core.session.session_runner.create_llm_client", return_value=MagicMock()), \
+         patch("core.session.session_runner.create_tools", return_value=[]):
         runner = SessionRunner(
             config, role="worker", task="task",
             workspace_uuid="test-workspace", session_dir=tmp_path / "exec_x",
@@ -191,8 +191,8 @@ def test_worker_inherits_parent_model_ref(tmp_path):
 
 def test_worker_invalid_parent_model_ref_falls_back_to_role_default(tmp_path):
     """父模型引用不可解析时回退角色默认模型（dgx 配置下 worker 继承 master）。"""
-    with patch("core.session_runner.create_llm_client", return_value=MagicMock()), \
-         patch("core.session_runner.create_tools", return_value=[]):
+    with patch("core.session.session_runner.create_llm_client", return_value=MagicMock()), \
+         patch("core.session.session_runner.create_tools", return_value=[]):
         runner = SessionRunner(
             make_dgx_config("anthropic"), role="worker", task="task",
             workspace_uuid="test-workspace", session_dir=tmp_path / "exec_x",
@@ -230,12 +230,12 @@ def test_fork_copies_external_tool_outputs(tmp_path):
     不复制时 fork 侧会把图片/大文本工具结果读成「工具正在执行中...」占位，
     既丢内容也破坏与父会话一致的 prompt 前缀。
     """
-    from core.session import SessionStore
+    from core.session.session import SessionStore
 
     config = make_dgx_config("anthropic")
     store = SessionStore.create_new_session(tmp_path, "source")
-    with patch("core.session_runner.create_llm_client", return_value=MagicMock()), \
-         patch("core.session_runner.create_tools", return_value=[]):
+    with patch("core.session.session_runner.create_llm_client", return_value=MagicMock()), \
+         patch("core.session.session_runner.create_tools", return_value=[]):
         runner = SessionRunner(
             config, role="master", cwd=str(tmp_path),
             workspace_uuid="test-workspace", initial_session=store,
@@ -264,7 +264,7 @@ def test_fork_copies_external_tool_outputs(tmp_path):
 
 def test_fork_skips_tool_output_outside_session(tmp_path):
     """output_path 指向会话目录外时不复制（防路径穿越）。"""
-    from core.session_runner import _copy_referenced_tool_outputs
+    from core.session.session_runner import _copy_referenced_tool_outputs
 
     parent = tmp_path / "sessions" / "p"
     fork = tmp_path / "sessions" / "f"

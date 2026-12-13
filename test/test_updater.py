@@ -10,9 +10,9 @@ from types import SimpleNamespace
 
 import pytest
 
-import core.session_control as session_control_mod
-from core import restart as restart_mod
-from core import updater
+import core.session.session_control as session_control_mod
+from core.platform import restart as restart_mod
+from core.platform import updater
 
 
 @pytest.fixture(autouse=True)
@@ -919,8 +919,6 @@ class TestDownloadProgress:
 
     def test_download_zip_tracks_progress(self, tmp_path, monkeypatch):
         """分块下载时 downloaded 逐块累加，total 取 Content-Length"""
-        import sys
-
         snapshots = []
 
         class FakeResponse:
@@ -935,7 +933,7 @@ class TestDownloadProgress:
             def raise_for_status(self):
                 pass
 
-            def iter_bytes(self):
+            def iter_bytes(self, size=None):
                 for chunk in (b"abc", b"def"):
                     yield chunk
                     snapshots.append(updater.get_download_progress())
@@ -950,13 +948,18 @@ class TestDownloadProgress:
             def __exit__(self, *args):
                 return False
 
-            def stream(self, method, url):
+            def stream(self, method, url, **kwargs):
                 return FakeResponse()
 
-        # 进度是模块级状态，测试结束后恢复，避免影响后续用例
+            def close(self):
+                pass
+
+        # 传输循环已下沉到 core.net.download（模块级导入 httpx），直接替换其
+        # httpx 属性。进度是模块级状态，测试结束后恢复，避免影响后续用例。
+        import core.net.download as dl
         monkeypatch.setattr(updater, "_downloaded_bytes", 0)
         monkeypatch.setattr(updater, "_download_total_bytes", None)
-        monkeypatch.setitem(sys.modules, "httpx", SimpleNamespace(Client=FakeClient))
+        monkeypatch.setattr(dl, "httpx", SimpleNamespace(Client=FakeClient))
         dest = tmp_path / "pkg.zip"
         ok, err = updater._download_zip(["https://example.invalid/pkg.zip"], str(dest))
         assert ok and err == ""

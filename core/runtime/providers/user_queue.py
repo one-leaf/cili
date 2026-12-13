@@ -16,7 +16,7 @@ import logging
 
 from core.kernel import PRE_STEP_USER_QUEUE, HookBus
 from core.kernel.turn_context import as_turn_context
-from core.session import generate_short_id, session_key
+from core.session.session import generate_short_id, session_key
 
 logger = logging.getLogger(__name__)
 
@@ -36,7 +36,7 @@ def drain(runner) -> int:
         return 0
 
     key = session_key(runner.workspace_uuid, session_id)
-    from core.turn_queue import merge_queued_turns, turn_queue
+    from core.turn.turn_queue import merge_queued_turns, turn_queue
 
     items = turn_queue.drain_batch(key)
     if not items:
@@ -50,7 +50,7 @@ def drain(runner) -> int:
     runner.force_compact_failed = False
     runner.reset_turn_image_state()
 
-    from core import dynamic_context
+    from core.prompt import dynamic_context
 
     dynamic_context.prepare_turn_boundary(runner.host)
     runner.add_message("user", user_input, meta=meta)
@@ -58,7 +58,7 @@ def drain(runner) -> int:
         runner.add_message("user", msg.get("content"), meta=msg.get("_meta"))
     dynamic_context.ensure_baseline(runner.host)
 
-    from core.session import set_turn_user_intent
+    from core.session.session import set_turn_user_intent
 
     set_turn_user_intent(
         runner.session, runner.current_turn_id, runner.last_user_input_text().strip(),

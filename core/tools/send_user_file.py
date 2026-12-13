@@ -28,8 +28,9 @@ import os
 from pathlib import Path
 from typing import Any
 
+from core.fs_utils import is_path_within
 from core.outbox import enqueue_files, pending_count
-from core.session import session_key
+from core.session.session import session_key
 from core.tools.base import Tool, ToolResult
 
 logger = logging.getLogger(__name__)
@@ -127,13 +128,7 @@ class SendUserFileTool(Tool):
             # _resolve_path 已做 realpath（解析 .. 与符号链接）并相对 cwd 展开，
             # 因此裸文件名天然按工作区查找。
             target = Path(self._resolve_path(raw))
-            try:
-                inside = (
-                    os.path.commonpath([str(target), workspace_real]) == workspace_real
-                )
-            except ValueError:
-                # 不同盘符（Windows）→ 必然不在工作区内
-                inside = False
+            inside = is_path_within(str(target), workspace_real)
             if not inside:
                 problems.append(f"{raw}: outside the workspace")
                 continue

@@ -13,7 +13,7 @@ import secrets
 import pytest
 
 from core.output_sink import OutputSink
-from core.session import SessionStore
+from core.session.session import SessionStore
 from test.support import ScriptedTransport, make_dgx_config, patch_llm_transport
 
 # ── Fixtures ──────────────────────────────────────────────────────────────────
@@ -83,7 +83,7 @@ class TestMasterAgentIntegration:
     ], indirect=True)
     def test_basic_conversation(self, dgx_config, workspace_uuid, test_workspace_dir):
         """基本对话：回复进入 sink、消息落成 user → assistant。"""
-        from core.session_runner import SessionRunner
+        from core.session.session_runner import SessionRunner
 
         runner = SessionRunner(dgx_config, role="master",
                                cwd=str(test_workspace_dir), workspace_uuid=workspace_uuid)
@@ -106,7 +106,7 @@ class TestMasterAgentIntegration:
     ], indirect=True)
     def test_tool_execution(self, dgx_config, workspace_uuid, test_workspace_dir):
         """工具调用：bash 真的执行，结果回到对话，第二轮拿到收尾文本。"""
-        from core.session_runner import SessionRunner
+        from core.session.session_runner import SessionRunner
 
         tool_calls = []
         tool_results = []
@@ -131,7 +131,7 @@ class TestMasterAgentIntegration:
     ], indirect=True)
     def test_session_persistence(self, dgx_config, workspace_uuid, test_workspace_dir):
         """会话持久化：跨 runner 实例加载同一会话的消息。"""
-        from core.session_runner import SessionRunner
+        from core.session.session_runner import SessionRunner
 
         agent1 = SessionRunner(dgx_config, role="master",
                                cwd=str(test_workspace_dir), workspace_uuid=workspace_uuid)
@@ -162,7 +162,7 @@ class TestMasterAgentIntegration:
     ], indirect=True)
     def test_usage_tracking(self, dgx_config, workspace_uuid, test_workspace_dir):
         """使用量追踪：一次调用计入 1 次 API、输入/输出 token。"""
-        from core.session_runner import SessionRunner
+        from core.session.session_runner import SessionRunner
 
         runner = SessionRunner(dgx_config, role="master",
                                cwd=str(test_workspace_dir), workspace_uuid=workspace_uuid)
@@ -179,7 +179,7 @@ class TestMasterAgentIntegration:
     ], indirect=True)
     def test_session_switch(self, dgx_config, workspace_uuid, test_workspace_dir):
         """会话切换：切到新会话为空，切回旧会话恢复消息。"""
-        from core.session_runner import SessionRunner
+        from core.session.session_runner import SessionRunner
 
         runner = SessionRunner(dgx_config, role="master",
                                cwd=str(test_workspace_dir), workspace_uuid=workspace_uuid)
@@ -209,7 +209,7 @@ class TestAgentIntegration:
 
     def _run_agent(self, dgx_config, task, test_workspace_dir, exec_id=None):
         """创建并运行 Worker Agent。"""
-        from core.session_runner import SessionRunner
+        from core.session.session_runner import SessionRunner
 
         dgx_config = make_dgx_config(dgx_config.providers["dgx"].protocol)
         # session_dir 与 exec_id 必须同名：新格式里 SessionStore 的会话目录是
@@ -288,7 +288,7 @@ class TestAgentIntegration:
         session_dir = test_workspace_dir / "cron_sessions" / exec_id
         session_dir.mkdir(parents=True, exist_ok=True)
 
-        from core.session_runner import SessionRunner
+        from core.session.session_runner import SessionRunner
         runner = SessionRunner(
             dgx_config,
             role="worker",

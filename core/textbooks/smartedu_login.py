@@ -13,7 +13,7 @@ import logging
 import threading
 import time
 
-from core.browser_service import get_service
+from core.browser.browser_service import get_service
 from core.textbooks.smartedu import (
     SmartEduCredentials,
     save_credentials,

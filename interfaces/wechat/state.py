@@ -1,7 +1,8 @@
-"""微信接入端的持久化状态（共享实现见 ``interfaces/common/state.py``）。
+"""微信接入端的持久化状态。
 
 存放位置 ``data/cili/tools/wechat/state.json``——系统级而非 per-workspace，
 因为「当前工作区」本身就是状态的一部分。旧扁平字段名是 ``owner_user_id``。
+共享实现见 ``interfaces/common/state.py`` 的 ``ChannelStateStore``。
 """
 
 from __future__ import annotations
@@ -10,29 +11,12 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from core import paths
-from interfaces.common.session_routing import (
-    bind_workspace as _bind_workspace,
-)
-from interfaces.common.session_routing import (
-    ensure_session as _ensure_session,
-)
-from interfaces.common.state import (
-    AccountState as _AccountState,
-)
-from interfaces.common.state import (
-    ChatState as _ChatState,
-)
-from interfaces.common.state import (
-    load_account_state as _load_account_state,
-)
-from interfaces.common.state import (
-    save_account_state as _save_account_state,
-)
+from interfaces.common.session_routing import bind_workspace
+from interfaces.common.state import AccountState as _AccountState
+from interfaces.common.state import ChannelStateStore
+from interfaces.common.state import ChatState as _ChatState
 
-bind_workspace = _bind_workspace
-
-_LEGACY_OWNER_KEY = "owner_user_id"
-_LOG_TAG = "wechat"
+bind_workspace = bind_workspace
 
 
 def state_path() -> Path:
@@ -52,25 +36,25 @@ class WechatAccountState(_AccountState):
     CHAT_TYPE = WechatChatState
 
 
+_store = ChannelStateStore(
+    state_path=state_path,
+    account_cls=WechatAccountState,
+    legacy_owner_key="owner_user_id",
+    log_tag="wechat",
+    channel="wechat",
+    session_title="微信会话",
+)
+
+
 def load_account_state(account_id: str) -> WechatAccountState:
-    return _load_account_state(
-        account_id, state_path=state_path,
-        account_cls=WechatAccountState, legacy_owner_key=_LEGACY_OWNER_KEY,
-    )
+    return _store.load(account_id)
 
 
 def save_account_state(account_id: str, account: WechatAccountState) -> bool:
-    return _save_account_state(
-        account_id, account, state_path=state_path,
-        legacy_owner_key=_LEGACY_OWNER_KEY, log_tag=_LOG_TAG,
-    )
+    return _store.save(account_id, account)
 
 
 def ensure_session(
     account: WechatAccountState, chat_id: str, cfg, *, account_id: str = "",
 ) -> WechatChatState:
-    return _ensure_session(
-        account, chat_id, cfg,
-        session_title="微信会话", log_tag=_LOG_TAG,
-        channel="wechat", account_id=account_id,
-    )
+    return _store.ensure_session(account, chat_id, cfg, account_id=account_id)

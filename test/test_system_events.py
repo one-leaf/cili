@@ -2,7 +2,7 @@
 
 from types import SimpleNamespace
 
-from core.session import (
+from core.session.session import (
     clear_turn_user_intent,
     get_turn_user_intent,
     set_turn_user_intent,

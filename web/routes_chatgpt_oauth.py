@@ -26,12 +26,12 @@ from core.llm.chatgpt_oauth.store import (
     clear_provider_credential,
     provider_credential,
 )
-from web.deps import csrf_protect, reload_all_runners, teen_guard
+from web.deps import reload_all_runners, teen_guard
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
 
-_GUARDS = [Depends(teen_guard("config_update")), Depends(csrf_protect)]
+_GUARDS = [Depends(teen_guard("config_update"))]
 
 
 class LoginRequest(BaseModel):

@@ -9,7 +9,7 @@ from core.inbox import (
     MAX_TOOL_BODY_CHARS,
     get_inbox_store,
 )
-from core.session import is_placeholder_session_name
+from core.session.session import is_placeholder_session_name
 from core.tools.background import owner_session_id
 from core.tools.base import Tool, ToolResult
 
@@ -86,7 +86,7 @@ class SendNotificationTool(Tool):
         workspace_name = ""
         if workspace_uuid:
             try:
-                from core.workspaces import get_workspace_meta
+                from core.workspace.workspaces import get_workspace_meta
 
                 workspace_name = str(
                     get_workspace_meta(workspace_uuid).get("workspace_name") or ""

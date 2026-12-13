@@ -7,8 +7,8 @@ import threading
 
 import pytest
 
-import core.turn_queue as tq_mod
-from core.turn_queue import (
+import core.turn.turn_queue as tq_mod
+from core.turn.turn_queue import (
     MAX_ITEMS,
     MAX_TEXT,
     QueuedTurn,

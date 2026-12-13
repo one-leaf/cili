@@ -42,8 +42,8 @@ def _normalize_api_path(value) -> str:
 
 
 def _detect_browser_path() -> str:
-    """系统浏览器探测（实现见 core.browser_paths；保留薄封装便于测试替换）。"""
-    from core.browser_paths import detect_browser_path
+    """系统浏览器探测（实现见 core.browser.browser_paths；保留薄封装便于测试替换）。"""
+    from core.browser.browser_paths import detect_browser_path
 
     return detect_browser_path()
 
@@ -678,132 +678,132 @@ SYSTEM_DATA_DIR = paths.system_data_dir()
 SYSTEM_WORKSPACE_UUID = paths.SYSTEM_WORKSPACE_UUID
 sessions_dir_for_data_dir = paths.sessions_dir_for_data_dir
 
-# ─── 工作区路径查询（权威实现在 core.workspaces） ─────────────────────
+# ─── 工作区路径查询（权威实现在 core.workspace.workspaces） ─────────────────────
 # 只保留同名转发，兼容既有 `from core.config import get_workspace_data_dir`。
-# 新代码请 import core.workspaces：只想要路径的模块不必依赖配置模块。
+# 新代码请 import core.workspace.workspaces：只想要路径的模块不必依赖配置模块。
 
 def reset_workspaces_root_cache() -> None:
-    """清空默认父目录缓存（实现见 core.workspaces）。"""
-    from core.workspaces import reset_workspaces_root_cache as _reset
+    """清空默认父目录缓存（实现见 core.workspace.workspaces）。"""
+    from core.workspace.workspaces import reset_workspaces_root_cache as _reset
 
     _reset()
 
 
 def workspaces_root() -> Path:
-    """工作区默认父目录（实现见 core.workspaces）。"""
-    from core.workspaces import workspaces_root as _root
+    """工作区默认父目录（实现见 core.workspace.workspaces）。"""
+    from core.workspace.workspaces import workspaces_root as _root
 
     return _root()
 
 
 def validate_workspace_name(name: str) -> str | None:
-    """校验工作区显示名（实现见 core.workspaces）。"""
-    from core.workspaces import validate_workspace_name as _validate
+    """校验工作区显示名（实现见 core.workspace.workspaces）。"""
+    from core.workspace.workspaces import validate_workspace_name as _validate
 
     return _validate(name)
 
 
 def load_workspaces_index() -> list[dict]:
-    """读取工作区索引（实现见 core.workspaces）。"""
-    from core.workspaces import load_workspaces_index as _load
+    """读取工作区索引（实现见 core.workspace.workspaces）。"""
+    from core.workspace.workspaces import load_workspaces_index as _load
 
     return _load()
 
 
 def save_workspaces_index(workspaces: list[dict]) -> bool:
-    """写入工作区索引（实现在 core.workspaces）。"""
-    from core.workspaces import save_workspaces_index as _save
+    """写入工作区索引（实现在 core.workspace.workspaces）。"""
+    from core.workspace.workspaces import save_workspaces_index as _save
 
     return _save(workspaces)
 
 
 def find_workspace_entry(workspace_uuid: str) -> dict | None:
-    """按 uuid 查找工作区条目（实现见 core.workspaces）。"""
-    from core.workspaces import find_workspace_entry as _find
+    """按 uuid 查找工作区条目（实现见 core.workspace.workspaces）。"""
+    from core.workspace.workspaces import find_workspace_entry as _find
 
     return _find(workspace_uuid)
 
 
 def upsert_workspace_entry(entry: dict) -> bool:
-    """新增或更新工作区条目（实现见 core.workspaces）。"""
-    from core.workspaces import upsert_workspace_entry as _upsert
+    """新增或更新工作区条目（实现见 core.workspace.workspaces）。"""
+    from core.workspace.workspaces import upsert_workspace_entry as _upsert
 
     return _upsert(entry)
 
 
 def remove_workspace_entry(workspace_uuid: str) -> bool:
-    """删除工作区条目（实现见 core.workspaces）。"""
-    from core.workspaces import remove_workspace_entry as _remove
+    """删除工作区条目（实现见 core.workspace.workspaces）。"""
+    from core.workspace.workspaces import remove_workspace_entry as _remove
 
     return _remove(workspace_uuid)
 
 
 def get_default_workspace_uuid() -> str:
-    """默认工作区的 uuid（实现见 core.workspaces）。"""
-    from core.workspaces import get_default_workspace_uuid as _get
+    """默认工作区的 uuid（实现见 core.workspace.workspaces）。"""
+    from core.workspace.workspaces import get_default_workspace_uuid as _get
 
     return _get()
 
 
 def get_workspace_meta(workspace_uuid: str) -> dict:
-    """工作区元数据（实现见 core.workspaces）。"""
-    from core.workspaces import get_workspace_meta as _get
+    """工作区元数据（实现见 core.workspace.workspaces）。"""
+    from core.workspace.workspaces import get_workspace_meta as _get
 
     return _get(workspace_uuid)
 
 
 def save_workspace_meta(workspace_uuid: str, config: dict) -> bool:
-    """写入工作区元数据（实现见 core.workspaces）。"""
-    from core.workspaces import save_workspace_meta as _save
+    """写入工作区元数据（实现见 core.workspace.workspaces）。"""
+    from core.workspace.workspaces import save_workspace_meta as _save
 
     return _save(workspace_uuid, config)
 
 
 def get_workspace_data_dir(workspace_uuid: str) -> Path:
-    """工作区的 .cili 数据目录（实现见 core.workspaces）。"""
-    from core.workspaces import get_workspace_data_dir as _get
+    """工作区的 .cili 数据目录（实现见 core.workspace.workspaces）。"""
+    from core.workspace.workspaces import get_workspace_data_dir as _get
 
     return _get(workspace_uuid)
 
 
 def get_system_workspace_data_dir() -> Path:
-    """System 工作区的数据目录（实现见 core.workspaces）。"""
-    from core.workspaces import get_system_workspace_data_dir as _get
+    """System 工作区的数据目录（实现见 core.workspace.workspaces）。"""
+    from core.workspace.workspaces import get_system_workspace_data_dir as _get
 
     return _get()
 
 
 def get_workspace_tools_dir(workspace_uuid: str) -> Path:
-    """工作区的工具数据目录（实现见 core.workspaces）。"""
-    from core.workspaces import get_workspace_tools_dir as _get
+    """工作区的工具数据目录（实现见 core.workspace.workspaces）。"""
+    from core.workspace.workspaces import get_workspace_tools_dir as _get
 
     return _get(workspace_uuid)
 
 
 def get_workspace_sessions_dir(workspace_uuid: str = "") -> Path:
-    """工作区的 sessions 目录（实现见 core.workspaces）。"""
-    from core.workspaces import get_workspace_sessions_dir as _get
+    """工作区的 sessions 目录（实现见 core.workspace.workspaces）。"""
+    from core.workspace.workspaces import get_workspace_sessions_dir as _get
 
     return _get(workspace_uuid)
 
 
 def get_all_workspace_uuids() -> list[str]:
-    """全部工作区 uuid（实现见 core.workspaces）。"""
-    from core.workspaces import get_all_workspace_uuids as _get
+    """全部工作区 uuid（实现见 core.workspace.workspaces）。"""
+    from core.workspace.workspaces import get_all_workspace_uuids as _get
 
     return _get()
 
 
 def workspace_uuid_for_sessions_dir(sessions_dir: Path | str) -> str | None:
-    """反查 sessions 目录所属工作区（实现见 core.workspaces）。"""
-    from core.workspaces import workspace_uuid_for_sessions_dir as _get
+    """反查 sessions 目录所属工作区（实现见 core.workspace.workspaces）。"""
+    from core.workspace.workspaces import workspace_uuid_for_sessions_dir as _get
 
     return _get(sessions_dir)
 
 
 def get_workspace_cwd(workspace_uuid: str = "") -> str:
-    """工作区的用户可见目录（实现见 core.workspaces）。"""
-    from core.workspaces import get_workspace_cwd as _get
+    """工作区的用户可见目录（实现见 core.workspace.workspaces）。"""
+    from core.workspace.workspaces import get_workspace_cwd as _get
 
     return _get(workspace_uuid)
 

@@ -403,8 +403,8 @@ class LatexTool(Tool):
         与 temp 工具同根：``{workspace}/.cili/tmp/{session_id}/latex-xxxx``。
         每次编译独立目录，避免并行编译互相覆盖；用完即删。
         """
-        # 局部导入：测试会 monkeypatch core.workspaces.get_workspace_data_dir
-        from core.workspaces import get_workspace_data_dir
+        # 局部导入：测试会 monkeypatch core.workspace.workspaces.get_workspace_data_dir
+        from core.workspace.workspaces import get_workspace_data_dir
 
         session_id = "no-session"
         if self.session and hasattr(self.session, "session_id"):

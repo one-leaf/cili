@@ -9,20 +9,21 @@ import threading
 
 from fastapi import APIRouter
 
-from core import restart, session_control, updater
+from core.platform import restart, updater
+from core.session import session_control
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
 
 # 手动下载的「启动中」窗口：POST 返回后、线程真正开始下载前，is_downloading()
 # 仍是 False。用同步标志位兜住，避免连点两次起两个线程（并发下结果覆盖问题
-# 已由 core.updater 的结果归属解决——busy 拒绝不写 last_result）。
+# 已由 core.platform.updater 的结果归属解决——busy 拒绝不写 last_result）。
 _start_guard = threading.Lock()
 _starting = False
 
 
 def _download_worker() -> None:
-    """后台线程执行升级包下载；结果由 core.updater 统一记录，状态接口直接读。"""
+    """后台线程执行升级包下载；结果由 core.platform.updater 统一记录，状态接口直接读。"""
     global _starting
     try:
         result = updater.download_upgrade_zip()

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from core.memory_paths import read_text, resolve_existing
+from core.memory.memory_paths import read_text, resolve_existing
 
 
 def test_prefers_cache_when_present(tmp_path):

@@ -352,7 +352,7 @@ class TestToolIntegration:
         from unittest.mock import MagicMock, patch
         svc = MagicMock()
         svc.is_running.return_value = True
-        with patch("core.browser_service.get_service", return_value=svc):
+        with patch("core.browser.browser_service.get_service", return_value=svc):
             result = BrowserTool().execute(action="navigate", url="http://127.0.0.1:8000/")
         assert result.error
         svc.navigate.assert_not_called()
@@ -362,7 +362,7 @@ class TestToolIntegration:
         svc = MagicMock()
         svc.is_running.return_value = True
         store = PermissionStore()
-        with patch("core.browser_service.get_service", return_value=svc):
+        with patch("core.browser.browser_service.get_service", return_value=svc):
             result = BrowserTool(permission_store=store).execute(
                 action="navigate", url="http://127.0.0.1:8000/")
         assert result.conclusion == Await(kind="approval")

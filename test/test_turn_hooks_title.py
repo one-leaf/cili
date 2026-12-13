@@ -5,8 +5,8 @@ from unittest.mock import patch
 
 import pytest
 
-from core.session import TITLE_SOURCE_AUTO, TITLE_SOURCE_USER
-from core.turn_hooks import _generate_and_apply_title, _schedule_title_generation
+from core.session.session import TITLE_SOURCE_AUTO, TITLE_SOURCE_USER
+from core.turn.turn_hooks import _generate_and_apply_title, _schedule_title_generation
 
 
 def _user(text="hi"):
@@ -57,7 +57,7 @@ def fake_registry():
     """默认让 registry.get 返回最近构造的 runner（模拟「仍在注册表中」）。"""
     _LAST_RUNNER[:] = []
     with patch(
-        "core.session_registry.registry.get",
+        "core.session.session_registry.registry.get",
         side_effect=lambda key: _LAST_RUNNER[0] if _LAST_RUNNER else None,
     ) as get:
         yield get
@@ -139,8 +139,8 @@ class TestApplyTitle:
             order.append("save")
 
         sm.save = _save
-        with patch("core.session_title.generate_title", return_value="修复图片污染"), \
-             patch("core.session_events.publish_session_changed",
+        with patch("core.session.session_title.generate_title", return_value="修复图片污染"), \
+             patch("core.session.session_events.publish_session_changed",
                    side_effect=lambda *a: order.append("publish")) as publish:
             _generate_and_apply_title(_runner(sm))
         assert sm.name == "修复图片污染"
@@ -155,8 +155,8 @@ class TestApplyTitle:
             name="修复图片污染",
             metadata={"title_source": TITLE_SOURCE_AUTO},
         )
-        with patch("core.session_title.generate_title", return_value="修复图片污染"), \
-             patch("core.session_events.publish_session_changed") as publish:
+        with patch("core.session.session_title.generate_title", return_value="修复图片污染"), \
+             patch("core.session.session_events.publish_session_changed") as publish:
             _generate_and_apply_title(_runner(sm))
         publish.assert_not_called()
         # 仍要记下 title_msg_count，避免同内容重复调用
@@ -165,7 +165,7 @@ class TestApplyTitle:
 
     def test_no_title_does_not_save(self):
         sm = _FakeSession()
-        with patch("core.session_title.generate_title", return_value=None):
+        with patch("core.session.session_title.generate_title", return_value=None):
             _generate_and_apply_title(_runner(sm))
         assert sm.name == "新会话"
         assert "title_msg_count" not in sm.metadata
@@ -179,7 +179,7 @@ class TestApplyTitle:
             seen["current"] = current_title
             return "标题"
 
-        with patch("core.session_title.generate_title", side_effect=_fake):
+        with patch("core.session.session_title.generate_title", side_effect=_fake):
             _generate_and_apply_title(_runner(sm))
         assert seen["current"] == ""
 
@@ -193,8 +193,8 @@ class TestApplyTitle:
             sm.messages.append(_assistant("新回合产生的内容"))
             return "标题"
 
-        with patch("core.session_title.generate_title", side_effect=_fake), \
-             patch("core.session_events.publish_session_changed"):
+        with patch("core.session.session_title.generate_title", side_effect=_fake), \
+             patch("core.session.session_events.publish_session_changed"):
             _generate_and_apply_title(_runner(sm))
         # 生成前快照是 2 条；生成期间涨到 3 条
         assert sm.metadata["title_msg_count"] == 2
@@ -204,8 +204,8 @@ class TestApplyTitle:
         sm = _FakeSession()
         runner = _runner(sm)
         _LAST_RUNNER[:] = []  # 已被 LRU 淘汰：registry 里查不到
-        with patch("core.session_title.generate_title", return_value="标题"), \
-             patch("core.session_events.publish_session_changed") as publish:
+        with patch("core.session.session_title.generate_title", return_value="标题"), \
+             patch("core.session.session_events.publish_session_changed") as publish:
             _generate_and_apply_title(runner)
         assert sm.name == "新会话"
         assert sm.saves == 0
@@ -215,8 +215,8 @@ class TestApplyTitle:
         sm = _FakeSession()
         runner = _runner(sm)
         runner.is_running = lambda: True
-        with patch("core.session_title.generate_title", return_value="标题"), \
-             patch("core.session_events.publish_session_changed") as publish:
+        with patch("core.session.session_title.generate_title", return_value="标题"), \
+             patch("core.session.session_events.publish_session_changed") as publish:
             _generate_and_apply_title(runner)
         assert sm.name == "新会话"
         assert "title_msg_count" not in sm.metadata
@@ -231,6 +231,6 @@ class TestApplyTitle:
             seen["current"] = current_title
             return "新标题"
 
-        with patch("core.session_title.generate_title", side_effect=_fake):
+        with patch("core.session.session_title.generate_title", side_effect=_fake):
             _generate_and_apply_title(_runner(sm))
         assert seen["current"] == "旧标题"

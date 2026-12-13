@@ -3,7 +3,7 @@
 import json
 from unittest.mock import patch
 
-from core.base_session_runner import BaseSessionRunner
+from core.session.base_session_runner import BaseSessionRunner
 from test.support import make_dgx_config
 
 
@@ -132,7 +132,7 @@ class TestBaseSessionRunnerUnitTests:
 
     def test_add_message_with_valid_flag(self):
         """add_message 不再添加 block 级别的 _valid（新格式使用 message 级别的 _meta.valid）。"""
-        from core.base_session_runner import BaseSessionRunner
+        from core.session.base_session_runner import BaseSessionRunner
 
         config = make_dgx_config("anthropic")
         runner = BaseSessionRunner(config=config)
@@ -145,7 +145,7 @@ class TestBaseSessionRunnerUnitTests:
 
     def test_get_valid_messages_filters_invalid(self):
         """get_valid_messages 过滤无效消息（使用新格式 _meta.valid）。"""
-        from core.base_session_runner import BaseSessionRunner
+        from core.session.base_session_runner import BaseSessionRunner
 
         config = make_dgx_config("anthropic")
         runner = BaseSessionRunner(config=config)
@@ -161,7 +161,7 @@ class TestBaseSessionRunnerUnitTests:
 
     def test_count_tokens(self):
         """_count_messages_tokens 委托 compression.count_messages_tokens（含 reasoning 块）。"""
-        from core.base_session_runner import BaseSessionRunner
+        from core.session.base_session_runner import BaseSessionRunner
 
         config = make_dgx_config("anthropic")
         runner = BaseSessionRunner(config=config)
@@ -179,7 +179,7 @@ class TestBaseSessionRunnerUnitTests:
 
     def test_iter_content_blocks(self):
         """iter_content_blocks 产出正确类型。"""
-        from core.base_session_runner import BaseSessionRunner
+        from core.session.base_session_runner import BaseSessionRunner
 
         messages = [
             {"role": "user", "content": "hello"},
@@ -218,7 +218,7 @@ class TestBaseSessionRunnerUnitTests:
 
     def test_full_compact_failure_does_not_invalidate(self, tmp_path):
         """摘要生成失败时旧消息不应被标记无效（防止历史永久丢失）。"""
-        from core.base_session_runner import BaseSessionRunner
+        from core.session.base_session_runner import BaseSessionRunner
 
         config = make_dgx_config("anthropic")
         runner = BaseSessionRunner(config=config, session_dir=tmp_path)
@@ -240,7 +240,7 @@ class TestBaseSessionRunnerUnitTests:
 
     def test_full_compact_success_invalidates_old(self, tmp_path):
         """摘要成功后旧消息才被标记无效。"""
-        from core.base_session_runner import BaseSessionRunner
+        from core.session.base_session_runner import BaseSessionRunner
 
         config = make_dgx_config("anthropic")
         runner = BaseSessionRunner(config=config, session_dir=tmp_path)
@@ -265,7 +265,7 @@ class TestBaseSessionRunnerUnitTests:
 
     def test_full_compact_carries_user_layer_blocks(self, tmp_path):
         """重建摘要保留 baseline/项目指令前缀，user_layer_blocks 作为其子集带上。"""
-        from core.base_session_runner import BaseSessionRunner
+        from core.session.base_session_runner import BaseSessionRunner
 
         config = make_dgx_config("anthropic")
         runner = BaseSessionRunner(config=config, session_dir=tmp_path)
@@ -292,7 +292,7 @@ class TestBaseSessionRunnerUnitTests:
 
     def test_full_compact_summarizes_first_user_and_sends_old_region_only(self, tmp_path):
         """首条 user 不单独保留；摘要只接收旧区间快照，不发送 tail。"""
-        from core.base_session_runner import BaseSessionRunner
+        from core.session.base_session_runner import BaseSessionRunner
 
         config = make_dgx_config("anthropic")
         runner = BaseSessionRunner(config=config, session_dir=tmp_path)
@@ -316,7 +316,7 @@ class TestBaseSessionRunnerUnitTests:
 
     def test_full_compact_preserves_pinned_messages(self, tmp_path):
         """full compact 不标记 pinned 消息失效，也不影响其后续消息的对齐。"""
-        from core.base_session_runner import BaseSessionRunner
+        from core.session.base_session_runner import BaseSessionRunner
 
         config = make_dgx_config("anthropic")
         runner = BaseSessionRunner(config=config, session_dir=tmp_path)
@@ -350,7 +350,7 @@ class TestBaseSessionRunnerUnitTests:
         error_notice，导致其后消息整体漂移一位 —— pinned 锚点被误标失效、
         尾部应压缩的消息漏标。
         """
-        from core.base_session_runner import BaseSessionRunner
+        from core.session.base_session_runner import BaseSessionRunner
 
         config = make_dgx_config("anthropic")
         runner = BaseSessionRunner(config=config, session_dir=tmp_path)
@@ -380,7 +380,7 @@ class TestBaseSessionRunnerUnitTests:
 
     def test_save_messages_preserves_metadata(self, tmp_path):
         """save_messages 不应覆盖 SessionStore 写入的 name/metadata。"""
-        from core.base_session_runner import BaseSessionRunner
+        from core.session.base_session_runner import BaseSessionRunner
 
         config = make_dgx_config("anthropic")
         session_dir = tmp_path / "sess"
@@ -413,7 +413,7 @@ class TestBaseSessionRunnerUnitTests:
 
     def test_mark_all_images_invalid_preserves_pairing(self):
         """图片失效改为占位符替换，tool_use/tool_result 配对不被破坏。"""
-        from core.base_session_runner import BaseSessionRunner
+        from core.session.base_session_runner import BaseSessionRunner
 
         config = make_dgx_config("anthropic")
         runner = BaseSessionRunner(config=config)
@@ -438,7 +438,7 @@ class TestBaseSessionRunnerUnitTests:
 
     def test_mark_old_images_invalid_replaces_not_invalidates(self):
         """_mark_old_images_invalid 替换旧图片，保留消息有效性。"""
-        from core.base_session_runner import BaseSessionRunner
+        from core.session.base_session_runner import BaseSessionRunner
 
         config = make_dgx_config("anthropic")
         runner = BaseSessionRunner(config=config)
@@ -478,9 +478,9 @@ class TestUserLayerBlocksShell:
     def _runner(monkeypatch, generators: dict):
         from types import SimpleNamespace
 
-        from core.session_runner import SessionRunner
+        from core.session.session_runner import SessionRunner
 
-        monkeypatch.setattr("core.session_runner.USER_LAYER_GENERATORS", generators)
+        monkeypatch.setattr("core.session.session_runner.USER_LAYER_GENERATORS", generators)
         runner = object.__new__(SessionRunner)
         runner.role_cfg = SimpleNamespace(
             user_layers=[{"type": kind, "enabled": True} for kind in generators],

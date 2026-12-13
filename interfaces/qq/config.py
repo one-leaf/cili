@@ -20,7 +20,7 @@ import secrets
 from dataclasses import dataclass, fields
 
 from core.config import load_global_config
-from core.session_modes import normalize_session_mode
+from core.session.session_modes import normalize_session_mode
 from interfaces.common.coerce import INVALID as _INVALID
 from interfaces.common.coerce import coerce_value as _coerce
 
@@ -148,30 +148,3 @@ def save_qq_accounts(accounts: list[QQConfig]) -> bool:
         )
     )
 
-
-def load_qq_config() -> QQConfig:
-    """兼容入口：优先取第一个 enabled 且凭据齐全的账号，其次第一个 enabled。
-
-    多宿主落地后 ``start_qq_interface`` 遍历 :func:`load_qq_accounts`，
-    此函数只剩兼容调用方与测试在用。
-    """
-    accounts = load_qq_accounts()
-    for cfg in accounts:
-        if cfg.enabled and cfg.is_ready():
-            return cfg
-    for cfg in accounts:
-        if cfg.enabled:
-            return cfg
-    return QQConfig()
-
-
-def save_qq_config(cfg: QQConfig) -> bool:
-    """兼容入口：按 id 替换（无此 id 则追加）。"""
-    accounts = load_qq_accounts()
-    for i, a in enumerate(accounts):
-        if a.id == cfg.id:
-            accounts[i] = cfg
-            break
-    else:
-        accounts.append(cfg)
-    return save_qq_accounts(accounts)

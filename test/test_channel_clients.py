@@ -8,9 +8,9 @@ from pathlib import Path
 import pytest
 
 import core.config as config_mod
-import core.workspace_migration as workspace_migration
+import core.workspace.workspace_migration as workspace_migration
 from core.channels import session_marker
-from core.session import read_meta
+from core.session.session import read_meta
 
 
 @pytest.fixture()

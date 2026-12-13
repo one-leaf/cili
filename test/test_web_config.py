@@ -3,8 +3,8 @@
 
 import pytest
 
-import core.session_control as session_control_mod
-from core import restart as restart_mod
+import core.session.session_control as session_control_mod
+from core.platform import restart as restart_mod
 
 
 class TestMaskProviders:
@@ -45,7 +45,7 @@ class TestUpdateRoutes:
         """远端版本可用时返回比较结果，error 为空"""
         import asyncio
 
-        from core import updater
+        from core.platform import updater
         from web.routes_update import check_update
 
         monkeypatch.setattr(updater, "check_update", lambda: (True, "v20261017", "v20261018"))
@@ -61,7 +61,7 @@ class TestUpdateRoutes:
         """远端版本不可用时 has_update 为 False 且给出错误说明"""
         import asyncio
 
-        from core import updater
+        from core.platform import updater
         from web.routes_update import check_update
 
         monkeypatch.setattr(updater, "check_update", lambda: (False, "v20261017", None))
@@ -75,7 +75,7 @@ class TestUpdateRoutes:
         import asyncio
         import zipfile
 
-        from core import updater
+        from core.platform import updater
         from web import routes_update
 
         zip_path = tmp_path / updater.UPGRADE_ZIP_NAME
@@ -84,7 +84,7 @@ class TestUpdateRoutes:
         monkeypatch.setattr(updater, "PROJECT_ROOT", tmp_path)
         monkeypatch.setattr(
             updater, "VERSION_FILE", tmp_path / "web" / "static" / "version.json")
-        # 下载结果已下沉到 core.updater（自动/手动共用同一份）
+        # 下载结果已下沉到 core.platform.updater（自动/手动共用同一份）
         monkeypatch.setattr(
             updater, "_last_download_result", {"success": True, "message": "ok"})
 
@@ -99,7 +99,7 @@ class TestUpdateRoutes:
         """状态接口透出下载进度（前端据此显示百分比）"""
         import asyncio
 
-        from core import updater
+        from core.platform import updater
         from web import routes_update
 
         monkeypatch.setattr(updater, "PROJECT_ROOT", tmp_path)
@@ -114,7 +114,7 @@ class TestUpdateRoutes:
         import asyncio
         import zipfile
 
-        from core import updater
+        from core.platform import updater
         from web import routes_update
 
         zip_path = tmp_path / updater.UPGRADE_ZIP_NAME
@@ -132,7 +132,7 @@ class TestUpdateRoutes:
         """已有下载任务进行中时拒绝新的下载请求"""
         import asyncio
 
-        from core import updater
+        from core.platform import updater
         from web import routes_update
 
         monkeypatch.setattr(updater, "is_downloading", lambda: True)
@@ -144,7 +144,7 @@ class TestUpdateRoutes:
         """POST 到线程真正置位之间的窗口也视为「下载中」，连点不会起两个线程"""
         import asyncio
 
-        from core import updater
+        from core.platform import updater
         from web import routes_update
 
         monkeypatch.setattr(updater, "is_downloading", lambda: False)
@@ -162,7 +162,7 @@ class TestUpdateRoutes:
         """状态接口透出 launcher_managed（前端据此显示自动重启提示与重启按钮）"""
         import asyncio
 
-        from core import updater
+        from core.platform import updater
         from web import routes_update
 
         monkeypatch.setattr(updater, "PROJECT_ROOT", tmp_path)
@@ -187,7 +187,7 @@ class TestUpdateRoutes:
         """没有待应用的升级包时拒绝重启"""
         import asyncio
 
-        from core import updater
+        from core.platform import updater
         from web import routes_update
 
         monkeypatch.setattr(restart_mod, "is_launcher_managed", lambda: True)
@@ -201,7 +201,7 @@ class TestUpdateRoutes:
         import asyncio
         import zipfile
 
-        from core import updater
+        from core.platform import updater
         from web import routes_update
 
         zip_path = tmp_path / updater.UPGRADE_ZIP_NAME
@@ -220,7 +220,7 @@ class TestUpdateRoutes:
         import asyncio
         import zipfile
 
-        from core import updater
+        from core.platform import updater
         from web import routes_update
 
         zip_path = tmp_path / updater.UPGRADE_ZIP_NAME

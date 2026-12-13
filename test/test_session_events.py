@@ -3,7 +3,7 @@
 import queue
 
 from core.event_bus import get_event_bus
-from core.session_events import publish_session_changed
+from core.session.session_events import publish_session_changed
 
 
 def test_publish_session_changed_shape():

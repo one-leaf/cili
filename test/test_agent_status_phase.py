@@ -11,15 +11,15 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from core.session_runner import TERMINAL_STATUSES, SessionRunner
+from core.session.session_runner import TERMINAL_STATUSES, SessionRunner
 
 
 def _make_runner(tmp_path, **kwargs):
     """构造 worker runner，mock 掉工具与 LLM client。"""
     config = MagicMock()
     config.system.max_iterations = 20
-    with patch("core.session_runner.create_tools") as mock_tools, \
-         patch("core.session_runner.create_llm_client") as mock_client:
+    with patch("core.session.session_runner.create_tools") as mock_tools, \
+         patch("core.session.session_runner.create_llm_client") as mock_client:
         mock_tools.return_value = []
         mock_client.return_value = MagicMock()
         runner = SessionRunner(config, role="worker", task="t", exec_id="exec_t", **kwargs)

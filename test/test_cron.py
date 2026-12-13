@@ -17,7 +17,7 @@ from core.cron import engine as engine_mod
 from core.cron.model import CronValidationError, Job, RunResult
 from core.cron.runtime import cron_run_active
 from core.cron.sessions import ensure_cron_session
-from core.session import SessionStore
+from core.session.session import SessionStore
 
 
 def _write_json(path: Path, data) -> None:
@@ -315,11 +315,11 @@ class TestService:
         assert job.id == "new-task"
         assert job.delivery["mode"] == "origin"
         assert job.origin["session_id"] == "sess-1"
-        from core.node_identity import get_node_id, get_node_name
-        from core.session_owner import OWNER_KEYS
+        from core.platform.node_identity import get_node_id, get_node_name
+        from core.session.session_owner import OWNER_KEYS
         assert job.owner_node_id == get_node_id()
         assert job.owner_node_name == get_node_name()
-        # 归属字段与会话/工作流同一模型（core.session_owner.OWNER_KEYS）
+        # 归属字段与会话/工作流同一模型（core.session.session_owner.OWNER_KEYS）
         assert set(OWNER_KEYS) <= set(job.to_dict())
         assert store.job_path(ws, job.id).exists()
         state = store.load_state(ws, job.id)
@@ -356,7 +356,7 @@ class TestService:
         assert copied.name.endswith("（副本）")
         assert copied.enabled is False
         assert copied.delivery["mode"] == "none"
-        from core.session_owner import is_mine
+        from core.session.session_owner import is_mine
         assert is_mine(copied.to_dict()) is True
 
     def test_unique_id_suffix(self, cron_env):
@@ -803,7 +803,7 @@ class TestToolOwnership:
 
 class TestCopyNaming:
     def test_create_ignores_spoofed_owner(self, cron_env):
-        from core.session_owner import is_mine
+        from core.session.session_owner import is_mine
 
         ws = cron_env["workspace_uuid"]
         job = service.create_job({
@@ -825,3 +825,22 @@ class TestCopyNaming:
         second = service.copy_job(ws, job.id)
         assert first.name.endswith("（副本）")
         assert second.name.endswith("（副本 2）")
+
+
+# ─── executor ───────────────────────────────────────────────────
+
+
+class TestCronExecutor:
+    def test_get_runner_creates_session_runner(self, cron_env):
+        """回归 D1：_get_runner 必须真正构造 SessionRunner，而不是被 NameError 吞成 None。"""
+        from core.cron import executor as executor_mod
+
+        ws = cron_env["workspace_uuid"]
+        runner = executor_mod._get_runner(ws)
+        try:
+            assert runner is not None
+            assert runner.role == "master"
+            assert runner.workspace_uuid == ws
+        finally:
+            with executor_mod._runner_lock:
+                executor_mod._runners.pop(ws, None)

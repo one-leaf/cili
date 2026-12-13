@@ -1027,7 +1027,7 @@ def test_session_lifecycle_emit_no_listener_is_noop():
     """无总线的宿主（测试替身）调用生命周期 helper 不报错、无副作用。"""
     from types import SimpleNamespace
 
-    from core.session_registry import SessionRegistry
+    from core.session.session_registry import SessionRegistry
 
     host = SimpleNamespace()  # 没有 _hook_bus
     SessionRegistry._emit_session_lifecycle(host, "session/start", reason="new")
@@ -1039,7 +1039,7 @@ def test_session_lifecycle_emit_reaches_listeners():
     from types import SimpleNamespace
 
     from core.kernel import HookBus
-    from core.session_registry import SessionRegistry
+    from core.session.session_registry import SessionRegistry
 
     seen = []
     bus = HookBus()
@@ -1093,8 +1093,8 @@ def test_switch_session_emits_session_start_switch():
     from core.kernel import HookBus
     from test.support import make_dgx_config
 
-    from core.session import SessionStore
-    from core.session_runner import SessionRunner
+    from core.session.session import SessionStore
+    from core.session.session_runner import SessionRunner
 
     runner = SessionRunner(make_dgx_config("anthropic"), role="master", cwd=".")
     seen = []

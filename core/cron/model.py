@@ -43,7 +43,7 @@ class Job:
     enabled: bool = True
     scope: str = "workspace"
     workspace_uuid: str = ""
-    # 创建者归属：与会话/工作流同一模型（core.session_owner.OWNER_KEYS）
+    # 创建者归属：与会话/工作流同一模型（core.session.session_owner.OWNER_KEYS）
     owner_node_id: str = ""
     owner_node_name: str = ""
     owner_user_id: str = ""
@@ -294,4 +294,3 @@ class RunResult:
     error: str | None = None
     duration_ms: int = 0
     session_id: str = ""
-    delivery: dict[str, Any] | None = None

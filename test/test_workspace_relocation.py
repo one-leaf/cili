@@ -12,8 +12,8 @@ import pytest
 
 import core.config as config_mod
 import core.paths as paths_mod
-import core.workspace_migration_state as migration_state
-import core.workspace_relocation as relocation
+import core.workspace.workspace_migration_state as migration_state
+import core.workspace.workspace_relocation as relocation
 
 
 @pytest.fixture
@@ -332,7 +332,7 @@ def test_layout_migration_logs_holders_on_lock(layout_env, monkeypatch, caplog):
 
     monkeypatch.setattr(relocation, "_move_path", _locked)
 
-    with caplog.at_level(logging.WARNING, logger="core.workspace_relocation"):
+    with caplog.at_level(logging.WARNING, logger="core.workspace.workspace_relocation"):
         result = relocation.migrate_layout_to_workspaces()
 
     assert result["skipped"], "占用时全部迁移项应跳过"

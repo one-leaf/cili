@@ -340,14 +340,6 @@ class TestQQAccountsConfig:
         accounts = load_qq_accounts()
         assert [a.id for a in accounts] == ["a1", "a2"]
 
-    def test_load_qq_config_prefers_ready_enabled(self, isolated_config):
-        from interfaces.qq.config import QQConfig, load_qq_config, save_qq_accounts
-        save_qq_accounts([
-            QQConfig(id="a1", enabled=True, app_id=""),
-            QQConfig(id="a2", enabled=True, app_id="x", secret="s"),
-        ])
-        assert load_qq_config().id == "a2"      # a1 凭据不齐 → 取 a2
-
     def test_save_qq_accounts_writes_new_format(self, isolated_config):
         import json
 
@@ -380,7 +372,7 @@ class TestSendFilePromptFollowsEnabledFlag:
 
     @staticmethod
     def _caps_text(runner):
-        from core.dynamic_context import gather
+        from core.prompt.dynamic_context import gather
 
         return "\n".join(gather(runner)["user_blocks"])
 

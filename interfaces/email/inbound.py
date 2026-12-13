@@ -17,13 +17,10 @@ import logging
 import os
 from pathlib import Path
 
-from core.multimodal import build_attachment_messages, build_user_input
 from core.outbox import drain_files, record_delivery_notice
-from core.session_registry import registry
-from core.turn_dispatch import execute_turn, prepare_turn
-from interfaces.common.ask_user import resolve_answer
 from interfaces.common.owner import OwnerTracker
 from interfaces.common.session_claim import prepare_and_claim
+from interfaces.common.turn_runner import TurnCallbacks, run_inbound_turn
 from interfaces.email import commands, media
 from interfaces.email.client import MailItem
 from interfaces.email.outbound import reply_context_from, send_reply
@@ -82,7 +79,7 @@ class InboundHandler:
     async def _save_attachments(self, item: MailItem, chat) -> list:
         """落盘附件到工作区 ``uploads/``；无附件或工作区未知时返回空。"""
         try:
-            from core.workspaces import find_workspace_entry
+            from core.workspace.workspaces import find_workspace_entry
 
             entry = find_workspace_entry(chat.workspace_uuid) or {}
             ws_dir = Path(entry.get("directory") or "")
@@ -123,33 +120,23 @@ class InboundHandler:
         key, runner, chat, _workspace_dir = prepared
 
         sink = EmailSink(base=getattr(runner, "default_sink", None) or None)
-        cb = sink.build()
-        errors: list[str] = []
-        try:
-            content = resolve_answer(runner, text) if text else ""
-            user_input = build_user_input(content, media_items, runner)
-            if user_input is None:
-                await send_reply(self._rt, ctx, "暂不支持该消息类型。")
-                return
 
-            prepared_turn = prepare_turn(runner, content=content, user_input=user_input)
-            prepared_turn.extra_messages = build_attachment_messages(media_items)
-            # 按回合门控：只有邮件驱动时 send_user_file 才可见
-            runner.set_turn_interface("email")
+        async def _after(_runner, errors: list[str]) -> None:
+            body = sink.final_text().strip()
+            if not body and errors:
+                body = f"回合执行出错：{errors[0]}"
+            await self._deliver_letter(_runner, key, ctx, body, chat)
 
-            loop = asyncio.get_running_loop()
-            await loop.run_in_executor(
-                None,
-                lambda: execute_turn(prepared_turn, cb, on_error=errors.append),
-            )
-        finally:
-            runner.set_turn_interface(None)
-            registry.release(key)
-
-        body = sink.final_text().strip()
-        if not body and errors:
-            body = f"回合执行出错：{errors[0]}"
-        await self._deliver_letter(runner, key, ctx, body, chat)
+        await run_inbound_turn(
+            runner=runner, key=key, text=text, media_items=media_items,
+            callbacks=TurnCallbacks(
+                interface="email",
+                build_sink=lambda _r: sink.build(),
+                unsupported_text="暂不支持该消息类型。",
+                notify=_notify,
+                after=_after,
+            ),
+        )
 
     # ── 出站：正文 + 附件装进同一封信 ───────────────────────────────
 

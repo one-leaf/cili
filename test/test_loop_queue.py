@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 from core.output_sink import OutputSink
 from core.text_extract import real_user_text
-from core.turn_queue import QueuedTurn, turn_queue
+from core.turn.turn_queue import QueuedTurn, turn_queue
 
 
 class _Resp:

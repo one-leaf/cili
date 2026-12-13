@@ -1,7 +1,7 @@
 """入站链的最后一环：QQ 消息 → 会话回合。
 
 对齐官方插件的 ``dispatch/``：把事件整理成 agent 能吃的入参，再交给
-``core.turn_dispatch``（接口无关的回合驱动）跑。
+``core.turn.turn_dispatch``（接口无关的回合驱动）跑。
 
 职责：
 - 只处理单聊（``chat_scope == "c2c"``），群聊一律忽略
@@ -12,17 +12,13 @@
 
 from __future__ import annotations
 
-import asyncio
 import logging
 from pathlib import Path
 
-from core.multimodal import build_attachment_messages, build_user_input
-from core.outbox import drain_files, record_delivery_notice
-from core.session_registry import registry
-from core.turn_dispatch import execute_turn, prepare_turn
-from interfaces.common.ask_user import resolve_answer
+from interfaces.common.outbox_delivery import deliver_outbox
 from interfaces.common.owner import OwnerTracker
 from interfaces.common.session_claim import prepare_and_claim
+from interfaces.common.turn_runner import TurnCallbacks, run_inbound_turn
 from interfaces.qq import commands, media
 from interfaces.qq.inbound_media import InboundMedia, process_attachments
 from interfaces.qq.runtime import QQRuntime
@@ -105,7 +101,7 @@ class InboundHandler:
         if not attachments:
             return []
         entry = chat.workspace_uuid
-        from core.workspaces import find_workspace_entry
+        from core.workspace.workspaces import find_workspace_entry
 
         ws = find_workspace_entry(entry) or {}
         ws_dir = Path(ws.get("directory") or ".")
@@ -147,29 +143,21 @@ class InboundHandler:
             return
         key, runner, chat, workspace_dir = prepared
 
-        try:
-            content = resolve_answer(runner, text) if text else ""
-            user_input = build_user_input(content, media_items, runner)
-            if user_input is None:
-                await self._send_text(openid, msg_id, "暂不支持该消息类型。")
-                return
-
-            prepared_turn = prepare_turn(runner, content=content, user_input=user_input)
-            prepared_turn.extra_messages = build_attachment_messages(media_items)
-            # 按回合门控：只有 QQ 驱动时 send_user_file 等专属工具才可见
-            runner.set_turn_interface("qq")
-
-            sink = QQSink(
+        async def _build(r):
+            return QQSink(
                 self._rt, openid, msg_id,
-                base=getattr(runner, "default_sink", None) or None,
-            )
-            cb = sink.build()
+                base=getattr(r, "default_sink", None) or None,
+            ).build()
 
-            loop = asyncio.get_running_loop()
-            await loop.run_in_executor(None, lambda: execute_turn(prepared_turn, cb))
-        finally:
-            runner.set_turn_interface(None)
-            registry.release(key)
+        await run_inbound_turn(
+            runner=runner, key=key, text=text, media_items=media_items,
+            callbacks=TurnCallbacks(
+                interface="qq",
+                build_sink=_build,
+                unsupported_text="暂不支持该消息类型。",
+                notify=_notify,
+            ),
+        )
 
         await self._deliver_outbox(runner, openid, msg_id, key, workspace_dir)
 
@@ -193,61 +181,35 @@ class InboundHandler:
     async def _deliver_outbox(
         self, runner, openid: str, msg_id: str, key: str, workspace_root: str = ""
     ) -> None:
-        """回合末取走 ``send_user_file`` 登记的文件并发送。
+        """回合末交付 ``send_user_file`` 登记的文件（统一骨架见 common）。"""
 
-        受 ``max_outbound_files`` 与被动回复剩余配额双重限制——一条用户消息只有
-        4 次被动回复，流式消息已占 1 次。**条数上限已在工具登记时校验过**，这里
-        只剩「流式消息吃掉配额」这个交付期才知道的变量；发不完的件不静默丢：给
-        用户一条 ⚠️ 文案，并把交付回执落进会话（UI 可见、不进 LLM 上下文）。
-        """
-        files = drain_files(key)
-        if not files:
-            return
-        if self._rt.api is None or self._rt.uploader is None:
-            logger.warning("[qq/inbound] SDK 未就绪，丢弃待发文件")
-            record_delivery_notice(runner.session, [], [f.path for f in files], "发送通道未就绪")
-            return
+        def _quota() -> int:
+            limit = self._rt.cfg.max_outbound_files
+            check = self._rt.limiter.check(msg_id)
+            if check.allowed:
+                # 流式消息已占 1 次被动回复；留 1 次给可能的提示文案
+                return min(limit, max(0, check.remaining - 1))
+            return 0
 
-        limit = self._rt.cfg.max_outbound_files
-        check = self._rt.limiter.check(msg_id)
-        if check.allowed:
-            limit = min(limit, max(0, check.remaining - 1))
-        else:
-            limit = 0
-
-        if limit <= 0:
-            await self._send_text(openid, msg_id, "⚠️ 本轮回复次数已用尽，文件未能发送。")
-            record_delivery_notice(
-                runner.session, [], [f.path for f in files], "本轮被动回复配额已用尽"
+        async def _send(f) -> None:
+            await media.send_user_file(
+                self._rt.api, self._rt.uploader, openid, f.path,
+                msg_id=msg_id, note=f.note, workspace_root=workspace_root or None,
             )
-            return
+            self._rt.limiter.record(msg_id)
 
-        over = files[limit:]
-        if over:
-            await self._send_text(
-                openid, msg_id, f"⚠️ 本轮只能发 {limit} 个文件，其余 {len(over)} 个未发出。"
-            )
+        async def _notify(text: str) -> None:
+            await self._send_text(openid, msg_id, text)
 
-        sent: list[str] = []
-        failed: list[str] = []
-        for f in files[:limit]:
-            try:
-                await media.send_user_file(
-                    self._rt.api, self._rt.uploader, openid, f.path,
-                    msg_id=msg_id, note=f.note, workspace_root=workspace_root or None,
-                )
-                self._rt.limiter.record(msg_id)
-                sent.append(f.path)
-            except media.MediaError as e:
-                logger.warning(f"[qq/inbound] 发送文件失败：{e}")
-                failed.append(f.path)
-                await self._send_text(openid, msg_id, f"⚠️ {e}")
-            except Exception as e:  # noqa: BLE001 — 单个文件失败不影响其它
-                failed.append(f.path)
-                logger.exception(f"[qq/inbound] 发送文件异常：{e}")
-
-        skipped = [f.path for f in over] + failed
-        if skipped:
-            record_delivery_notice(
-                runner.session, sent, skipped, "本轮配额不足" if over else "发送失败"
-            )
+        await deliver_outbox(
+            session_key=key,
+            session=runner.session,
+            channel_ready=self._rt.api is not None and self._rt.uploader is not None,
+            quota_limit=_quota,
+            send_file=_send,
+            notify=_notify,
+            log_tag="qq/inbound",
+            media_error_cls=media.MediaError,
+            quota_exhausted_text="⚠️ 本轮回复次数已用尽，文件未能发送。",
+            quota_exhausted_reason="本轮被动回复配额已用尽",
+        )

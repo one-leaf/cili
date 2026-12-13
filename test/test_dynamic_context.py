@@ -4,8 +4,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from core import dynamic_context as dc
-from core.session import SessionStore, read_jsonl
+from core.prompt import dynamic_context as dc
+from core.session.session import SessionStore, read_jsonl
 
 
 def _runner(session, layer_blocks=None):

@@ -16,7 +16,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-import core.session_control as session_control
+import core.session.session_control as session_control
 from core.tools.agent_background import AgentBackgroundMixin
 from core.tools.background import (
     BackgroundTask,
@@ -97,7 +97,7 @@ def test_snapshot_excludes_finished_tasks():
 def test_stop_background_stops_agent_and_shell(monkeypatch):
     stopped = []
     monkeypatch.setattr(
-        "core.session_control.ShellMixin._kill_process_tree",
+        "core.session.session_control.ShellMixin._kill_process_tree",
         staticmethod(lambda proc: stopped.append(proc)),
     )
 
@@ -126,7 +126,7 @@ def test_stop_session_includes_turn_and_background(monkeypatch):
         stop=MagicMock(),
     )
     registry = SimpleNamespace(get=lambda key: runner)
-    monkeypatch.setattr("core.session_registry.registry", registry)
+    monkeypatch.setattr("core.session.session_registry.registry", registry)
     _task("agent-1", kind="agent", runner=MagicMock())
 
     result = session_control.stop_session("ws-1", "sess-1")
@@ -266,7 +266,7 @@ def test_common_stop_bg(monkeypatch):
 def test_activity_map_merges_running_and_background(monkeypatch):
     """侧栏标记：回合运行与后台任务各自成态，空闲会话不出现。"""
     registry = SimpleNamespace(running_session_ids=lambda ws: {"sess-1", "sess-3"})
-    monkeypatch.setattr("core.session_registry.registry", registry)
+    monkeypatch.setattr("core.session.session_registry.registry", registry)
     _task("agent-1", ws="ws-1", sid="sess-1", kind="agent")
     _task("bg-1", ws="ws-1", sid="sess-2", kind="shell")
     _task("agent-2", ws="ws-2", sid="sess-9", kind="agent")
@@ -282,5 +282,5 @@ def test_activity_map_merges_running_and_background(monkeypatch):
 
 def test_activity_map_empty_when_idle(monkeypatch):
     registry = SimpleNamespace(running_session_ids=lambda ws: set())
-    monkeypatch.setattr("core.session_registry.registry", registry)
+    monkeypatch.setattr("core.session.session_registry.registry", registry)
     assert session_control.activity_map("ws-1") == {}

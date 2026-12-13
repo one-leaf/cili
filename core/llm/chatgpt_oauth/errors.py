@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from core.llm.errors import KIND_AUTH, KIND_BAD_REQUEST, KIND_QUOTA, KIND_SERVER
+from core.llm.errors_kinds import KIND_AUTH, KIND_BAD_REQUEST, KIND_QUOTA, KIND_SERVER
 
 # SIWC（ChatGPT 套餐额度）错误码 → (kind, 可重试, 文案)
 _SIWC_ERROR_MAP: dict[str, tuple[str, bool, str]] = {

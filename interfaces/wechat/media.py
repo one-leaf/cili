@@ -245,19 +245,24 @@ async def upload_media(
     else:
         raise MediaError("服务端没有返回上传地址")
 
-    async def encrypted_chunks():
+    # 整文件加密后一次性上传：微信 CDN 不接受 chunked 编码（httpx 对异步生成器
+    # 会改用 Transfer-Encoding: chunked，实测返回 500），且拿不到 Content-Length。
+    # 入站图片有 10MB 上限，出站文件也受配额约束，峰值内存可接受。
+    def _encrypt() -> bytes:
         encryptor = EcbStreamEncryptor(aes_key_raw)
+        parts: list[bytes] = []
         with path.open("rb") as f:
             chunk = f.read(_UPLOAD_STREAM_CHUNK)
             while True:
                 nxt = f.read(_UPLOAD_STREAM_CHUNK)
                 if not nxt:
-                    yield encryptor(chunk, True)
-                    break
-                yield encryptor(chunk, False)
+                    parts.append(encryptor(chunk, True))
+                    return b"".join(parts)
+                parts.append(encryptor(chunk, False))
                 chunk = nxt
 
-    download_param = await client.upload_encrypted_stream(cdn_url, encrypted_chunks())
+    encrypted = await asyncio.to_thread(_encrypt)
+    download_param = await client.upload_encrypted_stream(cdn_url, encrypted)
 
     media: dict = {
         "encrypt_query_param": download_param,

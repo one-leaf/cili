@@ -10,7 +10,11 @@ from __future__ import annotations
 import logging
 import os
 
-from core.fs_utils import is_path_within, normalize_bash_path, os_temp_root
+from core.fs_utils import (  # noqa: F401 —— is_path_within 供既有测试导入
+    is_path_within,
+    normalize_bash_path,
+    os_temp_root,
+)
 from core.permission_settings import PermissionConfig
 from core.security.path_target import OP_DELETE, OP_READ, OP_WRITE, PathTarget  # noqa: F401 —— 兼容旧导入
 from core.security.permission_policy import PermissionResolver
@@ -59,18 +63,8 @@ class PathPolicy:
         return os.path.realpath(p)
 
     def is_inside(self, resolved: str) -> bool:
-        """安全区：工作区 / 系统临时目录 / 额外授权目录（additional_directories）。"""
-        if is_path_within(resolved, self.workspace_root):
-            return True
-        if is_path_within(resolved, self.temp_root):
-            return True
-        for extra in getattr(self.permission_policy.config, "additional_directories", []) or []:
-            try:
-                if is_path_within(resolved, os.path.realpath(extra)):
-                    return True
-            except OSError:
-                continue
-        return False
+        """安全区判定（委托 ``PermissionResolver``，两者曾是逐字重复的两份）。"""
+        return self.permission_policy.is_inside(resolved)
 
     def decision_id(self, target: PathTarget) -> str:
         return self.permission_policy.path_decision_id(

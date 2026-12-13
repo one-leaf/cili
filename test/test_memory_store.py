@@ -9,12 +9,8 @@ from pathlib import Path
 
 import pytest
 
-from core.memory_store import (
-    Journal,
-    MemoryStore,
-    cleanup_memory_git,
-    slugify,
-)
+from core.memory.memory_journal import Journal
+from core.memory.memory_store import MemoryStore, cleanup_memory_git, slugify
 
 
 @pytest.fixture
@@ -516,6 +512,16 @@ class TestJournal:
         j = self._journal(tmp_path)
         j.append(key="k1", title="A", content="x", integrated=True)
         assert j.pending_count() == 0
+
+    def test_two_instances_alternate_append_keeps_cursor_unique(self, tmp_path):
+        """回归 D5：同目录两个实例交替 append，cursor 必须全局单调、不重号。"""
+        j1 = self._journal(tmp_path)
+        j2 = self._journal(tmp_path)
+        assert j1.append(key="k1", title="A", content="x") == 1
+        assert j2.append(key="k2", title="B", content="y") == 2
+        assert j1.append(key="k3", title="C", content="z") == 3   # 缓存在 j1 里已过期
+        cursors = [int(r["cursor"]) for r in j1._read_records()]
+        assert cursors == [1, 2, 3]
 
     def test_compact_keeps_recent(self, tmp_path):
         j = self._journal(tmp_path)

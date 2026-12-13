@@ -8,10 +8,15 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from core.session import MESSAGES_FILE, USER_TEXT_SKIP_META, read_jsonl, read_meta
+from core.session.session import (
+    MESSAGES_FILE,
+    USER_TEXT_SKIP_META,
+    read_jsonl,
+    read_meta,
+)
 from core.text_extract import real_user_text
 from core.tools.base import Tool, ToolResult
-from core.workspaces import get_workspace_sessions_dir
+from core.workspace.workspaces import get_workspace_sessions_dir
 
 
 class SessionSearchTool(Tool):

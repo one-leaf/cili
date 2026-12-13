@@ -18,7 +18,7 @@ from fastapi import APIRouter, File, Form, HTTPException, Request, Response, Upl
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
-from core.fs_utils import safe_upload_filename
+from core.fs_utils import is_path_within, safe_upload_filename
 from core.teen_mode import deny_message, get_teen_mode
 from core.tools.office2pdf import (
     SUPPORTED_EXTENSIONS as OFFICE_SUPPORTED_EXTENSIONS,
@@ -28,11 +28,10 @@ from core.tools.office2pdf import (
     workspace_cache_dir,
 )
 from core.workflows.guards import workflow_definition_violation
-from core.workspaces import load_workspaces_index
+from core.workspace.workspaces import load_workspaces_index
 from web.access_control import require_localhost
 from web.deps import (
     _get_workspace_info,
-    csrf_protect,
     validate_workspace_uuid,
 )
 
@@ -47,7 +46,7 @@ def _teen_ws_guard(workspace_uuid: str) -> None:
 def _workspace_info_or_404(workspace_uuid: str) -> dict:
     """校验 UUID、取工作区信息并过青少年守卫；不存在时 404。"""
     validate_workspace_uuid(workspace_uuid)  # W9: 防路径穿越
-    from core.workspace_migration_state import is_workspace_migrating
+    from core.workspace.workspace_migration_state import is_workspace_migrating
 
     if is_workspace_migrating(workspace_uuid):
         raise HTTPException(status_code=409, detail="工作区正在数据迁移，请稍后重试")
@@ -195,14 +194,7 @@ def browse_directory(request: Request, path: str = ""):
                                 detail="青少年模式已开启：没有允许使用的工作区，无法浏览目录")
         if path:
             resolved = _os.path.normcase(_os.path.abspath(path))
-            inside = False
-            for root in allowed_roots:
-                try:
-                    if _os.path.commonpath([resolved, root]) == root:
-                        inside = True
-                        break
-                except ValueError:
-                    continue
+            inside = any(is_path_within(resolved, root) for root in allowed_roots)
             if not inside:
                 raise HTTPException(status_code=403,
                                     detail="青少年模式已开启：仅可浏览允许使用的工作区目录")
@@ -602,7 +594,6 @@ def create_file(request: FileCreateRequest, request_raw: Request = None):
     Returns:
         Created file/folder info
     """
-    csrf_protect(request_raw)  # W6: CSRF 防护
     workspace_dir = require_workspace_root(request.workspace_uuid)
 
     # Build target path
@@ -654,7 +645,6 @@ def delete_files(request: FileDeleteRequest, request_raw: Request = None):
     Returns:
         Deletion result
     """
-    csrf_protect(request_raw)  # W6: CSRF 防护
     _workspace_info_or_404(request.workspace_uuid)
 
     # 青少年模式：文件删除可由家长锁定（默认放开——正常写代码需要删文件）
@@ -705,7 +695,6 @@ def update_file(request: FileUpdateRequest, request_raw: Request = None):
     Returns:
         Update result
     """
-    csrf_protect(request_raw)  # W6: CSRF 防护
     workspace_dir = require_workspace_root(request.workspace_uuid)
 
     file_full_path = (workspace_dir / request.path).resolve()
@@ -820,7 +809,6 @@ def open_in_explorer(request: OpenInExplorerRequest, request_raw: Request = None
     目录直接打开；文件用 /select 定位。仅限本机调用（与 /api/fs/browse 同）；
     青少年模式开启且未全局解锁时拒绝——资源管理器可越出工作区浏览整盘。
     """
-    csrf_protect(request_raw)  # W6: CSRF 防护
     _workspace_info_or_404(request.workspace_uuid)
 
     client_ip = require_localhost(request_raw, "Access denied: open_in_explorer is localhost-only")
@@ -884,7 +872,6 @@ def upload_files(
     Returns:
         Upload result
     """
-    csrf_protect(request)  # W6: CSRF 防护（multipart 属简单请求，须单独校验）
     workspace_dir = require_workspace_root(workspace_uuid)
 
     # Build target directory

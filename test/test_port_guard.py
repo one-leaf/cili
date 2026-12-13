@@ -8,8 +8,8 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
 
-import core.port_guard as pg
-import core.process_utils as pu
+import core.platform.port_guard as pg
+import core.platform.process_utils as pu
 
 
 class _OpenAPIHandler(BaseHTTPRequestHandler):

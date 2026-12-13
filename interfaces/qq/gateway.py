@@ -75,7 +75,7 @@ class QQGateway:
         # ws 会话（resume 游标）按账号分目录（设计 §4.5）：SDK 的
         # WSSessionStore 构造时整读、保存时整写，多账号共用同一目录会
         # last-write-wins 互相覆盖。
-        from core.account_ids import validate_account_id
+        from core.platform.account_ids import validate_account_id
 
         base_dir = paths.data_dir() / "tools" / "qq" / validate_account_id(rt.account_id)
         base_dir.mkdir(parents=True, exist_ok=True)

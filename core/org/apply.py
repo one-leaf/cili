@@ -8,7 +8,7 @@ import re
 from core import paths
 from core.config import CONFIG_RELOAD_LOCK, load_global_config, save_global_config
 from core.config_migrations import migrate_legacy_config
-from core.session_registry import registry
+from core.session.session_registry import registry
 from core.time_utils import now_str
 
 logger = logging.getLogger(__name__)

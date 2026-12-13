@@ -13,10 +13,10 @@ import pytest
 
 import core.paths as paths_mod
 from core.config import upsert_workspace_entry
-from core.memory_journal import Journal
-from core.memory_pipeline import redact_secrets, run_consolidation, run_extraction
-from core.memory_service import consolidate_all, memory_enabled
-from core.memory_store import MemoryStore
+from core.memory.memory_journal import Journal
+from core.memory.memory_pipeline import redact_secrets, run_consolidation, run_extraction
+from core.memory.memory_service import consolidate_all, memory_enabled
+from core.memory.memory_store import MemoryStore
 
 
 @pytest.fixture
@@ -69,7 +69,7 @@ class TestExtractionInput:
     """记忆提取只看真实用户文本，注入 block 不参与。"""
 
     def test_skips_injected_blocks(self):
-        from core.memory_pipeline import _build_extraction_input
+        from core.memory.memory_pipeline import _build_extraction_input
 
         msgs = [
             {
@@ -91,7 +91,7 @@ class TestExtractionInput:
         assert "项目规则" not in content
 
     def test_skips_attachment_and_dynamic_messages(self):
-        from core.memory_pipeline import _build_extraction_input
+        from core.memory.memory_pipeline import _build_extraction_input
 
         msgs = [
             {"role": "user", "content": "真实输入", "_meta": {"id": "m1"}},
@@ -111,7 +111,7 @@ class TestExtractionInput:
 class TestUpdatePreservesFields:
     def test_update_without_description_keeps_existing(self, projects_dir):
         """P1-6：整合 op 只改 content 时，不能把 description 清空或 source 改成 derived。"""
-        from core.memory_pipeline import _apply_update
+        from core.memory.memory_pipeline import _apply_update
 
         _ws(projects_dir, "ws1")
         store = MemoryStore(str(_mem(projects_dir, "ws1")))
@@ -337,8 +337,8 @@ class TestConsolidation:
 
     def test_write_summary_truncates_instead_of_rejecting(self, tmp_path):
         """超长时按节删减，而不是整份拒绝：内容被压缩，摘要照常更新。"""
-        from core.memory_pipeline import _write_summary, validate_summary
-        from core.memory_store import MAX_SUMMARY_CHARS
+        from core.memory.memory_pipeline import _write_summary, validate_summary
+        from core.memory.memory_store import MAX_SUMMARY_CHARS
 
         # 生产布局：{workspace}/.cili/memory → 摘要落 {workspace}/.cili/cache/memory/
         memory = tmp_path / ".cili" / "memory"
@@ -347,7 +347,7 @@ class TestConsolidation:
             "## Project State\nfact\n\n## Reusable Techniques\nskill\n\n## References\nref"
         )
         assert _write_summary(str(memory), summary) is True
-        from core.memory_paths import read_text
+        from core.memory.memory_paths import read_text
 
         written = read_text(str(memory), "summary.md")
         assert len(written) <= MAX_SUMMARY_CHARS
@@ -355,7 +355,7 @@ class TestConsolidation:
 
     def test_cap_summary_drops_section_whole(self):
         """章节被删空时整节移除，不留空壳标题或半行残片。"""
-        from core.memory_pipeline import _cap_summary, _split_preamble
+        from core.memory.memory_pipeline import _cap_summary, _split_preamble
 
         text = ("## Project State\n- f\n"
                 "## Reusable Techniques\n- 技巧说明\n## References\n- r")
@@ -370,7 +370,7 @@ class TestConsolidation:
 
     def test_write_summary_keeps_old_when_structure_invalid(self, tmp_path):
         """没有任何章节（全是散文）时拒绝整份摘要，保留旧内容。"""
-        from core.memory_pipeline import _write_summary
+        from core.memory.memory_pipeline import _write_summary
 
         memory = tmp_path / ".cili" / "memory"
         old = tmp_path / ".cili" / "cache" / "memory" / "summary.md"
@@ -382,7 +382,7 @@ class TestConsolidation:
 
     def test_catalog_lines_orders_newest_first(self, tmp_path):
         """摘要输入目录按 updated 倒序，最新条目排在最前。"""
-        from core.memory_pipeline import _catalog_lines
+        from core.memory.memory_pipeline import _catalog_lines
 
         store = MemoryStore(str(tmp_path / "memory"))
         for name, updated in (
@@ -402,7 +402,7 @@ class TestConsolidation:
 
     def test_catalog_lines_dual_channel_keeps_used_and_recent(self, tmp_path):
         """最近通道保新条目，使用通道按 last_used 保留仍在用的旧条目。"""
-        from core.memory_pipeline import _catalog_lines
+        from core.memory.memory_pipeline import _catalog_lines
 
         store = MemoryStore(str(tmp_path / "memory"))
         for name, updated, last_used, uses in (
@@ -424,7 +424,7 @@ class TestConsolidation:
 
     def test_validate_summary_structure(self):
         """只校验结构：至少一节，标题下不能完全没内容；缺章节与 none 都放行。"""
-        from core.memory_pipeline import validate_summary
+        from core.memory.memory_pipeline import validate_summary
 
         assert not validate_summary("随便几句没有章节")
         assert not validate_summary("## Project State\n\n## References\n- r")
@@ -563,7 +563,7 @@ class TestConsolidation:
     def test_failed_op_keeps_record(self, projects_dir, monkeypatch):
         """应用失败记录不标 integrated、水位不动，记录留待重跑。"""
         journal = self._seed(projects_dir)
-        import core.memory_pipeline as mp
+        import core.memory.memory_pipeline as mp
 
         monkeypatch.setattr(
             mp, "apply_ops",
@@ -724,7 +724,7 @@ class TestGating:
 
 class TestEnsureSummary:
     def test_summary_needs_refresh(self, projects_dir):
-        from core.memory_service import summary_needs_refresh
+        from core.memory.memory_service import summary_needs_refresh
 
         _ws(projects_dir, "ws1", enabled=True)
         mem = _mem(projects_dir, "ws1")
@@ -741,7 +741,7 @@ class TestEnsureSummary:
         assert summary_needs_refresh(mem) is True
 
     def test_ensure_summary_writes_basic_and_skips_fresh(self, projects_dir):
-        from core.memory_service import ensure_summary
+        from core.memory.memory_service import ensure_summary
 
         d = _ws(projects_dir, "ws1", enabled=True)
         store = MemoryStore(str(_mem(projects_dir, "ws1")))
@@ -758,7 +758,7 @@ class TestEnsureSummary:
 
 class TestCleanupLegacyIndex:
     def test_backs_up_and_removes(self, tmp_path, monkeypatch):
-        import core.memory_service as svc
+        import core.memory.memory_service as svc
         import core.paths as paths_mod
 
         base = tmp_path / "ws" / ".cili"

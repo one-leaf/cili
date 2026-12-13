@@ -26,7 +26,7 @@ import json
 
 import pytest
 
-from core.session import SessionStore
+from core.session.session import SessionStore
 
 
 def _fingerprint(messages: list[dict]) -> str:
@@ -125,7 +125,7 @@ def test_fork_copy_derives_identical_view(tmp_path):
     forked = _session(tmp_path, "dst")
     # SessionStore.get_valid_messages() 不带 strip_meta 参数；直接按上下文谓词
     # 取有效消息（与 runner 层 fork 复制同一条过滤规则）
-    from core.session import is_message_in_context
+    from core.session.session import is_message_in_context
 
     for msg in store.messages:
         if not is_message_in_context(msg):
