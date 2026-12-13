@@ -738,6 +738,13 @@
                                 </div>
                             </div>
                         </div>
+                        <div class="setting-row">
+                            <label for="permission-additional-dirs">额外授权目录</label>
+                            <div class="control">
+                                <textarea id="permission-additional-dirs" rows="2" placeholder="每行一个绝对路径，如 D:\projects\shared" style="width:320px"></textarea>
+                                <div class="hint">这些目录与工作区同权：读写删都按安全区直接放行。每行一个路径。</div>
+                            </div>
+                        </div>
                     </div>
 
                     <div class="settings-card">
@@ -817,6 +824,7 @@
                                         <option value="exact">精确匹配</option>
                                         <option value="prefix">前缀匹配</option>
                                         <option value="argv_glob">argv 通配</option>
+                                        <option value="glob">路径 glob（* 不跨目录，** 跨目录）</option>
                                     </select>
                                 </div>
                             </div>

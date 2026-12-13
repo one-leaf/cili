@@ -1,0 +1,91 @@
+# -*- coding: utf-8 -*-
+"""Windows 路径异常检测：字符串级规则被 NTFS 解析差异绕过的写法。"""
+
+from __future__ import annotations
+
+import pytest
+
+from core.security.path_policy import PathPolicy
+from core.security.path_target import OP_WRITE, PathTarget
+from core.security.path_targets_win import is_suspicious_path, suspicious_path_reason
+from core.tools.permission import PermissionStore
+
+
+class TestDetection:
+    @pytest.mark.parametrize("path", [
+        "C:/ws/report.txt",
+        "C:\\Users\\wangp\\work\\a.py",
+        "/e/AI/cili/src/main.py",
+        "./src/main.py",
+        "src/a.py",
+        "../outside.txt",
+    ])
+    def test_normal_paths_pass(self, path):
+        assert suspicious_path_reason(path) is None
+
+    @pytest.mark.parametrize("path,fragment", [
+        ("C:/ws/file.txt:stream", "备用数据流"),
+        ("C:/ws/evil::$DATA", "备用数据流"),
+        ("C:relative", "备用数据流"),
+        ("C:/ws/report.txt.", "尾随点"),
+        ("C:/ws/report.txt ", "尾随点"),
+        ("C:/ws/con", "DOS 设备名"),
+        ("C:/ws/NUL.txt", "DOS 设备名"),
+        ("C:/ws/COM1.log", "DOS 设备名"),
+        ("C:/ws/a...b", "连续三个"),
+        ("\\\\?\\C:\\ws\\a.txt", "长路径"),
+        ("\\\\server\\share\\a.txt", "UNC"),
+        ("//server/share/a.txt", "UNC"),
+    ])
+    def test_suspicious_paths_hit(self, path, fragment):
+        reason = suspicious_path_reason(path)
+        assert reason is not None, path
+        assert fragment in reason
+
+    def test_quoted_path_unwrapped(self):
+        assert suspicious_path_reason('"C:/ws/report.txt"') is None
+        assert suspicious_path_reason("'C:/ws/report.txt.'") is not None
+
+    def test_empty_is_clean(self):
+        assert not is_suspicious_path("")
+        assert not is_suspicious_path("   ")
+
+
+class TestPolicyIntegration:
+    def _policy(self, tmp_path, store=None):
+        return PathPolicy(workspace_root=str(tmp_path), permission_store=store)
+
+    def test_ads_write_inside_workspace_still_asks(self, tmp_path):
+        """工作区内的 ADS 写法不因安全区直接放行——内核会解析到同一文件。"""
+        store = PermissionStore()
+        policy = self._policy(tmp_path, store)
+        target = PathTarget(OP_WRITE, str(tmp_path / "a.txt:hidden"), "write",
+                            resolved=str(tmp_path / "a.txt"))
+        assert policy.status(target) == "needs_approval"
+
+    def test_ads_read_asks(self, tmp_path):
+        store = PermissionStore()
+        policy = self._policy(tmp_path, store)
+        resolved = str(tmp_path / "a.txt")
+        assert policy.read_status(resolved, raw=str(tmp_path / "a.txt:hidden")) == "needs_approval"
+
+    def test_normal_write_unaffected(self, tmp_path):
+        store = PermissionStore()
+        policy = self._policy(tmp_path, store)
+        target = PathTarget(OP_WRITE, str(tmp_path / "a.txt"), "write",
+                            resolved=str(tmp_path / "a.txt"))
+        assert policy.status(target) == "allow"
+
+    def test_no_channel_fails_closed(self, tmp_path):
+        policy = self._policy(tmp_path, store=None)
+        target = PathTarget(OP_WRITE, str(tmp_path / "a.txt:hidden"), "write",
+                            resolved=str(tmp_path / "a.txt"))
+        assert policy.status(target) == "deny"
+
+    def test_dynamic_raw_uses_resolved_path(self, tmp_path):
+        """原文含 shell 变量时按解析路径判定，$env:TEMP 的冒号不算 ADS。"""
+        store = PermissionStore()
+        policy = self._policy(tmp_path, store)
+        resolved = str(tmp_path / "foo.txt")
+        target = PathTarget(OP_WRITE, "$env:TEMP\\foo.txt", "write", resolved=resolved)
+        assert policy.status(target) == "allow"

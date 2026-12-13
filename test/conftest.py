@@ -154,10 +154,29 @@ def _isolate_pip_ini(tmp_path_factory, monkeypatch):
 
 @pytest.fixture
 def tools(test_workspace):
-    """创建工具实例"""
+    """创建工具实例（权限默认放行，仅权限相关用例自行注入 policy/store）。
+
+    产品默认 ``default_mode=ai``，无审批通道时非只读命令会被 fail-closed 拒绝；
+    本 fixture 服务的是「不测权限」的工具用例，因此显式给一套放行配置。
+    """
     # 使用测试专用 UUID，避免创建 "default" 目录
     test_uuid = "test-workspace"
-    yield create_tools(cwd=test_workspace, workspace_uuid=test_uuid)
+    from core.permission_settings import PermissionConfig
+    from core.security.permission_policy import PermissionResolver
+    from core.security.permission_state import PermissionStore
+
+    cfg = PermissionConfig.from_dict({
+        "default_mode": "allow",
+        "outside": {"read": "allow", "write": "allow", "delete": "allow", "navigate": "allow"},
+    })
+    store = PermissionStore()
+    policy = PermissionResolver(
+        cfg, None, store, workspace_root=test_workspace, cwd=test_workspace,
+    )
+    yield create_tools(
+        cwd=test_workspace, workspace_uuid=test_uuid,
+        permission_store=store, permission_policy=policy,
+    )
     # 清理测试产生的 .cili 数据目录
     test_data_dir = os.path.join(test_workspace, ".cili")
     if os.path.exists(test_data_dir):

@@ -115,32 +115,71 @@ def convert_legacy_config(global_config: dict) -> dict | None:
     return migrated
 
 
-def migrate_legacy_config(global_config: dict, config_path=None) -> dict:
-    """旧格式 → 新格式（备份 → 转换 → 原子写回）；新格式原样返回。幂等。
+def migrate_permission_default_mode(global_config: dict, config_path=None) -> dict:
+    """把旧版默认 ``default_mode: "allow"`` 迁到 ``"ai"``（一次性，写盘标记）。
 
-    仅在真实配置加载路径（load_config / get_config）调用；纯转换见 convert_legacy_config。
-    ``config_path`` 由调用方传入（默认全局 setting.json），便于测试把写盘目标指向临时文件。
+    ``permissions.default_mode`` 缺省时的行为由代码决定，无需迁移；只有显式写成
+    ``"allow"`` 的旧配置需要处理。幂等：迁移后原值改为 ``"ai"`` 并写
+    ``permissions._migrated_default_mode = True``，再次加载直接返回。用户之后
+    手工把值改回 ``"allow"`` 不会被再改回来（标记仍在）。
     """
-    migrated = convert_legacy_config(global_config)
-    if migrated is None:
+    permissions = global_config.get("permissions")
+    if not isinstance(permissions, dict):
         return global_config
+    if permissions.get("_migrated_default_mode") is True:
+        return global_config
+    if permissions.get("default_mode") != "allow":
+        return global_config
+
+    from core.fs_utils import atomic_write_json
 
     if config_path is None:
         from core.paths import global_config_path
 
         config_path = global_config_path()
     config_path = Path(config_path)
+    updated = dict(global_config)
+    updated["permissions"] = {
+        **permissions, "default_mode": "ai", "_migrated_default_mode": True,
+    }
     backup_path = _backup_global_config(config_path)
-    dropped_fields = migrated.pop("_migrate_dropped", [])
-
     try:
-        atomic_write_json(config_path, migrated)
+        atomic_write_json(config_path, updated)
     except OSError as e:
-        raise RuntimeError(f"迁移结果写回失败（原文件未动，备份在 {backup_path}）: {e}") from e
-
-    dropped_note = f"；丢弃字段: {', '.join(dropped_fields)}" if dropped_fields else ""
+        raise RuntimeError(f"权限默认策略迁移写回失败（原文件未动，备份在 {backup_path}）: {e}") from e
     logger.info(
-        f"[Config] 旧格式配置已迁移：providers={list(migrated.get('providers', {}))}，"
-        f"agents={migrated.get('agents', {})}；备份: {backup_path}{dropped_note}"
+        f"[Config] 权限默认策略 allow → ai（新默认值）；备份: {backup_path}"
     )
-    return migrated
+    return updated
+
+
+def migrate_legacy_config(global_config: dict, config_path=None) -> dict:
+    """旧格式 → 新格式（备份 → 转换 → 原子写回）；新格式原样返回。幂等。
+
+    仅在真实配置加载路径（load_config / get_config）调用；纯转换见 convert_legacy_config。
+    ``config_path`` 由调用方传入（默认全局 setting.json），便于测试把写盘目标指向临时文件。
+    模型格式转换做完后，再跑一次权限默认策略迁移（两者互不影响，各自幂等）。
+    """
+    migrated = convert_legacy_config(global_config)
+    if migrated is None:
+        migrated = global_config
+    else:
+        if config_path is None:
+            from core.paths import global_config_path
+
+            config_path = global_config_path()
+        config_path = Path(config_path)
+        backup_path = _backup_global_config(config_path)
+        dropped_fields = migrated.pop("_migrate_dropped", [])
+
+        try:
+            atomic_write_json(config_path, migrated)
+        except OSError as e:
+            raise RuntimeError(f"迁移结果写回失败（原文件未动，备份在 {backup_path}）: {e}") from e
+
+        dropped_note = f"；丢弃字段: {', '.join(dropped_fields)}" if dropped_fields else ""
+        logger.info(
+            f"[Config] 旧格式配置已迁移：providers={list(migrated.get('providers', {}))}，"
+            f"agents={migrated.get('agents', {})}；备份: {backup_path}{dropped_note}"
+        )
+    return migrate_permission_default_mode(migrated, config_path)

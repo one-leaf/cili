@@ -13,7 +13,11 @@ from typing import Any
 
 from core.security.path_target import OP_WRITE, PathTarget
 from core.security.permission_rules import is_readonly_command
-from core.security.shell_targets import collect_shell_targets, find_relative_escapes
+from core.security.shell_targets import (
+    collect_shell_read_targets,
+    collect_shell_targets,
+    find_relative_escapes,
+)
 from core.tools.base import Tool, ToolResult
 from core.tools.permission import (
     permission_decision_id,
@@ -196,9 +200,13 @@ class ShellToolBase(Tool):
         targets = collect_shell_targets(
             command, self.shell_kind, cwd=self.cwd, initial_dir=initial_dir,
         ) + working_targets
+        read_targets = collect_shell_read_targets(
+            command, self.shell_kind, cwd=self.cwd, initial_dir=initial_dir,
+        )
         findings = self.collect_command_findings(command)
         gate = self._gate().command_intent(
             self.name, command, targets=targets, findings=findings, decision_id=did,
+            read_targets=read_targets,
         )
         if gate:
             return gate

@@ -40,7 +40,7 @@ class TestConfigApi:
         _fake_global_config(tmp_path, monkeypatch)
         data = asyncio.run(rp.get_permissions())
         assert data["permissions"]["outside"]["read"] == "allow"
-        assert data["permissions"]["default_mode"] == "allow"
+        assert data["permissions"]["default_mode"] == "ai"
         assert any(r["builtin"] for r in data["builtin_rules"])
 
     def test_put_permissions_keeps_other_keys(self, tmp_path, monkeypatch):
@@ -187,3 +187,17 @@ class TestJudgeConfigApi:
         assert data["totals"]["allowed"] == 3
         assert data["totals"]["denied"] == 1
         assert data["totals"]["asked_user"] == 2
+
+
+class TestMigrationMarkerPreserved:
+    def test_put_keeps_migrated_marker(self, tmp_path, monkeypatch):
+        """保存设置不能丢掉一次性迁移标记（否则下次启动又把 allow 改回 ai）。"""
+        state = _fake_global_config(tmp_path, monkeypatch)
+        state["permissions"]["_migrated_default_mode"] = True
+        body = rp.PermissionUpdateRequest(permissions={
+            "default_mode": "allow",
+            "outside": {"read": "allow", "write": "ask", "delete": "ask", "navigate": "ai"},
+        })
+        asyncio.run(rp.update_permissions(_request(), body))
+        assert state["permissions"]["default_mode"] == "allow"
+        assert state["permissions"]["_migrated_default_mode"] is True

@@ -185,7 +185,7 @@ def build_environment_context(workspace_uuid: str = "", cwd: str = "", *,
         f"Workspace temp directory: `{tmp_dir}` (inside the workspace).",
         "",
         "Use this directory for all intermediate files, temp outputs, downloads, and program state files. Do not scatter temp files in the working directory or write them to the system temp directory.",
-        "Writes/deletes inside the workspace are allowed by default; outside actions follow the workspace permission settings (allow / AI judgment / user confirmation / deny). Reads outside follow the read policy.",
+        "Writes/deletes inside the workspace are allowed by default, except sensitive paths (.git/, shell startup files, .vscode/, .idea/, and .cili/ data outside tmp/ and cache/) which need confirmation; outside actions follow the workspace permission settings (allow / AI judgment / user confirmation / deny). Reads outside follow the read policy.",
     ])
     if "temp" in available:
         parts.extend([

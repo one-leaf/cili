@@ -74,9 +74,18 @@ class PermissionResolver:
     # ── 基础 ──────────────────────────────────────────────────────
 
     def is_inside(self, resolved: str | None) -> bool:
+        """安全区：工作区 / 系统临时目录 / 额外授权目录（additional_directories）。"""
         if not resolved:
             return False
-        return is_path_within(resolved, self.workspace_root) or is_path_within(resolved, self.temp_root)
+        if is_path_within(resolved, self.workspace_root) or is_path_within(resolved, self.temp_root):
+            return True
+        for extra in self.config.additional_directories or []:
+            try:
+                if is_path_within(resolved, os.path.realpath(extra)):
+                    return True
+            except OSError:
+                continue
+        return False
 
     def path_decision_id(self, op: str, resolved: str | None, raw: str = "",
                          *, static_prefix: str | None = None,
@@ -130,7 +139,13 @@ class PermissionResolver:
         targets: list | None = None,
         findings: list | None = None,
         decision_id: str = "",
+        read_targets: list | None = None,
     ) -> PermissionVerdict:
+        """命令裁决。``read_targets`` 为读类命令的文件操作数（可省略）。
+
+        省略且 tool 是 shell 时，按命令文本自行提取一次，保证所有调用方
+        （含直接调裁决器的代码）读侧口径一致。
+        """
         if not self.config.enabled:
             return PermissionVerdict("allow", "权限系统已关闭")
 
@@ -138,6 +153,16 @@ class PermissionResolver:
         command = command or ""
         targets = list(targets or [])
         findings = list(findings or [])
+        if read_targets is None and tool in ("bash", "pwsh"):
+            from core.security.shell_targets import collect_shell_read_targets
+
+            try:
+                read_targets = collect_shell_read_targets(
+                    command, "pwsh" if tool == "pwsh" else "bash", self.cwd, self.cwd,
+                )
+            except Exception:  # noqa: BLE001 —— 提取失败退回只读白名单启发式
+                read_targets = []
+        targets = targets + list(read_targets or [])
 
         # 内置 deny（仅命令文本工具；python 代码不按 shell 语法切段）
         if tool in ("bash", "pwsh"):
@@ -171,8 +196,10 @@ class PermissionResolver:
             store_hit or (verdict is not None and verdict.action == "allow")
         )
 
-        # 命令放行也要检查写/删目标：越界目标可能把结论提升为 ask/ai/deny；
-        # 目标命中 deny 时仍必须拦截。
+        # 命令放行也要检查路径目标：写/删目标越界可把结论提升为 ask/ai/deny，
+        # 读目标按 outside.read 裁决（此前 shell 读完全不判）。目标命中 deny
+        # 时一律拦截；无法静态解析的目标在整条命令已获批准时跳过（否则批准后
+        # 重发同一命令会因动态目标再次弹卡）。
         for target in targets:
             target_verdict = self._path_target_verdict(target, tool)
             if target_verdict.action == "deny":
@@ -235,10 +262,11 @@ class PermissionResolver:
         )
 
     def _readonly_external_ok(self, tool: str, command: str) -> bool:
-        """只读白名单的外部读取启发式。
+        """只读白名单的外部读取兜底。
 
-        outside.read=allow 时不限制；否则命令中出现安全区外的绝对路径就跳过白名单，
-        交给分项策略（ai/ask/deny）。完整读目标提取见 P3。
+        outside.read=allow 时不限制；否则命令中出现安全区外的绝对路径就跳过白名单。
+        正式的读目标判定由 ``read_targets``（``collect_shell_read_targets``）承担；
+        本函数补的是读表未覆盖的命令（如 tar/zip 的参数）与变量拼接出的路径。
         """
         if self.config.outside.read == "allow":
             return True
@@ -280,6 +308,7 @@ class PermissionResolver:
 
         # 1. 规则：static 用 resolved，prefixed 用 static_prefix。
         subject = resolved or static_prefix
+        allow_rule = None
         if subject and self.rules is not None:
             decision, rule = self.rules.evaluate_path(kind, subject, tool)
             if decision == "deny":
@@ -287,11 +316,24 @@ class PermissionResolver:
             if decision == "ask":
                 return PermissionVerdict("ask", (rule or {}).get("note", "命中灰名单"), rule)
             if decision == "allow":
-                return PermissionVerdict("allow", (rule or {}).get("display", "命中白名单"), rule, approved=True)
+                allow_rule = rule
 
         # 2. 会话批准：必须在“动态路径无法解析”早退之前，否则动态路径永远批不掉。
         if decision_id and self.store is not None and self.store.is_approved(decision_id):
             return PermissionVerdict("allow", "会话已批准", approved=True)
+
+        # 2.5 危险路径（只判写/删）：不因 allow 规则或安全区放行——判定器可自动
+        # 落盘 allow 规则，若能短路，一次自动落盘就等于自批权限。动态目标按
+        # 已确认的前缀判（前缀落在 .cili/skills 下同样危险）。
+        if op != "read":
+            from core.security.dangerous_paths import dangerous_path_reason
+
+            danger = dangerous_path_reason(resolved) if resolved else dangerous_path_reason(static_prefix)
+            if danger is not None:
+                return self._mode_or_judge("ask", f"危险路径：{danger}")
+
+        if allow_rule is not None:
+            return PermissionVerdict("allow", (allow_rule.get("display", "命中白名单")), allow_rule, approved=True)
 
         # 3. 静态路径在安全区内直接放行。
         if resolved:

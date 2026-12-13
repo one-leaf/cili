@@ -30,7 +30,8 @@ from core.time_utils import now_str
 logger = logging.getLogger(__name__)
 
 RULES_VERSION = 1
-_MATCH_TYPES = ("exact", "prefix", "argv_glob")
+_MATCH_TYPES = ("exact", "prefix", "argv_glob", "glob")
+_COMMAND_MATCH_TYPES = ("exact", "prefix", "argv_glob")
 _DECISIONS = ("allow", "deny", "ask")
 _KINDS = ("command", "path:read", "path:write", "path:delete", "browser:navigate")
 
@@ -177,6 +178,42 @@ def _path_prefix_covers(value: str, resolved: str) -> bool:
     if not nval.endswith(os.sep):
         nval += os.sep
     return nres.startswith(nval)
+
+
+def _path_glob_covers(pattern: str, resolved: str) -> bool:
+    """路径 glob 匹配（``*`` 不跨目录，``**`` 跨任意层，``?`` 单字符）。
+
+    规则值必须是绝对路径；模式在 normcase 后按段比较。大小写策略跟随
+    ``path_key``（Windows 不敏感、POSIX 敏感）。段数不同但模式以 ``**`` 结尾
+    时视为覆盖其下全部内容。
+    """
+    npat = path_key(pattern)
+    nres = path_key(resolved)
+    if not os.path.isabs(str(pattern)):
+        return False
+    # 统一分隔符后再切段，避免 / 与 \ 混写导致段数不一致
+    pat_parts = [p for p in npat.replace(os.sep, "/").split("/") if p]
+    res_parts = [p for p in nres.replace(os.sep, "/").split("/") if p]
+    # Windows 下 path_key 是 normcase 后的绝对路径：首段为 "c:"，POSIX 首段是空
+    return _match_glob_parts(pat_parts, res_parts)
+
+
+def _match_glob_parts(pat: list[str], res: list[str]) -> bool:
+    """按段做 glob 匹配；``**`` 匹配零到多个段。"""
+    if not pat:
+        return not res
+    head = pat[0]
+    if head == "**":
+        # ** 吞零到多个段后，剩余模式在任一位置（含末尾）尝试匹配
+        for i in range(len(res) + 1):
+            if _match_glob_parts(pat[1:], res[i:]):
+                return True
+        return False
+    if not res:
+        return False
+    if not fnmatch.fnmatchcase(res[0], head):
+        return False
+    return _match_glob_parts(pat[1:], res[1:])
 
 
 def _norm_head(value: str | list[str]) -> str:
@@ -403,9 +440,64 @@ def _has_denied_readonly_option(head: str, tokens: list[str]) -> bool:
     return False
 
 
+_HARMLESS_REDIRECT_TARGETS = frozenset({
+    "/dev/null", "/dev/stdout", "/dev/stderr", "/dev/tty",
+    "nul", "con", "$null", "nul:",
+})
+
+
+def _has_write_redirect(seg: str) -> bool:
+    """段内是否有**落到真实文件**的写重定向。
+
+    ``> /dev/null``、``2>&1``、``> $null`` 只是丢弃输出，不影响只读语义；
+    ``cat a > b`` 则是真写，不能当只读。
+    """
+    quote: str | None = None
+    i, n = 0, len(seg)
+    while i < n:
+        c = seg[i]
+        if quote is not None:
+            if c == "\\" and quote == '"' and i + 1 < n:
+                i += 2
+                continue
+            if c == quote:
+                quote = None
+            i += 1
+            continue
+        if c in "'\"":
+            quote = c
+            i += 1
+            continue
+        if c == "\\" and i + 1 < n:
+            i += 2
+            continue
+        if c == ">":
+            j = i + 1
+            if j < n and seg[j] == ">":
+                j += 1
+            if j < n and seg[j] == "&":
+                return False  # 2>&1 / >&2：复制 fd，不写文件
+            while j < n and seg[j].isspace():
+                j += 1
+            k = j
+            while k < n and not seg[k].isspace() and seg[k] not in "|;&":
+                k += 1
+            target = seg[j:k].strip("\"'").lower()
+            if target and target not in _HARMLESS_REDIRECT_TARGETS:
+                return True
+            if not target:
+                return False  # 例如行尾的孤立 >，交给语法检查
+            i = k
+            continue
+        i += 1
+    return False
+
+
 def _readonly_segment(tool: str, seg: str) -> bool:
     tokens = seg.split()
     if not tokens:
+        return False
+    if _has_write_redirect(seg):
         return False
     head = _head_token(tokens[0])
     if _has_denied_readonly_option(head, tokens):
@@ -565,7 +657,7 @@ def build_granted_rule(
     if kind == "command":
         stype = (suggested or {}).get("type")
         svalue = (suggested or {}).get("value")
-        if stype in _MATCH_TYPES and svalue:
+        if stype in _COMMAND_MATCH_TYPES and svalue:
             candidate = {"type": stype, "value": svalue}
             if stype == "argv_glob" and isinstance(svalue, list):
                 candidate = {"type": "argv_glob", "value": [str(v) for v in svalue]}
@@ -636,7 +728,10 @@ def build_granted_rule(
     value_for_display = match["value"]
     if isinstance(value_for_display, list):
         value_for_display = " ".join(value_for_display)
-    type_label = {"exact": "精确匹配", "prefix": "以 {v} 开头", "argv_glob": "匹配模式 {v}"}
+    type_label = {
+        "exact": "精确匹配", "prefix": "以 {v} 开头",
+        "argv_glob": "匹配模式 {v}", "glob": "路径模式 {v}",
+    }
     display = (suggested or {}).get("display") or type_label[match["type"]].format(v=value_for_display)
 
     rule = {
@@ -859,7 +954,10 @@ class PermissionRules:
                 return None
         elif not (isinstance(value, str) and value.strip()):
             return None
-        if kind != "command" and match["type"] == "argv_glob":
+        # glob 只对路径类规则有意义；命令仍用 argv_glob，URL 用前缀/精确
+        if match["type"] == "glob" and not kind.startswith("path:"):
+            return None
+        if match["type"] == "argv_glob" and kind != "command":
             return None
         if kind.startswith("path:") and not os.path.isabs(str(value)):
             return None
@@ -1058,7 +1156,8 @@ class PermissionRules:
     def evaluate_command(self, tool: str, command: str) -> tuple[str | None, dict | None]:
         """命令裁决：返回 (decision, matched_rule)；未命中 (None, None)。
 
-        deny/ask 任一段命中即返回；allow 必须每段都命中。
+        deny/ask 任一段命中即返回；allow 必须每段都命中。``glob`` 只用于路径
+        规则，命令类型下不参与匹配（校验层已拒绝，这里再兜一次）。
         """
         command = command or ""
         canon = canonical_text(command)
@@ -1117,6 +1216,9 @@ class PermissionRules:
                 for rule in self._candidates(kind, tool, decision):
                     match = rule["match"]
                     if match["type"] == "prefix" and _path_prefix_covers(match["value"], subject):
+                        self._bump(rule)
+                        return decision, rule
+                    if match["type"] == "glob" and _path_glob_covers(match["value"], subject):
                         self._bump(rule)
                         return decision, rule
                     if match["type"] == "exact" and os.path.normcase(

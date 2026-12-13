@@ -356,3 +356,146 @@ class TestTempZonePwsh:
         targets = self._t("Set-Content -Path $env:TEMP\\foo.txt -Value x", str(tmp_path))
         policy = PathPolicy(workspace_root=str(tmp_path), permission_store=PermissionStore())
         assert policy.status(targets[0]) == "allow"
+
+
+# ─── 单元：读目标提取 ───────────────────────────────────────────
+
+
+class TestExtractReadTargets:
+    def _t(self, command, cwd, initial_dir=None):
+        from core.security.shell_targets import collect_shell_read_targets
+
+        return collect_shell_read_targets(command, "bash", cwd=cwd, initial_dir=initial_dir or cwd)
+
+    def test_cat_paths(self, tmp_path):
+        ws = str(tmp_path)
+        targets = self._t("cat a.txt b.txt", ws)
+        assert [t.op for t in targets] == ["read", "read"]
+        assert targets[0].resolved == os.path.realpath(os.path.join(ws, "a.txt"))
+
+    def test_head_is_read(self, tmp_path):
+        targets = self._t("head -n 5 out.log", str(tmp_path))
+        assert len(targets) == 1 and targets[0].op == "read"
+
+    def test_echo_is_not_read(self, tmp_path):
+        """echo 的参数是字面文本，不是路径——不能收集。"""
+        assert self._t("echo hello", str(tmp_path)) == []
+
+    def test_grep_skips_pattern(self, tmp_path):
+        targets = self._t("grep -rn foo src/a.py", str(tmp_path))
+        assert len(targets) == 1
+        assert targets[0].resolved.endswith(os.path.join("src", "a.py"))
+
+    def test_rg_skips_pattern(self, tmp_path):
+        targets = self._t("rg 'def main' app.py", str(tmp_path))
+        assert len(targets) == 1
+        assert targets[0].resolved.endswith("app.py")
+
+    def test_sed_skips_script(self, tmp_path):
+        targets = self._t("sed 's/a/b/' input.txt", str(tmp_path))
+        assert len(targets) == 1
+        assert targets[0].resolved.endswith("input.txt")
+
+    def test_sed_inplace_is_not_read(self, tmp_path):
+        """sed -i 是原地写，读表不收集（写侧也不收，交给默认策略）。"""
+        assert self._t("sed -i 's/a/b/' input.txt", str(tmp_path)) == []
+
+    def test_find_only_root(self, tmp_path):
+        targets = self._t("find src -name '*.py'", str(tmp_path))
+        assert len(targets) == 1
+        assert targets[0].resolved == os.path.realpath(os.path.join(str(tmp_path), "src"))
+
+    def test_follows_cd(self, tmp_path):
+        targets = self._t("cd sub && cat a.txt", str(tmp_path))
+        assert targets[0].resolved == os.path.realpath(os.path.join(str(tmp_path), "sub", "a.txt"))
+
+    def test_dynamic_stays_dynamic(self, tmp_path):
+        targets = self._t("cat $HOME/.ssh/id_rsa", str(tmp_path))
+        assert targets[0].dynamic is True
+        assert targets[0].resolved is None
+
+    def test_pwsh_get_content(self, tmp_path):
+        from core.security.shell_targets import collect_shell_read_targets
+
+        targets = collect_shell_read_targets("Get-Content a.txt", "pwsh", str(tmp_path), str(tmp_path))
+        assert len(targets) == 1 and targets[0].op == "read"
+
+
+class TestReadTargetPolicy:
+    """命令裁决里读目标按 outside.read 生效（此前 shell 读完全不判）。"""
+
+    def _policy(self, tmp_path, outside_read="ask"):
+        from core.permission_settings import PermissionConfig
+        from core.security.permission_policy import PermissionResolver
+
+        return PermissionResolver(
+            PermissionConfig.from_dict({"default_mode": "allow", "outside": {"read": outside_read}}),
+            None, PermissionStore(),
+            workspace_root=str(tmp_path), cwd=str(tmp_path),
+        )
+
+    def test_outside_read_asks(self, tmp_path):
+        policy = self._policy(tmp_path)
+        assert policy.command_verdict("bash", "cat /etc/passwd").action == "ask"
+
+    def test_outside_read_deny(self, tmp_path):
+        policy = self._policy(tmp_path, outside_read="deny")
+        assert policy.command_verdict("bash", "cat /etc/passwd").action == "deny"
+
+    def test_inside_read_allowed(self, tmp_path):
+        policy = self._policy(tmp_path)
+        assert policy.command_verdict("bash", "cat inside.txt").action == "allow"
+
+    def test_outside_read_allow(self, tmp_path):
+        policy = self._policy(tmp_path, outside_read="allow")
+        assert policy.command_verdict("bash", "cat /etc/passwd").action == "allow"
+
+    def test_approved_command_with_dynamic_read_does_not_reprompt(self, tmp_path):
+        """整条命令已批准时，动态读目标不再弹卡（与写/删同口径）。"""
+        from core.security.permission_rules import PermissionRules
+
+        rules_path = tmp_path / "r.json"
+        rules_path.write_text(
+            '{"version":1,"rules":[{"id":"r1","enabled":true,"decision":"allow",'
+            '"source":"user","tool":"bash","kind":"command",'
+            '"match":{"type":"exact","value":"cat $HOME/x"}}],"constraints":[]}',
+            encoding="utf-8",
+        )
+        from core.permission_settings import PermissionConfig
+        from core.security.permission_policy import PermissionResolver
+
+        policy = PermissionResolver(
+            PermissionConfig.from_dict({"default_mode": "ai", "outside": {"read": "ask"}}),
+            PermissionRules(rules_path), PermissionStore(),
+            workspace_root=str(tmp_path), cwd=str(tmp_path),
+        )
+        assert policy.command_verdict("bash", "cat $HOME/x").action == "allow"
+
+
+class TestReadTargetOptions:
+    def _t(self, command, cwd):
+        from core.security.shell_targets import collect_shell_read_targets
+
+        return collect_shell_read_targets(command, "bash", cwd=cwd, initial_dir=cwd)
+
+    def test_grep_with_value_flags(self, tmp_path):
+        targets = self._t("grep -A 3 -B 1 -n foo a.txt", str(tmp_path))
+        assert [os.path.basename(t.resolved) for t in targets] == ["a.txt"]
+
+    def test_grep_pattern_via_dash_e(self, tmp_path):
+        targets = self._t("grep -e 'foo bar' a.txt b.txt", str(tmp_path))
+        assert [os.path.basename(t.resolved) for t in targets] == ["a.txt", "b.txt"]
+
+    def test_sed_script_via_dash_e(self, tmp_path):
+        targets = self._t("sed -e 's/a/b/' input.txt", str(tmp_path))
+        assert [os.path.basename(t.resolved) for t in targets] == ["input.txt"]
+
+    def test_sort_key_option(self, tmp_path):
+        targets = self._t("sort -k 2 data.txt", str(tmp_path))
+        assert [os.path.basename(t.resolved) for t in targets] == ["data.txt"]
+
+    def test_redirect_discard_is_readonly(self):
+        from core.security.permission_rules import is_readonly_command
+
+        assert is_readonly_command("bash", "ls -la 2>/dev/null")
+        assert not is_readonly_command("bash", "ls -la > out.txt")

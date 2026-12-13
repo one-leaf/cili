@@ -272,6 +272,45 @@ class TestConfig:
         config.load_config()
         assert not config_file.with_suffix(".json.bak").exists()
 
+    def test_migrate_permission_default_allow_to_ai(self, tmp_path, monkeypatch):
+        """旧版 permissions.default_mode=allow → 迁到 ai 并写一次性标记。"""
+        from core import config
+
+        legacy = {
+            "providers": {"p": {"api_key": "k", "models": {"m": {}}}},
+            "agents": {"master": {"model": "p/m"}},
+            "permissions": {"default_mode": "allow", "outside": {"read": "allow"}},
+        }
+        config_file = tmp_path / "setting.json"
+        config_file.write_text(json.dumps(legacy), encoding="utf-8")
+        monkeypatch.setattr(config, "DATA_DIR", tmp_path)
+        monkeypatch.setattr(config, "GLOBAL_CONFIG_PATH", config_file)
+        monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+        monkeypatch.delenv("ANTHROPIC_MODEL", raising=False)
+
+        result = config.load_config()
+        assert result.permissions.default_mode == "ai"
+        migrated = json.loads(config_file.read_text(encoding="utf-8"))
+        assert migrated["permissions"]["default_mode"] == "ai"
+        assert migrated["permissions"]["_migrated_default_mode"] is True
+        assert config_file.with_suffix(".json.bak").exists()
+
+        # 用户之后手工改回 allow：标记在，不再被改回来
+        migrated["permissions"]["default_mode"] = "allow"
+        config_file.write_text(json.dumps(migrated), encoding="utf-8")
+        again = config.load_config()
+        assert again.permissions.default_mode == "allow"
+
+    def test_permission_migration_skips_explicit_ai(self, tmp_path):
+        """已是 ai / 未写 default_mode → 不触发迁移、不产生备份。"""
+        from core.config_migrations import migrate_legacy_config
+
+        config_file = tmp_path / "setting.json"
+        config_file.write_text(json.dumps({"permissions": {"default_mode": "ai"}}), encoding="utf-8")
+        out = migrate_legacy_config({"permissions": {"default_mode": "ai"}}, config_file)
+        assert out["permissions"] == {"default_mode": "ai"}
+        assert not config_file.with_suffix(".json.bak").exists()
+
     def test_migrate_shared_credentials_merge(self):
         """多个旧角色模型凭据相同 → 合入同一 default provider；不同 → 分 default_2
 

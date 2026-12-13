@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass, field
 
 
@@ -157,26 +158,33 @@ class ApprovalConfig:
 class PermissionConfig:
     """顶层权限配置：``setting.json → permissions``（不放进 system 块）。
 
-    默认值按日常可用性设计：外部读取允许、外部写/删询问、默认策略默认允许、
-    只读白名单开启。完整设计见 workspace/default/permission-settings-plan-2026-10-26.md。
+    默认值：外部读取允许、外部写/删询问、未命中规则的命令交 AI 判定（判定器
+    关闭时转人工）、只读白名单开启。工作区内的写/删仍由安全区直接放行。
+    完整设计见 workspace/default/permission-settings-plan-2026-10-26.md。
     """
 
     enabled: bool = True
-    default_mode: str = "allow"  # allow | ai | ask
+    default_mode: str = "ai"  # allow | ai | ask
     readonly_bypass: bool = True
     outside: OutsideConfig = field(default_factory=OutsideConfig)
     rules_hot_reload: bool = True
     global_rules_path: str = ""  # 空 = data/cili/approval_rules.json
+    additional_directories: list[str] = field(default_factory=list)
     judge: JudgeConfig = field(default_factory=JudgeConfig)
     approval: ApprovalConfig = field(default_factory=ApprovalConfig)
 
     @classmethod
     def from_dict(cls, data: dict) -> "PermissionConfig":
         data = data if isinstance(data, dict) else {}
-        mode = str(data.get("default_mode", "allow"))
+        mode = str(data.get("default_mode", "ai"))
         if mode not in ("allow", "ai", "ask"):
-            mode = "allow"
+            mode = "ai"
         rules_path = data.get("global_rules_path")
+        dirs = data.get("additional_directories")
+        if isinstance(dirs, str):
+            dirs = [dirs]
+        if not isinstance(dirs, list):
+            dirs = []
         return cls(
             enabled=_as_bool(data.get("enabled"), True),
             default_mode=mode,
@@ -184,6 +192,9 @@ class PermissionConfig:
             outside=OutsideConfig.from_dict(data.get("outside") or {}),
             rules_hot_reload=_as_bool(data.get("rules_hot_reload"), True),
             global_rules_path="" if rules_path is None else str(rules_path),
+            additional_directories=[
+                os.path.expanduser(str(d).strip()) for d in dirs if str(d).strip()
+            ],
             judge=JudgeConfig.from_dict(data.get("judge") or {}),
             approval=ApprovalConfig.from_dict(data.get("approval") or {}),
         )
@@ -196,6 +207,7 @@ class PermissionConfig:
             "outside": self.outside.to_dict(),
             "rules_hot_reload": self.rules_hot_reload,
             "global_rules_path": self.global_rules_path,
+            "additional_directories": list(self.additional_directories),
             "judge": self.judge.to_dict(),
             "approval": self.approval.to_dict(),
         }

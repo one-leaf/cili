@@ -263,8 +263,8 @@ class TestReadonlyWhitelist:
 
 class TestPolicy:
     def test_default_modes(self, tmp_path):
-        # 默认策略为默认允许；ai/ask 仍可显式配置
-        assert _policy(tmp_path).command_verdict("bash", "node server.js").action == "allow"
+        # 默认策略为 AI 判定（判定器关闭时转人工）；allow/ask 仍可显式配置
+        assert _policy(tmp_path).command_verdict("bash", "node server.js").action == "ai"
         assert _policy(tmp_path, {"default_mode": "ai"}).command_verdict(
             "bash", "node server.js").action == "ai"
         assert _policy(tmp_path, {"default_mode": "ask"}).command_verdict(

@@ -59,9 +59,18 @@ class PathPolicy:
         return os.path.realpath(p)
 
     def is_inside(self, resolved: str) -> bool:
+        """安全区：工作区 / 系统临时目录 / 额外授权目录（additional_directories）。"""
         if is_path_within(resolved, self.workspace_root):
             return True
-        return is_path_within(resolved, self.temp_root)
+        if is_path_within(resolved, self.temp_root):
+            return True
+        for extra in getattr(self.permission_policy.config, "additional_directories", []) or []:
+            try:
+                if is_path_within(resolved, os.path.realpath(extra)):
+                    return True
+            except OSError:
+                continue
+        return False
 
     def decision_id(self, target: PathTarget) -> str:
         return self.permission_policy.path_decision_id(
@@ -101,6 +110,10 @@ class PathPolicy:
                 return "needs_approval"
             return "deny"
 
+        suspicious = self._suspicious_verdict(target, self.decision_id(target))
+        if suspicious is not None:
+            return self._verdict_to_status(suspicious, has_channel=self._has_channel())
+
         kind = "path:delete" if target.op == OP_DELETE else "path:write"
         verdict = self.permission_policy.path_verdict(
             kind, target.resolved,
@@ -119,11 +132,38 @@ class PathPolicy:
             return "deny"
 
         target = PathTarget(OP_READ, raw or (resolved or ""), "read", resolved=resolved)
+        suspicious = self._suspicious_verdict(target)
+        if suspicious is not None:
+            return self._verdict_to_status(suspicious, has_channel=self._has_channel())
         verdict = self.permission_policy.path_verdict(
             "path:read", resolved, decision_id=self.decision_id(target), tool=tool, raw=target.raw,
             static_prefix=target.static_prefix,
         )
         return self._verdict_to_status(verdict, has_channel=self._has_channel())
+
+    def _suspicious_verdict(self, target: PathTarget, decision_id: str = ""):
+        """Windows 路径异常 → ask（不给 allow 规则短路的机会）。
+
+        ``C:\\ws\\.cili\\settings.json:.`` 这类写法在字符串层面不等于规范路径，
+        但内核会解析到同一个文件。命中即要求人工确认；用户已就这个
+        ``decision_id`` 批准过则放行（说明看到的正是这段原文）。
+
+        只检查用户可读的原文；原文含 shell 变量（``$env:TEMP\\x``）时改看已解析
+        路径，避免把 ``$env:TEMP`` 里的冒号误判成备用数据流。
+        """
+        from core.security.path_targets_win import suspicious_path_reason
+
+        raw = target.raw or ""
+        subject = target.resolved if ("$" in raw or "`" in raw) else (raw or target.resolved)
+        reason = suspicious_path_reason(subject or "")
+        if reason is None:
+            return None
+        store = self.permission_policy.store
+        if decision_id and store is not None and store.is_approved(decision_id):
+            return None
+        from core.security.permission_policy import PermissionVerdict
+
+        return PermissionVerdict("ask", f"路径包含 Windows 异常写法（{reason}）")
 
     def any_denied(self, targets: list[PathTarget], tool: str = "*") -> PathTarget | None:
         for t in targets:
@@ -174,6 +214,9 @@ class PathPolicy:
             decision_id=self.decision_id(target), tool=tool, raw=target.raw,
             static_prefix=target.static_prefix,
         )
+        if verdict.reason.startswith("危险路径"):
+            # 工作区内的敏感文件也要出卡：说明为什么区内仍然询问
+            reason = verdict.reason
         return {
             "decision_id": self.decision_id(target),
             "command": display,

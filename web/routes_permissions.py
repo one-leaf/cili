@@ -114,7 +114,13 @@ async def update_permissions(request: Request, body: PermissionUpdateRequest):
     csrf_protect(request)
     cfg = PermissionConfig.from_dict(body.permissions or {})
     raw = load_global_config()
-    raw["permissions"] = cfg.to_dict()
+    # to_dict() 只输出已知字段；保留迁移标记，避免用户保存一次设置就重启
+    # 「allow → ai」的一次性迁移。
+    existing = raw.get("permissions") if isinstance(raw.get("permissions"), dict) else {}
+    saved = cfg.to_dict()
+    if existing.get("_migrated_default_mode") is True:
+        saved["_migrated_default_mode"] = True
+    raw["permissions"] = saved
     if not save_global_config(raw):
         raise HTTPException(status_code=500, detail="保存权限配置失败")
     await asyncio.to_thread(reload_all_runners)

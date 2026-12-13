@@ -1,17 +1,18 @@
-"""shell 命令写/删目标提取：bash/pwsh 路径权限门。
+"""shell 命令路径目标提取：bash/pwsh 路径权限门。
 
-按命令静态提取可能的写/删目标（PathTarget 列表），交给 PathPolicy 判定：
-区内放行、区外未批待审、无 store fail-closed。动态目标（变量/通配符/
-命令替换）无法静态解析，保守按越界待审。读取类操作（cat/ls/`<` 重定向）
-不收集。
+按命令静态提取写/删目标（``collect_shell_targets``）与读目标
+（``collect_shell_read_targets``），交给 PathPolicy 判定：区内放行、
+区外按策略、无 store fail-closed。动态目标（变量/通配符/命令替换）
+无法静态解析，保守按越界待审。
+
+读目标只从**明确的读类命令**收集（cat/head/tail/grep/rg/sed/find/ls 等），
+不从任意命令的操作数推断——把 `echo hello` 的 hello 当路径会立刻出现
+误报。写/删仍按保守原则收集：无法确定是否写/删的目标一律收集。
 
 临时目录语义对齐：bash 的 /tmp 按 Git Bash 的 usertemp 挂载解析到进程
 临时目录（Windows Python 会把无盘符 /tmp 误解析到当前盘根）；pwsh 的
 $env:TEMP/$env:TMP 前缀字面量静态展开到同一位置。两者落到 PathPolicy
 的临时目录安全区，免审批。
-
-保守原则：宁可多审不放过——无法确定是否写/删的目标一律收集，命中审批
-（"允许并记住"可缓解）。误判只会多一次审批卡，不会绕过安全。
 """
 
 from __future__ import annotations
@@ -22,7 +23,7 @@ import tempfile
 
 from core.fs_utils import is_path_within
 from core.security.command_lexer import _lex, _split_segments, _Tok
-from core.security.path_target import OP_DELETE, OP_WRITE, PathTarget
+from core.security.path_target import OP_DELETE, OP_READ, OP_WRITE, PathTarget
 
 # ─── bash 命令操作表 ─────────────────────────────────────────────
 # 键：小写命令名；值：(语义, 目标规则)
@@ -77,6 +78,31 @@ _PWSH_ALIASES = {
 
 _CD_CMDS = {"cd", "pushd", "set-location", "sl", "push-location"}
 _CD_RESTORE = {"popd", "pop-location"}
+
+# ─── 读目标命令表 ────────────────────────────────────────────────
+# 只收「操作数明确是文件路径」的读类命令。值：
+#   "all"         → 全部位置操作数是读目标
+#   "skip_first"  → 第一个位置操作数是模式/脚本，其余是读目标（grep/rg/sed/awk/jq）
+#   "first"       → 只有第一个位置操作数是读目标（find 的搜索根）
+_BASH_READ_OPS = {
+    "cat": "all", "head": "all", "tail": "all", "less": "all", "more": "all",
+    "ls": "all", "dir": "all", "tree": "all", "file": "all", "stat": "all",
+    "wc": "all", "du": "all", "strings": "all", "hexdump": "all", "od": "all",
+    "base64": "all", "nl": "all", "column": "all", "sort": "all", "uniq": "all",
+    "paste": "all", "comm": "all", "diff": "all", "readlink": "all", "cut": "all",
+    "realpath": "all", "sha256sum": "all", "sha1sum": "all", "md5sum": "all",
+    "grep": "skip_first", "rg": "skip_first", "sed": "skip_first",
+    "awk": "skip_first", "jq": "skip_first", "find": "first",
+}
+
+_PWSH_READ_OPS = {
+    "get-content": "all", "get-childitem": "all", "get-item": "all",
+    "select-string": "all", "test-path": "all", "resolve-path": "all",
+    "get-itemproperty": "all",
+}
+
+# sed 原地编辑：-i / -i.bak / --in-place[=SUFFIX]
+_SED_INPLACE = re.compile(r"^(?:-i\S*|--in-place(?:=|$))")
 
 # 只读命令中“裸 ..”可视为路径操作数的命令（grep 的 .. 可能是正则，不在此列）。
 _READ_PATH_HEADS = frozenset({
@@ -431,4 +457,134 @@ def collect_shell_targets(command: str, mode: str, cwd: str, initial_dir: str) -
             cmd = _PWSH_ALIASES.get(cmd, cmd)
             targets.extend(_pwsh_targets(cmd, tokens[1:], cur, cwd_unknown, mode))
         targets.extend(_redirect_targets(tokens[1:], cmd, cur, cwd_unknown, mode))
+    return targets
+
+
+# 读类命令里带值选项：其后的 token 是参数值而不是路径。
+# 短选项语义按命令区分（-n 在 head 里带值、在 grep/cat 里是布尔开关）。
+_READ_VALUE_FLAGS_COMMON = frozenset({
+    "--lines", "--bytes", "--max-count", "--after-context", "--before-context",
+    "--context", "--regexp", "--file", "--include", "--exclude", "--exclude-dir",
+    "--max-depth", "--mindepth", "--type", "--depth", "--key", "--fields",
+    "--delimiter", "--output-delimiter", "--buffer-size",
+})
+
+_READ_VALUE_FLAGS_BY_CMD = {
+    "head": frozenset({"-n", "-c"}),
+    "tail": frozenset({"-n", "-c", "-s"}),
+    "grep": frozenset({"-A", "-B", "-C", "-m", "-e", "-f", "-d", "-D"}),
+    "rg": frozenset({"-A", "-B", "-C", "-m", "-e", "-f", "-g", "-t", "-T", "-j"}),
+    "sed": frozenset({"-e", "-f", "-l"}),
+    "awk": frozenset({"-F", "-v"}),
+    "sort": frozenset({"-k", "-t", "-S", "--parallel", "--batch-size"}),
+    "uniq": frozenset({"-f", "-s", "-w"}),
+    # cut 的字段选择选项既可连写（-f1）也可分离（-f 1），同样吃掉下一个 token
+    "cut": frozenset({"-d", "-f", "-b", "-c", "--delimiter", "--fields", "--output-delimiter"}),
+    "column": frozenset({"-s", "-t", "-c"}),
+    "nl": frozenset({"-w", "-s", "-v", "-b"}),
+    "tree": frozenset({"-L", "-P", "-I"}),
+    "du": frozenset({"-d"}),
+    "find": frozenset({"-name", "-iname", "-type", "-maxdepth", "-mindepth", "-path"}),
+    "get-content": frozenset({"-Path", "-TotalCount", "-Tail", "-Encoding"}),
+    "get-childitem": frozenset({"-Path", "-Filter", "-Include", "-Exclude"}),
+    "select-string": frozenset({"-Pattern", "-Path", "-Context"}),
+}
+
+# 模式/脚本已由选项提供时，第一个位置操作数就是文件（grep -e p f / sed -e s f）。
+_PATTERN_GIVEN_FLAGS = frozenset({"-e", "--regexp", "-f", "--file"})
+
+
+def _bash_read_operands(cmd: str, tokens: list[_Tok]) -> list[_Tok]:
+    """读类命令的位置操作数：去掉选项及其值。"""
+    value_flags = _READ_VALUE_FLAGS_BY_CMD.get(cmd, frozenset()) | _READ_VALUE_FLAGS_COMMON
+    positionals: list[_Tok] = []
+    stop_flags = False
+    i, n = 0, len(tokens)
+    while i < n:
+        tok = tokens[i]
+        if tok.kind == "redir":
+            i += 1
+            continue
+        text = tok.text
+        if not stop_flags and text == "--":
+            stop_flags = True
+            i += 1
+            continue
+        if not stop_flags and text.startswith("-") and text != "-":
+            if text in value_flags and i + 1 < n:
+                i += 2
+                continue
+            i += 1
+            continue
+        positionals.append(tok)
+        i += 1
+    return positionals
+
+
+def _bash_read_targets(cmd: str, tokens: list[_Tok], cur: str, cwd_unknown: bool,
+                       mode: str = "bash") -> list[PathTarget]:
+    """读类命令的位置操作数 → 读目标。
+
+    ``sed -i`` 是原地写，交给写侧操作表（不在读表里）；这里保守跳过整段。
+    """
+    how = _BASH_READ_OPS.get(cmd)
+    if not how:
+        return []
+    if cmd == "sed" and any(_SED_INPLACE.match(t.text) for t in tokens):
+        return []
+    positionals = _bash_read_operands(cmd, tokens)
+    if how == "skip_first":
+        # 模式已由 -e/-f 提供时，位置操作数全部是文件
+        if not any(t.text in _PATTERN_GIVEN_FLAGS for t in tokens):
+            positionals = positionals[1:]
+    elif how == "first":
+        positionals = positionals[:1]
+    return [_make_target(OP_READ, tok, cmd, cur, cwd_unknown, mode) for tok in positionals]
+
+
+def _pwsh_read_targets(cmd: str, tokens: list[_Tok], cur: str, cwd_unknown: bool,
+                       mode: str = "pwsh") -> list[PathTarget]:
+    """pwsh 读类 cmdlet 的位置操作数 → 读目标。"""
+    if cmd not in _PWSH_READ_OPS:
+        return []
+    positionals, _, _ = _pwsh_named(tokens, [], [])
+    return [_make_target(OP_READ, tok, cmd, cur, cwd_unknown, mode) for tok in positionals]
+
+
+def collect_shell_read_targets(command: str, mode: str, cwd: str,
+                               initial_dir: str) -> list[PathTarget]:
+    """提取命令中的读目标（只从明确读类命令，不与写/删目标重复）。
+
+    与 ``collect_shell_targets`` 同口径解析路径：cwd 跟随 ``cd``；动态
+    操作数（变量/通配符）同样产出 unresolved 目标，交给 PathPolicy 判定。
+    输入重定向 ``< file`` 不是路径提名的可靠信号，不收集。
+    """
+    segments = _split_segments(command, mode)
+    targets: list[PathTarget] = []
+    cur = os.path.abspath(initial_dir)
+    cwd_unknown = False
+    for seg in segments:
+        tokens = _lex(seg, mode)
+        if not tokens or tokens[0].kind != "word":
+            continue
+        cmd = tokens[0].text.lower()
+        if cmd in _CD_CMDS:
+            target = _cd_target(tokens[1:])
+            if target is None:
+                continue
+            if target.dynamic:
+                cwd_unknown = True
+            else:
+                cur = normalize_shell_path(target.text, cur, mode)
+            continue
+        if cmd in _CD_RESTORE:
+            cwd_unknown = True
+            continue
+        if cmd in _LITERAL_HEADS:
+            continue
+        if mode == "bash":
+            targets.extend(_bash_read_targets(cmd, tokens[1:], cur, cwd_unknown, mode))
+        else:
+            cmd = _PWSH_ALIASES.get(cmd, cmd)
+            targets.extend(_pwsh_read_targets(cmd, tokens[1:], cur, cwd_unknown, mode))
     return targets

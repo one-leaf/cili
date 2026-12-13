@@ -266,14 +266,16 @@ class ToolGate:
         findings: list,
         decision_id: str,
         reason: str = "未命中允许规则，需要权限判定",
+        read_targets: list | None = None,
     ) -> ToolResult | None:
         """命令执行的三态入口：``None`` 放行，否则返回拒绝或审批占位。
 
-        证据（``targets`` / ``findings``）由各工具按自己的词法器提取——
-        那是「解析参数」，不是「判定权限」；判定本身只发生在这里。
+        证据（``targets`` / ``findings`` / ``read_targets``）由各工具按自己的
+        词法器提取——那是「解析参数」，不是「判定权限」；判定本身只发生在这里。
         """
         verdict = self.policy().command_verdict(
             tool_name, command, targets, findings, decision_id,
+            read_targets=read_targets,
         )
         if verdict.action == "allow":
             return None

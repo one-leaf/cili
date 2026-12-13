@@ -43,12 +43,14 @@ function fillPermissionForm(cfg) {
     const judge = cfg.judge || {};
     const approval = cfg.approval || {};
     setPermissionField('permission-enabled', cfg.enabled !== false, 'checked');
-    setPermissionField('permission-default-mode', cfg.default_mode || 'allow');
+    setPermissionField('permission-default-mode', cfg.default_mode || 'ai');
     setPermissionField('permission-outside-read', outside.read || 'allow');
     setPermissionField('permission-outside-write', outside.write || 'ask');
     setPermissionField('permission-outside-delete', outside.delete || 'ask');
     setPermissionField('permission-outside-navigate', outside.navigate || 'ai');
     setPermissionField('permission-readonly-bypass', cfg.readonly_bypass !== false, 'checked');
+    setPermissionField('permission-additional-dirs',
+        (cfg.additional_directories || []).join('\n'));
     setPermissionField('permission-judge-enabled', judge.enabled !== false, 'checked');
     setPermissionField('permission-judge-timeout', judge.timeout_seconds || 60);
     setPermissionField('permission-judge-on-error', judge.on_error === 'deny' ? 'deny' : 'ask');
@@ -104,6 +106,8 @@ function collectPermissionConfig() {
         },
         rules_hot_reload: cfg.rules_hot_reload !== false,
         global_rules_path: cfg.global_rules_path || '',
+        additional_directories: (document.getElementById('permission-additional-dirs').value || '')
+            .split('\n').map(s => s.trim()).filter(Boolean),
         judge: {
             enabled: document.getElementById('permission-judge-enabled').checked,
             timeout_seconds: parseInt(document.getElementById('permission-judge-timeout').value, 10) || 60,
