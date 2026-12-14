@@ -119,7 +119,7 @@ def test_apply_and_disconnect_shared_workspace(tmp_path, monkeypatch):
     assert ".cili/cache/" in gitignore
     assert ".cili/runtime/" in gitignore
 
-    from core.workspace.workspace_git import sync_remote_wins
+    from core.ws.workspace_git import sync_remote_wins
 
     (directory / "local.txt").write_text("local change\n", encoding="utf-8")
     ok, message = sync_remote_wins(item["uuid"], "main")

@@ -10,7 +10,7 @@ from core.cron.model import Job, JobState, RunResult
 from core.event_bus import get_event_bus
 from core.paths import SYSTEM_WORKSPACE_UUID
 from core.session.session import SessionStore
-from core.workspace.workspaces import get_workspace_sessions_dir
+from core.ws.workspaces import get_workspace_sessions_dir
 
 logger = logging.getLogger(__name__)
 

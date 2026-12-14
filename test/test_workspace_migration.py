@@ -11,7 +11,7 @@ import pytest
 
 import core.paths as paths_mod
 from core import config as config_mod
-from core.workspace.workspace_migration import ensure_default_workspace, migrate_default_workspace
+from core.ws.workspace_migration import ensure_default_workspace, migrate_default_workspace
 
 LEGACY_UUID = "d1b45267"
 

@@ -12,7 +12,7 @@ from types import SimpleNamespace
 import pytest
 
 import core.paths as paths_mod
-import core.workspace.workspace_migration as workspace_migration
+import core.ws.workspace_migration as workspace_migration
 from core.channels import marker_metadata, session_marker
 from core.session.session import SessionStore, read_meta
 
@@ -30,8 +30,8 @@ def ws(tmp_path, monkeypatch):
         return {"uuid": u, "workspace_name": u, "directory": str(tmp_path)} \
             if u == uuid else None
 
-    # 两处都要打：core.workspace.workspaces（state 层惰性 import）与 commands（模块级 import 已绑定）
-    import core.workspace.workspaces as workspaces_mod
+    # 两处都要打：core.ws.workspaces（state 层惰性 import）与 commands（模块级 import 已绑定）
+    import core.ws.workspaces as workspaces_mod
     monkeypatch.setattr(workspaces_mod, "get_workspace_data_dir", lambda u: Path(tmp_path) / u)
     monkeypatch.setattr(workspaces_mod, "find_workspace_entry", _entry)
     monkeypatch.setattr(workspace_migration, "ensure_default_workspace", lambda: uuid)

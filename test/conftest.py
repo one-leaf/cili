@@ -41,7 +41,7 @@ def _isolate_workspaces_index(_test_workspace_dir):
     会造成 ScopeMismatch），改为内部计算相同的测试目录路径。
     """
     import core.config as config_mod
-    import core.workspace.workspaces as workspaces_mod
+    import core.ws.workspaces as workspaces_mod
 
     original = config_mod.WORKSPACES_JSON
     original_index = paths_mod.workspaces_json_path
@@ -52,7 +52,7 @@ def _isolate_workspaces_index(_test_workspace_dir):
     os.environ["CILI_SKIP_LAYOUT_MIGRATION"] = "1"
     config_mod.reset_workspaces_root_cache()
 
-    import core.workspace.workspace_wizard as wizard_mod
+    import core.ws.workspace_wizard as wizard_mod
     original_parent = wizard_mod.WORKSPACE_PARENT
     wizard_mod.WORKSPACE_PARENT = Path(test_dir)
 

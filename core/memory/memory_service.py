@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Callable
 
 from core.paths import SYSTEM_WORKSPACE_UUID
-from core.workspace.workspaces import get_workspace_data_dir, load_workspaces_index
+from core.ws.workspaces import get_workspace_data_dir, load_workspaces_index
 
 from .memory_pipeline import (
     run_consolidation,
@@ -104,7 +104,7 @@ def cleanup_legacy_index() -> int:
     return removed
 
 
-from core.workspace.workspaces import memory_enabled  # noqa: E402,F401 —— 重导出：调用点与测试 patch 点保持在此
+from core.ws.workspaces import memory_enabled  # noqa: E402,F401 —— 重导出：调用点与测试 patch 点保持在此
 
 
 def _entries_latest_mtime(memory_dir: Path) -> float:

@@ -33,7 +33,7 @@ def build_permission_store_rules(
 ) -> PermissionStoreRules:
     """只构造 store 与 rules（根/子代理共享实例）。"""
     from core.paths import data_dir
-    from core.workspace.workspaces import get_workspace_data_dir
+    from core.ws.workspaces import get_workspace_data_dir
 
     permission_cfg = get_permission_config(config)
     global_path = (

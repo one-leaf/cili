@@ -199,32 +199,40 @@ class TestUpgrade:
         assert not (dst / ".git").exists()
 
     def test_copy_tree_excludes_nested_same_name_dirs(self, tmp_path):
-        """排除名单只作用于顶层：代码包内的 core/workspace/ 不能被当成数据目录跳过"""
+        """排除名单只作用于顶层：代码包内的 workspace/workspaces/data 子目录不能被跳过
+
+        （2026-12-14 事故：core/workspace/ 因撞名被整体跳过，升级后启动
+        ModuleNotFoundError。目录已改名 core/ws，但排除名单仍含 workspace，
+        这条规则必须一直成立。）
+        """
         src = tmp_path / "src"
         dst = tmp_path / "dst"
         (src / "workspace").mkdir(parents=True)
         (src / "core" / "workspace").mkdir(parents=True)
+        (src / "core" / "data").mkdir(parents=True)
         (src / "workspace" / "note.txt").write_text("user", encoding="utf-8")
         (src / "core" / "workspace" / "layout_migration.py").write_text("code", encoding="utf-8")
+        (src / "core" / "data" / "builtin.json").write_text("pkg", encoding="utf-8")
 
         updater._copy_tree(str(src), str(dst), updater._EXCLUDE_DIRS)
 
         assert not (dst / "workspace").exists()
         assert (dst / "core" / "workspace" / "layout_migration.py").read_text(
             encoding="utf-8") == "code"
+        assert (dst / "core" / "data" / "builtin.json").read_text(encoding="utf-8") == "pkg"
 
-    def test_apply_zip_covers_core_workspace(self, tmp_path, monkeypatch):
-        """升级包内 core/workspace/ 被完整覆盖（回归：漏覆盖导致启动 ModuleNotFoundError）"""
+    def test_apply_zip_covers_core_ws(self, tmp_path, monkeypatch):
+        """升级包内 core/ws/ 被完整覆盖（回归：漏覆盖导致启动 ModuleNotFoundError）"""
         project_root = _make_project(tmp_path, monkeypatch)
         zip_path = _make_remote_zip(tmp_path, "v20260912", extra={
-            "core/workspace/__init__.py": "",
-            "core/workspace/layout_migration.py": "def ensure_layout_migrated(): pass",
+            "core/ws/__init__.py": "",
+            "core/ws/layout_migration.py": "def ensure_layout_migrated(): pass",
         })
 
         result = updater.apply_zip(str(zip_path))
         assert result["success"] is True
-        assert (project_root / "core" / "workspace" / "layout_migration.py").exists()
-        assert "core/workspace/layout_migration.py" in result["changes"]["added"]
+        assert (project_root / "core" / "ws" / "layout_migration.py").exists()
+        assert "core/ws/layout_migration.py" in result["changes"]["added"]
 
     def test_prune_keeps_nested_dot_git(self, tmp_path):
         """嵌套 .git 是本地仓库，不随代码包缺失被当成残余删除"""
@@ -253,7 +261,7 @@ class TestUpgrade:
         assert (project_root / "keep.py").read_text(encoding="utf-8") == "keep"
 
     def test_apply_zip_survives_cleanup_failure(self, tmp_path, monkeypatch):
-        """升级后的 memory git 清理失败不中断升级结果（它 import core.workspace，
+        """升级后的 memory git 清理失败不中断升级结果（它 import core.ws，
 
         代码树已损坏时正是 import 失败场景；抛在 finally 里会让升级包删不掉、
         启动循环每次重试都崩在同一处）。
@@ -262,7 +270,7 @@ class TestUpgrade:
         zip_path = _make_remote_zip(tmp_path, "v20260912", "new main")
 
         def broken_cleanup():
-            raise ModuleNotFoundError("No module named 'core.workspace'")
+            raise ModuleNotFoundError("No module named 'core.ws'")
 
         monkeypatch.setattr(updater, "_cleanup_memory_git_dirs", broken_cleanup)
 

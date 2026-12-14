@@ -17,7 +17,7 @@ from core.session.session_modes import (
     SESSION_MODES,
 )
 from core.session.session_registry import registry, session_key
-from core.workspace.workspaces import (
+from core.ws.workspaces import (
     find_workspace_entry,
     get_workspace_sessions_dir,
     load_workspaces_index,

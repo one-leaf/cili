@@ -51,9 +51,9 @@ from core.workflows.sessions import (
     ensure_panel_session,
     workflow_metadata,
 )
-from core.workspace.workspaces import get_workspace_cwd as workspace_cwd
-from core.workspace.workspaces import get_workspace_meta
-from core.workspace.workspaces import (
+from core.ws.workspaces import get_workspace_cwd as workspace_cwd
+from core.ws.workspaces import get_workspace_meta
+from core.ws.workspaces import (
     get_workspace_sessions_dir as workspace_sessions_dir,
 )
 

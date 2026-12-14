@@ -9,7 +9,7 @@ import pytest
 import core.config as config_mod
 import core.paths as paths_mod
 from core.config import PROJECT_ROOT
-from core.workspace.workspace_wizard import (
+from core.ws.workspace_wizard import (
     WorkspaceWizardError,
     create_workspaces,
     preview_workspaces,
@@ -69,7 +69,7 @@ def _use_index(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 
 def _use_isolated_workspace_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """把向导的 workspace 父目录指到临时目录，避免与真实工作区互相干扰。"""
-    monkeypatch.setattr("core.workspace.workspace_wizard.WORKSPACE_PARENT", tmp_path / "workspace")
+    monkeypatch.setattr("core.ws.workspace_wizard.WORKSPACE_PARENT", tmp_path / "workspace")
 
 
 def test_slugify_keeps_chinese_and_rejects_reserved():
@@ -236,7 +236,7 @@ def test_invalid_slug_source_rejected(tmp_path):
 
 def test_rejects_directory_containing_workspace_parent(tmp_path, monkeypatch):
     monkeypatch.setattr(
-        "core.workspace.workspace_wizard.WORKSPACE_PARENT", PROJECT_ROOT / "workspace"
+        "core.ws.workspace_wizard.WORKSPACE_PARENT", PROJECT_ROOT / "workspace"
     )
     with pytest.raises(WorkspaceWizardError, match="工作区父目录"):
         validate_workspace_directory(PROJECT_ROOT.parent)

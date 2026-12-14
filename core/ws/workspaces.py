@@ -95,7 +95,12 @@ def load_index(path: Path, *, root: Path | str | None = None) -> list[dict]:
                 with open(path, "r", encoding="utf-8") as f:
                     loaded = json.load(f)
                 if isinstance(loaded, list):
-                    data = loaded
+                    # 手改过的索引可能出现 null / 字符串等非对象条目，逐个剔除，
+                    # 否则下游 entry.get 会抛 AttributeError 打断所有工作区查询
+                    data = [item for item in loaded if isinstance(item, dict)]
+                    dropped = len(loaded) - len(data)
+                    if dropped:
+                        logger.warning(f"Dropped {dropped} non-object entries from {path}")
                 else:
                     logger.warning(f"Invalid workspaces.json format (expected list): {path}")
             except (json.JSONDecodeError, OSError) as e:

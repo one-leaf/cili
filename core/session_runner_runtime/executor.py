@@ -646,7 +646,7 @@ class TurnExecutor:
         workspace_uuid = self.ctx.workspace_uuid or ""
         key = self.ctx.session_id
         if workspace_uuid and key:
-            from core.workspace.workspace_layout import tool_output_dir
+            from core.ws.workspace_layout import tool_output_dir
             path = tool_output_dir(workspace_uuid, key)
             path.mkdir(parents=True, exist_ok=True)
             return path

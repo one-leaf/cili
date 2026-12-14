@@ -20,7 +20,7 @@ from core.workflows.model import (
     resolve_step_index,
     validate_run_inputs,
 )
-from core.workspace.workspaces import get_workspace_cwd
+from core.ws.workspaces import get_workspace_cwd
 
 logger = logging.getLogger(__name__)
 
@@ -153,7 +153,7 @@ def _mark_interrupted(workspace_uuid: str, workflow_id: str, state: WorkflowStat
     # 进程重启导致的中断也要进收件箱（与 runner 正常终态通知同一模型）。
     try:
         from core.inbox import MAX_SYSTEM_BODY_CHARS, get_inbox_store
-        from core.workspace.workspaces import get_workspace_meta
+        from core.ws.workspaces import get_workspace_meta
 
         workflow = store.load_workflow(workspace_uuid, workflow_id)
         name = workflow.name if workflow else workflow_id

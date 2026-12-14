@@ -15,7 +15,7 @@ from pathlib import Path
 
 from core.config import MCPConfig
 from core.fs_utils import atomic_write_json
-from core.workspace.workspaces import get_workspace_data_dir
+from core.ws.workspaces import get_workspace_data_dir
 
 logger = logging.getLogger(__name__)
 

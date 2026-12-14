@@ -48,14 +48,14 @@ def _schedule_memory_extraction(runner: SessionRunner) -> None:
 def _schedule_git_commit(runner: SessionRunner) -> None:
     """Git 版本管理：回合结束后自动提交并同步远程（后台线程，不阻塞）。"""
     try:
-        from core.workspace.workspaces import get_workspace_meta
+        from core.ws.workspaces import get_workspace_meta
         workspace_cfg = get_workspace_meta(runner.workspace_uuid or "")
         if not workspace_cfg.get("git_enabled", False):
             return
         import threading
 
         from core.session.session import recent_user_texts
-        from core.workspace.workspace_git import auto_commit_workspace
+        from core.ws.workspace_git import auto_commit_workspace
         # 提交信息用本回合用户原话：可回溯、零成本，不调用模型
         texts = recent_user_texts(
             getattr(getattr(runner, "session", None), "messages", []) or [],

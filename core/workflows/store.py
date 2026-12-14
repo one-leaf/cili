@@ -24,8 +24,8 @@ from core.workflows.model import (
     is_short_id,
     new_short_id,
 )
-from core.workspace.workspace_layout import workspace_runtime_dir
-from core.workspace.workspaces import get_workspace_data_dir
+from core.ws.workspace_layout import workspace_runtime_dir
+from core.ws.workspaces import get_workspace_data_dir
 
 logger = logging.getLogger(__name__)
 

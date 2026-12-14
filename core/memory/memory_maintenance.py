@@ -23,7 +23,7 @@ from core.fs_utils import atomic_write_json
 from core.llm.types import Message
 from core.platform.node_identity import get_node_id
 from core.time_utils import now_str
-from core.workspace.workspaces import get_workspace_data_dir
+from core.ws.workspaces import get_workspace_data_dir
 
 from .memory_pipeline import (
     default_summary_writer,
@@ -127,7 +127,7 @@ def ensure_schedule(workspace_uuid: str) -> None:
 
 def _sync_remote(workspace_uuid: str) -> None:
     try:
-        from core.workspace.workspace_git import git_pull, is_git_initialized
+        from core.ws.workspace_git import git_pull, is_git_initialized
         if is_git_initialized(workspace_uuid):
             git_pull(workspace_uuid)
     except Exception:
@@ -136,7 +136,7 @@ def _sync_remote(workspace_uuid: str) -> None:
 
 def _commit_state(workspace_uuid: str, message: str, paths: list[str] | None = None) -> bool:
     try:
-        from core.workspace.workspace_git import commit_paths, is_git_initialized
+        from core.ws.workspace_git import commit_paths, is_git_initialized
         if not is_git_initialized(workspace_uuid):
             return True
         targets = paths or [str(state_path(workspace_uuid))]
@@ -156,7 +156,7 @@ def claim(workspace_uuid: str, force: bool = False) -> str | None:
 
 
 def _claim_locked(workspace_uuid: str, force: bool) -> str | None:
-    from core.workspace.workspaces import memory_enabled
+    from core.ws.workspaces import memory_enabled
 
     if not workspace_uuid or not memory_enabled(workspace_uuid):
         return None
@@ -437,7 +437,7 @@ def run(workspace_uuid: str, merger: Callable | None = None, force: bool = False
 
 def run_if_due(workspace_uuid: str, force: bool = False) -> dict:
     try:
-        from core.workspace.workspaces import memory_enabled
+        from core.ws.workspaces import memory_enabled
         if not memory_enabled(workspace_uuid):
             return {"skipped": True, "reason": "disabled"}
         ensure_schedule(workspace_uuid)
@@ -449,7 +449,7 @@ def run_if_due(workspace_uuid: str, force: bool = False) -> dict:
 
 def _write_report(workspace_uuid: str, run_id: str, stats: dict, merges: list[dict]) -> None:
     try:
-        from core.workspace.workspace_layout import workspace_runtime_dir
+        from core.ws.workspace_layout import workspace_runtime_dir
         path = workspace_runtime_dir(workspace_uuid) / "memory" / "maintenance" / f"{run_id}.json"
         atomic_write_json(path, {"run_id": run_id, "at": now_str(), "stats": stats,
                                  "merges": merges})

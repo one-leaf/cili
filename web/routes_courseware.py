@@ -17,7 +17,7 @@ from fastapi.responses import JSONResponse
 
 from core.courseware_records import record_quiz_result
 from core.teen_mode import get_teen_mode
-from core.workspace.workspaces import find_workspace_entry, load_workspaces_index
+from core.ws.workspaces import find_workspace_entry, load_workspaces_index
 
 router = APIRouter()
 logger = logging.getLogger(__name__)

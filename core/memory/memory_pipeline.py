@@ -28,7 +28,7 @@ from core.config import load_config
 from core.fs_utils import atomic_write_json, atomic_write_text, keyed_lock
 from core.llm import Message, create_llm_client
 from core.text_extract import message_text
-from core.workspace.workspaces import get_workspace_data_dir
+from core.ws.workspaces import get_workspace_data_dir
 
 from .memory_journal import Journal
 from .memory_store import (
@@ -295,7 +295,7 @@ def run_extraction(
     """
     if not session_id:
         session_id = "session"
-    from core.workspace.workspace_layout import memory_session_state_dir
+    from core.ws.workspace_layout import memory_session_state_dir
     memory_dir = str(get_workspace_data_dir(workspace_uuid) / "memory")
     state_dir = str(memory_session_state_dir(workspace_uuid, session_id))
     fresh_state = not Path(state_dir).exists()
@@ -1112,7 +1112,7 @@ def _journal_dirs(workspace_uuid: str) -> list[Path]:
     memory_dir = Path(get_workspace_data_dir(workspace_uuid)) / "memory"
     dirs: list[Path] = [memory_dir]
     try:
-        from core.workspace.workspace_layout import workspace_runtime_dir
+        from core.ws.workspace_layout import workspace_runtime_dir
         sessions = workspace_runtime_dir(workspace_uuid) / "memory" / "sessions"
         if sessions.is_dir():
             for child in sorted(sessions.iterdir()):

@@ -9,7 +9,7 @@ import subprocess
 
 import pytest
 
-from core.workspace.workspace_git import (
+from core.ws.workspace_git import (
     _CREDENTIALS_FILENAME,
     _build_commit_message,
     _clean_remote_url,
@@ -189,7 +189,7 @@ def commit_repo(git_repo):
 
 
 def _bind_workspace(monkeypatch, repo, meta=None):
-    import core.workspace.workspace_git as ws_git
+    import core.ws.workspace_git as ws_git
 
     monkeypatch.setattr(ws_git, "_get_workspace_dir", lambda uuid: repo)
     monkeypatch.setattr(ws_git, "get_workspace_meta", lambda uuid: dict(meta or {}))

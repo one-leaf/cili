@@ -27,7 +27,7 @@ from core.fs_utils import atomic_write_json, is_path_within
 from core.paths import to_storage_path
 from core.platform.win_locks import describe_holders
 from core.time_utils import now_str
-from core.workspace import workspace_migration_state as migration_state
+from core.ws import workspace_migration_state as migration_state
 
 logger = logging.getLogger(__name__)
 
@@ -55,7 +55,7 @@ class MigrationCancelled(MigrationError):
         super().__init__(message, status_code=409)
 
 
-# ── 运行时标记（状态在 core.workspace.workspace_migration_state）────────────
+# ── 运行时标记（状态在 core.ws.workspace_migration_state）────────────
 # 握手写在这里，让判断「能否开始回合」的模块不必依赖整个编排模块。
 
 def is_workspace_migrating(workspace_uuid: str) -> bool:
@@ -282,7 +282,12 @@ def preflight_workspace_migration(workspace_uuid: str, target_path: str) -> dict
     raw_target = str(target_path or "").strip()
     if not raw_target:
         raise MigrationError("目标路径不能为空")
-    src = Path(str(entry.get("directory") or ""))
+    # directory 为空时 Path("") 是当前目录且 is_dir() 为真，后续按程序根校验
+    # 全都会失效（会把进程 cwd 当成工作区去搬），必须显式拒绝
+    raw_src = str(entry.get("directory") or "").strip()
+    if not raw_src:
+        raise MigrationError("工作区目录未配置，请先修复索引")
+    src = Path(raw_src)
     if not src.is_dir():
         raise MigrationError("当前工作区目录不存在，请先修复索引")
 
@@ -297,13 +302,15 @@ def preflight_workspace_migration(workspace_uuid: str, target_path: str) -> dict
     if not os.access(parent, os.W_OK):
         blockers.append(f"目标父目录不可写: {parent}")
     same_volume = _same_volume(src, parent)
-    free = shutil.disk_usage(parent).free
+    # 父路径不是目录（如目标盘不存在）时 disk_usage 会抛 FileNotFoundError，
+    # 此时已有 blocker，不需要再算容量
+    free = shutil.disk_usage(parent).free if parent.is_dir() else 0
     required = 0 if same_volume else int(stats["bytes"] * _SPACE_MARGIN)
-    if not same_volume and free < required:
+    if not same_volume and parent.is_dir() and free < required:
         blockers.append(
             f"目标盘可用空间不足：需要 {required} 字节，可用 {free} 字节"
         )
-    elif not same_volume and free < required * _SPACE_WARN:
+    elif not same_volume and parent.is_dir() and free < required * _SPACE_WARN:
         warnings.append("目标盘剩余空间余量不足 20%")
 
     activities = _workspace_activity(workspace_uuid)
@@ -611,14 +618,22 @@ def _save_config_section(section: dict) -> bool:
 
 
 def _is_empty_skeleton(path: Path) -> bool:
-    """只含空 .cili/sessions 的自动骨架（可安全删除后重建）。"""
+    """只含空 .cili/sessions 的自动骨架（可安全删除后重建）。
+
+    工作区数据目录是 ``<工作区>/.cili/sessions``，所以允许多一层 ``.cili``。
+    """
     if not path.is_dir() or path.is_symlink():
         return False
     for root, _dirs, files in os.walk(path):
         if files:
             return False
-        rel = Path(root).relative_to(path)
-        if len(rel.parts) >= 2 or (rel.parts and rel.parts[0] != "sessions"):
+        parts = Path(root).relative_to(path).parts
+        if not parts:
+            continue
+        if parts[0] != ".cili":
+            return False
+        # 只允许 .cili 自身与 .cili/sessions（更低层或 .cili 下其他目录都不算骨架）
+        if len(parts) >= 2 and parts != (".cili", "sessions"):
             return False
     return True
 

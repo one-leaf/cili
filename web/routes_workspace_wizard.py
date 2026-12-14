@@ -17,7 +17,7 @@ from core.textbooks import (
     textbook_tasks,
 )
 from core.textbooks.markdown_copy import copy_textbook_markdown
-from core.workspace.workspace_wizard import (
+from core.ws.workspace_wizard import (
     CATEGORIES,
     CODE_LANGUAGES,
     CODE_PROJECT_TYPES,
@@ -30,7 +30,7 @@ from core.workspace.workspace_wizard import (
     stage_options,
     study_subjects_by_stage,
 )
-from core.workspace.workspaces import get_workspace_data_dir, workspaces_root
+from core.ws.workspaces import get_workspace_data_dir, workspaces_root
 from web.deps import _list_all_workspaces, teen_guard
 
 router = APIRouter()

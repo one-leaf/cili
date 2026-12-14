@@ -36,7 +36,7 @@ class AppContext:
             logger.warning(f"[AppContext] 初始化节点身份失败: {e}")
 
         # 布局迁移必须在任何会读写 .cili 的服务之前；失败停止启动，避免混合状态。
-        from core.workspace.layout_migration import ensure_layout_migrated
+        from core.ws.layout_migration import ensure_layout_migrated
         ensure_layout_migrated()
 
         # 旧 MEMORY.md 索引已废弃：备份后一次性删除（幂等）。

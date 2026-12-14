@@ -456,7 +456,7 @@ class TestEnsureDefaultWorkspace:
     def test_new_default_enables_both(self, tmp_path, monkeypatch):
         """全新创建：Default 默认 git_enabled/memory_enabled=True，并触发 git 初始化"""
         from core import config
-        from core.workspace import workspace_migration
+        from core.ws import workspace_migration
 
         monkeypatch.setattr(paths_mod, "workspaces_json_path", lambda: tmp_path / "workspaces.json")
         inited = []
@@ -472,7 +472,7 @@ class TestEnsureDefaultWorkspace:
     def test_existing_default_backfills_and_renames(self, tmp_path, monkeypatch):
         """旧条目（缺省字段）：一次性补默认开启；legacy default 顺手改名"""
         from core import config
-        from core.workspace import workspace_migration
+        from core.ws import workspace_migration
 
         monkeypatch.setattr(paths_mod, "workspaces_json_path", lambda: tmp_path / "workspaces.json")
         config.upsert_workspace_entry({
@@ -494,7 +494,7 @@ class TestEnsureDefaultWorkspace:
     def test_explicit_off_not_overridden(self, tmp_path, monkeypatch):
         """显式关闭过的字段不回填，也不触发 git 初始化"""
         from core import config
-        from core.workspace import workspace_migration
+        from core.ws import workspace_migration
 
         monkeypatch.setattr(paths_mod, "workspaces_json_path", lambda: tmp_path / "workspaces.json")
         config.upsert_workspace_entry({
@@ -517,7 +517,7 @@ class TestEnsureDefaultWorkspace:
     def test_backfill_runs_only_once(self, tmp_path, monkeypatch):
         """字段补齐后再次调用：幂等，不再触发 git 初始化"""
         from core import config
-        from core.workspace import workspace_migration
+        from core.ws import workspace_migration
 
         monkeypatch.setattr(paths_mod, "workspaces_json_path", lambda: tmp_path / "workspaces.json")
         config.upsert_workspace_entry({

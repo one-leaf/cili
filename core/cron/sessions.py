@@ -6,7 +6,7 @@ from core.channels import marker_metadata
 from core.cron import store
 from core.cron.model import Job, JobState
 from core.session.session import SessionStore
-from core.workspace.workspaces import get_workspace_sessions_dir
+from core.ws.workspaces import get_workspace_sessions_dir
 
 
 def ensure_cron_session(

@@ -27,7 +27,7 @@ from core.office_pdf.sync import sync_workspace_pdf_cache
 from core.paths import to_storage_path
 from core.security.tool_gate import PathFence
 from core.tools.base import Tool, ToolResult
-from core.workspace.workspaces import get_workspace_tools_dir
+from core.ws.workspaces import get_workspace_tools_dir
 
 __all__ = [
     "Office2PDFTool",
@@ -303,7 +303,7 @@ Use this instead of ad-hoc COM scripts.
             targets = [ws_arg]
         else:
             from core.paths import SYSTEM_WORKSPACE_UUID
-            from core.workspace.workspaces import load_workspaces_index
+            from core.ws.workspaces import load_workspaces_index
 
             targets = [
                 str(e.get("uuid", "")) for e in load_workspaces_index()

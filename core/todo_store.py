@@ -13,8 +13,8 @@ from typing import TYPE_CHECKING
 
 from core.fs_utils import atomic_write_text
 from core.time_utils import now_str
-from core.workspace.workspace_layout import todo_dir as _runtime_todo_dir
-from core.workspace.workspaces import get_workspace_tools_dir
+from core.ws.workspace_layout import todo_dir as _runtime_todo_dir
+from core.ws.workspaces import get_workspace_tools_dir
 
 if TYPE_CHECKING:
     from core.session.session import SessionStore

@@ -87,7 +87,7 @@ def ensure_system_workspace() -> None:
     """
     try:
         from core.paths import system_data_dir
-        from core.workspace.workspaces import (
+        from core.ws.workspaces import (
             find_workspace_entry,
             upsert_workspace_entry,
         )
@@ -134,7 +134,7 @@ def setup_directories() -> None:
     # 工作区索引 + 默认工作区（含旧布局 workspace/ → workspace/default/ 迁移）
     ensure_system_workspace()
     try:
-        from core.workspace.workspace_migration import ensure_default_workspace
+        from core.ws.workspace_migration import ensure_default_workspace
         ensure_default_workspace()
     except Exception as e:
         print(f"[setup] Warning: failed to ensure default workspace: {e}")
@@ -281,7 +281,7 @@ def migrate_projects_to_cili() -> None:
 
     try:
         from core.paths import system_data_dir
-        from core.workspace.workspaces import upsert_workspace_entry
+        from core.ws.workspaces import upsert_workspace_entry
     except ImportError:
         print("[setup] Warning: core.config unavailable, skipping migration")
         return

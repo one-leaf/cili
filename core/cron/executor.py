@@ -14,7 +14,7 @@ from core.cron.runtime import cron_run_active
 from core.cron.sessions import ensure_cron_session
 from core.paths import SYSTEM_WORKSPACE_UUID
 from core.text_extract import message_text
-from core.workspace.workspaces import get_workspace_cwd
+from core.ws.workspaces import get_workspace_cwd
 
 if TYPE_CHECKING:  # 仅类型标注：SessionRunner 在装配点按需延迟导入
     from core.session.session_runner import SessionRunner
@@ -63,7 +63,7 @@ def _get_runner(workspace_uuid: str) -> "SessionRunner | None":
     from core.session.session_runner import SessionRunner
 
     try:
-        from core.workspace.workspace_migration_state import is_workspace_migrating
+        from core.ws.workspace_migration_state import is_workspace_migrating
 
         if is_workspace_migrating(workspace_uuid):
             return None

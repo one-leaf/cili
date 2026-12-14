@@ -16,7 +16,7 @@ from core.session.session import (
 )
 from core.text_extract import real_user_text
 from core.tools.base import Tool, ToolResult
-from core.workspace.workspaces import get_workspace_sessions_dir
+from core.ws.workspaces import get_workspace_sessions_dir
 
 
 class SessionSearchTool(Tool):

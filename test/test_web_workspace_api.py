@@ -45,7 +45,7 @@ class TestWorkspaceMigrationApi:
 
         from fastapi import HTTPException
 
-        import core.workspace.workspace_relocation as relocation
+        import core.ws.workspace_relocation as relocation
         import web.routes_workspace as routes
 
         def _raise(uuid, target):
@@ -122,7 +122,7 @@ class TestWorkspaceMigrationApi:
 
         from web.deps import require_workspace_data_dir
 
-        monkeypatch.setattr("core.workspace.workspace_migration_state.is_workspace_migrating", lambda uuid: True)
+        monkeypatch.setattr("core.ws.workspace_migration_state.is_workspace_migrating", lambda uuid: True)
         # deps 在函数内导入该符号，需让 system 条目存在以越过 404
         monkeypatch.setattr(
             "web.deps.find_workspace_entry", lambda uuid: {"uuid": uuid, "directory": "x"}
@@ -191,7 +191,7 @@ class TestCreateWorkspaceDefaults:
         from web.routes_workspace import CreateWorkspaceRequest, create_workspace
 
         monkeypatch.setattr(paths_mod, "workspaces_json_path", lambda: tmp_path / "workspaces.json")
-        monkeypatch.setattr("core.workspace.workspace_git.is_git_initialized", lambda uuid: False)
+        monkeypatch.setattr("core.ws.workspace_git.is_git_initialized", lambda uuid: False)
 
         inited = []
 
@@ -199,7 +199,7 @@ class TestCreateWorkspaceDefaults:
             inited.append(uuid)
             return True, "ok"
 
-        monkeypatch.setattr("core.workspace.workspace_git.init_workspace_git", _fake_init)
+        monkeypatch.setattr("core.ws.workspace_git.init_workspace_git", _fake_init)
 
         result = asyncio.run(create_workspace(
             CreateWorkspaceRequest(name="测试工作区", directory=str(tmp_path / "ws"))
@@ -217,8 +217,8 @@ class TestCreateWorkspaceDefaults:
         from web.routes_workspace import CreateWorkspaceRequest, create_workspace
 
         monkeypatch.setattr(paths_mod, "workspaces_json_path", lambda: tmp_path / "workspaces.json")
-        monkeypatch.setattr("core.workspace.workspace_git.is_git_initialized", lambda uuid: False)
-        monkeypatch.setattr("core.workspace.workspace_git.init_workspace_git", lambda uuid: (False, "Git 未安装"))
+        monkeypatch.setattr("core.ws.workspace_git.is_git_initialized", lambda uuid: False)
+        monkeypatch.setattr("core.ws.workspace_git.init_workspace_git", lambda uuid: (False, "Git 未安装"))
 
         result = asyncio.run(create_workspace(
             CreateWorkspaceRequest(name="测试工作区", directory=str(tmp_path / "ws"))

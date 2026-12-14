@@ -51,7 +51,7 @@ def prepare_environment() -> None:
 
     # 修复上次中断的工作区数据迁移（只做一致性收尾，不重新复制）
     try:
-        from core.workspace.workspace_relocation import recover_pending_migration
+        from core.ws.workspace_relocation import recover_pending_migration
 
         recover_pending_migration()
     except Exception as e:  # noqa: BLE001
@@ -59,7 +59,7 @@ def prepare_environment() -> None:
 
     # 旧布局 workspace/ → workspaces/（逐项迁移；幂等）
     try:
-        from core.workspace.workspace_relocation import migrate_layout_to_workspaces
+        from core.ws.workspace_relocation import migrate_layout_to_workspaces
 
         layout = migrate_layout_to_workspaces()
         if layout.get("moved"):
@@ -80,7 +80,7 @@ def prepare_environment() -> None:
     # Migrate old session format to new format (optional, skip if missing)
     try:
         from core.migration import migrate_sessions_dir
-        from core.workspace.workspaces import (
+        from core.ws.workspaces import (
             get_workspace_data_dir,
             load_workspaces_index,
         )
@@ -111,7 +111,7 @@ def prepare_environment() -> None:
     # 合并升级迁移（schema_version.json 幂等）：破坏性契约变更在 core/migrations/steps 登记
     try:
         from core.paths import data_dir, global_config_path, workspaces_json_path
-        from core.workspace.workspaces import get_workspace_data_dir
+        from core.ws.workspaces import get_workspace_data_dir
 
         DATA_DIR = data_dir()
         GLOBAL_CONFIG_PATH = global_config_path()

@@ -47,16 +47,16 @@ from core.session.session_owner import is_mine, owner_fields, owner_label
 from core.teen_mode import deny_message, get_teen_mode
 from core.text_extract import real_user_text
 from core.time_utils import now_str
-from core.workspace.workspace_relocation import (
+from core.ws.workspace_relocation import (
     MigrationError,
     cancel_workspace_migration,
     get_migration_status,
     start_workspace_migration,
 )
-from core.workspace.workspace_relocation import (
+from core.ws.workspace_relocation import (
     preflight_workspace_migration as preflight_workspace_relocation,
 )
-from core.workspace.workspaces import (
+from core.ws.workspaces import (
     find_workspace_entry,
     get_workspace_data_dir,
     get_workspace_meta,
@@ -196,7 +196,7 @@ async def create_workspace(request: CreateWorkspaceRequest):
     # Create .cili data directory (workspace-local, mirrors directory in index)
     ws_data_dir = get_workspace_data_dir(workspace_uuid)
     ws_data_dir.mkdir(parents=True, exist_ok=True)
-    from core.workspace.layout_migration import write_layout_marker
+    from core.ws.layout_migration import write_layout_marker
     write_layout_marker(ws_data_dir)
     (ws_data_dir / "config" / "approval_rules").mkdir(parents=True, exist_ok=True)
     (ws_data_dir / "config" / "sensitive_words" / "rules").mkdir(parents=True, exist_ok=True)
@@ -208,7 +208,7 @@ async def create_workspace(request: CreateWorkspaceRequest):
     # 默认开启版本管理：立即初始化 Git 仓库（子进程阻塞，放线程执行；
     # 失败不阻断创建——首个回合结束的自动提交会再次尝试）
     try:
-        from core.workspace.workspace_git import init_workspace_git, is_git_initialized
+        from core.ws.workspace_git import init_workspace_git, is_git_initialized
         if not await asyncio.to_thread(is_git_initialized, workspace_uuid):
             ok, msg = await asyncio.to_thread(init_workspace_git, workspace_uuid)
             if not ok:
@@ -367,7 +367,7 @@ async def update_git_settings(workspace_uuid: str, request: GitSettingsRequest):
     # 如果启用且未初始化，自动初始化 Git 仓库；已有仓库补齐 .gitignore
     init_result = None
     if request.git_enabled:
-        from core.workspace.workspace_git import (
+        from core.ws.workspace_git import (
             ensure_workspace_gitignore,
             init_workspace_git,
             is_git_initialized,
@@ -381,7 +381,7 @@ async def update_git_settings(workspace_uuid: str, request: GitSettingsRequest):
     # 设置远程仓库（三个字段任一变化则更新）
     remote_result = None
     if request.git_remote_url is not None or request.git_username is not None or request.git_token is not None:
-        from core.workspace.workspace_git import get_git_remote_info, set_git_remote
+        from core.ws.workspace_git import get_git_remote_info, set_git_remote
         remote_url = request.git_remote_url or ""
         username = request.git_username or ""
         token = request.git_token or ""
@@ -410,7 +410,7 @@ async def get_git_status(workspace_uuid: str):
     if not find_workspace_entry(workspace_uuid):
         raise HTTPException(status_code=404, detail="Workspace not found")
 
-    from core.workspace.workspace_git import (
+    from core.ws.workspace_git import (
         get_git_remote_info,
         get_workspace_git_status,
     )
@@ -426,7 +426,7 @@ async def git_pull(workspace_uuid: str):
     if not find_workspace_entry(workspace_uuid):
         raise HTTPException(status_code=404, detail="Workspace not found")
 
-    from core.workspace.workspace_git import git_pull as do_pull
+    from core.ws.workspace_git import git_pull as do_pull
     ok, msg = await asyncio.to_thread(do_pull, workspace_uuid)
     if not ok:
         raise HTTPException(status_code=400, detail=msg)
@@ -440,7 +440,7 @@ async def git_push(workspace_uuid: str):
     if not find_workspace_entry(workspace_uuid):
         raise HTTPException(status_code=404, detail="Workspace not found")
 
-    from core.workspace.workspace_git import git_push as do_push
+    from core.ws.workspace_git import git_push as do_push
     ok, msg = await asyncio.to_thread(do_push, workspace_uuid)
     if not ok:
         raise HTTPException(status_code=400, detail=msg)

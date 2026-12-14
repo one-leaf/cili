@@ -47,7 +47,7 @@ from core.teen_mode import TeenModeDenied, get_teen_mode
 from core.tool_output import resolve_tool_results_for_context
 from core.turn.turn_dispatch import PreparedTurn, prepare_turn
 from core.turn.turn_queue import QueuedTurn, QueueError, merge_queued_turns, turn_queue
-from core.workspace.workspaces import get_workspace_sessions_dir
+from core.ws.workspaces import get_workspace_sessions_dir
 from web import presence
 from web.deps import (
     _SAFE_ID_RE,

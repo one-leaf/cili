@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-import core.workspace.layout_migration as lm
+import core.ws.layout_migration as lm
 
 
 def _write(path: Path, text: str = "x") -> None:

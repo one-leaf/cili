@@ -26,7 +26,7 @@ logger = logging.getLogger(__name__)
 
 
 def _sessions_dir(workspace_uuid: str) -> Path:
-    from core.workspace.workspaces import get_workspace_sessions_dir
+    from core.ws.workspaces import get_workspace_sessions_dir
 
     return get_workspace_sessions_dir(workspace_uuid)
 
@@ -166,8 +166,8 @@ def bind_workspace(account: AccountState, chat_id: str, cfg) -> ChatState:
     绑定失效（会话被删）时清空会话与 pin——**不再回退到「工作区最新会话」**，
     那条旧路径正是 QQ/微信串进 Web 会话的来源。
     """
-    from core.workspace.workspace_migration import ensure_default_workspace
-    from core.workspace.workspaces import find_workspace_entry
+    from core.ws.workspace_migration import ensure_default_workspace
+    from core.ws.workspaces import find_workspace_entry
 
     def _valid_ws(uuid: str) -> bool:
         return bool(uuid) and find_workspace_entry(uuid) is not None

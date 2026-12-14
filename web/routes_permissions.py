@@ -18,7 +18,7 @@ from core.paths import data_dir
 from core.permission_settings import PermissionConfig
 from core.security.permission_rules import PermissionRules, new_rule_id
 from core.time_utils import now_str
-from core.workspace.workspaces import get_workspace_data_dir, load_workspaces_index
+from core.ws.workspaces import get_workspace_data_dir, load_workspaces_index
 from web.deps import (
     reload_all_runners,
     require_workspace_data_dir,

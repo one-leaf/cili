@@ -13,7 +13,8 @@ logger = logging.getLogger(__name__)
 
 # 版本控制目录：任意层级都不备份/覆盖（.cili/memory/.git 等嵌套仓库同属此列）。
 # 与 exclude_dirs（data/workspace/workspaces 等用户数据目录，只在顶层生效）区分开：
-# 数据目录名可能撞上代码包内的同名子包（如 core/workspace/），不能按名字逐层匹配。
+# 数据目录名可能撞上代码包内的同名子包（如 core/ws 改名前的 core/workspace/），
+# 不能按名字逐层匹配。
 _VCS_DIRS = {".git"}
 
 
@@ -41,7 +42,7 @@ def _copy_tree(src: str, dst: str, exclude_dirs: set[str],
 
     exclude_dirs 是用户数据目录名（data / workspace / workspaces / .git），
     只在根目录那一层生效；若按名字在任意层级匹配，代码包内同名子目录
-    （如 core/workspace/）会被整体跳过而不覆盖。
+    （core/workspace 因此曾整体跳过而不覆盖，后改名 core/ws）会被误跳过。
 
     内容未变的文件跳过写入（scripts/upgrade.ps1 用同样的规则，避免两套升级
     路径对同一份代码反复改写），避免改写未变更文件的 mtime，也减少对运行中
@@ -75,7 +76,7 @@ def _missing_files(src: str, dst: str, exclude_dirs: set[str]) -> list[str]:
     """src 中存在、dst 中缺失的文件（相对 src 的路径，至多 20 条）。
 
     升级覆盖后的完整性校验：任何包内文件没落到目标目录都说明覆盖不完整
-    （旧版曾因排除名单按名字逐层匹配而漏掉 core/workspace/），应当回滚。
+    （旧版曾因排除名单按名字逐层匹配而漏掉整个包），应当回滚。
     exclude_dirs 与 _copy_tree 一致，只跳过顶层目录。
     """
     missing: list[str] = []

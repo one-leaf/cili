@@ -1,6 +1,6 @@
 """工作区迁移的运行时状态（迁移中标记 + 迁移前配置备份）。
 
-从 ``core.workspace.workspace_relocation`` 拆出：只被「判断能否开始一轮会话」的模块
+从 ``core.ws.workspace_relocation`` 拆出：只被「判断能否开始一轮会话」的模块
 （session_registry / cron.executor / web 路由）导入，不应为了一个布尔标记
 依赖整个迁移编排模块。编排模块反过来导入这里。
 

@@ -41,7 +41,7 @@ def migrate_session_file(session_file: Path, workspace_uuid: str | None = None) 
         return False
 
     if workspace_uuid is None:
-        from core.workspace.workspaces import workspace_uuid_for_sessions_dir
+        from core.ws.workspaces import workspace_uuid_for_sessions_dir
         workspace_uuid = workspace_uuid_for_sessions_dir(session_file.parent.parent)
 
     modified = False
@@ -352,7 +352,7 @@ def migrate_legacy_data_dir_tools_and_cron() -> None:
     into the system workspace's local directories. Idempotent — skips if already done.
     """
 
-    from core.workspace.workspaces import get_system_workspace_data_dir
+    from core.ws.workspaces import get_system_workspace_data_dir
 
     old_tools_dir = paths.data_dir() / "tools"
     old_cron_dir = paths.data_dir() / "cron.d"

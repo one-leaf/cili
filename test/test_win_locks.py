@@ -43,7 +43,7 @@ def test_detect_process_cwd_inside(tmp_path):
 
 def test_log_holders_only_for_lock_winerrors(monkeypatch, tmp_path):
     """只有 WinError 5/32 的 OSError 才触发占用诊断。"""
-    from core.workspace import workspace_relocation as relocation
+    from core.ws import workspace_relocation as relocation
 
     calls = []
     monkeypatch.setattr(

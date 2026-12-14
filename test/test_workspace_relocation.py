@@ -12,8 +12,8 @@ import pytest
 
 import core.config as config_mod
 import core.paths as paths_mod
-import core.workspace.workspace_migration_state as migration_state
-import core.workspace.workspace_relocation as relocation
+import core.ws.workspace_migration_state as migration_state
+import core.ws.workspace_relocation as relocation
 
 
 @pytest.fixture
@@ -127,6 +127,47 @@ def test_preflight_rejects_target_inside_source(env):
     _root, src = env
     plan = relocation.preflight_workspace_migration("w1", str(src / "sub"))
     assert any("内部" in item for item in plan["blockers"])
+
+
+def test_preflight_rejects_empty_directory(env):
+    """索引里的 directory 为空时拒绝，而不是把进程 cwd 当成工作区去搬"""
+    _root, _src = env
+    config_mod.upsert_workspace_entry({
+        "uuid": "w2", "workspace_name": "empty", "directory": "",
+        "git_enabled": False, "memory_enabled": False,
+    })
+    with pytest.raises(relocation.MigrationError) as exc:
+        relocation.preflight_workspace_migration("w2", str(_root / "workspaces" / "x"))
+    assert "未配置" in str(exc.value)
+
+
+def test_preflight_missing_target_drive_does_not_raise(env, monkeypatch):
+    """目标盘不存在时给出 blocker，而不是 disk_usage 抛 FileNotFoundError"""
+    def _raise(path):
+        raise FileNotFoundError(3, "系统找不到指定的路径")
+
+    monkeypatch.setattr(relocation, "_existing_ancestor", lambda p: Path("Q:/"))
+    monkeypatch.setattr(relocation.shutil, "disk_usage", _raise)
+
+    plan = relocation.preflight_workspace_migration("w1", "Q:/ws/moved")
+    assert any("父路径不是目录" in item for item in plan["blockers"])
+
+
+def test_is_empty_skeleton_accepts_cili_sessions(tmp_path):
+    """真实工作区骨架是 <ws>/.cili/sessions，应被识别为空骨架"""
+    skeleton = tmp_path / "skel"
+    (skeleton / ".cili" / "sessions").mkdir(parents=True)
+    assert relocation._is_empty_skeleton(skeleton) is True
+
+    (skeleton / ".cili" / "sessions" / "s1.json").write_text("{}", encoding="utf-8")
+    assert relocation._is_empty_skeleton(skeleton) is False
+
+
+def test_is_empty_skeleton_rejects_other_cili_dirs(tmp_path):
+    """.cili 下除 sessions 以外的目录不算骨架"""
+    other = tmp_path / "other"
+    (other / ".cili" / "memory").mkdir(parents=True)
+    assert relocation._is_empty_skeleton(other) is False
 
 
 def test_preflight_rejects_insufficient_space(env, monkeypatch):
@@ -332,7 +373,7 @@ def test_layout_migration_logs_holders_on_lock(layout_env, monkeypatch, caplog):
 
     monkeypatch.setattr(relocation, "_move_path", _locked)
 
-    with caplog.at_level(logging.WARNING, logger="core.workspace.workspace_relocation"):
+    with caplog.at_level(logging.WARNING, logger="core.ws.workspace_relocation"):
         result = relocation.migrate_layout_to_workspaces()
 
     assert result["skipped"], "占用时全部迁移项应跳过"

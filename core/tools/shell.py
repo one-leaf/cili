@@ -331,7 +331,7 @@ class ShellMixin:
         可写的临时目录（data/tmp 已废弃，技能脚本通过 $CILI_TMP 引用）。
         """
         try:
-            from core.workspace.workspaces import get_workspace_data_dir
+            from core.ws.workspaces import get_workspace_data_dir
             tmp_dir = get_workspace_data_dir(workspace_uuid) / "tmp"
             tmp_dir.mkdir(parents=True, exist_ok=True)
             return str(tmp_dir)

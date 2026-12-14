@@ -30,7 +30,7 @@ from core.security.teen_primitives import (  # noqa: F401 —— 兼容旧导入
     _parse_windows,
     _verify_password,
 )
-from core.workspace.workspaces import find_workspace_entry, load_workspaces_index
+from core.ws.workspaces import find_workspace_entry, load_workspaces_index
 
 logger = logging.getLogger(__name__)
 

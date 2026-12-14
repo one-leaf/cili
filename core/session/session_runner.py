@@ -50,7 +50,7 @@ from core.tools.permission import (
 )
 from core.turn.exec_state import TERMINAL, ExecPhase, ExecStatus, is_terminal
 from core.turn.handoff import user_input_text
-from core.workspace.workspaces import get_workspace_data_dir, get_workspace_sessions_dir
+from core.ws.workspaces import get_workspace_data_dir, get_workspace_sessions_dir
 
 from .base_session_runner import BaseSessionRunner
 from .session import (
@@ -1062,7 +1062,7 @@ class SessionRunner(BaseSessionRunner):
         snapshot = self.get_valid_messages(strip_meta=False)
         # 工具输出/图片附件已迁到 cache；fork 复制到自己的 cache，并重写 image_refs。
         try:
-            from core.workspace.workspace_layout import tool_output_dir
+            from core.ws.workspace_layout import tool_output_dir
             src_key = str(getattr(self, "_session_id", "") or self.current_session_id or "")
             src_cache = tool_output_dir(self.workspace_uuid, src_key)
             dst_cache = tool_output_dir(self.workspace_uuid, store.session_id)

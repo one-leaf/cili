@@ -89,7 +89,7 @@ class InboundHandler:
         if not inbound.media:
             return [], 0
 
-        from core.workspace.workspaces import find_workspace_entry
+        from core.ws.workspaces import find_workspace_entry
 
         entry = find_workspace_entry(chat.workspace_uuid) or {}
         ws_dir = Path(entry.get("directory") or ".")
@@ -178,7 +178,7 @@ class InboundHandler:
 
     async def _deliver_outbox(self, runner, user_id: str, key: str, chat) -> None:
         """回合末交付 ``send_user_file`` 登记的文件（统一骨架见 common）。"""
-        from core.workspace.workspaces import find_workspace_entry
+        from core.ws.workspaces import find_workspace_entry
 
         entry = find_workspace_entry(chat.workspace_uuid) or {}
         workspace_root = str(entry.get("directory") or "")

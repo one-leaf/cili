@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import core.workspace.workspace_layout as layout
+import core.ws.workspace_layout as layout
 
 
 def test_layout_paths(tmp_path, monkeypatch):

@@ -82,7 +82,7 @@ def _get_cache_dir() -> Path:
 
 def workspace_cache_dir(workspace_uuid: str) -> Path:
     """工作区级 PDF 预览缓存目录：{workspace}/.cili/cache/pdf/。"""
-    from core.workspace.workspaces import get_workspace_data_dir
+    from core.ws.workspaces import get_workspace_data_dir
 
     d = get_workspace_data_dir(workspace_uuid) / "cache" / "pdf"
     d.mkdir(parents=True, exist_ok=True)

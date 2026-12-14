@@ -40,7 +40,7 @@ def _messages(output_path: str = "", content=None,
 
 def _write_cache_output(path: Path, tool_use_id: str) -> Path:
     """把工具输出写进新布局（cache/tool_output/{session}/）。"""
-    from core.workspace.workspace_layout import tool_output_dir
+    from core.ws.workspace_layout import tool_output_dir
 
     out_dir = tool_output_dir("test", SID)
     out_dir.mkdir(parents=True, exist_ok=True)

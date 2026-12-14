@@ -9,8 +9,8 @@ import pytest
 
 import core.config as config_mod
 import core.paths as paths_mod
-import core.workspace.workspace_migration as workspace_migration
-import core.workspace.workspaces as workspaces_mod
+import core.ws.workspace_migration as workspace_migration
+import core.ws.workspaces as workspaces_mod
 from core.paths import (
     reset_project_root,
     resolve_storage_path,
@@ -31,7 +31,7 @@ def project(tmp_path, monkeypatch):
     monkeypatch.setattr(config_mod, "WORKSPACES_JSON", root / "data" / "workspaces.json")
     monkeypatch.delenv("CILI_WORKSPACES_ROOT", raising=False)
     set_project_root(root)
-    # 查询实现已移到 core.workspace.workspaces，经 core.paths 取路径；两处重定向保持一致。
+    # 查询实现已移到 core.ws.workspaces，经 core.paths 取路径；两处重定向保持一致。
     monkeypatch.setattr(paths_mod, "data_dir", lambda: root / "data")
     monkeypatch.setattr(paths_mod, "global_config_path", lambda: root / "data" / "setting.json")
     monkeypatch.setattr(paths_mod, "workspaces_json_path", lambda: root / "data" / "workspaces.json")
@@ -83,6 +83,20 @@ def test_index_saves_relative_and_loads_absolute(project, tmp_path):
     loaded = workspaces_mod.load_index(index, root=project)
     assert loaded[0]["directory"] == str(inside)
     assert loaded[1]["directory"] == str(outside)
+
+
+def test_load_index_drops_non_object_entries(project, tmp_path, caplog):
+    """手改索引里的 null/字符串条目被剔除，不让 entry.get 抛 AttributeError"""
+    index = project / "data" / "workspaces.json"
+    index.write_text(json.dumps([
+        None,
+        "garbage",
+        {"uuid": "a", "workspace_name": "Default", "directory": str(project / "workspaces" / "d")},
+    ]), encoding="utf-8")
+
+    loaded = workspaces_mod.load_index(index, root=project)
+    assert [e["uuid"] for e in loaded] == ["a"]
+    assert workspaces_mod.find_entry(index, "a", root=project)["uuid"] == "a"
 
 
 def test_upsert_entry_roundtrip(project):

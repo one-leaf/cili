@@ -119,7 +119,7 @@ class SessionRegistry:
         cron 共用此池，逐个入口挂守卫必有遗漏，这里是最后防线）。
         """
         get_teen_mode().guard_workspace(workspace_uuid, source="registry")
-        from core.workspace.workspace_migration_state import is_workspace_migrating
+        from core.ws.workspace_migration_state import is_workspace_migrating
 
         if is_workspace_migrating(workspace_uuid):
             raise RuntimeError("工作区数据迁移中，请稍后重试")
@@ -182,7 +182,7 @@ class SessionRegistry:
         （工作流等宿主自建的 runner）。
         """
         get_teen_mode().guard_workspace(workspace_uuid, source="registry")
-        from core.workspace.workspace_migration_state import is_workspace_migrating
+        from core.ws.workspace_migration_state import is_workspace_migrating
 
         if is_workspace_migrating(workspace_uuid):
             raise RuntimeError("工作区数据迁移中，请稍后重试")

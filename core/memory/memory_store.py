@@ -255,7 +255,7 @@ def cleanup_all_memory_git() -> int:
     引发并发锁冲突。返回删除的目录总数。
     """
     from core.paths import SYSTEM_WORKSPACE_UUID, system_data_dir
-    from core.workspace.workspaces import get_workspace_data_dir, load_workspaces_index
+    from core.ws.workspaces import get_workspace_data_dir, load_workspaces_index
 
     removed = 0
     system_memory = system_data_dir() / "memory"

@@ -21,7 +21,7 @@ from core.textbooks import (
     textbook_tasks,
 )
 from core.textbooks.markdown_copy import copy_textbook_markdown
-from core.workspace.workspaces import get_workspace_data_dir, get_workspace_meta
+from core.ws.workspaces import get_workspace_data_dir, get_workspace_meta
 from web.deps import _SAFE_ID_RE, teen_guard
 
 router = APIRouter()
