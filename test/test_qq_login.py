@@ -21,7 +21,7 @@ from qqbot_agent_sdk.onboard import BindStatus, _BindPollResult
 @pytest.fixture
 def fresh_store():
     """全新 store 实例（不与其它用例共享内存会话）。"""
-    from interfaces.qq.login import QQLoginStore
+    from core.interfaces.qq.login import QQLoginStore
     return QQLoginStore()
 
 

@@ -541,7 +541,10 @@ class TestWaitForTimeoutAlignment:
     """wait_for 的等待必须小于 worker 预算，否则结果被丢弃、线程继续被占住。"""
 
     def test_clamps_model_timeout_to_worker_budget(self):
-        from core.browser.browser_service import _WAIT_FOR_MAX_TIMEOUT_MS, BrowserService
+        from core.browser.browser_service import (
+            _WAIT_FOR_MAX_TIMEOUT_MS,
+            BrowserService,
+        )
 
         service = BrowserService.__new__(BrowserService)
         captured = {}
@@ -612,7 +615,12 @@ class TestWorkerTimeoutMessaging:
 
 
 class TestWorkerRecovery:
-    """超时自愈：只复位超时会话的 worker，共享 Chrome 与其他会话不受影响。"""
+    """超时自愈：杀 Chrome 打断卡死调用，再换代 worker。
+
+    为什么必须杀 Chrome：Playwright sync 调用阻塞在协议层时（原生弹窗/冻结
+    渲染器），外部无法中断它。只把会话的 ``playwright`` 引用置 None 再换代，
+    新线程仍会连回同一个卡死的 CDP，第二次调用照旧超时（实测连续两次 60s，
+    只有手动 reset 能恢复）。"""
 
     def test_timeout_recovers_and_restarts_wedged_worker(self):
         import threading as _threading
@@ -637,7 +645,7 @@ class TestWorkerRecovery:
             while service._worker_generation < 2 and time.time() < deadline:
                 time.sleep(0.01)
 
-        assert not kill.called, "超时只复位本会话，不应杀共享 Chrome"
+        assert kill.called, "卡死调用的唯一打断手段是让 Chrome 消失"
         assert service._worker_generation >= 2, "卡死的线程应被换代重建"
         assert service._worker_thread is not None and service._worker_thread.is_alive()
 
@@ -805,7 +813,7 @@ class TestAttachedBrowserLifecycle:
 
 
 class TestSessionIsolation:
-    """Phase 3：会话各自的 tab 池 / worker；超时只复位本会话。"""
+    """会话各自的 tab 池 / worker；超时会换代本会话并重启共享 Chrome。"""
 
     def test_sessions_have_separate_tabs_and_workers(self):
         from core.browser.browser_service import BrowserService
@@ -855,7 +863,10 @@ class TestSessionIsolation:
             block.wait(10)
             return "late"
 
-        with patch.object(mod, "_RECOVERY_WORKER_GRACE_S", 0.1):
+        # 恢复会杀 Chrome（打断卡死调用的唯一手段）；这里 patch 掉，避免
+        # 真实进程探测（PowerShell 反查 profile 要数秒）拖过等待窗口。
+        with patch.object(mod, "_RECOVERY_WORKER_GRACE_S", 0.1), \
+                patch.object(service, "_kill_chrome_internal", return_value=False):
             with pytest.raises(TimeoutError):
                 service._run_in_worker(stuck, timeout=0.2, session_key="session-a")
 
@@ -864,6 +875,8 @@ class TestSessionIsolation:
                 time.sleep(0.01)
 
         assert a.worker.generation >= 2
+        # 杀不到 Chrome 时共享浏览器仍然存活，只能复位超时的那个会话；
+        # 会话 B 的 page 池与连接必须原样保留（不换代、不重建）。
         assert b.worker.generation == 0
         # 会话 B 的 worker 仍可正常执行
         assert service._run_in_worker(lambda: "ok", timeout=5,

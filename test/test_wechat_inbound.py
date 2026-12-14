@@ -32,11 +32,11 @@ def _isolated_data_dirs(tmp_path, monkeypatch):
 
 
 def _runtime(*, cursor: str = "", cfg: dict | None = None):
-    from interfaces.wechat.account import WechatAccount
-    from interfaces.wechat.config import WechatConfig
-    from interfaces.wechat.context_token import ContextTokenStore
-    from interfaces.wechat.runtime import WechatRuntime
-    from interfaces.wechat.state import WechatAccountState
+    from core.interfaces.wechat.account import WechatAccount
+    from core.interfaces.wechat.config import WechatConfig
+    from core.interfaces.wechat.context_token import ContextTokenStore
+    from core.interfaces.wechat.runtime import WechatRuntime
+    from core.interfaces.wechat.state import WechatAccountState
 
     return WechatRuntime(
         account_id="acc1",
@@ -103,20 +103,20 @@ def _text_msg(text: str, *, mid: str = "m1", sender: str = "u1",
 
 class TestWechatState:
     def test_roundtrip(self):
-        from interfaces.wechat.state import WechatAccountState, WechatChatState
+        from core.interfaces.wechat.state import WechatAccountState, WechatChatState
         acct = WechatAccountState(
             owner="u1", chats={"u1": WechatChatState(workspace_uuid="w1", session_id="s1")}
         )
         assert WechatAccountState.from_dict(acct.to_dict()) == acct
 
     def test_from_dict_tolerates_junk(self):
-        from interfaces.wechat.state import WechatAccountState
+        from core.interfaces.wechat.state import WechatAccountState
         assert WechatAccountState.from_dict(None) == WechatAccountState()
         assert WechatAccountState.from_dict({"owner": 123}).owner == "123"
 
     def test_save_and_load_per_account(self, tmp_path, monkeypatch):
         monkeypatch.setattr(paths_mod, "data_dir", lambda: tmp_path)
-        from interfaces.wechat.state import (
+        from core.interfaces.wechat.state import (
             WechatAccountState,
             WechatChatState,
             load_account_state,
@@ -131,14 +131,14 @@ class TestWechatState:
 
     def test_load_missing_returns_empty(self, tmp_path, monkeypatch):
         monkeypatch.setattr(paths_mod, "data_dir", lambda: tmp_path)
-        from interfaces.wechat.state import load_account_state
+        from core.interfaces.wechat.state import load_account_state
         assert load_account_state("acc1").is_empty()
 
     def test_legacy_flat_file_compat(self, tmp_path, monkeypatch):
         """旧扁平文件（单账号）在迁移前按兼容读解析：owner 即聊天键。"""
         monkeypatch.setattr(paths_mod, "data_dir", lambda: tmp_path)
         from core.fs_utils import atomic_write_json
-        from interfaces.wechat.state import load_account_state, state_path
+        from core.interfaces.wechat.state import load_account_state, state_path
 
         atomic_write_json(
             state_path(), {"owner_user_id": "u1", "workspace_uuid": "w1", "session_id": "s1"}
@@ -154,24 +154,24 @@ class TestWechatState:
 
 class TestOwnerTracker:
     def _tracker(self, account):
-        from interfaces.common.owner import OwnerTracker
+        from core.interfaces.common.owner import OwnerTracker
         return OwnerTracker(account)
 
     def test_binds_first_sender(self):
-        from interfaces.wechat.state import WechatAccountState
+        from core.interfaces.wechat.state import WechatAccountState
         account = WechatAccountState()
         assert self._tracker(account).track("u1") is True
         assert account.owner == "u1"
         assert self._tracker(account).owner == "u1"
 
     def test_refreshes_when_sender_changes(self):
-        from interfaces.wechat.state import WechatAccountState
+        from core.interfaces.wechat.state import WechatAccountState
         account = WechatAccountState(owner="u1")
         assert self._tracker(account).track("u2") is True
         assert account.owner == "u2"
 
     def test_empty_sender_rejected(self):
-        from interfaces.wechat.state import WechatAccountState
+        from core.interfaces.wechat.state import WechatAccountState
         assert self._tracker(WechatAccountState()).track("") is False
 
 
@@ -180,38 +180,38 @@ class TestOwnerTracker:
 
 class TestCommands:
     def test_parse(self):
-        from interfaces.wechat.commands import parse
+        from core.interfaces.wechat.commands import parse
         assert parse("/w 2") == ("w", "2")
         assert parse("/HELP") == ("help", "")
         assert parse("普通消息") is None
         assert parse("") is None
 
     def test_aliases_point_to_same_command(self):
-        from interfaces.wechat.commands import build_commands
+        from core.interfaces.wechat.commands import build_commands
         table = build_commands()
         assert table["h"] is table["help"]
         assert table["w"] is table["workspace"]
         assert table["s"] is table["session"]
 
     def test_unique_commands_dedupes_aliases(self):
-        from interfaces.wechat.commands import unique_commands
+        from core.interfaces.wechat.commands import unique_commands
         names = [c.name for c in unique_commands()]
         assert names == ["h", "w", "s", "new", "mode", "status", "stop"]
 
     def test_unknown_command(self):
         rt = _runtime()
-        from interfaces.wechat.commands import dispatch
+        from core.interfaces.wechat.commands import dispatch
         out = asyncio.run(dispatch(rt, rt.state, "u1", "/bogus"))
         assert "未知指令" in out
 
     def test_non_command_returns_none(self):
         rt = _runtime()
-        from interfaces.wechat.commands import dispatch
+        from core.interfaces.wechat.commands import dispatch
         assert asyncio.run(dispatch(rt, rt.state, "u1", "你好")) is None
 
     def test_help_lists_commands(self):
         rt = _runtime()
-        from interfaces.wechat.commands import dispatch
+        from core.interfaces.wechat.commands import dispatch
         out = asyncio.run(dispatch(rt, rt.state, "u1", "/h"))
         assert "可用指令" in out
         assert "/status" in out
@@ -220,7 +220,7 @@ class TestCommands:
         rt = _runtime()
         rt.state.owner = "u1"
         rt.outbound = _FakeOutbound(budget=5, deferred=2)
-        from interfaces.wechat.commands import dispatch
+        from core.interfaces.wechat.commands import dispatch
         out = asyncio.run(dispatch(rt, rt.state, "u1", "/status"))
         assert "u1" in out
         assert "本轮剩余发送条数：5" in out
@@ -228,7 +228,7 @@ class TestCommands:
 
     def test_workspace_locked_rejects_w(self):
         """锁定工作空间的账号：/w 拒绝执行且不改绑定（设计 §3.5）。"""
-        from interfaces.wechat.commands import dispatch
+        from core.interfaces.wechat.commands import dispatch
         rt = _runtime(cfg={"workspace_locked": True, "default_workspace_uuid": "test"})
         rt.state.chat("u1").workspace_uuid = "test"
         out = asyncio.run(dispatch(rt, rt.state, "u1", "/w"))
@@ -241,7 +241,7 @@ class TestCommands:
 
 class TestPoller:
     def _poller(self, responses, *, cursor: str = ""):
-        from interfaces.wechat.poller import Poller
+        from core.interfaces.wechat.poller import Poller
         rt = _runtime(cursor=cursor)
         client = _FakeClient(responses)
         rt.client = client
@@ -292,7 +292,7 @@ class TestPoller:
 
     def test_persists_cursor(self, tmp_path, monkeypatch):
         """游标丢了重启会把积压消息重收一遍。"""
-        import interfaces.wechat.account as account_mod
+        import core.interfaces.wechat.account as account_mod
         monkeypatch.setattr(paths_mod, "data_dir", lambda: tmp_path)
         account_mod.save_account("acc1", account_mod.WechatAccount(bot_token="tok"))
 
@@ -304,7 +304,7 @@ class TestPoller:
 
     def test_auth_error_stops_and_propagates(self):
         """-14 → 轮询停掉并向上抛，由服务层提示重新扫码。"""
-        from interfaces.wechat.protocol import WechatAuthError
+        from core.interfaces.wechat.protocol import WechatAuthError
         poller, client, _, _ = self._poller([])
 
         async def boom(cursor):
@@ -316,7 +316,7 @@ class TestPoller:
         assert poller.running is False
 
     def test_notifies_lifecycle(self, monkeypatch):
-        import interfaces.wechat.poller as poller_mod
+        import core.interfaces.wechat.poller as poller_mod
         poller, client, _, _ = self._poller([{"get_updates_buf": "c1", "msgs": []}])
 
         async def stop_now(delay):
@@ -329,7 +329,7 @@ class TestPoller:
         assert client.notify_calls == ["start", "stop"]
 
     def test_backoff_grows_after_repeated_failures(self, monkeypatch):
-        import interfaces.wechat.poller as poller_mod
+        import core.interfaces.wechat.poller as poller_mod
         poller, client, _, _ = self._poller([])
 
         async def boom(cursor):
@@ -355,7 +355,7 @@ class TestPoller:
 
 class TestMediaHelpers:
     def test_infer_upload_type(self):
-        from interfaces.wechat import media
+        from core.interfaces.wechat import media
         assert media.infer_upload_type("a.png")[:2] == (
             media.UPLOAD_MEDIA_IMAGE, media.ITEM_IMAGE,
         )
@@ -364,7 +364,7 @@ class TestMediaHelpers:
         )
 
     def test_validate_media_path_rejects_outside_and_missing(self, tmp_path):
-        from interfaces.wechat.media import MediaError, validate_media_path
+        from core.interfaces.wechat.media import MediaError, validate_media_path
         inside = tmp_path / "a.txt"
         inside.write_text("x")
         assert validate_media_path(inside, tmp_path) == inside
@@ -377,7 +377,7 @@ class TestMediaHelpers:
             validate_media_path(tmp_path / "missing.txt", tmp_path)
 
     def test_sniff_image_mime(self, tmp_path):
-        from interfaces.wechat.media import _sniff_image_mime
+        from core.interfaces.wechat.media import _sniff_image_mime
         png = tmp_path / "a"
         png.write_bytes(b"\x89PNG\r\n\x1a\n" + b"0" * 8)
         assert _sniff_image_mime(png) == "image/png"
@@ -389,9 +389,9 @@ class TestMediaHelpers:
     def test_download_media_decrypts_and_sniffs(self, tmp_path, monkeypatch):
         """入站图片：下载 → AES-ECB 解密 → 落盘 → 按魔数判类型。"""
         import core.media_fetch as mf
-        from interfaces.wechat.config import WechatConfig
-        from interfaces.wechat.media import download_media
-        from interfaces.wechat.protocol import MediaRef, aes_ecb_encrypt
+        from core.interfaces.wechat.config import WechatConfig
+        from core.interfaces.wechat.media import download_media
+        from core.interfaces.wechat.protocol import MediaRef, aes_ecb_encrypt
 
         # SSRF 校验会解析域名；测试里固定成公网地址
         monkeypatch.setattr(mf.socket, "getaddrinfo", lambda host, port, *a, **kw: [
@@ -424,9 +424,9 @@ class TestMediaHelpers:
     def test_download_media_requires_key_for_non_image(self, tmp_path, monkeypatch):
         """非图片必须能解密，没 key 就没法用（官方插件同样放弃）。"""
         import core.media_fetch as mf
-        from interfaces.wechat.config import WechatConfig
-        from interfaces.wechat.media import download_media
-        from interfaces.wechat.protocol import MediaRef
+        from core.interfaces.wechat.config import WechatConfig
+        from core.interfaces.wechat.media import download_media
+        from core.interfaces.wechat.protocol import MediaRef
 
         monkeypatch.setattr(mf.socket, "getaddrinfo", lambda host, port, *a, **kw: [
             (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 0)),
@@ -469,7 +469,7 @@ class TestResolveAnswer:
             self.session = TestResolveAnswer._Session(questions)
 
     def _resolve(self, questions, content):
-        from interfaces.common.ask_user import resolve_answer
+        from core.interfaces.common.ask_user import resolve_answer
         return resolve_answer(self._Runner(questions), content)
 
     def test_single_question_maps_number_to_label(self):
@@ -499,5 +499,5 @@ class TestResolveAnswer:
         class _Empty:
             class session:  # noqa: N801
                 messages = []
-        from interfaces.common.ask_user import resolve_answer
+        from core.interfaces.common.ask_user import resolve_answer
         assert resolve_answer(_Empty(), "1") == "1"

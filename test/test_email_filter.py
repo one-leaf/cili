@@ -3,7 +3,7 @@
 import email
 from email.message import EmailMessage
 
-from interfaces.email.filter import (
+from core.interfaces.email.filter import (
     RateLimiter,
     SeenIds,
     check_headers,

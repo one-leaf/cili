@@ -22,7 +22,7 @@ from core.session.session import SessionStore, read_meta
 @pytest.fixture()
 def ws(tmp_path, monkeypatch):
     """把工作区数据目录与工作区解析都指向临时目录，返回工作区 uuid。"""
-    import interfaces.common.commands as common_commands
+    import core.interfaces.common.commands as common_commands
 
     uuid = "ws-test"
 
@@ -67,7 +67,7 @@ def _meta(tmp_path, sid, uuid="ws-test") -> dict:
 
 
 def _resolve(account, chat_id, cfg, *, channel="qq", account_id="acc1", title="QQ 会话"):
-    from interfaces.common.session_routing import resolve_turn_session
+    from core.interfaces.common.session_routing import resolve_turn_session
 
     return resolve_turn_session(
         account, chat_id, cfg,
@@ -80,7 +80,7 @@ def _resolve(account, chat_id, cfg, *, channel="qq", account_id="acc1", title="Q
 
 class TestResolve:
     def test_dedicated_creates_marked_session_then_reuses(self, ws, tmp_path):
-        from interfaces.qq.state import QQAccountState
+        from core.interfaces.qq.state import QQAccountState
 
         state = QQAccountState()
         chat = _resolve(state, "u1", _cfg(), account_id="acc1")
@@ -97,7 +97,7 @@ class TestResolve:
         assert len(list(_sessions_dir(tmp_path).iterdir())) == 1
 
     def test_accounts_and_chats_are_isolated(self, ws, tmp_path):
-        from interfaces.qq.state import QQAccountState
+        from core.interfaces.qq.state import QQAccountState
 
         state = QQAccountState()
         a1 = _resolve(state, "u1", _cfg(), account_id="acc1").session_id
@@ -109,7 +109,7 @@ class TestResolve:
         assert session_marker(_meta(tmp_path, b1)["metadata"]) == ("qq", "acc1", "u2")
 
     def test_latest_uses_newest_visible_session(self, ws, tmp_path):
-        from interfaces.qq.state import QQAccountState
+        from core.interfaces.qq.state import QQAccountState
 
         web_sid = _make_session(
             tmp_path, "网页会话", marker_metadata("web"))
@@ -127,7 +127,7 @@ class TestResolve:
         assert chat.session_id == web_sid
 
     def test_latest_skips_cron_sessions(self, ws, tmp_path):
-        from interfaces.qq.state import QQAccountState
+        from core.interfaces.qq.state import QQAccountState
 
         web_sid = _make_session(tmp_path, "网页会话", marker_metadata("web"))
         # cron 会话更新（updated_at 最新），但不该成为 latest 落点
@@ -139,7 +139,7 @@ class TestResolve:
         assert chat.session_id == web_sid
 
     def test_dedicated_ignores_other_channel_sessions(self, ws, tmp_path):
-        from interfaces.qq.state import QQAccountState
+        from core.interfaces.qq.state import QQAccountState
 
         _make_session(tmp_path, "网页会话", marker_metadata("web"))
         state = QQAccountState()
@@ -148,7 +148,7 @@ class TestResolve:
             "qq", "acc1", "u1")
 
     def test_locked_ignores_latest_and_stays_dedicated(self, ws, tmp_path):
-        from interfaces.qq.state import QQAccountState
+        from core.interfaces.qq.state import QQAccountState
 
         _make_session(tmp_path, "网页会话", marker_metadata("web"))
         state = QQAccountState()
@@ -157,7 +157,7 @@ class TestResolve:
             "qq", "acc1", "u1")
 
     def test_pin_wins(self, ws, tmp_path):
-        from interfaces.qq.state import QQAccountState
+        from core.interfaces.qq.state import QQAccountState
 
         pinned_sid = _make_session(tmp_path, "网页会话", marker_metadata("web"))
         state = QQAccountState()
@@ -170,7 +170,7 @@ class TestResolve:
         assert resolved.session_id == pinned_sid
 
     def test_deleted_session_creates_new_instead_of_fallback(self, ws, tmp_path):
-        from interfaces.qq.state import QQAccountState
+        from core.interfaces.qq.state import QQAccountState
 
         state = QQAccountState()
         old = _resolve(state, "u1", _cfg()).session_id
@@ -183,7 +183,7 @@ class TestResolve:
         assert chat.session_id not in (old, web_sid)
 
     def test_legacy_binding_is_adopted(self, ws, tmp_path):
-        from interfaces.qq.state import QQAccountState
+        from core.interfaces.qq.state import QQAccountState
 
         legacy = _make_session(tmp_path, "QQ 会话")   # 无标记，旧命名
         state = QQAccountState()
@@ -198,7 +198,7 @@ class TestResolve:
             "qq", "acc1", "u1")
 
     def test_legacy_binding_with_other_title_not_adopted(self, ws, tmp_path):
-        from interfaces.qq.state import QQAccountState
+        from core.interfaces.qq.state import QQAccountState
 
         web_sid = _make_session(tmp_path, "网页会话")   # 无标记但标题不符
         state = QQAccountState()
@@ -211,8 +211,8 @@ class TestResolve:
         assert session_marker(_meta(tmp_path, web_sid)["metadata"]) == ("", "", "")
 
     def test_peek_does_not_create(self, ws, tmp_path):
-        from interfaces.common.session_routing import peek_turn_session
-        from interfaces.qq.state import QQAccountState
+        from core.interfaces.common.session_routing import peek_turn_session
+        from core.interfaces.qq.state import QQAccountState
 
         state = QQAccountState()
         chat = state.chat("u1")
@@ -228,7 +228,7 @@ class TestResolve:
 
 class _FakeRuntime:
     def __init__(self, cfg=None):
-        from interfaces.qq.config import QQConfig
+        from core.interfaces.qq.config import QQConfig
 
         self.cfg = cfg or QQConfig()
         self.account_id = self.cfg.id or "acc1"
@@ -239,13 +239,13 @@ class _FakeRuntime:
 
 
 def _qq_state():
-    from interfaces.qq.state import QQAccountState
+    from core.interfaces.qq.state import QQAccountState
 
     return QQAccountState()
 
 
 def _dispatch(rt, state, chat_id, text):
-    from interfaces.qq.commands import dispatch
+    from core.interfaces.qq.commands import dispatch
 
     return asyncio.run(dispatch(rt, state, chat_id, text))
 

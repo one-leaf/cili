@@ -38,7 +38,7 @@ def _isolated_account_dir(tmp_path, monkeypatch):
 class TestWechatAccountsConfig:
     def test_from_dict_reads_whitelist_only(self):
         """调参键与协议常量不再从配置读取——统一默认值。"""
-        from interfaces.wechat.config import WechatConfig
+        from core.interfaces.wechat.config import WechatConfig
         cfg = WechatConfig.from_dict({
             "id": "a1",
             "enabled": True,
@@ -52,7 +52,7 @@ class TestWechatAccountsConfig:
         assert cfg.base_url == "https://ilinkai.weixin.qq.com"
 
     def test_roundtrip_keeps_persist_fields_only(self):
-        from interfaces.wechat.config import WechatConfig
+        from core.interfaces.wechat.config import WechatConfig
         cfg = WechatConfig(id="a1", enabled=True, default_workspace_uuid="w1")
         assert WechatConfig.from_dict(cfg.to_dict()) == cfg
         assert set(cfg.to_dict()) == {
@@ -61,16 +61,16 @@ class TestWechatAccountsConfig:
         }
 
     def test_bad_bool_type_falls_back(self):
-        from interfaces.wechat.config import WechatConfig
+        from core.interfaces.wechat.config import WechatConfig
         cfg = WechatConfig.from_dict({"workspace_locked": "yes", "enabled": 1})
         assert cfg.workspace_locked is True
         assert cfg.enabled is True
 
     def test_load_wechat_accounts_compat_flat_section(self, isolated_config):
         """旧扁平段按「整段即一个账号」兼容读，id 取旧凭证的 ilink_bot_id（设计 §3.1）。"""
-        import interfaces.wechat.account as account_mod
+        import core.interfaces.wechat.account as account_mod
         from core.fs_utils import atomic_write_json
-        from interfaces.wechat.config import load_wechat_accounts
+        from core.interfaces.wechat.config import load_wechat_accounts
 
         atomic_write_json(account_mod.legacy_account_path(), {"ilink_bot_id": "b1"})
         _write(isolated_config, {"wechat": {
@@ -84,7 +84,7 @@ class TestWechatAccountsConfig:
         assert accounts[0].text_chunk_limit == 1800    # 固定默认值，不是配置里的
 
     def test_load_wechat_accounts_new_format(self, isolated_config):
-        from interfaces.wechat.config import load_wechat_accounts
+        from core.interfaces.wechat.config import load_wechat_accounts
         _write(isolated_config, {"wechat": {"accounts": [
             {"id": "w1", "enabled": True},
             {"id": "w2", "enabled": False},

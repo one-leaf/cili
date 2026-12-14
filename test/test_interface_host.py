@@ -10,8 +10,8 @@ from __future__ import annotations
 import asyncio
 import logging
 
-import interfaces.common.host as host_mod
-from interfaces.common.host import HostBase
+import core.interfaces.common.host as host_mod
+from core.interfaces.common.host import HostBase
 
 
 class _Cfg:

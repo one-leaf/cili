@@ -1,6 +1,6 @@
 """通用宽松类型转换：把配置里的原始值按字段声明类型转换。
 
-原属 ``interfaces/common/coerce.py``；邮件账号模型下沉到 core 后，core 也需要
+原属 ``core/interfaces/common/coerce.py``；邮件账号模型下沉到 core 后，core 也需要
 这套转换，故迁移到这里，接入端改为 re-export。
 """
 

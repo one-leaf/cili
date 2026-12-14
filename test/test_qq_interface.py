@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 
 # 注册副作用：interface_caps 能力段断言依赖 QQ/web 档案已注册
-import interfaces.qq.profile  # noqa: F401
+import core.interfaces.qq.profile  # noqa: F401
 import web.profile  # noqa: F401
 from core import outbox
 from core.attachment import Attachment

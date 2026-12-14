@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from interfaces.common.ask_user import resolve_answer
+from core.interfaces.common.ask_user import resolve_answer
 
 
 class _FakeApi:
@@ -12,9 +12,9 @@ class _FakeApi:
 
 class _SinkRuntime:
     def __init__(self):
-        from interfaces.qq.config import QQConfig
-        from interfaces.qq.limiter import ReplyLimiter
-        from interfaces.qq.state import QQAccountState
+        from core.interfaces.qq.config import QQConfig
+        from core.interfaces.qq.limiter import ReplyLimiter
+        from core.interfaces.qq.state import QQAccountState
         self.account_id = "acc1"
         self.cfg = QQConfig()
         self.limiter = ReplyLimiter()
@@ -25,7 +25,7 @@ class _SinkRuntime:
 
 class TestQQSinkTranscript:
     def _sink(self, **kw):
-        from interfaces.qq.sink import QQSink
+        from core.interfaces.qq.sink import QQSink
         rt = _SinkRuntime()
         sink = QQSink(rt, "openid", "msgid", **kw)
         # 用假 target 接管流式下发，避免依赖 SDK/loop
@@ -46,7 +46,7 @@ class TestQQSinkTranscript:
                 pass
 
         sink._target = _T()
-        from interfaces.qq.stream_controller import StreamingController
+        from core.interfaces.qq.stream_controller import StreamingController
         sink._controller = StreamingController(
             sink._target, flush_interval=0.0, max_wait=0.0
         )
@@ -84,7 +84,7 @@ class TestQQSinkTranscript:
         assert "回复序号" in text
 
     def test_retry_clear_sentinel_resets_stream(self):
-        from interfaces.qq.sink import RETRY_CLEAR_SENTINEL
+        from core.interfaces.qq.sink import RETRY_CLEAR_SENTINEL
         sink, pushed = self._sink()
         sink.on_text("旧内容")
         sink.on_text(RETRY_CLEAR_SENTINEL)

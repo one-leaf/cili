@@ -2,7 +2,7 @@
 
 **为什么单独一个路由域**（而不是塞进 ``routes_config``）：扫码登录是一套有状态的
 流程（取码 → 轮询 → 拿凭证），与「读写 setting.json」是两回事；凭证也不进
-setting.json（见 ``interfaces/wechat/account.py``），所以这里与 ``/api/config``
+setting.json（见 ``core/interfaces/wechat/account.py``），所以这里与 ``/api/config``
 没有共享的写入路径。
 
 **多账号**（设计 §7.2）：全部端点按账号寻址（``/api/wechat/accounts/{id}/...``），
@@ -17,10 +17,10 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 
-from interfaces.wechat.account import clear_account, load_account
-from interfaces.wechat.config import load_wechat_accounts
-from interfaces.wechat.login import WechatLoginStore
-from interfaces.wechat.protocol import WechatApiError
+from core.interfaces.wechat.account import clear_account, load_account
+from core.interfaces.wechat.config import load_wechat_accounts
+from core.interfaces.wechat.login import WechatLoginStore
+from core.interfaces.wechat.protocol import WechatApiError
 from web.deps import (
     interface_restart,
     interface_running,
@@ -52,20 +52,20 @@ def get_login_store() -> WechatLoginStore:
 
 
 def _interface_running(account_id: str) -> bool:
-    return interface_running("interfaces.wechat", "wechat_interface_running", account_id)
+    return interface_running("core.interfaces.wechat", "wechat_interface_running", account_id)
 
 
 async def _stop_interface(account_id: str) -> bool:
     """停掉指定账号的宿主。返回是否真的停了一个在跑的实例。"""
     return await interface_stop(
-        "interfaces.wechat", "stop_wechat_interface", "wechat_interface_running", account_id
+        "core.interfaces.wechat", "stop_wechat_interface", "wechat_interface_running", account_id
     )
 
 
 async def _restart_interface(account_id: str) -> None:
     """登录态变了 → 重启该账号的轮询（旧 client 还攥着旧 token）。"""
     await interface_restart(
-        "interfaces.wechat", "stop_wechat_interface", "start_wechat_interface", account_id
+        "core.interfaces.wechat", "stop_wechat_interface", "start_wechat_interface", account_id
     )
 
 

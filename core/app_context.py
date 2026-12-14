@@ -97,7 +97,7 @@ class AppContext:
 
         # QQ 接入端（未启用 / 未装 SDK 时静默跳过；放最后——回合会用到上面的单例）
         try:
-            from interfaces.qq import start_qq_interface
+            from core.interfaces.qq import start_qq_interface
             if start_qq_interface():
                 logger.info("[AppContext] QQ 接入端已启动")
         except Exception as e:
@@ -105,7 +105,7 @@ class AppContext:
 
         # 微信接入端（未启用 / 未扫码登录时静默跳过）
         try:
-            from interfaces.wechat import start_wechat_interface
+            from core.interfaces.wechat import start_wechat_interface
             if start_wechat_interface():
                 logger.info("[AppContext] 微信接入端已启动")
         except Exception as e:
@@ -113,7 +113,7 @@ class AppContext:
 
         # 邮件接入端（未启用 / 配置不完整时静默跳过）
         try:
-            from interfaces.email import start_email_interface
+            from core.interfaces.email import start_email_interface
             if start_email_interface():
                 logger.info("[AppContext] 邮件接入端已启动")
         except Exception as e:
@@ -166,17 +166,17 @@ class AppContext:
 
     @staticmethod
     def _stop_qq() -> None:
-        from interfaces.qq import stop_qq_interface
+        from core.interfaces.qq import stop_qq_interface
         stop_qq_interface()
 
     @staticmethod
     def _stop_wechat() -> None:
-        from interfaces.wechat import stop_wechat_interface
+        from core.interfaces.wechat import stop_wechat_interface
         stop_wechat_interface()
 
     @staticmethod
     def _stop_email() -> None:
-        from interfaces.email import stop_email_interface
+        from core.interfaces.email import stop_email_interface
         stop_email_interface()
 
     @staticmethod

@@ -1,8 +1,8 @@
 """邮件账号配置：白名单解析、类型兜底、读写往返。"""
 
 from core.mail import accounts as accounts_mod
-from interfaces.email import config as config_mod
-from interfaces.email.config import (
+from core.interfaces.email import config as config_mod
+from core.interfaces.email.config import (
     EmailConfig,
     load_email_accounts,
     save_email_accounts,
@@ -107,7 +107,7 @@ class TestAllowedRecipients:
         assert cfg.allowed_recipients == ["a@x.com", "*@example.com"]
 
     def test_wildcards(self):
-        from interfaces.email.config import address_allowed
+        from core.interfaces.email.config import address_allowed
 
         assert address_allowed("a@b.com", ["*@*"])
         assert address_allowed("a@example.com", ["*@example.com"])

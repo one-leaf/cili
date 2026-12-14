@@ -124,7 +124,7 @@ class TestChunk:
 
 class TestReplyLimiter:
     def test_allows_four_then_falls_back(self):
-        from interfaces.qq.limiter import ReplyLimiter
+        from core.interfaces.qq.limiter import ReplyLimiter
         lim = ReplyLimiter()
         for i in range(4):
             check = lim.check("m1")
@@ -137,11 +137,11 @@ class TestReplyLimiter:
         assert blocked.should_fallback_to_proactive
 
     def test_unknown_msg_id_allowed(self):
-        from interfaces.qq.limiter import ReplyLimiter
+        from core.interfaces.qq.limiter import ReplyLimiter
         assert ReplyLimiter().check("never-seen").allowed
 
     def test_expiry_frees_quota(self):
-        from interfaces.qq.limiter import ReplyLimiter
+        from core.interfaces.qq.limiter import ReplyLimiter
         lim = ReplyLimiter(ttl_seconds=0.0)
         lim.record("m1")
         check = lim.check("m1")
@@ -149,13 +149,13 @@ class TestReplyLimiter:
         assert check.fallback_reason == "expired"
 
     def test_no_msg_id_is_not_passive(self):
-        from interfaces.qq.limiter import ReplyLimiter
+        from core.interfaces.qq.limiter import ReplyLimiter
         check = ReplyLimiter().check("")
         assert not check.allowed
         assert check.fallback_reason == "no_msg_id"
 
     def test_lru_eviction(self):
-        from interfaces.qq.limiter import ReplyLimiter
+        from core.interfaces.qq.limiter import ReplyLimiter
         lim = ReplyLimiter(max_tracked=2)
         lim.record("a")
         lim.record("b")
@@ -163,7 +163,7 @@ class TestReplyLimiter:
         assert lim.stats()["tracked_messages"] == 2
 
     def test_isolated_by_msg_id(self):
-        from interfaces.qq.limiter import ReplyLimiter
+        from core.interfaces.qq.limiter import ReplyLimiter
         lim = ReplyLimiter()
         for _ in range(4):
             lim.record("m1")
@@ -205,7 +205,7 @@ class _FakeClock:
 
 class TestStreamingController:
     def _make(self, **kw):
-        from interfaces.qq.stream_controller import StreamingController
+        from core.interfaces.qq.stream_controller import StreamingController
         target = _FakeTarget()
         clock = _FakeClock()
         return StreamingController(target, clock=clock, **kw), target, clock
@@ -320,7 +320,7 @@ class TestStreamingController:
 class TestMedia:
     def test_infer_file_type_conservative(self):
         """保守映射：只有 png/jpg 保证内嵌成图片（文档两处矛盾，见模块 docstring）。"""
-        from interfaces.qq import media
+        from core.interfaces.qq import media
         assert media.infer_file_type("a.png") == media.MEDIA_TYPE_IMAGE
         assert media.infer_file_type("a.JPG") == media.MEDIA_TYPE_IMAGE
         assert media.infer_file_type("a.mp4") == media.MEDIA_TYPE_VIDEO
@@ -332,7 +332,7 @@ class TestMedia:
         assert media.infer_file_type("noext") == media.MEDIA_TYPE_FILE
 
     def test_validate_rejects_outside_workspace(self, tmp_path):
-        from interfaces.qq.media import MediaError, validate_media_path
+        from core.interfaces.qq.media import MediaError, validate_media_path
         ws = tmp_path / "ws"
         ws.mkdir()
         outside = tmp_path / "outside.txt"
@@ -342,7 +342,7 @@ class TestMedia:
             validate_media_path(outside, ws)
 
     def test_validate_accepts_inside_workspace(self, tmp_path):
-        from interfaces.qq.media import validate_media_path
+        from core.interfaces.qq.media import validate_media_path
         ws = tmp_path / "ws"
         ws.mkdir()
         f = ws / "ok.txt"
@@ -352,14 +352,14 @@ class TestMedia:
     def test_validate_rejects_missing_file(self, tmp_path):
         import pytest
 
-        from interfaces.qq.media import MediaError, validate_media_path
+        from core.interfaces.qq.media import MediaError, validate_media_path
         ws = tmp_path / "ws"
         ws.mkdir()
         with pytest.raises(MediaError):
             validate_media_path(ws / "nope.txt", ws)
 
     def test_friendly_upload_errors(self):
-        from interfaces.qq.media import _friendly_upload_error
+        from core.interfaces.qq.media import _friendly_upload_error
         assert "容量" in _friendly_upload_error(RuntimeError("biz 40093002"))
         assert "大小限制" in _friendly_upload_error(RuntimeError("code 850031"))
         assert "格式" in _friendly_upload_error(RuntimeError("code 850019"))
@@ -367,7 +367,7 @@ class TestMedia:
     def test_upload_file_oversize_raises(self, tmp_path, monkeypatch):
         import asyncio
 
-        from interfaces.qq import media
+        from core.interfaces.qq import media
         monkeypatch.setattr(media, "HARD_LIMIT_BYTES", 4)
         f = tmp_path / "big.bin"
         f.write_bytes(b"12345678")
@@ -383,7 +383,7 @@ class TestMedia:
     def test_upload_file_passes_mapped_type(self, tmp_path):
         import asyncio
 
-        from interfaces.qq import media
+        from core.interfaces.qq import media
         f = tmp_path / "pic.png"
         f.write_bytes(b"x" * 10)
         seen = {}

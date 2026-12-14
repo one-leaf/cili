@@ -1305,6 +1305,56 @@ class TestEnhancedActions:
         assert not result.error
         assert "http://127.0.0.1:8765" in service._approved_origins
 
+    def test_auto_recover_kills_chrome(self):
+        """自动恢复必须杀 Chrome：只换代 worker 的话，新线程仍连回卡死的 CDP。"""
+        import threading
+        service = self._service()
+        service._recovery_lock = threading.Lock()
+        service._recovering_sessions = set()
+        service._recovering = False
+        kill = MagicMock(return_value=True)
+        restart = MagicMock()
+        with patch.object(service, "_kill_chrome_internal", kill), \
+                patch.object(service, "_restart_worker", restart):
+            service._recover("worker task timeout (60s)", "s1")
+        kill.assert_called_once()
+        restart.assert_called_once()
+        assert service._recovering is False
+        assert "s1" not in service._recovering_sessions
+        assert service._session_for("s1").recoveries == 1
+
+    def test_auto_recover_without_kill_only_restarts_own_session(self):
+        """杀不到 Chrome（外部附着）时共享浏览器仍活着，不能波及别的会话。"""
+        import threading
+        service = self._service()
+        service._recovery_lock = threading.Lock()
+        service._recovering_sessions = set()
+        service._recovering = False
+        other = service._session_for("s2")
+        restart = MagicMock()
+        with patch.object(service, "_kill_chrome_internal", MagicMock(return_value=False)), \
+                patch.object(service, "_restart_worker", restart), \
+                patch.object(service, "_restart_session_worker") as restart_one:
+            service._recover("worker task timeout (60s)", "s1")
+        restart.assert_not_called()
+        restart_one.assert_called_once_with(service._session_for("s1"))
+        assert service._session_for("s2") is other
+
+    def test_release_session_timeout_does_not_recover(self):
+        """释放会话时的清理超时不能触发全局自愈（会杀掉别的会话的 Chrome）。"""
+        import threading
+        import time
+        service = self._service()
+        service._ops_lock = threading.Lock()
+        service._active_ops = 0
+        service._last_activity_ts = 0.0
+        schedule = MagicMock()
+        with patch.object(service, "_schedule_recovery", schedule):
+            with pytest.raises(TimeoutError):
+                service._run_in_worker(time.sleep, 0.5, timeout=0.05,
+                                       session_key="s1", recover=False)
+        schedule.assert_not_called()
+
     def test_reset_refuses_while_recovering_and_force_preempts(self):
         import threading
         import time

@@ -20,8 +20,8 @@ from types import SimpleNamespace
 import pytest
 
 # 注册副作用：三份接入端档案
-import interfaces.qq.profile  # noqa: F401
-import interfaces.wechat.profile  # noqa: F401
+import core.interfaces.qq.profile  # noqa: F401
+import core.interfaces.wechat.profile  # noqa: F401
 import web.profile  # noqa: F401
 from core.interface_profile import (
     AGENT_PROFILE,

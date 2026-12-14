@@ -17,7 +17,7 @@ import core.paths as paths_mod
 
 class TestQQAccountState:
     def test_roundtrip(self):
-        from interfaces.qq.state import QQAccountState, QQChatState
+        from core.interfaces.qq.state import QQAccountState, QQChatState
 
         acct = QQAccountState(
             owner="o1", chats={"o1": QQChatState(workspace_uuid="w1", session_id="s1")}
@@ -25,7 +25,7 @@ class TestQQAccountState:
         assert QQAccountState.from_dict(acct.to_dict()) == acct
 
     def test_from_dict_tolerates_junk(self):
-        from interfaces.qq.state import QQAccountState
+        from core.interfaces.qq.state import QQAccountState
 
         assert QQAccountState.from_dict(None) == QQAccountState()
         acct = QQAccountState.from_dict(
@@ -35,7 +35,7 @@ class TestQQAccountState:
         assert acct.chats["c"].workspace_uuid == "1"
 
     def test_chat_get_or_create(self):
-        from interfaces.qq.state import QQAccountState, QQChatState
+        from core.interfaces.qq.state import QQAccountState, QQChatState
 
         acct = QQAccountState()
         chat = acct.chat("c1")
@@ -45,7 +45,7 @@ class TestQQAccountState:
         assert acct.chat("c1") is chat          # 已存在的不重建
 
     def test_is_empty(self):
-        from interfaces.qq.state import QQAccountState, QQChatState
+        from core.interfaces.qq.state import QQAccountState, QQChatState
 
         assert QQAccountState().is_empty()
         assert not QQAccountState(owner="o").is_empty()
@@ -55,7 +55,7 @@ class TestQQAccountState:
 class TestQQStatePersistence:
     def test_save_and_load_per_account(self, tmp_path, monkeypatch):
         monkeypatch.setattr(paths_mod, "data_dir", lambda: tmp_path)
-        from interfaces.qq.state import (
+        from core.interfaces.qq.state import (
             QQAccountState,
             QQChatState,
             load_account_state,
@@ -72,14 +72,14 @@ class TestQQStatePersistence:
 
     def test_load_missing_returns_empty(self, tmp_path, monkeypatch):
         monkeypatch.setattr(paths_mod, "data_dir", lambda: tmp_path)
-        from interfaces.qq.state import load_account_state
+        from core.interfaces.qq.state import load_account_state
 
         assert load_account_state("acc1").is_empty()
 
     def test_multi_account_save_preserves_others(self, tmp_path, monkeypatch):
         """两个账号先后保存，互不覆盖（_STATE_LOCK 的读改写，设计 §10.1）。"""
         monkeypatch.setattr(paths_mod, "data_dir", lambda: tmp_path)
-        from interfaces.qq.state import (
+        from core.interfaces.qq.state import (
             QQAccountState,
             QQChatState,
             load_account_state,
@@ -99,7 +99,7 @@ class TestQQStatePersistence:
         """旧扁平文件（单账号）在迁移前按兼容读解析：owner 即聊天键（设计 §3.3）。"""
         monkeypatch.setattr(paths_mod, "data_dir", lambda: tmp_path)
         from core.fs_utils import atomic_write_json
-        from interfaces.qq.state import load_account_state, state_path
+        from core.interfaces.qq.state import load_account_state, state_path
 
         atomic_write_json(
             state_path(), {"owner_openid": "o1", "workspace_uuid": "w1", "session_id": "s1"}
@@ -115,7 +115,7 @@ class TestQQStatePersistence:
 
         monkeypatch.setattr(paths_mod, "data_dir", lambda: tmp_path)
         from core.fs_utils import atomic_write_json
-        from interfaces.qq.state import (
+        from core.interfaces.qq.state import (
             load_account_state,
             save_account_state,
             state_path,
@@ -137,12 +137,12 @@ class TestQQStatePersistence:
 
 class TestOwnerTracker:
     def _tracker(self, account):
-        from interfaces.common.owner import OwnerTracker
+        from core.interfaces.common.owner import OwnerTracker
 
         return OwnerTracker(account)
 
     def test_first_message_binds(self):
-        from interfaces.qq.state import QQAccountState
+        from core.interfaces.qq.state import QQAccountState
 
         account = QQAccountState()
         assert self._tracker(account).track("first") is True
@@ -150,7 +150,7 @@ class TestOwnerTracker:
 
     def test_updates_on_every_conversation(self):
         """每次对话把 owner 刷新为当前发送者（openid 会因换设备/换号而变）。"""
-        from interfaces.qq.state import QQAccountState
+        from core.interfaces.qq.state import QQAccountState
 
         account = QQAccountState()
         tr = self._tracker(account)
@@ -159,12 +159,12 @@ class TestOwnerTracker:
         assert account.owner == "second"
 
     def test_empty_sender_rejected(self):
-        from interfaces.qq.state import QQAccountState
+        from core.interfaces.qq.state import QQAccountState
 
         assert self._tracker(QQAccountState()).track("") is False
 
     def test_owner_property_exposes_current(self):
-        from interfaces.qq.state import QQAccountState
+        from core.interfaces.qq.state import QQAccountState
 
         account = QQAccountState()
         tr = self._tracker(account)
@@ -174,7 +174,7 @@ class TestOwnerTracker:
     def test_track_does_not_touch_disk(self, tmp_path, monkeypatch):
         """owner 不再独立落盘——绑定由命令（/w /s /new）或默认解析决定（设计 §3.3）。"""
         monkeypatch.setattr(paths_mod, "data_dir", lambda: tmp_path)
-        from interfaces.qq.state import QQAccountState
+        from core.interfaces.qq.state import QQAccountState
 
         account = QQAccountState()
         self._tracker(account).track("first")
@@ -257,9 +257,9 @@ class TestDownloadUrlCheck:
 
 class _FakeRuntime:
     def __init__(self, *, cfg=None):
-        from interfaces.qq.config import QQConfig
-        from interfaces.qq.limiter import ReplyLimiter
-        from interfaces.qq.state import QQAccountState
+        from core.interfaces.qq.config import QQConfig
+        from core.interfaces.qq.limiter import ReplyLimiter
+        from core.interfaces.qq.state import QQAccountState
 
         self.cfg = cfg or QQConfig()
         self.account_id = self.cfg.id or "acc1"
@@ -271,7 +271,7 @@ class _FakeRuntime:
 
 class TestCommands:
     def test_parse(self):
-        from interfaces.qq.commands import parse
+        from core.interfaces.qq.commands import parse
         assert parse("/h") == ("h", "")
         assert parse("/w 2") == ("w", "2")
         assert parse("  /status  ") == ("status", "")
@@ -280,7 +280,7 @@ class TestCommands:
 
     def test_build_commands_registry(self):
         """键 = 短名 + 别名；去重后恰好 7 条指令。"""
-        from interfaces.qq.commands import build_commands, unique_commands
+        from core.interfaces.qq.commands import build_commands, unique_commands
         cmds = build_commands()
         assert set(cmds) == {
             "h", "help", "w", "workspace", "s", "session",
@@ -294,27 +294,27 @@ class TestCommands:
             assert callable(c.handler)
 
     def test_dispatch_unknown(self):
-        from interfaces.qq.commands import dispatch
-        from interfaces.qq.state import QQAccountState
+        from core.interfaces.qq.commands import dispatch
+        from core.interfaces.qq.state import QQAccountState
         out = asyncio.run(dispatch(_FakeRuntime(), QQAccountState(), "c1", "/nope"))
         assert "未知指令" in out
 
     def test_dispatch_non_command_returns_none(self):
-        from interfaces.qq.commands import dispatch
-        from interfaces.qq.state import QQAccountState
+        from core.interfaces.qq.commands import dispatch
+        from core.interfaces.qq.state import QQAccountState
         assert asyncio.run(dispatch(_FakeRuntime(), QQAccountState(), "c1", "你好")) is None
 
     def test_help_lists_all(self):
-        from interfaces.qq.commands import dispatch
-        from interfaces.qq.state import QQAccountState
+        from core.interfaces.qq.commands import dispatch
+        from core.interfaces.qq.state import QQAccountState
         out = asyncio.run(dispatch(_FakeRuntime(), QQAccountState(), "c1", "/h"))
         for name in ("/h", "/w", "/s", "/new", "/mode", "/status", "/stop"):
             assert name in out
 
     def test_help_does_not_duplicate_aliases(self):
         """别名指向同一个 Command，/h 里不该把同一条指令列两遍。"""
-        from interfaces.qq.commands import dispatch
-        from interfaces.qq.state import QQAccountState
+        from core.interfaces.qq.commands import dispatch
+        from core.interfaces.qq.state import QQAccountState
         out = asyncio.run(dispatch(_FakeRuntime(), QQAccountState(), "c1", "/h"))
         assert out.count("/w ") <= 1
         assert out.count("/s ") <= 1
@@ -322,7 +322,7 @@ class TestCommands:
 
     def test_long_form_aliases_still_work(self):
         """`/help` `/workspace` `/session` 保留为等价别名——省得改了短名后旧习惯直接报未知指令。"""
-        from interfaces.qq.commands import build_commands
+        from core.interfaces.qq.commands import build_commands
         table = build_commands()
         assert table["help"] is table["h"]
         assert table["workspace"] is table["w"]
@@ -330,8 +330,8 @@ class TestCommands:
 
     def test_aliases_dispatch_identically(self, tmp_path, monkeypatch):
         monkeypatch.setattr(paths_mod, "data_dir", lambda: tmp_path)
-        from interfaces.qq.commands import dispatch
-        from interfaces.qq.state import QQAccountState
+        from core.interfaces.qq.commands import dispatch
+        from core.interfaces.qq.state import QQAccountState
         for short, long in (("/h", "/help"), ("/w", "/workspace"), ("/s", "/session")):
             a = asyncio.run(dispatch(_FakeRuntime(), QQAccountState(), "c1", short))
             b = asyncio.run(dispatch(_FakeRuntime(), QQAccountState(), "c1", long))
@@ -339,7 +339,7 @@ class TestCommands:
 
     def test_short_names_do_not_collide_with_prefixes(self):
         """/s 不能和 /status /stop 混（parse 是精确匹配，不是前缀匹配）。"""
-        from interfaces.qq.commands import build_commands, parse
+        from core.interfaces.qq.commands import build_commands, parse
         table = build_commands()
         assert table["s"] is not table["status"]
         assert table["s"] is not table["stop"]
@@ -349,8 +349,8 @@ class TestCommands:
 
     def test_status_shows_current(self, tmp_path, monkeypatch):
         monkeypatch.setattr(paths_mod, "data_dir", lambda: tmp_path)
-        from interfaces.qq.commands import dispatch
-        from interfaces.qq.state import QQAccountState
+        from core.interfaces.qq.commands import dispatch
+        from core.interfaces.qq.state import QQAccountState
         out = asyncio.run(dispatch(_FakeRuntime(), QQAccountState(), "c1", "/status"))
         assert "当前状态" in out
         assert "被动回复配额" in out
@@ -358,25 +358,25 @@ class TestCommands:
     def test_status_shows_owner(self, tmp_path, monkeypatch):
         """owner 没有配置项了，/status 是查看自己 openid 的唯一途径。"""
         monkeypatch.setattr(paths_mod, "data_dir", lambda: tmp_path)
-        from interfaces.qq.commands import dispatch
-        from interfaces.qq.state import QQAccountState
+        from core.interfaces.qq.commands import dispatch
+        from core.interfaces.qq.state import QQAccountState
         state = QQAccountState(owner="MY_OPENID")
         out = asyncio.run(dispatch(_FakeRuntime(), state, "c1", "/status"))
         assert "MY_OPENID" in out
 
     def test_status_shows_unbound_owner(self, tmp_path, monkeypatch):
         monkeypatch.setattr(paths_mod, "data_dir", lambda: tmp_path)
-        from interfaces.qq.commands import dispatch
-        from interfaces.qq.state import QQAccountState
+        from core.interfaces.qq.commands import dispatch
+        from core.interfaces.qq.state import QQAccountState
         out = asyncio.run(dispatch(_FakeRuntime(), QQAccountState(), "c1", "/status"))
         assert "未绑定" in out
 
     def test_status_shows_lock(self, tmp_path, monkeypatch):
         """锁定工作空间的账号在 /status 里可见（设计 §3.5）。"""
         monkeypatch.setattr(paths_mod, "data_dir", lambda: tmp_path)
-        from interfaces.qq.commands import dispatch
-        from interfaces.qq.config import QQConfig
-        from interfaces.qq.state import QQAccountState
+        from core.interfaces.qq.commands import dispatch
+        from core.interfaces.qq.config import QQConfig
+        from core.interfaces.qq.state import QQAccountState
         cfg = QQConfig(workspace_locked=True)
         out = asyncio.run(dispatch(_FakeRuntime(cfg=cfg), QQAccountState(), "c1", "/status"))
         assert "已锁定" in out
@@ -384,9 +384,9 @@ class TestCommands:
     def test_workspace_locked_rejects_w(self, tmp_path, monkeypatch):
         """锁定工作空间的账号：/w 拒绝执行且不改绑定（设计 §3.5）。"""
         monkeypatch.setattr(paths_mod, "data_dir", lambda: tmp_path)
-        from interfaces.qq.commands import dispatch
-        from interfaces.qq.config import QQConfig
-        from interfaces.qq.state import QQAccountState, QQChatState
+        from core.interfaces.qq.commands import dispatch
+        from core.interfaces.qq.config import QQConfig
+        from core.interfaces.qq.state import QQAccountState, QQChatState
         cfg = QQConfig(workspace_locked=True, default_workspace_uuid="test")
         state = QQAccountState(chats={"c1": QQChatState(workspace_uuid="test")})
         out = asyncio.run(dispatch(_FakeRuntime(cfg=cfg), state, "c1", "/w"))
@@ -396,9 +396,9 @@ class TestCommands:
     def test_help_annotates_locked_w(self, tmp_path, monkeypatch):
         """锁定时 /h 的 /w 条目标注「本账号已锁定」（设计 §3.5）。"""
         monkeypatch.setattr(paths_mod, "data_dir", lambda: tmp_path)
-        from interfaces.qq.commands import dispatch
-        from interfaces.qq.config import QQConfig
-        from interfaces.qq.state import QQAccountState
+        from core.interfaces.qq.commands import dispatch
+        from core.interfaces.qq.config import QQConfig
+        from core.interfaces.qq.state import QQAccountState
         cfg = QQConfig(workspace_locked=True)
         out = asyncio.run(dispatch(_FakeRuntime(cfg=cfg), QQAccountState(), "c1", "/h"))
         assert "本账号已锁定" in out
@@ -429,7 +429,7 @@ class TestCommandsWithWorkspaces:
     @staticmethod
     def _state(ws: str = "wsA"):
         """预绑定 wsA 的账号状态（聊天键固定 c1）。"""
-        from interfaces.qq.state import QQAccountState, QQChatState
+        from core.interfaces.qq.state import QQAccountState, QQChatState
         return QQAccountState(chats={"c1": QQChatState(workspace_uuid=ws)})
 
     @staticmethod
@@ -437,7 +437,7 @@ class TestCommandsWithWorkspaces:
         return state.chats["c1"]
 
     def test_ws_list_shows_name_and_directory(self, isolated):
-        from interfaces.qq.commands import dispatch
+        from core.interfaces.qq.commands import dispatch
         state = self._state()
         out = asyncio.run(dispatch(_FakeRuntime(), state, "c1", "/w"))
         assert "Alpha" in out and "Beta" in out
@@ -448,40 +448,40 @@ class TestCommandsWithWorkspaces:
 
     def test_ws_list_hides_uuid(self, isolated):
         """列表不显示 id —— 用户认的是名字和目录。"""
-        from interfaces.qq.commands import dispatch
+        from core.interfaces.qq.commands import dispatch
         out = asyncio.run(dispatch(_FakeRuntime(), self._state(), "c1", "/w"))
         assert "wsA" not in out
         assert "wsB" not in out
 
     def test_ws_switch_by_index(self, isolated):
-        from interfaces.qq.commands import dispatch
+        from core.interfaces.qq.commands import dispatch
         state = self._state()
         out = asyncio.run(dispatch(_FakeRuntime(), state, "c1", "/w 2"))
         assert self._chat(state).workspace_uuid == "wsB"
         assert "Beta" in out
 
     def test_ws_switch_by_name(self, isolated):
-        from interfaces.qq.commands import dispatch
+        from core.interfaces.qq.commands import dispatch
         state = self._state("wsB")
         asyncio.run(dispatch(_FakeRuntime(), state, "c1", "/w alpha"))
         assert self._chat(state).workspace_uuid == "wsA"
 
     def test_ws_switch_not_found(self, isolated):
-        from interfaces.qq.commands import dispatch
+        from core.interfaces.qq.commands import dispatch
         state = self._state()
         out = asyncio.run(dispatch(_FakeRuntime(), state, "c1", "/w 99"))
         assert "找不到" in out
         assert self._chat(state).workspace_uuid == "wsA"      # 未变
 
     def test_new_creates_and_switches_session(self, isolated):
-        from interfaces.qq.commands import dispatch
+        from core.interfaces.qq.commands import dispatch
         state = self._state()
         out = asyncio.run(dispatch(_FakeRuntime(), state, "c1", "/new 测试会话"))
         assert "已新建" in out
         assert self._chat(state).session_id
 
     def test_session_list_after_new(self, isolated):
-        from interfaces.qq.commands import dispatch
+        from core.interfaces.qq.commands import dispatch
         state = self._state()
         asyncio.run(dispatch(_FakeRuntime(), state, "c1", "/new 甲"))
         out = asyncio.run(dispatch(_FakeRuntime(), state, "c1", "/s"))
@@ -489,7 +489,7 @@ class TestCommandsWithWorkspaces:
 
     def test_session_list_hides_session_id(self, isolated):
         """列表不显示 session id —— 切换只按序号，露出 id 反而诱导用户去敲它。"""
-        from interfaces.qq.commands import dispatch
+        from core.interfaces.qq.commands import dispatch
         state = self._state()
         asyncio.run(dispatch(_FakeRuntime(), state, "c1", "/new 甲"))
         sid = self._chat(state).session_id
@@ -498,7 +498,7 @@ class TestCommandsWithWorkspaces:
         assert sid[:8] not in out
 
     def test_session_switch_by_index(self, isolated):
-        from interfaces.qq.commands import dispatch
+        from core.interfaces.qq.commands import dispatch
         state = self._state()
         asyncio.run(dispatch(_FakeRuntime(), state, "c1", "/new 甲"))
         first = self._chat(state).session_id
@@ -519,7 +519,7 @@ class TestCommandsWithWorkspaces:
 
     def test_session_index_stable_across_calls(self, isolated):
         """同一秒建的两个会话，序号在两次列表之间必须稳定（tiebreaker 的作用）。"""
-        from interfaces.qq.commands import dispatch
+        from core.interfaces.qq.commands import dispatch
         state = self._state()
         for name in ("甲", "乙", "丙"):
             asyncio.run(dispatch(_FakeRuntime(), state, "c1", "/new " + name))
@@ -529,7 +529,7 @@ class TestCommandsWithWorkspaces:
 
     def test_session_rejects_non_numeric(self, isolated):
         """不再支持按 id 切换 —— 给出明确指引而不是静默失败。"""
-        from interfaces.qq.commands import dispatch
+        from core.interfaces.qq.commands import dispatch
         state = self._state()
         asyncio.run(dispatch(_FakeRuntime(), state, "c1", "/new 甲"))
         before = self._chat(state).session_id
@@ -538,7 +538,7 @@ class TestCommandsWithWorkspaces:
         assert self._chat(state).session_id == before       # 未变
 
     def test_session_index_out_of_range(self, isolated):
-        from interfaces.qq.commands import dispatch
+        from core.interfaces.qq.commands import dispatch
         state = self._state()
         asyncio.run(dispatch(_FakeRuntime(), state, "c1", "/new 甲"))
         before = self._chat(state).session_id
@@ -548,7 +548,7 @@ class TestCommandsWithWorkspaces:
 
     def test_switch_confirmation_uses_display_name(self, isolated):
         """切换确认里不该出现 session id。"""
-        from interfaces.qq.commands import dispatch
+        from core.interfaces.qq.commands import dispatch
         state = self._state()
         asyncio.run(dispatch(_FakeRuntime(), state, "c1", "/new 甲"))
         sid = self._chat(state).session_id
@@ -557,7 +557,7 @@ class TestCommandsWithWorkspaces:
         assert sid not in out
 
     def test_status_hides_session_id(self, isolated):
-        from interfaces.qq.commands import dispatch
+        from core.interfaces.qq.commands import dispatch
         state = self._state()
         asyncio.run(dispatch(_FakeRuntime(), state, "c1", "/new 甲"))
         sid = self._chat(state).session_id
@@ -567,8 +567,8 @@ class TestCommandsWithWorkspaces:
 
     def test_w_and_s_persist_to_state_file(self, isolated):
         """/w 的切换要落盘（按账号键），重启后兼容读能拿回来（设计 §3.3）。"""
-        from interfaces.qq.commands import dispatch
-        from interfaces.qq.state import load_account_state
+        from core.interfaces.qq.commands import dispatch
+        from core.interfaces.qq.state import load_account_state
 
         rt = _FakeRuntime()
         state = self._state()

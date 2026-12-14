@@ -21,7 +21,7 @@ def test_invalid_account_ids(value):
 
 
 def test_wechat_account_path_rejects_traversal(tmp_path, monkeypatch):
-    import interfaces.wechat.account as account_mod
+    import core.interfaces.wechat.account as account_mod
 
     monkeypatch.setattr(paths_mod, "data_dir", lambda: tmp_path)
     with pytest.raises(ValueError):

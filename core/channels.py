@@ -40,7 +40,7 @@ CHANNELS: dict[str, Channel] = {
     "web": Channel("web", "网页", "网页会话", profile="web", kind="local"),
     "qq": Channel("qq", "QQ", "QQ 会话", profile="qq", kind="remote"),
     "wechat": Channel("wechat", "微信", "微信会话", profile="wechat", kind="remote"),
-    # 邮件通道预留：实现时在 interfaces/email/profile.py 注册同名能力档案
+    # 邮件通道预留：实现时在 core/interfaces/email/profile.py 注册同名能力档案
     "email": Channel("email", "邮件", "邮件会话", profile="email", kind="remote"),
     "cron": Channel("cron", "定时", "Cron", profile=None, kind="local"),
 }

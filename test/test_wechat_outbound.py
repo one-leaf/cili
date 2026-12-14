@@ -13,7 +13,7 @@ import asyncio
 
 class TestSanitize:
     def test_strips_scaffolding(self):
-        from interfaces.wechat.sanitize import sanitize_wechat_text
+        from core.interfaces.wechat.sanitize import sanitize_wechat_text
         s = "hello\n<system-reminder>internal</system-reminder>\nworld"
         out = sanitize_wechat_text(s)
         assert "internal" not in out
@@ -21,12 +21,12 @@ class TestSanitize:
 
     def test_angle_brackets_become_fullwidth_outside_code(self):
         """微信客户端把裸 ``<`` 当标记，可能吞掉后面整段内容。"""
-        from interfaces.wechat.sanitize import clean_markdown_for_wechat
+        from core.interfaces.wechat.sanitize import clean_markdown_for_wechat
         out = clean_markdown_for_wechat("a <b> c")
         assert out == "a ＜b＞ c"
 
     def test_code_regions_are_preserved_byte_for_byte(self):
-        from interfaces.wechat.sanitize import clean_markdown_for_wechat
+        from core.interfaces.wechat.sanitize import clean_markdown_for_wechat
         fenced = "text\n```python\nif a < b: pass\n```\nmore <x>"
         out = clean_markdown_for_wechat(fenced)
         assert "if a < b: pass" in out            # 代码区原样
@@ -38,21 +38,21 @@ class TestSanitize:
         assert "＜ok＞" in out2
 
     def test_removes_strikethrough_and_images(self):
-        from interfaces.wechat.sanitize import clean_markdown_for_wechat
+        from core.interfaces.wechat.sanitize import clean_markdown_for_wechat
         out = clean_markdown_for_wechat("~~删掉~~ ![图](https://x/y.png) 保留")
         assert "~~" not in out
         assert "![图]" not in out
         assert "保留" in out
 
     def test_strips_deep_headings_only(self):
-        from interfaces.wechat.sanitize import clean_markdown_for_wechat
+        from core.interfaces.wechat.sanitize import clean_markdown_for_wechat
         out = clean_markdown_for_wechat("# 一级\n##### 五级\n###### 六级")
         assert "# 一级" in out
         assert "五级" in out and "#####" not in out
         assert "六级" in out and "######" not in out
 
     def test_empty(self):
-        from interfaces.wechat.sanitize import clean_markdown_for_wechat
+        from core.interfaces.wechat.sanitize import clean_markdown_for_wechat
         assert clean_markdown_for_wechat("") == ""
 
 
@@ -69,7 +69,7 @@ class _FakeClient:
 
     async def send_message(self, msg: dict) -> dict:
         if self._quota_error:
-            from interfaces.wechat.protocol import WechatQuotaError
+            from core.interfaces.wechat.protocol import WechatQuotaError
             raise WechatQuotaError("sendmessage", ret=-2)
         self.sent.append(msg)
         return {"ret": 0}
@@ -84,7 +84,7 @@ class _FakeClient:
 
 
 def _tokens(*, budget: int = 8, max_age: float = 60.0):
-    from interfaces.wechat.context_token import ContextTokenStore
+    from core.interfaces.wechat.context_token import ContextTokenStore
     store = ContextTokenStore(max_age_seconds=max_age, budget=budget)
     store.update("u1", "ctx-1")
     return store
@@ -92,8 +92,8 @@ def _tokens(*, budget: int = 8, max_age: float = 60.0):
 
 def _sender(*, budget: int = 8, max_age: float = 60.0, quota_error: bool = False,
             config: dict | None = None, defer_max: int = 3):
-    from interfaces.wechat.config import WechatConfig
-    from interfaces.wechat.outbound import OutboundSender
+    from core.interfaces.wechat.config import WechatConfig
+    from core.interfaces.wechat.outbound import OutboundSender
     cfg = WechatConfig(defer_queue_max=defer_max)
     client = _FakeClient(quota_error=quota_error, config=config)
     tokens = _tokens(budget=budget, max_age=max_age)
@@ -209,8 +209,8 @@ class TestOutboundSender:
 
 class TestTypingManager:
     def test_disabled_is_noop(self):
-        from interfaces.wechat.config import WechatConfig
-        from interfaces.wechat.typing import TypingManager
+        from core.interfaces.wechat.config import WechatConfig
+        from core.interfaces.wechat.typing import TypingManager
         client = _FakeClient(config={"typing_ticket": "t1"})
         mgr = TypingManager(WechatConfig(typing_enabled=False), client)
 
@@ -222,8 +222,8 @@ class TestTypingManager:
         assert client.typing_calls == []
 
     def test_start_sends_typing_then_stop_cancels(self):
-        from interfaces.wechat.config import WechatConfig
-        from interfaces.wechat.typing import TypingManager
+        from core.interfaces.wechat.config import WechatConfig
+        from core.interfaces.wechat.typing import TypingManager
         client = _FakeClient(config={"typing_ticket": "t1"})
         mgr = TypingManager(WechatConfig(), client)
 
@@ -236,8 +236,8 @@ class TestTypingManager:
         assert client.typing_calls[-1] == ("u1", "t1", 2)     # 取消
 
     def test_ticket_is_cached(self):
-        from interfaces.wechat.config import WechatConfig
-        from interfaces.wechat.typing import TypingManager
+        from core.interfaces.wechat.config import WechatConfig
+        from core.interfaces.wechat.typing import TypingManager
         client = _FakeClient(config={"typing_ticket": "t1"})
         mgr = TypingManager(WechatConfig(), client)
 
@@ -249,8 +249,8 @@ class TestTypingManager:
         assert len(client.config_calls) == 1                  # 第二次命中缓存
 
     def test_ticket_failure_returns_empty(self):
-        from interfaces.wechat.config import WechatConfig
-        from interfaces.wechat.typing import TypingManager
+        from core.interfaces.wechat.config import WechatConfig
+        from core.interfaces.wechat.typing import TypingManager
         client = _FakeClient()
 
         async def boom(user_id, context_token=""):
@@ -281,7 +281,7 @@ class _FakeOutbound:
                         reserve: int = 0, defer: bool = True) -> bool:
         if self.progress_fails and not defer:
             # 进度心跳路径：模拟服务端 -2
-            from interfaces.wechat.protocol import WechatQuotaError
+            from core.interfaces.wechat.protocol import WechatQuotaError
             raise WechatQuotaError("sendmessage", ret=-2)
         if self.budget <= reserve:
             return False
@@ -303,11 +303,11 @@ class _FakeTyping:
 
 
 def _sink(*, budget: int = 8, chunk_limit: int = 1800, cfg: dict | None = None):
-    from interfaces.wechat.account import WechatAccount
-    from interfaces.wechat.config import WechatConfig
-    from interfaces.wechat.runtime import WechatRuntime
-    from interfaces.wechat.sink import WechatSink
-    from interfaces.wechat.state import WechatAccountState
+    from core.interfaces.wechat.account import WechatAccount
+    from core.interfaces.wechat.config import WechatConfig
+    from core.interfaces.wechat.runtime import WechatRuntime
+    from core.interfaces.wechat.sink import WechatSink
+    from core.interfaces.wechat.state import WechatAccountState
 
     loop = asyncio.new_event_loop()
     outbound = _FakeOutbound(budget=budget)
@@ -464,11 +464,11 @@ class TestWechatSink:
     def test_fans_out_to_base(self):
         """微信驱动的回合必须在 Web 的全局事件流里可见。"""
         from core.output_sink import OutputSink
-        from interfaces.wechat.account import WechatAccount
-        from interfaces.wechat.config import WechatConfig
-        from interfaces.wechat.runtime import WechatRuntime
-        from interfaces.wechat.sink import WechatSink
-        from interfaces.wechat.state import WechatAccountState
+        from core.interfaces.wechat.account import WechatAccount
+        from core.interfaces.wechat.config import WechatConfig
+        from core.interfaces.wechat.runtime import WechatRuntime
+        from core.interfaces.wechat.sink import WechatSink
+        from core.interfaces.wechat.state import WechatAccountState
 
         seen: list = []
         loop = asyncio.new_event_loop()

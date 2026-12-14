@@ -4,7 +4,7 @@
 
 读侧对邮箱**零副作用**：``SELECT INBOX (readonly)`` + ``BODY.PEEK``，不置 \\Seen、
 不改 flag、不动接入端游标。``mail`` 工具与邮件接入端共用这一层；接入端的轮询
-逻辑（游标、过滤、回合路由）留在 ``interfaces/email``。
+逻辑（游标、过滤、回合路由）留在 ``core/interfaces/email``。
 """
 
 from __future__ import annotations

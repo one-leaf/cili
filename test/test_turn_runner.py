@@ -1,4 +1,4 @@
-"""接入端回合骨架（interfaces.common.turn_runner）。
+"""接入端回合骨架（core.interfaces.common.turn_runner）。
 
 QQ / 微信 / 邮件共用同一套执行顺序；这里用最小替身验证顺序、
 不支持类型短路、以及异常路径下的门控复位与认领释放。
@@ -11,7 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from interfaces.common import turn_runner
+from core.interfaces.common import turn_runner
 
 
 class _Runner:
@@ -174,7 +174,7 @@ def test_async_before_hook_is_awaited(patched):
     def execute(prepared, cb, *, on_error=None):
         order.append("execute")
 
-    import interfaces.common.turn_runner as tr
+    import core.interfaces.common.turn_runner as tr
     orig = tr.execute_turn
     tr.execute_turn = execute
     try:

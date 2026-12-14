@@ -2,7 +2,7 @@
 
 import imaplib
 
-from interfaces.email.client import (
+from core.interfaces.email.client import (
     EmailAuthError,
     EmailClient,
     EmailClientError,

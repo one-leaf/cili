@@ -5,16 +5,16 @@ import email
 import json
 
 import core.paths as paths_mod
-from interfaces.email.client import MailItem, PollResult
-from interfaces.email.config import EmailConfig
-from interfaces.email.cursor import (
+from core.interfaces.email.client import MailItem, PollResult
+from core.interfaces.email.config import EmailConfig
+from core.interfaces.email.cursor import (
     CursorData,
     ignored_events_path,
     load_cursor,
     save_cursor,
 )
-from interfaces.email.poller import Poller
-from interfaces.email.runtime import EmailRuntime
+from core.interfaces.email.poller import Poller
+from core.interfaces.email.runtime import EmailRuntime
 
 ACCOUNT = "agent@example.com"
 

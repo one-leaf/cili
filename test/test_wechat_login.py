@@ -32,7 +32,7 @@ def isolated_data(tmp_path, monkeypatch):
 @pytest.fixture
 def isolated_cfg():
     """（历史兼容占位）登录流程已改用固定默认配置，不再需要隔离全局配置。"""
-    from interfaces.wechat.config import WechatConfig
+    from core.interfaces.wechat.config import WechatConfig
     return WechatConfig()
 
 
@@ -50,9 +50,9 @@ def _isolated_data_dirs(tmp_path, monkeypatch):
 
 def _make_store(handler):
     """造一个用 MockTransport 的 login store（不碰真实网络）。"""
-    from interfaces.wechat.client import WechatClient
-    from interfaces.wechat.config import WechatConfig
-    from interfaces.wechat.login import WechatLoginStore
+    from core.interfaces.wechat.client import WechatClient
+    from core.interfaces.wechat.config import WechatConfig
+    from core.interfaces.wechat.login import WechatLoginStore
 
     def factory(cfg: WechatConfig) -> WechatClient:
         return WechatClient(
@@ -87,13 +87,13 @@ def _qr_handler(statuses: list[dict], calls: list | None = None):
 
 class TestAccount:
     def test_from_dict_tolerates_junk(self):
-        from interfaces.wechat.account import WechatAccount
+        from core.interfaces.wechat.account import WechatAccount
         assert WechatAccount.from_dict(None) == WechatAccount()
         assert WechatAccount.from_dict({"bot_token": 123}).bot_token == "123"
 
     def test_save_and_load_per_account(self, isolated_data):
-        import interfaces.wechat.account as account_mod
-        from interfaces.wechat.account import WechatAccount
+        import core.interfaces.wechat.account as account_mod
+        from core.interfaces.wechat.account import WechatAccount
         acc = WechatAccount(
             bot_token="tok", base_url="https://b", ilink_user_id="u1",
             ilink_bot_id="b1", get_updates_buf="cur",
@@ -105,22 +105,22 @@ class TestAccount:
         assert account_mod.load_account("acc2").has_token() is False
 
     def test_load_missing_returns_empty(self, isolated_data):
-        import interfaces.wechat.account as account_mod
-        from interfaces.wechat.account import WechatAccount
+        import core.interfaces.wechat.account as account_mod
+        from core.interfaces.wechat.account import WechatAccount
         assert account_mod.load_account("acc1") == WechatAccount()
         assert account_mod.load_account("acc1").has_token() is False
 
     def test_clear_account(self, isolated_data):
-        import interfaces.wechat.account as account_mod
-        from interfaces.wechat.account import WechatAccount
+        import core.interfaces.wechat.account as account_mod
+        from core.interfaces.wechat.account import WechatAccount
         account_mod.save_account("acc1", WechatAccount(bot_token="tok"))
         assert account_mod.clear_account("acc1")
         assert account_mod.load_account("acc1").bot_token == ""
         assert account_mod.clear_account("acc1")          # 再删一次也不报错
 
     def test_list_account_ids(self, isolated_data):
-        import interfaces.wechat.account as account_mod
-        from interfaces.wechat.account import WechatAccount
+        import core.interfaces.wechat.account as account_mod
+        from core.interfaces.wechat.account import WechatAccount
         assert account_mod.list_account_ids() == []
         account_mod.save_account("b2", WechatAccount(bot_token="t"))
         account_mod.save_account("a1", WechatAccount(bot_token="t"))
@@ -128,7 +128,7 @@ class TestAccount:
 
     def test_legacy_single_file_compat(self, isolated_data):
         """迁移前布局：账号目录不存在时回退旧单文件（设计 §5.1 兼容读）。"""
-        import interfaces.wechat.account as account_mod
+        import core.interfaces.wechat.account as account_mod
         from core.fs_utils import atomic_write_json
         atomic_write_json(
             account_mod.legacy_account_path(),
@@ -138,9 +138,9 @@ class TestAccount:
 
     def test_no_legacy_fallback_once_dir_exists(self, isolated_data):
         """账号目录已存在时不再回退旧文件——已登出的账号不能从旧文件复活。"""
-        import interfaces.wechat.account as account_mod
+        import core.interfaces.wechat.account as account_mod
         from core.fs_utils import atomic_write_json
-        from interfaces.wechat.account import WechatAccount
+        from core.interfaces.wechat.account import WechatAccount
         atomic_write_json(
             account_mod.legacy_account_path(),
             {"bot_token": "legacy-token"},
@@ -153,7 +153,7 @@ class TestAccount:
 
 class TestContextTokenStore:
     def _store(self, **kw):
-        from interfaces.wechat.context_token import ContextTokenStore
+        from core.interfaces.wechat.context_token import ContextTokenStore
         return ContextTokenStore(
             max_age_seconds=kw.pop("max_age_seconds", 60.0),
             budget=kw.pop("budget", 8),
@@ -215,11 +215,11 @@ class TestContextTokenStore:
 
 class TestQrPng:
     def test_empty_content(self):
-        from interfaces.wechat.login import qr_png_data_url
+        from core.interfaces.wechat.login import qr_png_data_url
         assert qr_png_data_url("") == ""
 
     def test_png_data_url(self):
-        from interfaces.wechat.login import qr_png_data_url
+        from core.interfaces.wechat.login import qr_png_data_url
         out = qr_png_data_url("https://example.com/scan")
         if importlib.util.find_spec("qrcode") is None:
             assert out == ""        # 降级：调用方展示原始内容串
@@ -239,8 +239,8 @@ class TestLoginStart:
 
     def test_already_logged_in_short_circuits(self, isolated_data):
         """目标账号已有凭证时不取二维码（设计 §5.2 的按账号短路）。"""
-        import interfaces.wechat.account as account_mod
-        from interfaces.wechat.account import WechatAccount
+        import core.interfaces.wechat.account as account_mod
+        from core.interfaces.wechat.account import WechatAccount
         account_mod.save_account("acc1", WechatAccount(bot_token="tok", ilink_user_id="u1"))
 
         def boom(request):
@@ -253,8 +253,8 @@ class TestLoginStart:
 
     def test_force_ignores_existing_token(self, isolated_data):
         """force 时不能把旧 token 交给服务端——否则会走 binded_redirect 拿不到新凭证。"""
-        import interfaces.wechat.account as account_mod
-        from interfaces.wechat.account import WechatAccount
+        import core.interfaces.wechat.account as account_mod
+        from core.interfaces.wechat.account import WechatAccount
         account_mod.save_account("acc1", WechatAccount(bot_token="old-token"))
 
         calls: list = []
@@ -278,7 +278,7 @@ class TestLoginPoll:
         assert asyncio.run(store.poll("nope"))["status"] == "expired"
 
     def test_confirmed_saves_account(self, isolated_data, isolated_cfg):
-        import interfaces.wechat.account as account_mod
+        import core.interfaces.wechat.account as account_mod
         store, sid = self._started([{
             "status": "confirmed",
             "bot_token": "new-token",
@@ -333,7 +333,7 @@ class TestLoginPoll:
         assert "刷新" in result["message"]
 
     def test_too_many_refreshes_fails(self, isolated_data, isolated_cfg, monkeypatch):
-        import interfaces.wechat.login as login_mod
+        import core.interfaces.wechat.login as login_mod
         monkeypatch.setattr(login_mod, "MAX_QR_REFRESH_COUNT", 1)
         store, sid = self._started(
             [{"status": "expired"}, {"status": "expired"}], isolated_data, isolated_cfg,
@@ -346,8 +346,8 @@ class TestLoginPoll:
 
         必须 force=True 才走得到轮询——force=False 时已有凭证会被 start 短路。
         """
-        import interfaces.wechat.account as account_mod
-        from interfaces.wechat.account import WechatAccount
+        import core.interfaces.wechat.account as account_mod
+        from core.interfaces.wechat.account import WechatAccount
         account_mod.save_account("acc1", WechatAccount(bot_token="tok", ilink_user_id="u1"))
         store, sid = self._started(
             [{"status": "binded_redirect"}], isolated_data, isolated_cfg, force=True,
@@ -373,7 +373,7 @@ class TestLoginPoll:
         assert asyncio.run(store.poll(sid))["status"] == "pending"
 
     def test_expired_session_is_cleaned(self, isolated_data, isolated_cfg, monkeypatch):
-        import interfaces.wechat.login as login_mod
+        import core.interfaces.wechat.login as login_mod
         monkeypatch.setattr(login_mod, "SESSION_TTL_S", -1.0)   # 立即过期
         store = _make_store(_qr_handler([]))
         sid = asyncio.run(store.start())["session_id"]
@@ -397,7 +397,7 @@ class TestWechatRoutes:
 
     @staticmethod
     def _one_account():
-        from interfaces.wechat.config import WechatConfig
+        from core.interfaces.wechat.config import WechatConfig
         return [WechatConfig(id="acc1", label="主号")]
 
     def test_status_reports_logged_out(self, isolated_data, monkeypatch):
@@ -413,9 +413,9 @@ class TestWechatRoutes:
         assert "token" not in json.dumps(data)     # 凭证绝不出网
 
     def test_status_reports_logged_in(self, isolated_data, monkeypatch):
-        import interfaces.wechat.account as account_mod
+        import core.interfaces.wechat.account as account_mod
         import web.routes_wechat as routes
-        from interfaces.wechat.account import WechatAccount
+        from core.interfaces.wechat.account import WechatAccount
         monkeypatch.setattr(routes, "load_wechat_accounts", self._one_account)
         account_mod.save_account("acc1", WechatAccount(bot_token="secret-token", ilink_user_id="u1"))
 
@@ -448,9 +448,9 @@ class TestWechatRoutes:
         assert cancelled["status"] == "cancelled"
 
     def test_logout_clears_credentials(self, isolated_data, monkeypatch):
-        import interfaces.wechat.account as account_mod
+        import core.interfaces.wechat.account as account_mod
         import web.routes_wechat as routes
-        from interfaces.wechat.account import WechatAccount
+        from core.interfaces.wechat.account import WechatAccount
         account_mod.save_account("acc1", WechatAccount(bot_token="tok"))
 
         result = asyncio.run(routes.wechat_logout("acc1"))

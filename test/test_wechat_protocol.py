@@ -13,17 +13,17 @@ import base64
 
 class TestClientVersion:
     def test_semver_to_uint32(self):
-        from interfaces.wechat.protocol import app_client_version
+        from core.interfaces.wechat.protocol import app_client_version
         # (2<<16)|(4<<8)|6
         assert app_client_version("2.4.6") == 0x020406 == 132102
 
     def test_masks_each_component_to_one_byte(self):
-        from interfaces.wechat.protocol import app_client_version
+        from core.interfaces.wechat.protocol import app_client_version
         assert app_client_version("1.0.0") == 0x010000
         assert app_client_version("256.0.0") == 0  # 256 & 0xFF == 0
 
     def test_tolerates_junk(self):
-        from interfaces.wechat.protocol import app_client_version
+        from core.interfaces.wechat.protocol import app_client_version
         assert app_client_version("") == 0
         assert app_client_version("abc") == 0
         assert app_client_version("2") == 0x020000
@@ -33,7 +33,7 @@ class TestClientVersion:
 
 class TestHeaders:
     def test_required_headers(self):
-        from interfaces.wechat.protocol import make_headers
+        from core.interfaces.wechat.protocol import make_headers
         h = make_headers("tok")
         assert h["AuthorizationType"] == "ilink_bot_token"
         assert h["iLink-App-Id"] == "bot"
@@ -43,12 +43,12 @@ class TestHeaders:
         assert "X-WECHAT-UIN" in h
 
     def test_uin_is_regenerated_every_request(self):
-        from interfaces.wechat.protocol import make_headers
+        from core.interfaces.wechat.protocol import make_headers
         uins = {make_headers("tok")["X-WECHAT-UIN"] for _ in range(50)}
         assert len(uins) > 1
 
     def test_uin_is_base64_of_decimal(self):
-        from interfaces.wechat.protocol import make_headers
+        from core.interfaces.wechat.protocol import make_headers
         uin = make_headers("tok")["X-WECHAT-UIN"]
         decoded = base64.b64decode(uin).decode()
         assert decoded.isdigit()
@@ -56,11 +56,11 @@ class TestHeaders:
 
     def test_no_authorization_without_token(self):
         """登录用的两个接口不带 Authorization。"""
-        from interfaces.wechat.protocol import make_headers
+        from core.interfaces.wechat.protocol import make_headers
         assert "Authorization" not in make_headers("")
 
     def test_base_info_shape(self):
-        from interfaces.wechat.protocol import base_info
+        from core.interfaces.wechat.protocol import base_info
         info = base_info()
         assert info["channel_version"] == "2.4.6"
         assert "cili" in info["bot_agent"]
@@ -71,12 +71,12 @@ class TestHeaders:
 
 class TestErrorClassification:
     def test_zero_means_ok(self):
-        from interfaces.wechat.protocol import raise_for_api_error
+        from core.interfaces.wechat.protocol import raise_for_api_error
         raise_for_api_error("getupdates", {"ret": 0, "errcode": 0})
         raise_for_api_error("getupdates", {})
 
     def test_quota_error(self):
-        from interfaces.wechat.protocol import WechatQuotaError, raise_for_api_error
+        from core.interfaces.wechat.protocol import WechatQuotaError, raise_for_api_error
         for payload in ({"ret": -2}, {"errcode": -2}, {"ret": 0, "errcode": -2}):
             try:
                 raise_for_api_error("sendmessage", payload)
@@ -86,7 +86,7 @@ class TestErrorClassification:
                 raise AssertionError(f"应当抛配额异常：{payload}")
 
     def test_auth_error(self):
-        from interfaces.wechat.protocol import WechatAuthError, raise_for_api_error
+        from core.interfaces.wechat.protocol import WechatAuthError, raise_for_api_error
         try:
             raise_for_api_error("getupdates", {"ret": -14})
         except WechatAuthError:
@@ -95,7 +95,7 @@ class TestErrorClassification:
             raise AssertionError("应当抛登录失效异常")
 
     def test_generic_error_carries_codes(self):
-        from interfaces.wechat.protocol import WechatApiError, raise_for_api_error
+        from core.interfaces.wechat.protocol import WechatApiError, raise_for_api_error
         try:
             raise_for_api_error("sendmessage", {"ret": -3, "errmsg": "bad arg"})
         except WechatApiError as e:
@@ -106,7 +106,7 @@ class TestErrorClassification:
             raise AssertionError("应当抛通用异常")
 
     def test_string_and_bool_codes_are_coerced(self):
-        from interfaces.wechat.protocol import WechatQuotaError, raise_for_api_error
+        from core.interfaces.wechat.protocol import WechatQuotaError, raise_for_api_error
         try:
             raise_for_api_error("sendmessage", {"errcode": "-2"})
         except WechatQuotaError:
@@ -120,7 +120,7 @@ class TestErrorClassification:
 
 class TestBuildTextMessage:
     def test_shape(self):
-        from interfaces.wechat.protocol import build_text_message
+        from core.interfaces.wechat.protocol import build_text_message
         msg = build_text_message(
             to_user_id="u1", text="hi", context_token="ctx", client_id="cid",
         )
@@ -142,7 +142,7 @@ def _text_item(text: str) -> dict:
 
 class TestParseInbound:
     def test_plain_text(self):
-        from interfaces.wechat.protocol import parse_inbound
+        from core.interfaces.wechat.protocol import parse_inbound
         msg = parse_inbound({
             "message_id": "m1",
             "from_user_id": "u1",
@@ -159,24 +159,24 @@ class TestParseInbound:
         assert msg.is_group is False
 
     def test_message_id_fallback(self):
-        from interfaces.wechat.protocol import parse_inbound
+        from core.interfaces.wechat.protocol import parse_inbound
         msg = parse_inbound({"from_user_id": "u1", "create_time_ms": 123, "item_list": []})
         assert msg.message_id == "u1_123"
 
     def test_bot_and_group_flags(self):
-        from interfaces.wechat.protocol import parse_inbound
+        from core.interfaces.wechat.protocol import parse_inbound
         assert parse_inbound({"message_type": 2, "item_list": []}).from_bot is True
         assert parse_inbound(
             {"from_user_id": "12345@chatroom", "item_list": []}
         ).is_group is True
 
     def test_multiple_text_items_joined(self):
-        from interfaces.wechat.protocol import parse_inbound
+        from core.interfaces.wechat.protocol import parse_inbound
         msg = parse_inbound({"item_list": [_text_item("a"), _text_item("b")]})
         assert msg.text == "a\nb"
 
     def test_quoted_text_expanded(self):
-        from interfaces.wechat.protocol import parse_inbound
+        from core.interfaces.wechat.protocol import parse_inbound
         item = _text_item("好的")
         item["ref_msg"] = {"title": "某人", "message_item": _text_item("原文")}
         msg = parse_inbound({"item_list": [item]})
@@ -184,7 +184,7 @@ class TestParseInbound:
 
     def test_quoted_media_keeps_plain_text(self):
         """引用的是媒体 → 引用信息没有文本价值，只留正文。"""
-        from interfaces.wechat.protocol import parse_inbound
+        from core.interfaces.wechat.protocol import parse_inbound
         item = _text_item("这张图不错")
         item["ref_msg"] = {"message_item": {"type": 2, "image_item": {}}}
         msg = parse_inbound({"item_list": [item]})
@@ -192,7 +192,7 @@ class TestParseInbound:
 
     def test_malformed_item_shapes_do_not_raise(self):
         """iLink 字段类型变化时，坏元素只丢自己，不影响同批其它消息。"""
-        from interfaces.wechat.protocol import parse_inbound
+        from core.interfaces.wechat.protocol import parse_inbound
         msg = parse_inbound({
             "from_user_id": "u1",
             "item_list": [
@@ -204,7 +204,7 @@ class TestParseInbound:
         assert msg.text == "ok"
 
     def test_image_uses_item_level_hex_aeskey(self):
-        from interfaces.wechat.protocol import parse_inbound
+        from core.interfaces.wechat.protocol import parse_inbound
         item = {
             "type": 2,
             "image_item": {
@@ -223,7 +223,7 @@ class TestParseInbound:
         assert ref.encrypt_query_param == "q=1"
 
     def test_file_uses_media_base64_aeskey(self):
-        from interfaces.wechat.protocol import parse_inbound
+        from core.interfaces.wechat.protocol import parse_inbound
         item = {
             "type": 4,
             "file_item": {
@@ -239,14 +239,14 @@ class TestParseInbound:
         assert ref.encrypt_query_param == "q=2"
 
     def test_voice_carries_wechat_transcript(self):
-        from interfaces.wechat.protocol import parse_inbound
+        from core.interfaces.wechat.protocol import parse_inbound
         item = {"type": 3, "voice_item": {"text": "帮我看看这个", "media": {}}}
         ref = parse_inbound({"item_list": [item]}).media[0]
         assert ref.kind == "voice"
         assert ref.voice_text == "帮我看看这个"
 
     def test_unknown_item_types_ignored(self):
-        from interfaces.wechat.protocol import parse_inbound
+        from core.interfaces.wechat.protocol import parse_inbound
         msg = parse_inbound({"item_list": [{"type": 99, "weird": {}}, "not-a-dict"]})
         assert msg.media == ()
         assert msg.text == ""
@@ -259,7 +259,7 @@ class TestAes:
     KEY = bytes(range(16))
 
     def test_pkcs7_sizes(self):
-        from interfaces.wechat.protocol import pkcs7_pad, pkcs7_padded_size
+        from core.interfaces.wechat.protocol import pkcs7_pad, pkcs7_padded_size
         assert pkcs7_padded_size(0) == 16
         assert pkcs7_padded_size(1) == 16
         assert pkcs7_padded_size(15) == 16
@@ -268,7 +268,7 @@ class TestAes:
         assert len(pkcs7_pad(b"x" * 33)) == 48
 
     def test_roundtrip(self):
-        from interfaces.wechat.protocol import aes_ecb_decrypt, aes_ecb_encrypt
+        from core.interfaces.wechat.protocol import aes_ecb_decrypt, aes_ecb_encrypt
         for size in (0, 1, 15, 16, 17, 1000):
             data = bytes(range(256)) * 4
             data = data[:size]
@@ -278,7 +278,7 @@ class TestAes:
 
     def test_unpad_is_lenient_on_bad_padding(self):
         """填充非法时原样返回，不抛异常（丢数据比报错更糟）。"""
-        from interfaces.wechat.protocol import pkcs7_unpad
+        from core.interfaces.wechat.protocol import pkcs7_unpad
         assert pkcs7_unpad(b"") == b""
         assert pkcs7_unpad(b"abc") == b"abc"                      # pad 值越界
         assert pkcs7_unpad(b"abcdefghijklmnop") == b"abcdefghijklmnop"
@@ -290,7 +290,7 @@ class TestAes:
         assert pkcs7_unpad(b"abc" + bytes([3]) * 3) == b"abc"
 
     def test_stream_encryptor_matches_one_shot(self):
-        from interfaces.wechat.protocol import EcbStreamEncryptor, aes_ecb_encrypt
+        from core.interfaces.wechat.protocol import EcbStreamEncryptor, aes_ecb_encrypt
         plain = b"iLink media payload " * 37
         enc = EcbStreamEncryptor(self.KEY)
         out = b""
@@ -301,7 +301,7 @@ class TestAes:
         assert out == aes_ecb_encrypt(plain, self.KEY)
 
     def test_stream_decryptor_matches_one_shot(self):
-        from interfaces.wechat.protocol import EcbStreamDecryptor, aes_ecb_encrypt
+        from core.interfaces.wechat.protocol import EcbStreamDecryptor, aes_ecb_encrypt
         plain = b"iLink media payload " * 37          # 740 字节
         ct = aes_ecb_encrypt(plain, self.KEY)
 
@@ -315,31 +315,31 @@ class TestAes:
         assert out == plain
 
     def test_stream_decryptor_ignores_calls_after_finish(self):
-        from interfaces.wechat.protocol import EcbStreamDecryptor, aes_ecb_encrypt
+        from core.interfaces.wechat.protocol import EcbStreamDecryptor, aes_ecb_encrypt
         ct = aes_ecb_encrypt(b"short", self.KEY)
         dec = EcbStreamDecryptor(self.KEY)
         assert dec(ct, True) == b"short"
         assert dec(ct, False) == b""
 
     def test_parse_aes_key_hex(self):
-        from interfaces.wechat.protocol import parse_aes_key
+        from core.interfaces.wechat.protocol import parse_aes_key
         assert parse_aes_key("00112233445566778899AABBCCDDEEFF") == bytes.fromhex(
             "00112233445566778899aabbccddeeff"
         )
 
     def test_parse_aes_key_base64_raw16(self):
-        from interfaces.wechat.protocol import parse_aes_key
+        from core.interfaces.wechat.protocol import parse_aes_key
         raw = bytes(range(16))
         assert parse_aes_key(base64.b64encode(raw).decode()) == raw
 
     def test_parse_aes_key_base64_of_hex(self):
         """``media.aes_key`` 可能是「32 字符 hex 串」再 base64 的形态。"""
-        from interfaces.wechat.protocol import parse_aes_key
+        from core.interfaces.wechat.protocol import parse_aes_key
         hexstr = "a" * 32
         assert parse_aes_key(base64.b64encode(hexstr.encode()).decode()) == bytes.fromhex(hexstr)
 
     def test_parse_aes_key_rejects_garbage(self):
-        from interfaces.wechat.protocol import parse_aes_key
+        from core.interfaces.wechat.protocol import parse_aes_key
         for bad in ("", "   ", "!!!", "not-a-key", base64.b64encode(b"too-short").decode()):
             assert parse_aes_key(bad) is None, bad
 
@@ -354,8 +354,8 @@ def _client(handler, *, token: str = "tok", **cfg_kw):
     """
     import httpx
 
-    from interfaces.wechat.client import WechatClient
-    from interfaces.wechat.config import WechatConfig
+    from core.interfaces.wechat.client import WechatClient
+    from core.interfaces.wechat.config import WechatConfig
 
     return WechatClient(
         WechatConfig(**cfg_kw),
@@ -452,7 +452,7 @@ class TestClientEndpoints:
 
         import httpx
 
-        import interfaces.wechat.client as client_mod
+        import core.interfaces.wechat.client as client_mod
 
         monkeypatch.setattr(client_mod, "RETRY_DELAY_S", 0)
         calls: list[int] = []
@@ -473,8 +473,8 @@ class TestClientEndpoints:
 
         import httpx
 
-        import interfaces.wechat.client as client_mod
-        from interfaces.wechat.protocol import WechatApiError
+        import core.interfaces.wechat.client as client_mod
+        from core.interfaces.wechat.protocol import WechatApiError
 
         monkeypatch.setattr(client_mod, "RETRY_DELAY_S", 0)
         calls: list[int] = []
@@ -497,8 +497,8 @@ class TestClientEndpoints:
 
         import httpx
 
-        import interfaces.wechat.client as client_mod
-        from interfaces.wechat.protocol import WechatQuotaError
+        import core.interfaces.wechat.client as client_mod
+        from core.interfaces.wechat.protocol import WechatQuotaError
 
         monkeypatch.setattr(client_mod, "RETRY_DELAY_S", 0)
         calls: list[int] = []
@@ -520,8 +520,8 @@ class TestClientEndpoints:
 
         import httpx
 
-        import interfaces.wechat.client as client_mod
-        from interfaces.wechat.protocol import WechatApiError
+        import core.interfaces.wechat.client as client_mod
+        from core.interfaces.wechat.protocol import WechatApiError
 
         monkeypatch.setattr(client_mod, "RETRY_DELAY_S", 0)
         calls: list[int] = []

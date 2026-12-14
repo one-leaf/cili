@@ -328,15 +328,21 @@ def _apply_account_enabled_changes(
     """
     try:
         if interface == "qq":
-            from interfaces.qq import start_qq_interface, stop_qq_interface
+            from core.interfaces.qq import start_qq_interface, stop_qq_interface
 
             start_fn, stop_fn = start_qq_interface, stop_qq_interface
         elif interface == "email":
-            from interfaces.email import start_email_interface, stop_email_interface
+            from core.interfaces.email import (
+                start_email_interface,
+                stop_email_interface,
+            )
 
             start_fn, stop_fn = start_email_interface, stop_email_interface
         else:
-            from interfaces.wechat import start_wechat_interface, stop_wechat_interface
+            from core.interfaces.wechat import (
+                start_wechat_interface,
+                stop_wechat_interface,
+            )
 
             start_fn, stop_fn = start_wechat_interface, stop_wechat_interface
 
@@ -442,7 +448,7 @@ async def update_config(request: UpdateConfigRequest):
         for item in accounts_in:
             if not isinstance(item, dict):
                 continue
-            from interfaces.qq.config import QQConfig
+            from core.interfaces.qq.config import QQConfig
 
             cfg_obj = QQConfig.from_dict(item)      # 白名单归一化：未知键丢弃、类型兜底
             acct_id = cfg_obj.id.strip()
@@ -476,7 +482,7 @@ async def update_config(request: UpdateConfigRequest):
         for item in accounts_in:
             if not isinstance(item, dict):
                 continue
-            from interfaces.wechat.config import WechatConfig
+            from core.interfaces.wechat.config import WechatConfig
 
             cfg_obj = WechatConfig.from_dict(item)  # 白名单归一化：未知键丢弃、类型兜底
             if not cfg_obj.id:
@@ -498,7 +504,7 @@ async def update_config(request: UpdateConfigRequest):
         for item in accounts_in:
             if not isinstance(item, dict):
                 continue
-            from interfaces.email.config import EmailConfig
+            from core.interfaces.email.config import EmailConfig
 
             cfg_obj = EmailConfig.from_dict(item)
             # 账号 id 恒等于邮箱地址（稳定、唯一、用户可读）
@@ -567,7 +573,7 @@ async def test_email(request: EmailTestRequest | None = None):
     """
     if request is None or not request.account:
         return {"ok": False, "imap": "", "smtp": "", "error": "缺少账号配置"}
-    from interfaces.email.config import EmailConfig, email_account_by_id
+    from core.interfaces.email.config import EmailConfig, email_account_by_id
 
     cfg = EmailConfig.from_dict(request.account)
     if not cfg.password or _is_masked(cfg.password):
@@ -579,7 +585,7 @@ async def test_email(request: EmailTestRequest | None = None):
             "ok": False, "imap": "", "smtp": "",
             "error": "请先填写邮箱地址、IMAP/SMTP 服务器、用户名与密码",
         }
-    from interfaces.email.client import EmailClient
+    from core.interfaces.email.client import EmailClient
 
     try:
         return await asyncio.to_thread(EmailClient(cfg).test)

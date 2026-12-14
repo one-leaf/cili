@@ -5,13 +5,13 @@
 
 **凭证存放**：``password``（授权码/应用专用密码）与 QQ 的 ``secret`` 同一模式——
 存在 ``setting.json`` 里，``GET /api/config`` 返回掩码后的 ``password_masked``，
-前端留空回传即保留原值。状态与游标**不在配置里**（见 ``interfaces/email/state.py``），
+前端留空回传即保留原值。状态与游标**不在配置里**（见 ``core/interfaces/email/state.py``），
 配置接口的读-改-写不会碰轮询游标。
 
 **固定默认值**：轮询间隔、体积上限、额度等调参字段保留在类里当默认值供调用点读，
 ``from_dict`` **不读**它们（与 QQ/微信的配置面收敛一致）。
 
-本模块原属 ``interfaces/email/config.py``；core 的 ``mail`` 工具与接入端共用账号
+本模块原属 ``core/interfaces/email/config.py``；core 的 ``mail`` 工具与接入端共用账号
 模型，故下沉到 core，接入端改为 re-export。
 """
 

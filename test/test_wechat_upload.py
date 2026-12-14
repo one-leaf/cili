@@ -10,8 +10,8 @@ import asyncio
 
 import httpx
 
-from interfaces.wechat.config import WechatConfig
-from interfaces.wechat.media import upload_media
+from core.interfaces.wechat.config import WechatConfig
+from core.interfaces.wechat.media import upload_media
 
 
 class _FakeClient:

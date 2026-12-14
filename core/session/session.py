@@ -471,7 +471,7 @@ def read_meta(session_dir: Path | str) -> dict:
 def mark_session_meta(session_dir: Path | str, metadata: dict) -> bool:
     """给已存在的会话补写 metadata（只原子重写 meta.json，不动消息文件）。
 
-    用于通道归属标记的旧会话收养（见 ``interfaces/common/state.py``）。
+    用于通道归属标记的旧会话收养（见 ``core/interfaces/common/state.py``）。
     有活跃 runner 时应改走 ``runner.session.metadata`` + ``save()``，否则
     runner 下一次 checkpoint 会用内存里的 metadata 覆盖本函数写入的标记。
     """

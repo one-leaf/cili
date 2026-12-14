@@ -916,8 +916,14 @@ class BrowserService:
         self._worker.ensure_started()
 
     def _run_in_worker(self, func, *args, timeout: float | None = None,
-                       session_key: str | None = None, **kwargs):
-        """在会话专用工作线程中执行函数（每个会话一个 Playwright 连接）。"""
+                       session_key: str | None = None, recover: bool = True,
+                       **kwargs):
+        """在会话专用工作线程中执行函数（每个会话一个 Playwright 连接）。
+
+        ``recover=False`` 用于清理类调用（会话释放）：超时只放弃该会话的
+        worker，不触发全局恢复——为一个正在被摘除的会话杀共享 Chrome，
+        会连带作废其他会话的页面。
+        """
         key = session_key or self._current_session_key()
         sess = self._session_for(key)
 
@@ -930,7 +936,8 @@ class BrowserService:
         with self._ops_lock:
             self._active_ops += 1
         try:
-            return sess.worker.submit(_scoped, timeout=timeout)
+            return sess.worker.submit(_scoped, timeout=timeout,
+                                      notify_timeout=recover)
         finally:
             with self._ops_lock:
                 self._active_ops -= 1
@@ -939,7 +946,12 @@ class BrowserService:
     # ─── 超时自愈（原生弹窗/渲染器阻塞导致工作线程卡死）────────────────
 
     def _schedule_recovery(self, reason: str, session_key: str | None = None) -> None:
-        """异步恢复**单个会话**；不杀 Chrome，不影响其他会话的页面与连接。"""
+        """异步恢复卡死的会话（流程见 ``_recover``）。
+
+        恢复以「杀掉共享 Chrome」为前提——这是唯一能打断阻塞中 sync 调用的
+        手段，因此同一浏览器的其他会话页面也会失效。同一会话在冷却窗口内
+        只恢复一次。
+        """
         key = session_key or self._current_session_key()
         if self._stopping:
             return
@@ -962,9 +974,15 @@ class BrowserService:
         ).start()
 
     def _recover(self, reason: str, session_key: str) -> None:
-        """只复位超时会话：换代其 worker、作废其连接与 tab 池。
+        """复位超时会话：打断卡死的调用，换代 worker，作废连接与 tab 池。
 
-        共享 Chrome 进程保留，其他会话的 Playwright 连接与页面不受影响。
+        Playwright sync 调用一旦在协议层阻塞（原生弹窗/冻结渲染器），外部无法
+        中断它——只能让它的对端消失。所以这里必须**杀掉 Chrome 进程**：仅把
+        ``sess.playwright`` 置 None 再换代，新线程仍会连回同一个卡死的 CDP
+        连接，第二次调用照旧超时（实测 60s 连续两次，只有手动 reset 能恢复）。
+
+        代价是共享 Chrome 被重启，其他会话的页面一并消失；它们下一次操作会
+        自动重连。卡死已经意味着共享浏览器不可用，这比反复超时更可接受。
         """
         sess = self._session_for(session_key)
         try:
@@ -974,11 +992,36 @@ class BrowserService:
             sess.recoveries += 1
             worker = sess.worker
             thread = worker.thread
+
+            # 1) 杀 Chrome：这是唯一能打断阻塞中的 sync 调用的手段。
+            killed = self._kill_chrome_internal()
+            if not killed and thread is not None:
+                # 杀不到（外部附着的用户浏览器）：只能寄希望于 join 让线程退出。
+                logger.warning(
+                    f"[BrowserService] 会话 {session_key} 卡死但未找到本项目 Chrome "
+                    "进程（可能是外部附着），无法主动打断"
+                )
+
+            # 2) 让旧线程在 Chrome 消失后自行抛错退出；超时则放弃（daemon）。
             if thread is not None:
                 thread.join(timeout=_RECOVERY_WORKER_GRACE_S)
-            with worker.start_lock:
-                self._clear_session_state(sess)
-                worker.replace_locked()
+                if thread.is_alive():
+                    logger.warning(
+                        f"[BrowserService] 会话 {session_key} 旧 worker 仍存活，"
+                        "放弃该线程（daemon），由 OS 回收"
+                    )
+
+            # 3) 换代。杀掉的是共享 Chrome，所有会话的连接都已失效，逐个复位，
+            #    以免别的会话还拿着指向死进程的 browser 对象。杀不到时（外部
+            #    附着的用户浏览器）共享浏览器仍然存活，只能复位本会话，动别的
+            #    会话会把它们的 page 池与连接一并作废。
+            with self._sessions_lock:
+                still_registered = session_key in self._sessions
+            if killed:
+                self._restart_worker()
+            elif still_registered:
+                self._restart_session_worker(sess)
+            # 已被 release_session 摘除的会话无人消费，不再为它起新线程。
         finally:
             with self._recovery_lock:
                 self._recovering_sessions.discard(session_key)
@@ -1239,7 +1282,8 @@ class BrowserService:
                     self._playwright = None
 
             try:
-                self._run_in_worker(_cleanup, timeout=10, session_key=key)
+                self._run_in_worker(_cleanup, timeout=10, session_key=key,
+                                    recover=False)
             except Exception as e:  # noqa: BLE001
                 logger.debug(f"[BrowserService] release_session cleanup failed: {e}")
             sess.worker.stop(join_timeout=3)
@@ -2339,8 +2383,7 @@ class BrowserService:
             return result
         except TimeoutError as e:
             self._log_browser_action(key, operation_name, started, "timeout")
-            # _run_in_worker 已在超时处触发自愈（只复位本会话 worker）
-            # _run_in_worker 已在超时处触发自愈（杀 Chrome → 必要时换代重建）
+            # _run_in_worker 已在超时处触发自愈（杀 Chrome → 换代重建 worker）
             return ToolResult(
                 f"Browser {operation_name} timed out ({e}).\n"
                 "The page may be blocked by a native dialog (print preview, "

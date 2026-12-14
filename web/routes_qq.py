@@ -17,7 +17,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 
-from interfaces.qq.config import load_qq_accounts
+from core.interfaces.qq.config import load_qq_accounts
 from web.deps import (
     interface_restart,
     interface_running,
@@ -36,13 +36,13 @@ logger = logging.getLogger(__name__)
 
 
 def _interface_running(account_id: str) -> bool:
-    return interface_running("interfaces.qq", "qq_interface_running", account_id)
+    return interface_running("core.interfaces.qq", "qq_interface_running", account_id)
 
 
 async def _restart_interface(account_id: str) -> None:
     """凭据落库后重启该账号的宿主（旧客户端可能还攥着旧凭据）。"""
     await interface_restart(
-        "interfaces.qq", "stop_qq_interface", "start_qq_interface", account_id
+        "core.interfaces.qq", "stop_qq_interface", "start_qq_interface", account_id
     )
 
 
@@ -79,13 +79,13 @@ async def qq_logout(account_id: str) -> dict[str, Any]:
     """
     account_id = validate_account_id(account_id)
     try:
-        from interfaces.qq import stop_qq_interface
+        from core.interfaces.qq import stop_qq_interface
 
         await asyncio.to_thread(stop_qq_interface, account_id)
     except Exception:  # noqa: BLE001 — 停不掉也照样清凭据
         logger.warning(f"[qq] 断开连接：停宿主失败（忽略）: {account_id}", exc_info=True)
 
-    from interfaces.qq.config import save_qq_accounts
+    from core.interfaces.qq.config import save_qq_accounts
 
     accounts = load_qq_accounts()
     found = False
@@ -109,7 +109,7 @@ async def qq_login_start(account_id: str) -> dict[str, Any]:
     """建绑定任务、生成二维码。AppSecret 经服务端加密回传后只落配置文件。"""
     account_id = validate_account_id(account_id)
     try:
-        from interfaces.qq.login import get_login_store
+        from core.interfaces.qq.login import get_login_store
 
         return await get_login_store().start(account_id)
     except RuntimeError as e:
@@ -126,7 +126,7 @@ async def qq_login_status(
     if not session_id:
         raise HTTPException(status_code=400, detail="缺少 session_id")
     try:
-        from interfaces.qq.login import get_login_store
+        from core.interfaces.qq.login import get_login_store
 
         result = await get_login_store().poll(session_id)
     except Exception as e:  # noqa: BLE001 — 平台侧失败回给前端在弹框里展示
@@ -150,6 +150,6 @@ async def qq_login_cancel(
     account_id = validate_account_id(account_id)
     if not session_id:
         raise HTTPException(status_code=400, detail="缺少 session_id")
-    from interfaces.qq.login import get_login_store
+    from core.interfaces.qq.login import get_login_store
 
     return await get_login_store().cancel(session_id)

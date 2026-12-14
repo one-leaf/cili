@@ -1,4 +1,4 @@
-"""共享回合末交付骨架（interfaces.common.outbox_delivery）。
+"""共享回合末交付骨架（core.interfaces.common.outbox_delivery）。
 
 QQ 与微信的 ``_deliver_outbox`` 现在只是两个回调；这里直接测骨架，
 覆盖三端共用的产品规则：配额清零、超限提示、单件失败不中断、回执落库。
@@ -12,7 +12,7 @@ from types import SimpleNamespace
 import pytest
 
 from core import outbox
-from interfaces.common.outbox_delivery import deliver_outbox
+from core.interfaces.common.outbox_delivery import deliver_outbox
 
 
 class MediaError(Exception):

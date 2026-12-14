@@ -14,8 +14,8 @@
   在各接入端的 ``profile.py`` 里组装。core 不 import 接入端；档案随接入端
   模块 import 时注册（幂等），注册点：
   - ``web/deps.py`` → ``web/profile.py``
-  - ``interfaces/qq/__init__.py`` → ``interfaces/qq/profile.py``
-  - ``interfaces/wechat/__init__.py`` → ``interfaces/wechat/profile.py``
+  - ``core/interfaces/qq/__init__.py`` → ``core/interfaces/qq/profile.py``
+  - ``core/interfaces/wechat/__init__.py`` → ``core/interfaces/wechat/profile.py``
 - **文案**（guidance）是行为指令，随档案放在接入端；role JSON 只通过
   ``interface_caps`` 块声明「要这一段」，内容由 :func:`render_capability_section`
   生成。

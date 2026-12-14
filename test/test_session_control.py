@@ -250,7 +250,7 @@ def test_stop_route_turn_scope_does_not_touch_background(monkeypatch):
 
 
 def test_common_stop_bg(monkeypatch):
-    from interfaces.common import commands
+    from core.interfaces.common import commands
 
     monkeypatch.setattr(
         commands.session_control, "stop_background", lambda ws, sid: 2

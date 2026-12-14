@@ -3,7 +3,7 @@
 import email
 from email.message import EmailMessage
 
-from interfaces.email.media import extract_text, save_attachments, truncate_body
+from core.interfaces.email.media import extract_text, save_attachments, truncate_body
 
 
 def _msg(*, plain=None, html=None):

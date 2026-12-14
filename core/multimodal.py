@@ -1,6 +1,6 @@
 """把入站媒体组装成 ``runner.run(user_input=...)`` 的入参（接口无关）。
 
-原先内联在 ``interfaces/qq/inbound.py``；微信接入端要用同一套语义，故提到 core。
+原先内联在 ``core/interfaces/qq/inbound.py``；微信接入端要用同一套语义，故提到 core。
 
 规则（与 Web 的图片上传路径一致）：
 - 位图 → multimodal block；模型不支持多模态时退化为路径附件（cili 有 ``read``

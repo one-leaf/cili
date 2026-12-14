@@ -429,8 +429,8 @@ def _backup_data_file(path: Path) -> Path | None:
 def _legacy_wechat_account_id_from_file() -> str:
     """旧微信单文件凭证里的账号标识：ilink_bot_id → ilink_user_id → "default"。
 
-    与 ``interfaces/wechat/account.py`` 的 ``legacy_account_id()`` 口径一致
-    （那边供兼容读用，这边供迁移用；core 不 import interfaces，故各自实现，
+    与 ``core/interfaces/wechat/account.py`` 的 ``legacy_account_id()`` 口径一致
+    （那边供兼容读用，这边供迁移用；core 不 import core.interfaces，故各自实现，
     改动时请对照）。
     """
     path = paths.data_dir() / "tools" / "wechat" / "account.json"

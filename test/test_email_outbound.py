@@ -5,9 +5,9 @@ import email.policy
 
 import pytest
 
-from interfaces.email.config import EmailConfig
+from core.interfaces.email.config import EmailConfig
 from core.mail.outbound import build_message
-from interfaces.email.outbound import ReplyContext, build_reply
+from core.interfaces.email.outbound import ReplyContext, build_reply
 
 
 def _cfg(**overrides) -> EmailConfig:

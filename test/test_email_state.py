@@ -6,7 +6,7 @@ import time
 import pytest
 
 import core.paths as paths_mod
-from interfaces.email.cursor import (
+from core.interfaces.email.cursor import (
     CursorData,
     cursor_path,
     ignored_events_path,

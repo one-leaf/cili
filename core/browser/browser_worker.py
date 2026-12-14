@@ -99,8 +99,13 @@ class WorkerExecutor:
             self._counter += 1
             return self._counter
 
-    def submit(self, func, *args, timeout: float | None = None, **kwargs):
-        """在工作线程执行函数；worker 内部调用时直接执行。"""
+    def submit(self, func, *args, timeout: float | None = None,
+               notify_timeout: bool = True, **kwargs):
+        """在工作线程执行函数；worker 内部调用时直接执行。
+
+        ``notify_timeout=False`` 供清理类调用使用：超时只抛错放弃，不触发
+        自愈回调（自愈会重启整个浏览器）。
+        """
         if threading.current_thread() is self._thread:
             return func(*args, **kwargs)
 
@@ -117,7 +122,7 @@ class WorkerExecutor:
         if not event.wait(timeout=effective_timeout):
             with self._task_lock:
                 self._events.pop(task_id, None)
-            if self._on_timeout is not None:
+            if notify_timeout and self._on_timeout is not None:
                 self._on_timeout(
                     f"worker task timeout ({effective_timeout:.0f}s)"
                 )

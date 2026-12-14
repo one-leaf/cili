@@ -14,7 +14,7 @@ import json
 from pathlib import Path
 
 # 注册副作用：QQ 能力段（interface_caps）断言依赖档案已注册
-import interfaces.qq.profile  # noqa: F401
+import core.interfaces.qq.profile  # noqa: F401
 
 
 def _read(cfg_path: Path) -> dict:
@@ -159,7 +159,7 @@ class TestAccountToggleDiff:
             {"id": "a1", "app_id": "1", "enabled": False},
             {"id": "a2", "app_id": "2", "enabled": True},
         ]}})
-        import interfaces.qq as qq_pkg
+        import core.interfaces.qq as qq_pkg
         calls = []
         monkeypatch.setattr(
             qq_pkg, "start_qq_interface",
@@ -178,7 +178,7 @@ class TestAccountToggleDiff:
     def test_toggle_stops_changed_account(self, isolated_config, monkeypatch):
         from web.routes_config import UpdateConfigRequest, update_config
         _write(isolated_config, {"qq": {"accounts": [{"id": "a1", "enabled": True}]}})
-        import interfaces.qq as qq_pkg
+        import core.interfaces.qq as qq_pkg
         calls = []
         monkeypatch.setattr(
             qq_pkg, "start_qq_interface",
@@ -212,7 +212,7 @@ class TestAccountToggleDiff:
         """enabled 没变 → 不动接口（避免每次保存都重连）。"""
         from web.routes_config import UpdateConfigRequest, update_config
         _write(isolated_config, {"qq": {"accounts": [{"id": "a1", "enabled": True}]}})
-        import interfaces.qq as qq_pkg
+        import core.interfaces.qq as qq_pkg
         calls = []
         monkeypatch.setattr(
             qq_pkg, "start_qq_interface",
@@ -232,7 +232,7 @@ class TestAccountToggleDiff:
         from web.routes_config import UpdateConfigRequest, update_config
         _write(isolated_config, {"qq": {"accounts": [{"id": "a1", "enabled": False}]}})
 
-        import interfaces.qq as qq_pkg
+        import core.interfaces.qq as qq_pkg
 
         def boom(account_id=None):
             raise RuntimeError("SDK 炸了")
@@ -245,10 +245,10 @@ class TestAccountToggleDiff:
         assert saved[0]["enabled"] is True
 
     def test_wechat_toggle_uses_wechat_interface(self, isolated_config, monkeypatch):
-        """微信段的 diff 启停走 interfaces.wechat 的启停函数。"""
+        """微信段的 diff 启停走 core.interfaces.wechat 的启停函数。"""
         from web.routes_config import UpdateConfigRequest, update_config
         _write(isolated_config, {"wechat": {"accounts": [{"id": "w1", "enabled": False}]}})
-        import interfaces.wechat as wechat_pkg
+        import core.interfaces.wechat as wechat_pkg
         calls = []
         monkeypatch.setattr(
             wechat_pkg, "start_wechat_interface",
@@ -270,18 +270,18 @@ class TestAccountToggleDiff:
 
 class TestApiDomainDefault:
     def test_effective_api_base_reads_env(self, monkeypatch):
-        import interfaces.qq.gateway as gw
+        import core.interfaces.qq.gateway as gw
         monkeypatch.setenv("QQ_API_BASE", gw.PROD_API_BASE)
         assert gw.effective_api_base() == gw.PROD_API_BASE
 
     def test_effective_api_base_defaults_to_sandbox(self, monkeypatch):
-        import interfaces.qq.gateway as gw
+        import core.interfaces.qq.gateway as gw
         monkeypatch.delenv("QQ_API_BASE", raising=False)
         assert gw.effective_api_base() == gw.SANDBOX_API_BASE
 
     def test_setdefault_does_not_override_user_env(self, monkeypatch):
         """gateway 导入时 setdefault：用户显式设置的值不被覆盖（正式环境部署常规做法）。"""
-        import interfaces.qq.gateway as gw
+        import core.interfaces.qq.gateway as gw
         monkeypatch.setenv("QQ_API_BASE", gw.PROD_API_BASE)
         gw.os.environ.setdefault("QQ_API_BASE", gw.SANDBOX_API_BASE)
         assert gw.os.environ["QQ_API_BASE"] == gw.PROD_API_BASE
@@ -293,7 +293,7 @@ class TestApiDomainDefault:
 class TestQQAccountsConfig:
     def test_from_dict_reads_whitelist_only(self):
         """调参键（flush/上限）不再从配置读取——统一默认值。"""
-        from interfaces.qq.config import QQConfig
+        from core.interfaces.qq.config import QQConfig
         cfg = QQConfig.from_dict({
             "id": "a1", "enabled": True, "app_id": "x",
             "flush_interval_seconds": 99,       # 旧调参键 → 忽略
@@ -305,22 +305,22 @@ class TestQQAccountsConfig:
         assert cfg.max_outbound_files == 3
 
     def test_roundtrip_keeps_persist_fields_only(self):
-        from interfaces.qq.config import QQConfig
+        from core.interfaces.qq.config import QQConfig
         cfg = QQConfig(id="a1", enabled=True, app_id="a", secret="s", msg_format="plain")
         restored = QQConfig.from_dict(cfg.to_dict())
         assert restored == cfg
         assert "flush_interval_seconds" not in cfg.to_dict()
 
     def test_bad_type_falls_back(self):
-        from interfaces.qq.config import QQConfig
+        from core.interfaces.qq.config import QQConfig
         cfg = QQConfig.from_dict({"workspace_locked": "yes", "enabled": 1})
         assert cfg.workspace_locked is True
         assert cfg.enabled is True
 
     def test_load_qq_accounts_compat_flat_section(self, isolated_config):
         """旧扁平段按「整段即一个账号」兼容读，id 取 app_id（设计 §3.1）。"""
-        import interfaces.qq.config as cfg_mod
-        from interfaces.qq.config import load_qq_accounts
+        import core.interfaces.qq.config as cfg_mod
+        from core.interfaces.qq.config import load_qq_accounts
         _write(isolated_config, {"qq": {
             "enabled": True, "app_id": "102849133", "secret": "s",
             "use_sandbox": False, "msg_format": "markdown",
@@ -332,7 +332,7 @@ class TestQQAccountsConfig:
         assert accounts[0].enabled is True
 
     def test_load_qq_accounts_new_format(self, isolated_config):
-        from interfaces.qq.config import load_qq_accounts
+        from core.interfaces.qq.config import load_qq_accounts
         _write(isolated_config, {"qq": {"accounts": [
             {"id": "a1", "app_id": "1", "enabled": True},
             {"id": "a2", "app_id": "2", "enabled": False},
@@ -343,7 +343,7 @@ class TestQQAccountsConfig:
     def test_save_qq_accounts_writes_new_format(self, isolated_config):
         import json
 
-        from interfaces.qq.config import QQConfig, save_qq_accounts
+        from core.interfaces.qq.config import QQConfig, save_qq_accounts
         assert save_qq_accounts([QQConfig(id="a1", enabled=True, app_id="1", secret="s")])
         data = json.loads(isolated_config.read_text(encoding="utf-8"))
         assert data["qq"] == {"accounts": [
@@ -363,8 +363,8 @@ class TestSendFilePromptFollowsEnabledFlag:
 
     def test_disabled_interface_does_not_start(self, isolated_config, monkeypatch):
         """未启用时 start_qq_interface 返回 False（不加载 SDK、不起线程）。"""
-        import interfaces.qq.service as svc
-        from interfaces.qq.config import QQConfig
+        import core.interfaces.qq.service as svc
+        from core.interfaces.qq.config import QQConfig
         monkeypatch.setattr(svc, "_hosts", {})
         monkeypatch.setattr(svc, "load_qq_accounts", lambda: [QQConfig(id="a1", enabled=False)])
         assert svc.start_qq_interface() is False

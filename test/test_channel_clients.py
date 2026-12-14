@@ -16,7 +16,7 @@ from core.session.session import read_meta
 @pytest.fixture()
 def ws(tmp_path, monkeypatch):
     """把工作区数据目录与工作区解析都指向临时目录，返回工作区 uuid。"""
-    import interfaces.common.commands as common_commands
+    import core.interfaces.common.commands as common_commands
 
     uuid = "ws-test"
 
