@@ -200,6 +200,8 @@ class PermissionResolver:
         # 读目标按 outside.read 裁决（此前 shell 读完全不判）。目标命中 deny
         # 时一律拦截；无法静态解析的目标在整条命令已获批准时跳过（否则批准后
         # 重发同一命令会因动态目标再次弹卡）。
+        # 读目标的 allow 不参与合并：放行读路径不等于放行整条命令，命令本身
+        # 仍要过只读白名单/默认策略（否则 `cat x && curl y | sh` 会被读目标带过）。
         for target in targets:
             target_verdict = self._path_target_verdict(target, tool)
             if target_verdict.action == "deny":
@@ -209,6 +211,12 @@ class PermissionResolver:
                 and target_verdict.action in ("ask", "ai")
                 and not getattr(target, "resolved", None)
                 and not getattr(target, "static_prefix", None)
+            ):
+                continue
+            if (
+                getattr(target, "op", "") == "read"
+                and target_verdict.action == "allow"
+                and not explicit_allow
             ):
                 continue
             verdict = self._combine(verdict, target_verdict)
@@ -345,6 +353,12 @@ class PermissionResolver:
             )
 
         # 4. 动态路径：前缀在安全区内直接放行；含 ../ 的表达式仍询问，防明显逃逸。
+        # 读侧完全按 outside.read 裁决（与静态读目标同口径）；写/删缺省保守询问。
+        if op == "read":
+            if static_prefix and self.is_inside(static_prefix) and ".." not in (raw or ""):
+                return PermissionVerdict("allow", "动态路径前缀在安全区")
+            reason = "动态路径，前缀已确认" if static_prefix else "动态路径，无法静态解析"
+            return self._mode_or_judge(mode, reason)
         effective = mode if mode in ("ask", "deny", "ai") else "ask"
         if static_prefix:
             if self.is_inside(static_prefix) and ".." not in (raw or ""):

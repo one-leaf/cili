@@ -84,6 +84,16 @@ class TestJudgeDecisions:
         assert decision.decision == "allow"
         assert decision.risk == "medium"
 
+    def test_missing_summary_reason_falls_back_to_action(self):
+        """模型漏 summary/reason 时用动作原文兜底，不整单转人工。"""
+        judge = _judge()
+        judge._invoke = lambda *_args: ({"decision": "allow", "risk": "low"}, None)
+        decision = judge.decide(_permission(command="ls -la *.md"))
+        assert decision.decision == "allow"
+        assert decision.source == "judge"
+        assert decision.summary == "ls -la *.md"
+        assert decision.reason == "ls -la *.md"
+
     def test_intent_changes_cache_key(self):
         judge = _judge()
         calls = []

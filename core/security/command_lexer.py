@@ -190,8 +190,23 @@ def _split_segments_checked(command: str, mode: str) -> tuple[list[str], bool]:
 
         if depth == 0 and c in ";&|":
             two = command[i:i + 2]
+            if two in ("&&", "||"):
+                flush()
+                i += 2
+                at_word_start = True
+                continue
+            if c == "&":
+                # `&>`/`&>>` 合并重定向、`>&`/`2>&1` fd 复制都是当前命令的
+                # 重定向记号，不是后台分隔符——否则会被切成两段，丢写目标。
+                prev = cur[-1] if cur else ""
+                nxt = command[i + 1] if i + 1 < n else ""
+                if nxt == ">" or prev == ">":
+                    cur.append(c)
+                    i += 1
+                    at_word_start = False
+                    continue
             flush()
-            i += 2 if two in ("&&", "||") else 1
+            i += 1
             at_word_start = True
             continue
 

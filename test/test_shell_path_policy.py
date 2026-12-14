@@ -450,6 +450,23 @@ class TestReadTargetPolicy:
         policy = self._policy(tmp_path, outside_read="allow")
         assert policy.command_verdict("bash", "cat /etc/passwd").action == "allow"
 
+    def test_glob_read_inside_workspace_allowed(self, tmp_path):
+        """区内通配符读目标按前缀在安全区放行（此前一律「动态路径」出卡）。"""
+        policy = self._policy(tmp_path, outside_read="ask")
+        assert policy.command_verdict("bash", "ls -la *.md").action == "allow"
+
+    def test_glob_read_outside_follows_policy(self, tmp_path):
+        """区外通配符读目标按 outside.read 裁决，不再无条件出卡。"""
+        assert self._policy(tmp_path, "ask").command_verdict(
+            "bash", "ls /var/log/*.log").action == "ask"
+        assert self._policy(tmp_path, "allow").command_verdict(
+            "bash", "ls /var/log/*.log").action == "allow"
+
+    def test_dynamic_read_follows_outside_read(self, tmp_path):
+        """变量拼出的读路径同样按 outside.read（allow 时放行）。"""
+        assert self._policy(tmp_path, "allow").command_verdict(
+            "bash", "cat $HOME/x").action == "allow"
+
     def test_approved_command_with_dynamic_read_does_not_reprompt(self, tmp_path):
         """整条命令已批准时，动态读目标不再弹卡（与写/删同口径）。"""
         from core.security.permission_rules import PermissionRules
@@ -499,3 +516,71 @@ class TestReadTargetOptions:
 
         assert is_readonly_command("bash", "ls -la 2>/dev/null")
         assert not is_readonly_command("bash", "ls -la > out.txt")
+
+    def test_fd_dup_redirect_is_readonly(self):
+        """``2>&1`` / ``>&2`` 是 fd 复制，不写文件，不能把只读命令判成非只读。"""
+        from core.security.permission_rules import is_readonly_command
+
+        assert is_readonly_command("bash", "ls 2>&1")
+        assert is_readonly_command("bash", "ls 2>&1 | head")
+        assert is_readonly_command("bash", "echo x >&2")
+
+    def test_combined_redirect_target_collected(self, tmp_path):
+        """``&>`` / ``&>>`` 合并重定向的写目标不能丢。"""
+        from core.security.permission_rules import is_readonly_command
+        from core.security.shell_targets import collect_shell_targets
+
+        for command in ("echo hi &> out.txt", "echo hi &>> out.txt"):
+            targets = collect_shell_targets(command, "bash", str(tmp_path), str(tmp_path))
+            assert [t.raw for t in targets] == ["out.txt"]
+            assert not is_readonly_command("bash", command)
+
+    def test_combined_redirect_amp_not_read(self, tmp_path):
+        """``cat x &> out.txt`` 的 ``&`` 是重定向记号，不是读目标。"""
+        assert [t.raw for t in self._t("cat x &> out.txt", str(tmp_path))] == ["x"]
+
+    def test_background_amp_still_splits(self, tmp_path):
+        from core.security.command_lexer import _split_segments
+
+        assert _split_segments("echo a & echo b", "bash") == ["echo a", "echo b"]
+
+    def test_fd_dup_not_write_target(self, tmp_path):
+        """``rm x 2>&1`` 的 ``2``/``&1`` 不是删目标（pytest 同源噪声）。"""
+        from core.security.shell_targets import collect_shell_targets
+
+        for command in ("rm x 2>&1", "cp a b 2>&1", "mv a b 2>&1"):
+            targets = collect_shell_targets(command, "bash", str(tmp_path), str(tmp_path))
+            assert all(t.raw not in ("2", "&1") for t in targets)
+
+    def test_fd_dup_not_write_target_pwsh(self, tmp_path):
+        from core.security.shell_targets import collect_shell_targets
+
+        for command in ("Remove-Item x 2>&1", "Copy-Item a b 2>&1"):
+            targets = collect_shell_targets(command, "pwsh", str(tmp_path), str(tmp_path))
+            assert all(t.raw not in ("2", "&1") for t in targets)
+
+    def test_redirect_fd_and_target_not_read(self, tmp_path):
+        """``2>/dev/null`` 的 fd 与重定向目标是重定向记号，不是读目标。"""
+        from core.security.shell_targets import collect_shell_read_targets
+
+        assert self._t("ls -la 2>/dev/null", str(tmp_path)) == []
+        assert self._t("cat > out.txt", str(tmp_path)) == []
+        pwsh_read = collect_shell_read_targets(
+            "Get-Content x 2>&1", "pwsh", str(tmp_path), str(tmp_path))
+        assert [t.raw for t in pwsh_read] == ["x"]
+
+    def test_glob_operand_keeps_static_prefix(self, tmp_path):
+        ws = str(tmp_path)
+        targets = self._t("ls *.md", ws)
+        assert targets[0].resolved is None
+        assert targets[0].static_prefix == os.path.realpath(ws)
+
+    def test_glob_in_subdir_prefix(self, tmp_path):
+        targets = self._t("grep -n x core/browser/*.py", str(tmp_path))
+        assert targets[0].static_prefix == os.path.realpath(
+            os.path.join(str(tmp_path), "core", "browser"))
+
+    def test_glob_prefix_skipped_when_dynamic_var(self, tmp_path):
+        """变量/命令替换无法静态确认，仍为 opaque。"""
+        targets = self._t("cat $HOME/*.md", str(tmp_path))
+        assert targets[0].static_prefix is None

@@ -212,7 +212,7 @@ class PermissionJudge:
         started = time.perf_counter()
         try:
             raw, usage = self._invoke(self._build_input(permission), cfg)
-            decision = self._validate(raw)
+            decision = self._validate(raw, str(permission.get("command") or ""))
         except JudgeConfigError as e:
             # 配置错误不会因为重试自愈，不占用连续失败熔断。
             logger.warning(f"[permission-judge] 判定模型配置错误：{e}")
@@ -396,7 +396,9 @@ class PermissionJudge:
         return resp, usage
 
     @staticmethod
-    def _validate(raw: dict) -> JudgeDecision:
+    def _validate(raw: dict, fallback: str = "") -> JudgeDecision:
+        """校验判定输出。summary/reason 缺省时用动作原文兜底，只丢展示信息，
+        不因模型漏字段整单转人工（``fallback`` 为动作原文）。"""
         if not isinstance(raw, dict):
             raise ValueError("判定输出不是对象")
         decision = raw.get("decision")
@@ -407,8 +409,10 @@ class PermissionJudge:
             risk = "medium"  # 保守缺省：不触发低风险自动落盘
         elif risk not in ("low", "medium", "high"):
             raise ValueError(f"risk 枚举外取值：{risk!r}")
-        if not str(raw.get("summary") or "").strip() or not str(raw.get("reason") or "").strip():
-            raise ValueError("缺少 summary/reason")
+        summary = str(raw.get("summary") or "").strip() or fallback[:120]
+        reason = str(raw.get("reason") or "").strip() or summary
+        if not summary:
+            raise ValueError("缺少 summary/reason 且无动作原文可兜底")
         suggested = raw.get("suggested_rule")
         if isinstance(suggested, dict):
             stype = suggested.get("type")
@@ -423,8 +427,8 @@ class PermissionJudge:
             suggested = None
         return JudgeDecision(
             decision=decision, risk=risk,
-            summary=str(raw.get("summary") or "").strip(),
-            reason=str(raw.get("reason") or "").strip(),
+            summary=summary,
+            reason=reason,
             alternative=str(raw.get("alternative") or "").strip(),
             suggested_rule=suggested, source="judge",
         )

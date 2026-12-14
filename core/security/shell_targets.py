@@ -260,13 +260,39 @@ def normalize_shell_path(raw: str, cur: str, mode: str = "bash") -> str:
     return os.path.realpath(text)
 
 
+_GLOB_CHARS = frozenset("*?[{,")
+
+
+def _glob_static_prefix(text: str) -> str | None:
+    """通配符字面量 → 静态前缀（第一个通配符之前的目录部分）。
+
+    只处理「动态仅来自通配符」的操作数：含 ``$`` / 反引号（变量或命令替换）
+    时路径完全无法静态确认，返回 None。返回空串表示当前目录。
+    """
+    if not text or "$" in text or "`" in text:
+        return None
+    idx = next((i for i, ch in enumerate(text) if ch in _GLOB_CHARS), -1)
+    if idx < 0:
+        return None
+    head = text[:idx]
+    cut = max(head.rfind("/"), head.rfind("\\"))
+    return head[:cut] if cut >= 0 else ""
+
+
 def _make_target(op: str, tok: _Tok, op_name: str, cur: str, cwd_unknown: bool,
-                 mode: str = "bash") -> PathTarget:
+                 mode: str = "bash", *, glob_prefix: bool = False) -> PathTarget:
     if mode == "pwsh":
         env_resolved = _pwsh_temp_env_path(tok.text)
         if env_resolved is not None:
             return PathTarget(op, tok.text, op_name=op_name, resolved=env_resolved)
     if tok.dynamic or (cwd_unknown and not os.path.isabs(tok.text)):
+        if glob_prefix and not cwd_unknown:
+            prefix = _glob_static_prefix(tok.text)
+            if prefix is not None and ".." not in prefix.replace("\\", "/").split("/"):
+                return PathTarget(
+                    op, tok.text, op_name=op_name,
+                    static_prefix=normalize_shell_path(prefix or ".", cur, mode),
+                )
         return PathTarget(op, tok.text, op_name=op_name)
     return PathTarget(op, tok.text, op_name=op_name,
                       resolved=normalize_shell_path(tok.text, cur, mode))
@@ -281,7 +307,15 @@ def _bash_operands(tokens: list[_Tok]) -> tuple[list[_Tok], list[_Tok]]:
     while i < n:
         tok = tokens[i]
         if tok.kind == "redir":
-            i += 1; continue
+            # 紧随其后的 word 是重定向目标/`&1` 之类 fd 记号；重定向目标由
+            # ``_redirect_targets`` 单独收集，这里不能当成操作数
+            i += 2 if i + 1 < n and tokens[i + 1].kind == "word" else 1
+            continue
+        # ``2>&1`` 是 word(数字) + redir('>') + word('&1')，整段跳过
+        if (tok.text.isdigit() or tok.text == "&") and i + 2 < n \
+                and tokens[i + 1].kind == "redir" and tokens[i + 2].kind == "word":
+            i += 3
+            continue
         text = tok.text
         if not stop_flags and text == "--":
             stop_flags = True; i += 1; continue
@@ -340,7 +374,14 @@ def _pwsh_named(tokens: list[_Tok], source_params: list[str], dest_params: list[
     while i < n:
         tok = tokens[i]
         if tok.kind == "redir":
-            i += 1; continue
+            # 紧随其后的 word 是重定向目标（`err.txt` / `&1` 之类），不是参数
+            i += 2 if i + 1 < n and tokens[i + 1].kind == "word" else 1
+            continue
+        # ``2>&1`` 是 word(数字) + redir('>') + word('&1')，整段跳过
+        if (tok.text.isdigit() or tok.text == "&") and i + 2 < n \
+                and tokens[i + 1].kind == "redir" and tokens[i + 2].kind == "word":
+            i += 3
+            continue
         text = tok.text
         if text.startswith("-") and len(text) > 1:
             if text in source_params and i + 1 < n:
@@ -495,7 +536,11 @@ _PATTERN_GIVEN_FLAGS = frozenset({"-e", "--regexp", "-f", "--file"})
 
 
 def _bash_read_operands(cmd: str, tokens: list[_Tok]) -> list[_Tok]:
-    """读类命令的位置操作数：去掉选项及其值。"""
+    """读类命令的位置操作数：去掉选项及其值，以及重定向两侧的 fd/目标。
+
+    ``ls 2>/dev/null`` 的 ``2`` 与 ``/dev/null`` 是重定向记号，不是读目标；
+    输入重定向 ``< file`` 同样不收集（见模块文档）。
+    """
     value_flags = _READ_VALUE_FLAGS_BY_CMD.get(cmd, frozenset()) | _READ_VALUE_FLAGS_COMMON
     positionals: list[_Tok] = []
     stop_flags = False
@@ -516,6 +561,14 @@ def _bash_read_operands(cmd: str, tokens: list[_Tok]) -> list[_Tok]:
                 continue
             i += 1
             continue
+        # 重定向：紧随 redir 的 word 是重定向目标；紧邻 ``>`` 前面的纯数字是 fd，
+        # ``&>`` 的 ``&`` 同理（词法器把合并重定向拆成 word('&') + redir('>')）。
+        if i > 0 and tokens[i - 1].kind == "redir":
+            i += 1
+            continue
+        if (text.isdigit() or text == "&") and i + 1 < n and tokens[i + 1].kind == "redir":
+            i += 1
+            continue
         positionals.append(tok)
         i += 1
     return positionals
@@ -526,6 +579,8 @@ def _bash_read_targets(cmd: str, tokens: list[_Tok], cur: str, cwd_unknown: bool
     """读类命令的位置操作数 → 读目标。
 
     ``sed -i`` 是原地写，交给写侧操作表（不在读表里）；这里保守跳过整段。
+    通配符操作数保留静态前缀（``*.md`` → 当前目录），供路径裁决判断是否在
+    安全区内；变量/命令替换仍为 opaque。
     """
     how = _BASH_READ_OPS.get(cmd)
     if not how:
@@ -539,7 +594,10 @@ def _bash_read_targets(cmd: str, tokens: list[_Tok], cur: str, cwd_unknown: bool
             positionals = positionals[1:]
     elif how == "first":
         positionals = positionals[:1]
-    return [_make_target(OP_READ, tok, cmd, cur, cwd_unknown, mode) for tok in positionals]
+    return [
+        _make_target(OP_READ, tok, cmd, cur, cwd_unknown, mode, glob_prefix=True)
+        for tok in positionals
+    ]
 
 
 def _pwsh_read_targets(cmd: str, tokens: list[_Tok], cur: str, cwd_unknown: bool,
@@ -548,7 +606,10 @@ def _pwsh_read_targets(cmd: str, tokens: list[_Tok], cur: str, cwd_unknown: bool
     if cmd not in _PWSH_READ_OPS:
         return []
     positionals, _, _ = _pwsh_named(tokens, [], [])
-    return [_make_target(OP_READ, tok, cmd, cur, cwd_unknown, mode) for tok in positionals]
+    return [
+        _make_target(OP_READ, tok, cmd, cur, cwd_unknown, mode, glob_prefix=True)
+        for tok in positionals
+    ]
 
 
 def collect_shell_read_targets(command: str, mode: str, cwd: str,
