@@ -23,12 +23,13 @@ $FontsDir = Join-Path $DepsDir "fonts"
 $PythonVersion = "3.11.9"
 $GitVersion = "2.55.0"
 $GitBuild = "5"
-$PwshVersion = "7.6.11"   # 兜底下载用的 LTS 版本（支持到 2028-11）；镜像索引能解析时以实际版本为准
+$PwshVersion = "7.6.11"   # Fallback LTS version (supported until 2028-11); the mirror index wins when it resolves
 $TectonicVersion = "0.17.0"
 $HarmonyFontZip = "HarmonyOS-Sans.zip"
 $HarmonyFontDir = "HarmonyOS Sans"
 $HarmonyFontSubDir = "HarmonyOS_Sans_SC"
-# 固定版本包的字节数：下载后核对，拒收镜像返回的门户/错误 HTML 页或串包
+# Expected byte size for pinned packages: checked after download to reject portal/
+# error HTML pages or a mismatched archive from a mirror
 $PythonEmbedSize = 11249023
 $GitSize = 58960208
 $TectonicSize = 21060223
@@ -40,8 +41,9 @@ $GitUrl = @(
     "https://mirrors.huaweicloud.com/git-for-windows/v$GitVersion.windows.$GitBuild/PortableGit-$GitVersion.$GitBuild-64-bit.7z.exe",
     "https://github.com/git-for-windows/git/releases/download/v$GitVersion.windows.$GitBuild/PortableGit-$GitVersion.$GitBuild-64-bit.7z.exe"
 )
-# github-release 镜像只同步最新版本目录、不留历史版本，钉死版本号会随上游发版 404。
-# 启动时先从镜像索引解析出实际文件名（Resolve-PwshDownload），失败再用钉住版本的代理链兜底。
+# github-release mirrors only sync the latest release directory and drop historical ones,
+# so a pinned version would 404 once upstream publishes. Startup resolves the actual file
+# name from the mirror index (Resolve-PwshDownload) and falls back to the pinned proxy chain.
 $PwshMirrorIndex = @(
     "https://mirrors.tuna.tsinghua.edu.cn/github-release/PowerShell/PowerShell/LatestRelease/",
     "https://mirrors.nju.edu.cn/github-release/PowerShell/PowerShell/LatestRelease/",
@@ -133,7 +135,8 @@ function Test-PythonOk {
 }
 
 function Test-Pwsh {
-    # Only check deps directory; 已安装版本不低于 $PwshVersion 即复用（镜像同步到新版后不反复重装）。
+    # Only check deps directory; reuse any installed version >= $PwshVersion
+    # (mirrors moving to a newer release must not trigger repeated reinstalls).
     $exe = Join-Path $PwshDir "pwsh.exe"
     $versionFile = Join-Path $PwshDir "VERSION"
     if ((Test-Path $exe) -and (Test-Path $versionFile)) {
@@ -149,8 +152,9 @@ function Test-Pwsh {
 }
 
 function Resolve-PwshDownload {
-    # github-release 镜像只同步最新版本目录，钉死版本号会随上游发版 404，
-    # 因此启动时从 LatestRelease 索引页解析出实际文件名。解析失败返回 $null。
+    # github-release mirrors only sync the latest release directory, so a pinned
+    # version 404s once upstream publishes; resolve the actual file name from the
+    # LatestRelease index page at startup. Returns $null when parsing fails.
     $oldEAP = $ErrorActionPreference
     $ErrorActionPreference = "Continue"
     try {
@@ -163,7 +167,8 @@ function Resolve-PwshDownload {
             $m = [regex]::Match($page.Content, 'PowerShell-(\d+\.\d+\.\d+)-win-x64\.zip')
             if ($m.Success) {
                 $url = $indexUrl + $m.Value
-                # 取 Content-Length 供下载后做字节核对（版本漂移后无法再写死字节数）
+                # Content-Length for the post-download size check (a drifting
+                # version means the exact byte count can no longer be pinned)
                 $size = 0
                 try {
                     $head = Invoke-WebRequest -Uri $url -Method Head -UseBasicParsing -TimeoutSec 30
@@ -224,7 +229,7 @@ function Install-Pwsh {
         throw "PowerShell installation failed: $exe not found"
     }
 
-    # 记录实际安装版本，Test-Pwsh 据此判断是否需要重装
+    # Record the actual installed version; Test-Pwsh uses it to decide on reinstall
     Set-Content -Path (Join-Path $PwshDir "VERSION") -Value $version -Encoding ASCII
 
     if (-not (Test-PwshOk $exe)) {
@@ -309,7 +314,8 @@ function Download-File {
             Write-Status "To: $OutputPath" "Yellow"
 
             Start-BitsTransfer -Source $currentUrl -Destination $OutputPath -DisplayName "Downloading" -ErrorAction Stop
-            # 体积核对：固定版本包按字节数精确校验；未给期望值时至少 1MB，拒收门户/错误 HTML 页
+            # Size check: pinned packages must match the exact byte count; without an
+            # expected size require at least 1MB to reject portal/error HTML pages
             $fileSize = 0
             if (Test-Path $OutputPath) { $fileSize = (Get-Item $OutputPath).Length }
             if ($ExpectedSize -gt 0) { $sizeOk = ($fileSize -eq $ExpectedSize) } else { $sizeOk = ($fileSize -ge 1MB) }
