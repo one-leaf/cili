@@ -52,7 +52,7 @@ from .browser_snapshot import (
 )
 from .browser_tabs import TabPool
 from .browser_url_policy import check_navigate_url
-from .browser_worker import WorkerExecutor
+from .browser_worker import WorkerExecutor, WorkerRestarted
 
 # 每 tab 的 console / network / dialog 缓冲上限；WS 帧单独限量
 BUFFER_MAXLEN = 1000
@@ -972,6 +972,29 @@ class BrowserService:
             name=f"BrowserService-Recovery-{key}",
             daemon=True,
         ).start()
+
+    def _recovery_block_result(self, operation_name: str,
+                               exc: BaseException | None = None) -> ToolResult | None:
+        """恢复进行中时快速失败：排队等恢复毫无意义，只会拖满自己的预算。
+
+        恢复要杀 Chrome 并重启它，期间任何操作都注定失败；以前这些调用会
+        排进卡死的 worker 队列，60s 后报「页面被弹窗卡住」——把复位误报成
+        页面故障。这里直接说明原因，让调用方几秒后重试即可。
+        """
+        # 只挡正在恢复的那个会话：杀不到 Chrome 时其他会话的 worker 与页面
+        # 都没被动过，不该跟着失败。
+        key = self._current_session_key()
+        if key not in getattr(self, "_recovering_sessions", set()):
+            return None
+        elapsed = max(0.0, time.time() - getattr(self, "_last_recovery_ts", 0.0))
+        detail = f" ({exc})" if exc else ""
+        return ToolResult(
+            f"Browser {operation_name} did not run: this session is being recovered "
+            f"(started {elapsed:.0f}s ago){detail}.\n"
+            "Recovery restarts the shared Chrome (all tabs are gone). Retry the call "
+            "in a few seconds — it will reconnect automatically.",
+            error=True,
+        )
 
     def _recover(self, reason: str, session_key: str) -> None:
         """复位超时会话：打断卡死的调用，换代 worker，作废连接与 tab 池。
@@ -2373,6 +2396,10 @@ class BrowserService:
         key = self._current_session_key()
         started = time.monotonic()
         outcome = "ok"
+        blocked = self._recovery_block_result(operation_name)
+        if blocked is not None:
+            self._log_browser_action(key, operation_name, started, "recovering", blocked)
+            return blocked
         try:
             result = self._run_in_worker(_do_operation, timeout=timeout)
             if getattr(result, "is_error", False):
@@ -2381,6 +2408,11 @@ class BrowserService:
                 outcome = "pending"
             self._log_browser_action(key, operation_name, started, outcome, result)
             return result
+        except WorkerRestarted as e:
+            blocked = self._recovery_block_result(operation_name, e) or ToolResult(
+                f"Browser {operation_name} did not run: {e}", error=True)
+            self._log_browser_action(key, operation_name, started, "recovering", blocked)
+            return blocked
         except TimeoutError as e:
             self._log_browser_action(key, operation_name, started, "timeout")
             # _run_in_worker 已在超时处触发自愈（杀 Chrome → 换代重建 worker）
@@ -2416,7 +2448,7 @@ class BrowserService:
             sess = self._session_for(session_key)
             tab = sess.tabs.active
             detail = ""
-            if outcome in ("error", "exception", "timeout") and result is not None:
+            if outcome in ("error", "exception", "timeout", "recovering") and result is not None:
                 detail = (getattr(result, "output", "") or "").splitlines()[0][:200]
             logger.info(
                 "[BrowserAction] session=%s tab=%s action=%s duration_ms=%d "
@@ -2544,8 +2576,14 @@ class BrowserService:
                         pass
                 raise
 
+        blocked = self._recovery_block_result("navigate")
+        if blocked is not None:
+            return blocked
         try:
             return self._run_in_worker(_do_navigate_tab, timeout=_nav_worker_timeout(timeout_ms))
+        except WorkerRestarted as e:
+            return self._recovery_block_result("navigate", e) or ToolResult(
+                f"Browser navigate did not run: {e}", error=True)
         except TimeoutError as e:
             # worker 超时后不能再跨线程关页（违反 Playwright 单线程约束），
             # 新建的 tab 可能残留，如实告知并让用户显式 list/close。
@@ -2692,8 +2730,9 @@ class BrowserService:
                 label = "Page text"
             original_len = len(text)
             if original_len > max_chars:
-                text = text[:max_chars] + \
-                    f"\n... (truncated from {original_len} chars)"
+                text = text[:max_chars] + (
+                    f"\n... (showing first {max_chars} of {original_len} chars; "
+                    "raise limit for more)")
             return ToolResult(f"{label} ({original_len} chars):\n{text}")
 
         return self._execute_operation("get_text", _do_get_text, tab_index=tab_index)
@@ -3011,6 +3050,24 @@ class BrowserService:
             base = self._resolve_frame(page, frame)
             loc = self._locator_for(base, entry)
             loc.set_input_files(path, timeout=_ACTION_TIMEOUT_MS)
+            # CDP 的 DOM.setInputFiles 不校验 input 类型：对 input[type=text]
+            # 等非 file 控件静默 no-op，Playwright 却按成功返回。必须回读确认。
+            # 目标可以是 <label>（Playwright 会 retarget 到关联 input），
+            # 所以取 el.control 回落；导航/自动提交导致元素脱离时不阻断。
+            try:
+                attached = loc.evaluate(
+                    "el => (el.control ?? el).files?.length ?? 0",
+                    timeout=_ACTION_TIMEOUT_MS,
+                )
+            except Exception:  # noqa: BLE001
+                attached = None
+            if attached == 0:
+                return ToolResult(
+                    f"Error: [{ref}] ({entry['role']} \"{entry['name']}\") did not "
+                    "accept the file (no files attached). Target must be an "
+                    "<input type=\"file\"> element.",
+                    error=True,
+                )
             return ToolResult(
                 f"Uploaded file to [{ref}] ({entry['role']} \"{entry['name']}\"): "
                 f"{os.path.normpath(path)}",

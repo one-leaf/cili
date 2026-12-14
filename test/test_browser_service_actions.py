@@ -159,6 +159,35 @@ class TestEnhancedActions:
             "C:\\f\\a.txt", timeout=_ACTION_TIMEOUT_MS
         )
 
+    def test_upload_to_non_file_input_reports_error(self):
+        """CDP 对 input[type=text] 静默 no-op：必须回读 files 数量，不能报成功。"""
+        from core.browser.browser_service import _ACTION_TIMEOUT_MS
+        service = self._service()
+        page = MagicMock()
+        service._snapshot_refs[(0, 0)] = {"r1": self._ref(role="textbox", ref="e1")}
+        locator = page.locator.return_value
+        locator.evaluate.return_value = 0
+        result = self._run(service, "upload", page, ref="r1", path="C:\\f\\a.txt")
+        assert result.error
+        assert "did not accept the file" in result.output
+        locator.set_input_files.assert_called_once_with(
+            "C:\\f\\a.txt", timeout=_ACTION_TIMEOUT_MS
+        )
+
+    def test_upload_label_target_checks_control(self):
+        """目标是 <label> 时 Playwright 把文件挂到关联 input，回读要走 el.control。"""
+        from core.browser.browser_service import _ACTION_TIMEOUT_MS
+        service = self._service()
+        page = MagicMock()
+        service._snapshot_refs[(0, 0)] = {"r1": self._ref(role="label", ref="e1")}
+        locator = page.locator.return_value
+        locator.evaluate.return_value = 1
+        result = self._run(service, "upload", page, ref="r1", path="C:\\f\\a.txt")
+        assert not result.error
+        js = locator.evaluate.call_args[0][0]
+        assert "el.control" in js
+        assert locator.evaluate.call_args[1]["timeout"] == _ACTION_TIMEOUT_MS
+
     def test_fill_form(self):
         service = self._service()
         page = MagicMock()
@@ -1047,7 +1076,7 @@ class TestEnhancedActions:
         assert not result.error
         assert result.output == (
             "Page text (300 chars):\n" + "x" * 100
-            + "\n... (truncated from 300 chars)")
+            + "\n... (showing first 100 of 300 chars; raise limit for more)")
 
     def test_upload_receipt_normalizes_path(self):
         """上传回执用规范路径（/ 与重复分隔符归一），实际传给 Playwright 的仍是原值。"""

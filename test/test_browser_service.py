@@ -653,6 +653,104 @@ class TestWorkerRecovery:
         # 新 worker 能继续执行任务（旧队列/旧实例已被替代）
         assert service._run_in_worker(lambda: "ok", timeout=5) == "ok"
 
+    def test_queued_task_fails_fast_on_worker_restart(self):
+        """换代前排队未跑的任务立即失败，不让调用方空等满自己的超时预算。"""
+        import threading as _threading
+        import time as _time
+
+        from core.browser.browser_worker import WorkerExecutor
+
+        worker = WorkerExecutor(name="t", task_timeout=5, on_timeout=None)
+        gate = _threading.Event()
+        # 占住 worker 的任务放后台线程，否则 submit 自己会阻塞测试
+        _threading.Thread(target=worker.submit, args=(gate.wait, 10),
+                          daemon=True).start()
+        errors: list = []
+
+        def queued():
+            try:
+                worker.submit(lambda: "never", timeout=30)
+            except Exception as e:  # noqa: BLE001
+                errors.append(e)
+
+        t = _threading.Thread(target=queued, daemon=True)
+        t.start()
+        for _ in range(200):                  # 等排队任务进入队列
+            if worker._queue.qsize() >= 1:
+                break
+            _time.sleep(0.01)
+        started = _time.monotonic()
+        worker.replace_locked()
+        t.join(timeout=5)
+        gate.set()
+        assert errors, "排队任务应被唤醒并失败"
+        assert "replaced" in str(errors[0])
+        assert _time.monotonic() - started < 3, "应立刻失败，而不是等满 30s 预算"
+
+    def test_stop_fails_queued_tasks(self):
+        """stop() 丢弃排队任务时也要唤醒等待方，不能只丢进废队列。"""
+        import threading as _threading
+        import time as _time
+
+        from core.browser.browser_worker import WorkerExecutor
+
+        worker = WorkerExecutor(name="t", task_timeout=5, on_timeout=None)
+        gate = _threading.Event()
+        _threading.Thread(target=worker.submit, args=(gate.wait, 10),
+                          daemon=True).start()
+        errors: list = []
+
+        def queued():
+            try:
+                worker.submit(lambda: "never", timeout=30)
+            except Exception as e:  # noqa: BLE001
+                errors.append(e)
+
+        t = _threading.Thread(target=queued, daemon=True)
+        t.start()
+        for _ in range(200):
+            if worker._queue.qsize() >= 1:
+                break
+            _time.sleep(0.01)
+        worker.stop(join_timeout=0.1)
+        t.join(timeout=5)
+        gate.set()
+        assert errors and "replaced" in str(errors[0])
+
+    def test_operation_during_recovery_fails_fast(self):
+        """恢复进行中不再排队等满超时，直接说明原因。"""
+        from core.browser.browser_service import BrowserService
+
+        service = BrowserService()
+        service._recovering = True
+        service._recovering_sessions = {"default"}
+        service._last_recovery_ts = 0.0
+        with patch.object(service, "_run_in_worker") as run:
+            result = service._execute_operation("click", lambda page: None)
+        assert result.error
+        assert "being recovered" in result.output
+        run.assert_not_called()
+
+    def test_other_session_not_blocked_while_one_recovers(self):
+        """只挡正在恢复的会话：别的会话页面没被动过，不该跟着失败。"""
+        from core.browser.browser_service import BrowserService
+        from core.tools.base import ToolResult
+
+        service = BrowserService()
+        service._recovering = True
+        service._recovering_sessions = {"session-a"}
+        service._session_local.key = "session-b"
+        service._ensure_connected = lambda: None
+        service._ensure_page = lambda tab_index=None: 0
+        service._get_page = lambda tab_index=None: object()
+        with patch.object(service, "_run_in_worker",
+                          side_effect=lambda fn, timeout=None: fn()) as run, \
+                patch.object(service, "_pump_events"):
+            result = service._execute_operation(
+                "requests", lambda page: ToolResult("ok"))
+        assert not result.error
+        run.assert_called_once()
+
 
 class TestResetAction:
     """browser(action='reset')：手动恢复入口。"""

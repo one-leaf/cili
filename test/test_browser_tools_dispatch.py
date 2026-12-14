@@ -281,17 +281,18 @@ class TestWrapperMapping:
         tool.execute(force=True)
         tool._actions.execute.assert_called_once_with(action="reset", force=True)
 
-    def test_emulate_mapping_and_locale_error(self):
+    def test_emulate_mapping(self):
         tool = _tool(BrowserEmulateTool)
         tool.execute(width=800, height=600, offline=True)
         tool._actions.execute.assert_called_once_with(
             action="emulate", width=800, height=600, color_scheme=None,
             offline=True, tab_index=None,
         )
-        tool._actions.reset_mock()
-        result = tool.execute(locale="zh-CN")
-        assert result.error
-        tool._actions.execute.assert_not_called()
+
+    def test_emulate_schema_has_no_locale(self):
+        """locale 运行时不支持，schema 里就不该出现，免得模型照抄必失败。"""
+        assert "locale" not in BrowserEmulateTool.parameters["properties"]
+        assert "locale" not in BrowserEmulateTool.execute.__code__.co_varnames
 
 
 class TestToolSchemas:

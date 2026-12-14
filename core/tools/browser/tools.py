@@ -383,7 +383,11 @@ class BrowserStorageTool(BrowserActionTool):
         "kind": {"type": "string", "enum": ["cookie", "local", "session"]},
         "url": {"type": "string", "description": "Same-site URL for cookie get."},
         "cookie": {"type": "object",
-                   "description": "Cookie object for cookie set/remove: {name, value?, domain?, path?}."},
+                   "description": (
+                       "Cookie object. set: {name, value, url} or "
+                       "{name, value, domain, path} (one form is required). "
+                       "remove: {name, domain?, path?} — url is not supported; "
+                       "omitting domain removes same-named cookies in every domain.")},
         "key": {"type": "string",
                 "description": "Storage key for local/session, or cookie name for cookie remove."},
         "value": {"type": "string", "description": "Storage value for local/session set."},
@@ -625,28 +629,19 @@ class BrowserEmulateTool(BrowserActionTool):
     name = "browser_emulate"
     action = "emulate"
     description = (
-        "Emulate viewport size, color scheme, or offline state. Locale is not "
-        "switchable at runtime; use browser_context to create a context instead."
+        "Emulate viewport size, color scheme, or offline state."
     )
     parameters = schema({
         "width": {"type": "integer", "description": "Viewport width."},
         "height": {"type": "integer", "description": "Viewport height."},
         "color_scheme": {"type": "string", "enum": ["light", "dark", "no-preference"]},
         "offline": {"type": "boolean", "description": "Offline state."},
-        "locale": {"type": "string", "description": "Not supported at runtime."},
         "tab_index": TAB,
     })
 
     def execute(self, width: int | None = None, height: int | None = None,
                 color_scheme: str | None = None, offline: bool | None = None,
-                locale: str | None = None, tab_index: int | None = None):
-        if locale:
-            return ToolResult(
-                "Error: locale cannot be changed at runtime; create an isolated "
-                "context with browser_context(action='new'). Supported keys: "
-                "width, height, color_scheme, offline.",
-                error=True,
-            )
+                tab_index: int | None = None):
         if width is None and height is None and color_scheme is None and offline is None:
             return ToolResult(
                 "Error: nothing to emulate. Supported keys: width, height, "
