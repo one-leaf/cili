@@ -11,6 +11,11 @@ import shutil
 
 logger = logging.getLogger(__name__)
 
+# 版本控制目录：任意层级都不备份/覆盖（.cili/memory/.git 等嵌套仓库同属此列）。
+# 与 exclude_dirs（data/workspace/workspaces 等用户数据目录，只在顶层生效）区分开：
+# 数据目录名可能撞上代码包内的同名子包（如 core/workspace/），不能按名字逐层匹配。
+_VCS_DIRS = {".git"}
+
 
 def _files_equal(a: str, b: str) -> bool:
     """两文件内容是否完全一致（先比大小，再逐块比对；读取失败视为不同）。"""
@@ -30,11 +35,18 @@ def _files_equal(a: str, b: str) -> bool:
 
 
 def _copy_tree(src: str, dst: str, exclude_dirs: set[str],
-               changes: dict | None = None, root: str | None = None) -> None:
+               changes: dict | None = None, root: str | None = None,
+               top_level: bool = True) -> None:
     """递归复制文件树，跳过 exclude_dirs 中的顶层目录。
+
+    exclude_dirs 是用户数据目录名（data / workspace / workspaces / .git），
+    只在根目录那一层生效；若按名字在任意层级匹配，代码包内同名子目录
+    （如 core/workspace/）会被整体跳过而不覆盖。
 
     内容未变的文件跳过写入（与 scripts/upgrade.ps1 的 Copy-WithLog 检查逻辑一致），
     避免改写未变更文件的 mtime，也减少对运行中文件的无谓写入。
+
+    版本控制目录（_VCS_DIRS）在任意层级跳过。
 
     changes 传入 {"added": [], "updated": []} 时收集实际写入的文件（相对 root
     的路径，root 缺省取首次调用的 dst）；None 时不收集（备份/回滚路径）。
@@ -44,11 +56,11 @@ def _copy_tree(src: str, dst: str, exclude_dirs: set[str],
     for item in os.listdir(src):
         s = os.path.join(src, item)
         d = os.path.join(dst, item)
-        if item in exclude_dirs:
+        if item in _VCS_DIRS or (top_level and item in exclude_dirs):
             continue
         if os.path.isdir(s):
             os.makedirs(d, exist_ok=True)
-            _copy_tree(s, d, exclude_dirs, changes, root)
+            _copy_tree(s, d, exclude_dirs, changes, root, top_level=False)
         elif os.path.exists(d) and _files_equal(s, d):
             continue
         else:
@@ -58,9 +70,33 @@ def _copy_tree(src: str, dst: str, exclude_dirs: set[str],
             shutil.copy2(s, d)
 
 
+def _missing_files(src: str, dst: str, exclude_dirs: set[str]) -> list[str]:
+    """src 中存在、dst 中缺失的文件（相对 src 的路径，至多 20 条）。
+
+    升级覆盖后的完整性校验：任何包内文件没落到目标目录都说明覆盖不完整
+    （旧版曾因排除名单按名字逐层匹配而漏掉 core/workspace/），应当回滚。
+    exclude_dirs 与 _copy_tree 一致，只跳过顶层目录。
+    """
+    missing: list[str] = []
+    for root, dirs, files in os.walk(src):
+        at_top = os.path.abspath(root) == os.path.abspath(src)
+        dirs[:] = [d for d in dirs if d not in _VCS_DIRS and not (at_top and d in exclude_dirs)]
+        rel_root = os.path.relpath(root, src)
+        for name in files:
+            rel = os.path.normpath(os.path.join(rel_root, name))
+            if not os.path.exists(os.path.join(dst, rel)):
+                missing.append(rel.replace("\\", "/"))
+                if len(missing) >= 20:
+                    return missing
+    return missing
+
+
 def _prune_dir(dst_dir: str, src_dir: str, removed: list | None = None,
                root: str | None = None) -> None:
     """递归删除 dst_dir 中 src_dir 不存在的内容（共享代码目录内部的清理）。
+
+    版本控制目录（_VCS_DIRS）保留：新代码包不含 .git，但磁盘上的嵌套仓库
+    是本地数据，不能当成残余。
 
     removed 传入列表时收集被删除的条目（相对 root 的路径，root 缺省取首次
     调用的 dst_dir）；None 时不收集。
@@ -69,6 +105,8 @@ def _prune_dir(dst_dir: str, src_dir: str, removed: list | None = None,
         root = dst_dir
     for item in os.listdir(dst_dir):
         s = os.path.join(dst_dir, item)
+        if item in _VCS_DIRS:
+            continue
         if not os.path.exists(os.path.join(src_dir, item)):
             if os.path.isdir(s) and not os.path.islink(s):
                 shutil.rmtree(s)
@@ -90,6 +128,7 @@ def _prune_stale_files(dst: str, src: str, exclude_dirs: set[str],
     仅清理新版本仍保留的代码目录内部（如 core/cron.d/ 下被移除的配置）；
     顶层本地目录（.claude/、reference/、.pytest_cache/、__pycache__/ 等不在
     代码包中的目录）与本地顶层文件整体保留，避免误删用户本地资源。
+    exclude_dirs 与 _copy_tree 一致，只作用于顶层目录。
 
     removed 传入列表时收集被删除文件的相对路径（相对 dst）。
     """

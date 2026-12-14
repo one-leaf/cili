@@ -55,8 +55,10 @@ from core.paths import project_root
 from core.platform import restart
 
 from .upgrade_archive import (  # noqa: F401 —— 测试按 updater._copy_tree 打补丁
+    _VCS_DIRS,
     _copy_tree,
     _files_equal,
+    _missing_files,
     _prune_dir,
     _prune_stale_files,
 )
@@ -590,17 +592,21 @@ def _restore_tree(backup: str, dst: str, exclude_dirs: set[str]) -> str | None:
         str | None: None 表示成功，否则返回错误信息。
     """
     try:
-        _copy_tree(backup, dst, exclude_dirs)
+        _copy_tree(backup, dst, exclude_dirs, top_level=True)
         # 删除升级引入、备份中不存在的文件与空目录，使代码树回到升级前状态
+        # exclude_dirs 只排除顶层（子层同名目录可能是代码包内的 core/workspace/），
+        # .git 任意层级都保留（备份不含 .git，否则会把嵌套仓库整棵删掉）
         for root, dirs, files in os.walk(dst):
-            dirs[:] = [d for d in dirs if d not in exclude_dirs]
+            at_top = os.path.abspath(root) == os.path.abspath(dst)
+            dirs[:] = [d for d in dirs if d not in _VCS_DIRS and not (at_top and d in exclude_dirs)]
             for f in files:
                 abs_path = os.path.join(root, f)
                 rel = os.path.relpath(abs_path, dst)
                 if not os.path.exists(os.path.join(backup, rel)):
                     os.remove(abs_path)
         for root, dirs, files in os.walk(dst, topdown=False):
-            dirs[:] = [d for d in dirs if d not in exclude_dirs]
+            at_top = os.path.abspath(root) == os.path.abspath(dst)
+            dirs[:] = [d for d in dirs if d not in _VCS_DIRS and not (at_top and d in exclude_dirs)]
             rel = os.path.relpath(root, dst)
             if rel == "." or os.path.exists(os.path.join(backup, rel)):
                 continue
@@ -651,12 +657,18 @@ def apply_zip(zip_path: str) -> dict:
             exclude_dirs = _current_exclude_dirs()
             try:
                 os.makedirs(backup_dir, exist_ok=True)
-                _copy_tree(str(PROJECT_ROOT), backup_dir, exclude_dirs)
+                _copy_tree(str(PROJECT_ROOT), backup_dir, exclude_dirs, top_level=True)
             except Exception as e:
                 return {"success": False, "error": f"备份当前代码失败：{str(e)}"}
 
             try:
-                _copy_tree(extracted_dir, str(PROJECT_ROOT), exclude_dirs, changes)
+                _copy_tree(extracted_dir, str(PROJECT_ROOT), exclude_dirs, changes,
+                           top_level=True)
+                # 覆盖完整性校验：包内文件必须全部落盘，缺一个都说明覆盖配置出错，
+                # 不能把不完整的代码树留在磁盘上（会以下次启动 ModuleNotFoundError 收场）
+                missing = _missing_files(extracted_dir, str(PROJECT_ROOT), exclude_dirs)
+                if missing:
+                    raise RuntimeError(f"升级包内 {len(missing)} 个文件未覆盖：{', '.join(missing[:5])}")
                 _prune_stale_files(str(PROJECT_ROOT), extracted_dir, exclude_dirs,
                                    changes["deleted"])
             except Exception as e:
@@ -667,10 +679,16 @@ def apply_zip(zip_path: str) -> dict:
     finally:
         _upgrade_lock.release()
 
-        # 升级后清理历史遗留的 memory/.git 目录（旧版本曾为每个工作区建立独立 git 仓库）
-        cleaned = _cleanup_memory_git_dirs()
-        if cleaned:
-            logger.info(f"[updater] 已清理 {cleaned} 个残留 memory git 目录")
+        # 升级后清理历史遗留的 memory/.git 目录（旧版本曾为每个工作区建立独立 git 仓库）。
+        # 这是顺手清理，不能中断升级结果：它 import core.workspace，在代码树已损坏
+        # （正是升级要修的场景）时 import 失败；异常抛在 finally 里会让调用方拿到
+        # 异常、升级包删不掉，启动循环每次重试都崩在同一处。
+        try:
+            cleaned = _cleanup_memory_git_dirs()
+            if cleaned:
+                logger.info(f"[updater] 已清理 {cleaned} 个残留 memory git 目录")
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"[updater] 清理 memory git 目录失败（忽略）: {e}")
 
     for files in changes.values():
         files.sort()
