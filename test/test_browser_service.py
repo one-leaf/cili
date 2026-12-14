@@ -997,3 +997,139 @@ class TestChromeCommand:
         features = next(a for a in cmd if a.startswith("--disable-features="))
         assert "msEdgeSyncConsent" in features
         assert "--disable-sync" in cmd
+
+
+class TestPlaywrightPoisonedThread:
+    """被遗弃的 Playwright sync 实例会毒化 worker 线程（回归用例）。
+
+    背景：cleanup 只把 sess.playwright 置空、不调 stop()，Playwright 的
+    dispatcher greenlet 永远留在该线程里，之后同一线程任何
+    sync_playwright().start() 都报
+    「using Playwright Sync API inside the asyncio loop」——与是否安装了
+    playwright 无关。worker 线程按会话长期复用，一次不 stop 就会让该会话的
+    浏览器操作永久失败。
+    """
+
+    def test_clear_session_state_stops_playwright(self):
+        """清会话状态必须在 worker 线程内 stop()，不能只置空引用。"""
+        from core.browser.browser_service import BrowserService
+        service = BrowserService()
+        sess = service._session_for("s1")
+        pw = MagicMock()
+        sess.playwright = pw
+
+        stopped = []
+        with patch.object(service, "_run_in_worker",
+                          lambda func, *a, **k: stopped.append(func()) or True):
+            service._clear_session_state(sess)
+
+        assert stopped, "Playwright stop() 没有被调用"
+        pw.stop.assert_called_once()
+        assert sess.playwright is None
+        assert sess.context is None
+
+    def test_clear_session_state_survives_stop_error(self):
+        """stop() 抛错（连接已死）不能阻断状态清理。"""
+        from core.browser.browser_service import BrowserService
+        service = BrowserService()
+        sess = service._session_for("s1")
+        sess.playwright = MagicMock()
+        sess.playwright.stop.side_effect = RuntimeError("already closed")
+
+        with patch.object(service, "_run_in_worker",
+                          lambda func, *a, **k: func()):
+            service._clear_session_state(sess)
+
+        assert sess.playwright is None
+        assert sess.context is None
+
+    def test_reset_state_replaces_worker_when_possible(self):
+        """空闲关闭不能只清引用：有 worker 时必须换代拿干净线程。"""
+        from core.browser.browser_service import BrowserService
+        service = BrowserService()
+        service._session_for("s1")  # 注册目标会话
+        rebuilt = []
+        with patch.object(service, "_restart_session_worker",
+                          lambda s: rebuilt.append(s.key)):
+            service._reset_state_in_worker()
+        # 默认会话也是注册着的，只要求目标会话被换代
+        assert "s1" in rebuilt
+
+    def test_ensure_playwright_reports_real_error(self):
+        """启动失败要把真实异常带给调用方，而不是固定文案。"""
+        from core.browser.browser_service import BrowserService
+        service = BrowserService()
+        service._run_in_worker = MagicMock(
+            side_effect=RuntimeError("driver crashed: boom"))
+        assert service._ensure_playwright() is False
+        assert "driver crashed: boom" in service._start_playwright_error()
+        result = service._ensure_connected()
+        assert result is not None and result.error
+        assert "driver crashed: boom" in result.output
+        assert "pip install playwright" not in result.output.split("Only if")[0]
+
+    def test_poisoned_error_schedules_worker_rebuild(self):
+        """毒化信号要在 worker 之外换代（worker 内换代会跨线程切换 greenlet）。"""
+        from core.browser.browser_service import BrowserService
+        service = BrowserService()
+        service._run_in_worker = MagicMock(side_effect=RuntimeError(
+            "It looks like you are using Playwright Sync API inside the "
+            "asyncio loop."))
+        rebuilt = []
+        done = __import__("threading").Event()
+
+        def _restart():
+            rebuilt.append(True)
+            done.set()
+
+        service._restart_worker = _restart
+        assert service._ensure_playwright() is False
+        assert done.wait(timeout=5), "没有触发后台换代"
+        assert rebuilt == [True]
+        assert "asyncio loop" in service._start_playwright_error()
+
+class TestChromeProcessRefPopenInterface:
+    """ChromeProcessRef 必须实现调用方真正用到的 Popen 接口。
+
+    历史 bug：注释说「模拟 Popen 接口」，但只实现了 pid / poll()。启动诊断在
+    poll() 非 None 之后读 .returncode，附着到已存在浏览器（ref 由
+    find_chrome_process_by_profile 返回）时抛 AttributeError，把真正的启动
+    失败原因盖掉，工具层只看到「'ChromeProcessRef' object has no attribute
+    'returncode'」。
+    """
+
+    def test_returncode_attribute_exists(self):
+        from core.browser.browser_chrome import ChromeProcessRef
+        ref = ChromeProcessRef(1234)
+        assert ref.returncode is None  # 与 Popen 语义一致：运行中为 None
+
+    def test_poll_records_exit_code(self, monkeypatch):
+        from core.browser import browser_chrome
+        ref = browser_chrome.ChromeProcessRef(1234)
+        monkeypatch.setattr(browser_chrome.subprocess, "run",
+                            lambda *a, **k: __import__("types").SimpleNamespace(
+                                stdout="INFO: No tasks are running...", returncode=0))
+        assert ref.poll() == 0
+        assert ref.returncode == 0
+
+    def test_killed_sets_returncode(self):
+        from core.browser.browser_chrome import ChromeProcessRef
+        ref = ChromeProcessRef(1234)
+        ref._killed = True
+        assert ref.poll() == 0
+        assert ref.returncode == 0
+
+    def test_start_chrome_reads_ref_returncode_safely(self, tmp_path):
+        """附着到已存在的浏览器（ChromeProcessRef）时启动诊断不再崩。"""
+        from core.browser.browser_chrome import ChromeProcessRef
+        from core.browser.browser_service import BrowserService
+        service = BrowserService()
+        ref = ChromeProcessRef(4242)
+        service._chrome_process = ref
+
+        with patch.object(service, "_is_port_listening", return_value=True), \
+             patch.object(service, "_try_cdp_connect", return_value=True), \
+             patch.object(service, "_find_chrome_process_by_profile", return_value=ref):
+            success, msg = service._start_chrome(9222)
+
+        assert success is True, msg

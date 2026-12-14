@@ -747,6 +747,11 @@ class BrowserService:
 
         # 状态
         self._running = False
+        # 最近一次 Playwright 启动失败的原始异常（工具回执带上真实原因）
+        self._pw_start_error = ""
+        # 毒化线程的后台换代（同一时刻只允许一个）
+        self._rebuild_lock = threading.Lock()
+        self._rebuild_thread: threading.Thread | None = None
 
         # 项目路径
         self._project_root = str(project_root())
@@ -1040,10 +1045,11 @@ class BrowserService:
             #    会话会把它们的 page 池与连接一并作废。
             with self._sessions_lock:
                 still_registered = session_key in self._sessions
+            # 这里是超时自愈：worker 正卡死，投递 stop 只会白等，直接换代。
             if killed:
-                self._restart_worker()
+                self._restart_worker(stop_playwright=False)
             elif still_registered:
-                self._restart_session_worker(sess)
+                self._restart_session_worker(sess, stop_playwright=False)
             # 已被 release_session 摘除的会话无人消费，不再为它起新线程。
         finally:
             with self._recovery_lock:
@@ -1051,7 +1057,44 @@ class BrowserService:
                 if not self._recovering_sessions:
                     self._recovering = False
 
-    def _clear_session_state(self, sess: BrowserSession) -> None:
+    def _stop_playwright_in_worker(self, sess: BrowserSession,
+                                   timeout: float = 10) -> None:
+        """在工作线程内停掉会话的 Playwright 连接。
+
+        必须先 ``stop()`` 再丢弃引用：Playwright 同步 API 的 dispatcher
+        greenlet 会永久留在创建它的线程里，只置空不 stop 会让该线程再也起不了
+        Playwright（之后 ``sync_playwright().start()`` 报
+        「using Playwright Sync API inside the asyncio loop」）。worker 线程按
+        会话长期复用，一次不 stop 就让该会话的所有浏览器操作永久失败。
+
+        stop 只能在创建它的线程里调（greenlet 不能跨线程 switch），所以这里
+        统一投递进 worker 执行；worker 已卡死时超时放弃，由换代兜底。
+        """
+        pw = sess.playwright
+        if pw is None or sess.worker is None:
+            return
+
+        def _stop():
+            try:
+                pw.stop()
+            except Exception as e:  # noqa: BLE001 —— 已断/已死的连接 stop 会抛
+                logger.debug(f"[BrowserService] Playwright stop failed (ignored): {e}")
+            self._playwright = None
+            return None
+
+        try:
+            self._run_in_worker(_stop, timeout=timeout, session_key=sess.key,
+                                recover=False)
+        except Exception as e:  # noqa: BLE001 —— 卡死的 worker：换代即可
+            logger.debug(f"[BrowserService] Playwright stop skipped: {e}")
+            sess.playwright = None
+
+    def _clear_session_state(self, sess: BrowserSession,
+                             stop_playwright: bool = True) -> None:
+        # 先 stop 再置空：只置空会毒化 worker 线程（见 _stop_playwright_in_worker）。
+        # 已经 stop 过的（重新换代路径）这里是幂等空操作。
+        if stop_playwright:
+            self._stop_playwright_in_worker(sess)
         sess.playwright = None
         sess.browser = None
         sess.context = None
@@ -1077,24 +1120,42 @@ class BrowserService:
         sess.last_error = ""
         sess.tab_urls.clear()
 
-    def _restart_worker(self) -> None:
-        """全局重置：换代所有会话 worker（Chrome 重启后调用）。"""
+    def _restart_worker(self, stop_playwright: bool = True) -> None:
+        """全局重置：换代所有会话 worker（Chrome 重启后调用）。
+
+        ``stop_playwright`` 指是否在旧 worker 线程里停 Playwright：
+
+        - 空闲关闭 / 手动 reset / 毒化自愈：worker 可能还活着，先 stop 才不会
+          留下 driver 子进程与被毒化的线程；
+        - 超时自愈（auto recover）：worker 正卡在阻塞调用里，投递 stop 只会白等
+          自己的超时预算，直接换代即可（旧线程与连接由 OS/驱动回收）。
+        """
         with self._sessions_lock:
             sessions = list(self._sessions.values())
         for sess in sessions:
-            self._restart_session_worker(sess)
+            self._restart_session_worker(sess, stop_playwright=stop_playwright)
 
-    def _restart_session_worker(self, sess: BrowserSession) -> None:
+    def _restart_session_worker(self, sess: BrowserSession,
+                                stop_playwright: bool = True) -> None:
+        # _clear_session_state 会先 stop Playwright（在旧 worker 线程里）再清
+        # 引用，避免留下 driver 子进程与被毒化的线程；随后换代。
         with sess.worker.start_lock:
-            self._clear_session_state(sess)
+            self._clear_session_state(sess, stop_playwright=stop_playwright)
             sess.worker.replace_locked()
 
     def _reset_state_in_worker(self) -> None:
-        """作废所有会话的连接与 page 池（Chrome 已停止后调用）。"""
+        """作废所有会话的连接与 page 池（Chrome 已停止后调用）。
+
+        走「换代」而不是只清引用：worker 线程里可能还留着 Playwright 的
+        dispatcher greenlet，换代可保证下次调用拿到干净线程。
+        """
         with self._sessions_lock:
             sessions = list(self._sessions.values())
         for sess in sessions:
-            self._clear_session_state(sess)
+            if sess.worker is not None:
+                self._restart_session_worker(sess)
+            else:
+                self._clear_session_state(sess)
 
     def reset(self, reason: str = "manual", force: bool = False) -> ToolResult:
         """强制恢复浏览器：杀 Chrome、作废连接；卡死的工作线程会被换代重建。
@@ -1133,8 +1194,24 @@ class BrowserService:
             "it automatically."
         )
 
+    # Playwright 同步 API 在同一个线程里只能有一个活着的实例；被遗弃的实例
+    # 会让该线程永久报「using Playwright Sync API inside the asyncio loop」。
+    # 这是线程状态问题，换一个线程即可恢复。
+    _PLAYWRIGHT_POISONED_MARKER = "inside the asyncio loop"
+
+    def _start_playwright_error(self) -> str:
+        """最近一次 Playwright 启动失败的原始异常文本（空串表示没有失败）。"""
+        return getattr(self, "_pw_start_error", "") or ""
+
     def _ensure_playwright(self) -> bool:
-        """确保 Playwright 已启动（延迟初始化）。"""
+        """确保 Playwright 已启动（延迟初始化）。
+
+        「inside the asyncio loop」是 worker 线程里残留了被遗弃的 sync 实例，
+        与是否安装 playwright 无关。换代必须在 worker 线程**之外**做：在 worker
+        内换代旧线程会让 greenlet 跨线程切换（Cannot switch to a different
+        thread）。所以这里交给独立线程换代并重试，本次调用先返回失败、由调用方
+        重试——下次调用落在干净线程上即可成功。
+        """
         if self._playwright is not None:
             return True
 
@@ -1146,10 +1223,36 @@ class BrowserService:
             return True
 
         try:
-            return self._run_in_worker(_start_playwright)
+            ok = self._run_in_worker(_start_playwright)
+            self._pw_start_error = ""
+            return ok
         except Exception as e:
-            logger.error(f"[BrowserService] Failed to start Playwright: {e}")
+            error_text = str(e)
+            self._pw_start_error = f"{type(e).__name__}: {error_text}"
+            logger.error(f"[BrowserService] Failed to start Playwright: {error_text}")
+            if self._PLAYWRIGHT_POISONED_MARKER in error_text:
+                self._schedule_worker_rebuild()
             return False
+
+    def _schedule_worker_rebuild(self) -> None:
+        """在独立线程换代 worker（不阻塞当前调用，避开跨线程 greenlet 切换）。"""
+        with self._rebuild_lock:
+            if self._rebuild_thread is not None and self._rebuild_thread.is_alive():
+                return
+
+            def _run():
+                try:
+                    logger.warning(
+                        "[BrowserService] Playwright 启动失败来自线程残留实例，换代 worker 以恢复"
+                    )
+                    self._restart_worker()
+                except Exception as e:  # noqa: BLE001 —— 恢复失败留给下一次调用
+                    logger.error(f"[BrowserService] Worker rebuild failed: {e}")
+
+            self._rebuild_thread = threading.Thread(
+                target=_run, name="BrowserService-WorkerRebuild", daemon=True
+            )
+            self._rebuild_thread.start()
 
     def _ensure_idle_monitor(self) -> None:
         """启动空闲检查线程（幂等）。"""
@@ -1656,10 +1759,15 @@ class BrowserService:
         """确保浏览器已连接，必要时启动 Chrome。失败时返回错误 ToolResult。"""
         # 确保 Playwright 已启动（延迟初始化）
         if not self._ensure_playwright():
+            detail = self._start_playwright_error()
             return ToolResult(
-                "Error: Failed to start Playwright. "
-                "Make sure playwright is installed: pip install playwright\n"
-                "Try: pip install playwright && playwright install chromium",
+                "Error: Failed to start Playwright.\n"
+                f"Reason: {detail or 'unknown'}\n"
+                "Importing playwright works but starting the driver failed; this is "
+                "usually a stuck browser worker thread, not a missing package. "
+                "browser(action=\"reset\", force=true) recreates the workers. "
+                "Only if the reason mentions a missing module, "
+                "try: pip install playwright && playwright install chromium",
                 error=True,
             )
 

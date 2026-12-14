@@ -21,16 +21,28 @@ _RANDOM_CDP_PORT_TRIES = 50
 class ChromeProcessRef:
     """轻量级 Chrome 进程引用，模拟 Popen 接口。
 
-    用于记录已存在但我们没有直接启动的 Chrome 进程。
-    只实现必要的方法：pid（属性）和 poll()。
+    用于记录已存在但我们没有直接启动的 Chrome 进程。实现调用方真正用到的
+    Popen 接口：pid / returncode 属性，poll() / terminate() / kill() / wait()。
+    调用方在 poll() 返回非 None 后会读 ``returncode``（启动与退出诊断），
+    没有这个属性会抛 AttributeError 盖掉真正的原因。
     """
 
     def __init__(self, pid: int):
         self.pid = pid
         self._killed = False
+        # 最近一次 poll() 得到的退出码（None 表示仍在运行）；与 Popen 语义一致
+        self.returncode: int | None = None
 
     def poll(self) -> int | None:
-        """检查进程是否还在运行。返回 None 表示运行中，退出码表示已退出。"""
+        """检查进程是否还在运行。返回 None 表示运行中，退出码表示已退出。
+
+        退出码同时写入 ``returncode``，调用方在 poll() 之后可以直接读，
+        与 Popen 的行为一致。
+        """
+        self.returncode = self._poll_once()
+        return self.returncode
+
+    def _poll_once(self) -> int | None:
         if self._killed:
             return 0
         try:

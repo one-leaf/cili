@@ -1366,7 +1366,9 @@ class TestEnhancedActions:
                 patch.object(service, "_restart_session_worker") as restart_one:
             service._recover("worker task timeout (60s)", "s1")
         restart.assert_not_called()
-        restart_one.assert_called_once_with(service._session_for("s1"))
+        # 超时自愈时 worker 正卡死，不再投递 stop（会白等），直接换代
+        restart_one.assert_called_once_with(service._session_for("s1"),
+                                            stop_playwright=False)
         assert service._session_for("s2") is other
 
     def test_release_session_timeout_does_not_recover(self):
