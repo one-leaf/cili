@@ -1,10 +1,12 @@
 """自动升级模块：新版本代码包 zip 的下载与应用，三段式分工。
 
-- 下载（download_upgrade_zip，由启动后台线程与 Web UI 升级按钮触发；
-  scripts/upgrade.ps1 手动下载也落到同一位置）：检查 GitHub 远端版本，
-  有更新则把代码包 zip 下载到脚本目录（项目根，cili-update.zip），不动本地代码。
-  后台线程按「启动后半小时首次检查、之后每 24 小时一次」静默定时检查，
-  用户不需要手动触发。
+- 下载（download_upgrade_zip，由启动后台线程与 Web UI 升级按钮触发）：
+  检查 GitHub 远端版本，有更新则把代码包 zip 下载到脚本目录（项目根，
+  cili-update.zip），不动本地代码。后台线程按「启动后半小时首次检查、之后
+  每 24 小时一次」静默定时检查，用户不需要手动触发。
+- 手动脚本（scripts/upgrade.ps1）是独立的一条路：纯 PowerShell 下载并立即
+  解压覆盖（不经过 Python，便携 Python / 依赖环境损坏时仍能用），成功后删除
+  升级包；失败则把包留在项目根，下次启动由下面「应用」路径兜底重试。
 - 应用（apply_pending_upgrade，两条路径都收敛到它）：
   a) start.ps1 启动循环：每次拉起服务前先跑 ``main.py --apply-upgrade-only``
      在独立短进程中应用升级包（应用后即退出），服务进程从磁盘全新代码启动，
@@ -492,7 +494,7 @@ def _do_download(remote_version: str | None) -> dict:
     if zip_path.exists():
         existing = read_zip_version(str(zip_path))
         if existing == remote_version:
-            # 包是之前下载的（可能是 upgrade.ps1）：用 zip mtime 补记下载快照
+            # 包是之前下载的（可能是同样落在项目根的外部下载）：用 zip mtime 补记下载快照
             _ensure_pending_snapshot(existing, zip_path)
             return {"success": True, "skipped": True,
                     "message": f"升级包 {remote_version} 已下载，{_post_download_hint()}"}
@@ -759,7 +761,7 @@ def _resolve_commit_range(local_version: str, zip_version: str,
         until = pending.get("downloaded_at")
         pending_sha = str(pending.get("sha") or "")
     if not until:
-        # 升级包由 scripts/upgrade.ps1 下载（没有 pending）：用 zip 落盘时间
+        # 升级包不是本模块下载的（没有 pending）：用 zip 落盘时间
         until = _file_mtime_utc(zip_path)
 
     start, end = _parse_iso_utc(since), _parse_iso_utc(until)

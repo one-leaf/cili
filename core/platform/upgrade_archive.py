@@ -43,8 +43,9 @@ def _copy_tree(src: str, dst: str, exclude_dirs: set[str],
     只在根目录那一层生效；若按名字在任意层级匹配，代码包内同名子目录
     （如 core/workspace/）会被整体跳过而不覆盖。
 
-    内容未变的文件跳过写入（与 scripts/upgrade.ps1 的 Copy-WithLog 检查逻辑一致），
-    避免改写未变更文件的 mtime，也减少对运行中文件的无谓写入。
+    内容未变的文件跳过写入（scripts/upgrade.ps1 用同样的规则，避免两套升级
+    路径对同一份代码反复改写），避免改写未变更文件的 mtime，也减少对运行中
+    文件的无谓写入。
 
     版本控制目录（_VCS_DIRS）在任意层级跳过。
 

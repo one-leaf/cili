@@ -103,7 +103,7 @@
 - 📖 **操作指南（可视化）**：[docs/guide/index.html](docs/guide/index.html)（本地用浏览器打开）
 - 📕 **操作指南 PDF**：[docs/guide/Cili操作指南.pdf](docs/guide/Cili操作指南.pdf)
 - 🧭 **设计文档**：在默认工作区 `workspaces/default/docs/design/`（随使用产生，不随仓库分发）
-- ⬆️ **升级脚本**：`scripts/upgrade.cmd` / `scripts/upgrade.ps1`（或用内置的后台自动升级）
+- ⬆️ **升级脚本**：`scripts/upgrade.cmd` / `scripts/upgrade.ps1`（下载后立即解压覆盖，不依赖 Python；也可用内置的后台自动升级）
 - 🧩 **技能目录**：[core/skills/](core/skills/)
 
 ## 其他
