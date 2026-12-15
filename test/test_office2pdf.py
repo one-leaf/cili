@@ -1,6 +1,5 @@
 """office2pdf 工具测试（COM 转换被 mock，不依赖本机 Office）。"""
 
-import json
 import os
 import sys
 import types
@@ -12,7 +11,6 @@ import pytest
 import core.paths as paths_mod
 from core.office_pdf import cache as cache_mod
 from core.office_pdf import convert as convert_mod
-from core.office_pdf import sync as sync_mod
 from core.tools.office2pdf import Office2PDFTool
 
 
@@ -94,13 +92,6 @@ class TestOffice2PDFToolSchema:
         assert "output_path" in tool.parameters["properties"]
         assert tool.parameters.get("required", []) == []
         assert tool.concurrency_safe is False
-
-    def test_sync_action_not_blocked_by_required(self):
-        from core.tools.result import ToolResult
-
-        tool = Office2PDFTool(cwd=".")
-        coerced = tool.coerce_input({"action": "sync"})
-        assert not isinstance(coerced, ToolResult)
 
     def test_diagnose_action_reports_progids(self):
         tool = Office2PDFTool(cwd=".")
@@ -660,129 +651,3 @@ class TestWorkspaceCacheAndSync:
         metas = list(cdir.glob("*.json"))
         assert len(pdfs) == 1 and len(metas) == 1
         assert pdfs[0].stem == metas[0].stem
-
-    def test_sync_converts_and_cleans_stale(self, tmp_path, monkeypatch, fake_worker):
-
-        import core.config as config_mod
-
-        monkeypatch.setattr(paths_mod, "workspaces_json_path", lambda: tmp_path / "workspaces.json")
-        ws_dir = tmp_path / "ws"
-        ws_dir.mkdir()
-        (ws_dir / "a.docx").write_bytes(b"doc a")
-        (ws_dir / "sub").mkdir()
-        (ws_dir / "sub" / "b.xlsx").write_bytes(b"doc b")
-        config_mod.upsert_workspace_entry({
-            "uuid": "wssync",
-            "workspace_name": "Sync WS",
-            "directory": str(ws_dir),
-        })
-
-        from core.tools.office2pdf import workspace_cache_dir
-
-        cdir = workspace_cache_dir("wssync")
-        # 预置一个源已删除的过期缓存 + 一个损坏的 meta
-        stale_meta = cdir / "deadbeef.json"
-        stale_meta.write_text(json.dumps({"source": str(tmp_path / "gone.docx")}), encoding="utf-8")
-        (cdir / "deadbeef.pdf").write_bytes(b"%PDF-1.7\nstale")
-        broken_meta = cdir / "broken.json"
-        broken_meta.write_text("not json", encoding="utf-8")
-
-        result = sync_mod.sync_workspace_pdf_cache("wssync")
-
-        assert result["docs"] == 2
-        assert result["converted"] == 2
-        assert result["failed"] == 0
-        assert result["removed_stale"] == 2
-        assert not stale_meta.exists() and not (cdir / "deadbeef.pdf").exists()
-        assert not broken_meta.exists()
-
-        # 第二轮全部命中缓存
-        result2 = sync_mod.sync_workspace_pdf_cache("wssync")
-        assert result2["converted"] == 0 and result2["skipped"] == 2
-
-    def test_sync_limit_defers_conversion(self, tmp_path, monkeypatch, fake_worker):
-        import core.config as config_mod
-
-        monkeypatch.setattr(paths_mod, "workspaces_json_path", lambda: tmp_path / "workspaces.json")
-        ws_dir = tmp_path / "ws"
-        ws_dir.mkdir()
-        for i in range(3):
-            (ws_dir / f"d{i}.docx").write_bytes(b"x")
-        config_mod.upsert_workspace_entry({
-            "uuid": "wslimit",
-            "workspace_name": "Limit WS",
-            "directory": str(ws_dir),
-        })
-
-        result = sync_mod.sync_workspace_pdf_cache("wslimit", limit=1)
-        assert result["converted"] == 1
-        assert result["failed"] == 0
-
-    def test_tool_sync_action_reports(self, tmp_path, monkeypatch, fake_worker):
-        import core.config as config_mod
-
-        monkeypatch.setattr(paths_mod, "workspaces_json_path", lambda: tmp_path / "workspaces.json")
-        ws_dir = tmp_path / "ws"
-        ws_dir.mkdir()
-        (ws_dir / "a.docx").write_bytes(b"doc")
-        config_mod.upsert_workspace_entry({
-            "uuid": "wssync2",
-            "workspace_name": "Sync2 WS",
-            "directory": str(ws_dir),
-        })
-
-        tool = Office2PDFTool(cwd=str(tmp_path))
-        result = tool.execute(action="sync")
-
-        assert not result.is_error
-        assert "新转换: 1" in result.output
-        assert "wssync2" in result.output
-
-    def test_tool_sync_skips_system_workspace(self, tmp_path, monkeypatch, fake_worker):
-        import core.config as config_mod
-
-        monkeypatch.setattr(paths_mod, "workspaces_json_path", lambda: tmp_path / "workspaces.json")
-        config_mod.upsert_workspace_entry({
-            "uuid": "sysws",
-            "workspace_name": "System",
-            "directory": str(tmp_path),
-            "system": True,
-        })
-
-        tool = Office2PDFTool(cwd=str(tmp_path))
-        result = tool.execute(action="sync")
-
-        assert not result.is_error
-        assert "工作区数: 0" in result.output
-
-
-class TestSyncTimeout:
-    def test_tool_sync_honors_timeout(self, tmp_path, monkeypatch):
-        """sync 的 timeout 参数必须透传到单文件转换（超大文件可用 600 秒重试）。"""
-        import core.config as config_mod
-
-        monkeypatch.setattr(paths_mod, "workspaces_json_path", lambda: tmp_path / "workspaces.json")
-        ws_dir = tmp_path / "ws"
-        ws_dir.mkdir()
-        (ws_dir / "big.pptx").write_bytes(b"doc")
-        config_mod.upsert_workspace_entry({
-            "uuid": "wstimeout",
-            "workspace_name": "Timeout WS",
-            "directory": str(ws_dir),
-        })
-
-        seen = []
-
-        def worker(source, output, kind, pid_file, timeout):
-            seen.append(timeout)
-            Path(output).write_bytes(b"%PDF-1.7\nfake pdf")
-            return "Test Office"
-
-        monkeypatch.setattr(cache_mod, "_run_worker", worker)
-
-        tool = Office2PDFTool(cwd=str(tmp_path))
-        result = tool.execute(action="sync", workspace_uuid="wstimeout", timeout=600)
-
-        assert not result.is_error
-        assert seen == [600]
-        assert "新转换: 1" in result.output

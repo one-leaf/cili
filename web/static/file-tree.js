@@ -768,6 +768,31 @@ const FileTree = (() => {
         copyText(localPath(state.preview.path), '已复制本地路径');
     }
 
+    async function openNativeFile(path) {
+        if (!state.ws) return;
+        try {
+            const res = await fetch('/api/open-file', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    workspace_uuid: state.ws.uuid,
+                    path: normalizePath(path),
+                }),
+            });
+            if (!res.ok) {
+                let detail = `HTTP ${res.status}`;
+                try {
+                    const data = await res.json();
+                    if (data && data.detail) detail = data.detail;
+                } catch (e) { /* ignore */ }
+                throw new Error(detail);
+            }
+            toast(`已用默认程序打开 ${basename(path)}`);
+        } catch (err) {
+            toast('打开文件失败：' + (err.message || '未知错误'));
+        }
+    }
+
     async function openInExplorer(path) {
         if (!state.ws) return;
         try {
@@ -1090,6 +1115,11 @@ const FileTree = (() => {
         if (!clean) return;
         const item = findItem(clean);
         if (item && !item.is_file) return;
+        if (categoryOf(clean) === 'office') {
+            // Office 文件不走网页预览：直接交给本机默认程序（Word/WPS 等）
+            if (!opts.restore) openNativeFile(clean);
+            return;
+        }
 
         const changed = state.preview.path !== clean;
         if (state.preview.editing && state.preview.dirty && !confirmDiscard()) return;
@@ -1143,7 +1173,7 @@ const FileTree = (() => {
         const cat = categoryOf(path);
 
         clearPreviewBody();
-        el.body.classList.remove('media', 'pdf', 'office');
+        el.body.classList.remove('media', 'pdf');
         el.previewStatus.textContent = '';
         el.previewStatus.hidden = true;
 
@@ -1155,8 +1185,6 @@ const FileTree = (() => {
             renderHtml(path);
         } else if (cat === 'audio' || cat === 'video') {
             renderAv(path, cat);
-        } else if (cat === 'office') {
-            renderOffice(path);
         } else {
             el.body.classList.remove('media');
             loadTextPreview(path);
@@ -1187,62 +1215,6 @@ const FileTree = (() => {
 
     function pdfAssetUrl(name) {
         return `/static/libs/pdfjs/${name}`;
-    }
-
-    function renderOffice(path) {
-        el.body.classList.remove('media', 'pdf');
-        el.body.classList.add('office');
-        el.body.textContent = '';
-
-        const loading = document.createElement('div');
-        loading.className = 'office-loading';
-        const spinner = document.createElement('div');
-        spinner.className = 'office-spinner';
-        const text = document.createElement('div');
-        text.className = 'office-loading-text';
-        text.textContent = `正在转换 ${basename(path)}…`;
-        const progress = document.createElement('div');
-        progress.className = 'office-progress';
-        loading.appendChild(spinner);
-        loading.appendChild(text);
-        loading.appendChild(progress);
-        el.body.appendChild(loading);
-
-        const token = state.preview.requestToken;
-        const version = state.preview.mtime || Date.now();
-        const statusUrl = `/api/office-preview/status?${wsQuery()}`
-            + `&path=${encodeURIComponent(normalizePath(path))}`
-            + `&v=${encodeURIComponent(version)}`;
-
-        fetch(statusUrl)
-            .then(async (res) => {
-                if (!res.ok) {
-                    let detail = `HTTP ${res.status}`;
-                    try {
-                        const data = await res.json();
-                        if (data && data.detail) detail = data.detail;
-                    } catch (e) { /* ignore */ }
-                    throw new Error(detail);
-                }
-                return res.json();
-            })
-            .then((data) => {
-                if (token !== state.preview.requestToken || state.preview.path !== path) return;
-                const fileAbs = new URL(data.pdf_url, window.location.href).href;
-                const frame = document.createElement('iframe');
-                frame.className = 'preview-pdf';
-                frame.title = basename(path);
-                frame.src = `${pdfAssetUrl('web/viewer.html')}?file=${encodeURIComponent(fileAbs)}&locale=zh-CN`;
-                el.body.classList.remove('office');
-                el.body.classList.add('media');
-                el.body.textContent = '';
-                el.body.appendChild(frame);
-            })
-            .catch((err) => {
-                if (token !== state.preview.requestToken || state.preview.path !== path) return;
-                el.body.classList.remove('office');
-                renderPreviewError(err.message || 'Office 文档转换失败');
-            });
     }
 
     function renderPdf(path) {
@@ -1640,7 +1612,7 @@ const FileTree = (() => {
         state.preview.baselineSize = state.preview.size;
         destroyCodeView();
         el.body.textContent = '';
-        el.body.classList.remove('media', 'pdf', 'office');
+        el.body.classList.remove('media', 'pdf');
         mountCodeView(state.preview.content ?? '', state.preview.path, { editable: true });
         el.wrapBtn.hidden = false;
         el.wrapBtn.classList.toggle('active', state.preview.wrap);
@@ -1789,7 +1761,7 @@ const FileTree = (() => {
                 : el.body.scrollTop;
         }
         const cat = categoryOf(state.preview.path);
-        if (cat === 'image' || cat === 'pdf' || cat === 'audio' || cat === 'video' || cat === 'html' || cat === 'office') {
+        if (cat === 'image' || cat === 'pdf' || cat === 'audio' || cat === 'video' || cat === 'html') {
             state.preview.mtime = Date.now();
             renderPreviewBody();
         } else {

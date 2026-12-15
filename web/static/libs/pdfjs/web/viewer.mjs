@@ -552,7 +552,7 @@ const defaultOptions = new Map([["allowedGlobalEvents", {
   value: true,
   kind: OptionKind.BROWSER
 }], ["supportsDownloading", {
-  value: true,
+  value: false, // cili: 预览器不提供下载按钮（文件下载走文件树/预览头部）
   kind: OptionKind.BROWSER
 }], ["supportsIntegratedFind", {
   value: false,

@@ -1,7 +1,7 @@
 """Office document → PDF conversion tool.
 
-转换基础设施在 ``core/office_pdf/``：缓存（cache.py）、工作区同步（sync.py）、
-COM worker（convert.py）。本文件只保留 Tool 门面与公开重导出。
+转换基础设施在 ``core/office_pdf/``：缓存（cache.py）、COM worker（convert.py）。
+本文件只保留 Tool 门面与公开重导出。
 """
 
 from __future__ import annotations
@@ -23,7 +23,6 @@ from core.office_pdf.cache import (
     ensure_pdf,
     workspace_cache_dir,
 )
-from core.office_pdf.sync import sync_workspace_pdf_cache
 from core.paths import to_storage_path
 from core.security.tool_gate import PathFence
 from core.tools.base import Tool, ToolResult
@@ -34,7 +33,6 @@ __all__ = [
     "SUPPORTED_EXTENSIONS",
     "copy_pdf",
     "ensure_pdf",
-    "sync_workspace_pdf_cache",
     "workspace_cache_dir",
 ]
 
@@ -135,7 +133,6 @@ Supported: .doc/.docx/.docm/.rtf, .xls/.xlsx/.xlsm/.xlsb, .ppt/.pptx/.pptm/.ppsx
 The source opens read-only (macros and external links disabled); conversion runs in an isolated worker with a timeout. Results are cached by path + mtime + size.
 Default output is <filename>.pdf next to the source file; if that name is taken by a file this tool did not generate, the output goes to <filename>.<ext>.converted.pdf instead. Use output_path/overwrite to change that.
 
-action="sync" batch-syncs workspace documents into {workspace}/.cili/cache/pdf/ and removes stale cached PDFs (used by the office-pdf-sync cron; never touches user files).
 action="diagnose" reports registered Office/WPS COM ProgIDs; use it for "invalid class string" / "class not registered" failures.
 Use this instead of ad-hoc COM scripts.
 """
@@ -144,24 +141,13 @@ Use this instead of ad-hoc COM scripts.
         "properties": {
             "action": {
                 "type": "string",
-                "enum": ["convert", "sync", "diagnose"],
-                "description": "convert: convert a single document (default). sync: batch-sync workspaces into the preview cache and clean stale PDFs. diagnose: report registered Office/WPS COM ProgIDs.",
+                "enum": ["convert", "diagnose"],
+                "description": "convert: convert a single document (default). diagnose: report registered Office/WPS COM ProgIDs.",
                 "default": "convert",
             },
             "file_path": {
                 "type": "string",
                 "description": "Workspace-relative path to the Office document (convert only).",
-            },
-            "workspace_uuid": {
-                "type": "string",
-                "description": "sync only: limit to this workspace UUID. Default: all workspaces (System excluded).",
-            },
-            "limit": {
-                "type": "integer",
-                "description": "sync only: max new conversions per workspace per run (default 100).",
-                "minimum": 1,
-                "maximum": 1000,
-                "default": 100,
             },
             "output_path": {
                 "type": "string",
@@ -179,7 +165,7 @@ Use this instead of ad-hoc COM scripts.
                 "description": (
                     f"Per-document conversion timeout in seconds "
                     f"({_MIN_TIMEOUT}-{_MAX_TIMEOUT}, default {_DEFAULT_TIMEOUT}). "
-                    "Applies to convert and sync."),
+                    "Applies to convert."),
                 "minimum": _MIN_TIMEOUT,
                 "maximum": _MAX_TIMEOUT,
                 "default": _DEFAULT_TIMEOUT,
@@ -191,8 +177,6 @@ Use this instead of ad-hoc COM scripts.
 
     def execute(self, **kwargs: Any) -> ToolResult:
         action = str(kwargs.get("action") or "convert").strip().lower()
-        if action == "sync":
-            return self._execute_sync(kwargs)
         if action == "diagnose":
             return ToolResult(self._diagnose())
 
@@ -279,67 +263,6 @@ Use this instead of ad-hoc COM scripts.
             "cached": cached,
             "engine": engine,
         })
-
-    def _execute_sync(self, kwargs: dict) -> ToolResult:
-        """批量同步工作区 Office 文档到预览缓存。
-
-        写操作限定在各工作区 ``.cili/cache/pdf/``（工具内部缓存，不触碰
-        用户文件），因此不走路径策略门禁；跨工作区文档读取按「区外读取
-        默认允许」策略放行。
-        """
-        try:
-            limit = int(kwargs.get("limit", 100))
-        except (TypeError, ValueError):
-            limit = 100
-        limit = max(1, min(limit, 1000))
-        try:
-            timeout = int(kwargs.get("timeout", _DEFAULT_TIMEOUT))
-        except (TypeError, ValueError):
-            timeout = _DEFAULT_TIMEOUT
-        timeout = max(_MIN_TIMEOUT, min(timeout, _MAX_TIMEOUT))
-
-        ws_arg = str(kwargs.get("workspace_uuid") or "").strip()
-        if ws_arg:
-            targets = [ws_arg]
-        else:
-            from core.paths import SYSTEM_WORKSPACE_UUID
-            from core.ws.workspaces import load_workspaces_index
-
-            targets = [
-                str(e.get("uuid", "")) for e in load_workspaces_index()
-                if e.get("uuid") and not e.get("system") and str(e.get("uuid")) != SYSTEM_WORKSPACE_UUID
-            ]
-
-        results: list[dict] = []
-        totals = {"converted": 0, "skipped": 0, "failed": 0, "removed_stale": 0}
-        for uuid in targets:
-            try:
-                r = sync_workspace_pdf_cache(uuid, limit=limit, timeout=timeout)
-            except Exception as e:
-                logger.warning(f"[office2pdf] sync {uuid} failed: {e}")
-                results.append({"workspace_uuid": uuid, "error": str(e)})
-                continue
-            results.append(r)
-            for k in totals:
-                totals[k] += int(r.get(k, 0))
-
-        lines = [
-            f"工作区数: {len(results)}",
-            f"新转换: {totals['converted']} · 复用缓存: {totals['skipped']} · "
-            f"清理过期: {totals['removed_stale']} · 失败: {totals['failed']}",
-        ]
-        for r in results:
-            if r.get("error"):
-                lines.append(f"- {r['workspace_uuid']}: 错误 {r['error']}")
-                continue
-            if r.get("converted") or r.get("removed_stale") or r.get("failed"):
-                lines.append(
-                    f"- {r['workspace_uuid']}: 转换 {r['converted']} / 复用 {r['skipped']} / "
-                    f"清理 {r['removed_stale']} / 失败 {r['failed']}"
-                )
-                for err in r.get("errors", []):
-                    lines.append(f"  · {err}")
-        return ToolResult("\n".join(lines), meta={"totals": totals, "results": results})
 
     def _diagnose(self) -> str:
         """报告 Office/WPS COM 注册状态，用于排查转换失败的环境原因。"""

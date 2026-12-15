@@ -242,24 +242,43 @@ class TestSeeds:
 
     def test_reinstall_after_delete(self, cron_env):
         seeds.install_seeds()
-        store.delete_job("system", "office-pdf-sync")
+        store.delete_job("system", "memory-consolidation")
         result = seeds.install_seeds()
         assert any(
-            item["id"] == "office-pdf-sync" and item["status"] == "installed"
+            item["id"] == "memory-consolidation" and item["status"] == "installed"
             for item in result
         )
 
     def test_corrupt_job_reinstalled(self, cron_env):
         seeds.install_seeds()
-        path = store.job_path("system", "office-pdf-sync")
+        path = store.job_path("system", "memory-consolidation")
         path.write_text("{not json", encoding="utf-8")
         result = seeds.install_seeds()
         assert any(
-            item["id"] == "office-pdf-sync" and item["status"] == "reinstalled"
+            item["id"] == "memory-consolidation" and item["status"] == "reinstalled"
             for item in result
         )
-        assert store.load_job("system", "office-pdf-sync") is not None
+        assert store.load_job("system", "memory-consolidation") is not None
         assert list(path.parent.glob("job.json.corrupt-*"))
+
+    def test_retired_managed_seed_removed(self, cron_env):
+        seeds.install_seeds()
+        seed_data = json.loads(
+            (seeds.SEED_DIR / "memory-consolidation.json").read_text(encoding="utf-8")
+        )
+        seed_data["id"] = "retired-task"
+        seed_data["name"] = "retired-task"
+        job = Job.from_dict(seed_data, workspace_uuid="system")
+        job.managed = True
+        store.save_job(job)
+
+        result = seeds.install_seeds()
+
+        assert any(
+            item["id"] == "retired-task" and item["status"] == "removed"
+            for item in result
+        )
+        assert store.load_job("system", "retired-task") is None
 
     def test_revision_upgrade_keeps_state(self, cron_env, monkeypatch, tmp_path):
         seed_dir = tmp_path / "seeds"

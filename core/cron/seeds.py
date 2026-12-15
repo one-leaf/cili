@@ -88,6 +88,7 @@ def install_seeds() -> list[dict[str, Any]]:
         return results
 
     store.ensure_root(SYSTEM_WORKSPACE_UUID)
+    shipped_ids = set(seed_ids())
     for path in seed_files():
         try:
             seed = _load_seed(path)
@@ -154,5 +155,12 @@ def install_seeds() -> list[dict[str, Any]]:
             continue
 
         results.append({"id": seed.id, "status": "unchanged"})
+
+    # 不再随包分发的托管种子：删除已安装的任务，避免旧任务继续运行
+    for job in store.list_jobs(SYSTEM_WORKSPACE_UUID):
+        if job.managed and job.id not in shipped_ids:
+            store.delete_job(SYSTEM_WORKSPACE_UUID, job.id)
+            logger.info("[cron-seed] removed %s (seed no longer shipped)", job.id)
+            results.append({"id": job.id, "status": "removed"})
 
     return results

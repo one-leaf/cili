@@ -12,7 +12,6 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
-from urllib.parse import urlencode
 
 from fastapi import APIRouter, File, Form, HTTPException, Request, Response, UploadFile
 from fastapi.responses import FileResponse
@@ -22,10 +21,6 @@ from core.fs_utils import is_path_within, safe_upload_filename
 from core.teen_mode import deny_message, get_teen_mode
 from core.tools.office2pdf import (
     SUPPORTED_EXTENSIONS as OFFICE_SUPPORTED_EXTENSIONS,
-)
-from core.tools.office2pdf import (
-    ensure_pdf,
-    workspace_cache_dir,
 )
 from core.workflows.guards import workflow_definition_violation
 from core.ws.workspaces import load_workspaces_index
@@ -131,6 +126,12 @@ class OpenInExplorerRequest(BaseModel):
     """Request model for opening a workspace path in the system file explorer."""
     workspace_uuid: str
     path: str = ""  # Relative path; empty = workspace root
+
+
+class OpenFileRequest(BaseModel):
+    """Request model for opening a workspace Office file with the OS default app."""
+    workspace_uuid: str
+    path: str
 
 
 # ----- Workspace Files -----
@@ -476,85 +477,6 @@ def preview_file(workspace_uuid: str, response: Response, path: str = "") -> dic
     }
 
 
-# ----- Office Preview (Office document -> PDF) -----
-
-def _office_preview_source(workspace_uuid: str, path: str) -> tuple[Path, Path]:
-    """Resolve and validate an Office source file inside a workspace."""
-    workspace_dir = require_workspace_root(workspace_uuid)
-
-    if not path or not path.strip():
-        raise HTTPException(status_code=400, detail="path is required")
-
-    workspace_root = workspace_dir.resolve()
-    file_path = (workspace_dir / path).resolve()
-    if not file_path.is_relative_to(workspace_root):
-        raise HTTPException(status_code=403, detail="Access denied: path outside workspace")
-    if not file_path.exists():
-        raise HTTPException(status_code=404, detail=f"File not found: {path}")
-    if not file_path.is_file():
-        raise HTTPException(status_code=400, detail=f"Not a file: {path}")
-
-    ext = file_path.suffix.lower()
-    if ext not in OFFICE_SUPPORTED_EXTENSIONS:
-        raise HTTPException(
-            status_code=400,
-            detail=f"Unsupported Office file type: {ext}. Supported: {', '.join(sorted(OFFICE_SUPPORTED_EXTENSIONS))}",
-        )
-    return workspace_root, file_path
-
-
-def _office_preview_result(source: Path, workspace_root: Path, workspace_uuid: str) -> tuple[Path, str, bool, str]:
-    try:
-        # 预览缓存按工作区隔离：{workspace}/.cili/cache/pdf/
-        pdf_path, engine, cached = ensure_pdf(
-            str(source), cache_dir=workspace_cache_dir(workspace_uuid), timeout=120
-        )
-    except TimeoutError as e:
-        raise HTTPException(status_code=504, detail=f"Office conversion timed out: {e}")
-    except FileNotFoundError as e:
-        raise HTTPException(status_code=404, detail=f"File not found: {e}")
-    except PermissionError as e:
-        raise HTTPException(status_code=403, detail=str(e))
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Office conversion failed: {e}")
-
-    rel_path = source.relative_to(workspace_root).as_posix()
-    pdf_url = "/api/office-preview/pdf?" + urlencode({
-        "workspace_uuid": workspace_uuid,
-        "path": rel_path,
-        "v": int(source.stat().st_mtime),
-    })
-    return pdf_path, engine, cached, pdf_url
-
-
-@router.get("/api/office-preview/status")
-def office_preview_status(workspace_uuid: str, path: str = "") -> dict:
-    """Convert (or reuse cached) an Office document and return its PDF URL."""
-    workspace_root, source = _office_preview_source(workspace_uuid, path)
-    pdf_path, engine, cached, pdf_url = _office_preview_result(source, workspace_root, workspace_uuid)
-    return {
-        "status": "ready",
-        "pdf_url": pdf_url,
-        "engine": engine,
-        "cached": cached,
-        "size": pdf_path.stat().st_size,
-    }
-
-
-@router.get("/api/office-preview/pdf")
-def office_preview_pdf(workspace_uuid: str, path: str = "") -> FileResponse:
-    """Serve the cached PDF for an Office document (supports Range)."""
-    workspace_root, source = _office_preview_source(workspace_uuid, path)
-    pdf_path, _engine, _cached, _pdf_url = _office_preview_result(source, workspace_root, workspace_uuid)
-    return FileResponse(
-        str(pdf_path),
-        media_type="application/pdf",
-        headers={"Cache-Control": "no-store"},
-    )
-
-
 # ----- File Manager API (统一 /api/files 路径) -----
 
 @router.get("/api/files/{file_path:path}")
@@ -843,6 +765,54 @@ def open_in_explorer(request: OpenInExplorerRequest, request_raw: Request = None
             subprocess.Popen(f'explorer.exe /select,"{target}"')
     except OSError as e:
         raise HTTPException(status_code=500, detail=f"Failed to open explorer: {e}")
+
+    return {"ok": True, "path": target.relative_to(workspace_root).as_posix()}
+
+
+@router.post("/api/open-file")
+def open_file(request: OpenFileRequest, request_raw: Request = None):
+    """用系统默认程序打开工作区内的 Office 文件（仅本机）。
+
+    与 /api/open-in-explorer 同样限本机调用，青少年模式下拒绝。
+    仅允许 Office 扩展名，避免用默认程序执行工作区里的任意可执行文件。
+    """
+    _workspace_info_or_404(request.workspace_uuid)
+
+    client_ip = require_localhost(request_raw, "Access denied: open_file is localhost-only")
+
+    tm = get_teen_mode()
+    if tm.is_enabled() and not tm.is_unlocked():
+        tm.audit("deny", action="open_file", source="web", ip=client_ip)
+        tm.record_denied("open_file")
+        raise HTTPException(status_code=403, detail="青少年模式已开启：不允许用外部程序打开文件")
+
+    workspace_dir = require_workspace_root(request.workspace_uuid)
+    workspace_root = workspace_dir.resolve()
+
+    if not request.path.strip():
+        raise HTTPException(status_code=400, detail="path is required")
+    target = (workspace_dir / request.path).resolve()
+    if not target.is_relative_to(workspace_root):
+        raise HTTPException(status_code=403, detail="Access denied: path outside workspace")
+    if not target.exists():
+        raise HTTPException(status_code=404, detail=f"File not found: {request.path}")
+    if not target.is_file():
+        raise HTTPException(status_code=400, detail=f"Not a file: {request.path}")
+
+    ext = target.suffix.lower()
+    if ext not in OFFICE_SUPPORTED_EXTENSIONS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Unsupported Office file type: {ext}. Supported: {', '.join(sorted(OFFICE_SUPPORTED_EXTENSIONS))}",
+        )
+
+    if sys.platform != "win32":
+        raise HTTPException(status_code=501, detail="Opening files with the system application is only supported on Windows")
+
+    try:
+        os.startfile(str(target))
+    except OSError as e:
+        raise HTTPException(status_code=500, detail=f"Failed to open file: {e}")
 
     return {"ok": True, "path": target.relative_to(workspace_root).as_posix()}
 
