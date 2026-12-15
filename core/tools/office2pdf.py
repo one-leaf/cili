@@ -151,9 +151,10 @@ Use this instead of ad-hoc COM scripts.
             },
             "output_path": {
                 "type": "string",
-                "description": "Optional output PDF path. Defaults to <filename>.pdf next to the "
-                               "source file; if a different file already has that name, the "
-                               "default output becomes <filename>.<ext>.converted.pdf instead.",
+                "description": "Optional output PDF path (must end with .pdf). Defaults to "
+                               "<filename>.pdf next to the source file; if a different file "
+                               "already has that name, the default output becomes "
+                               "<filename>.<ext>.converted.pdf instead.",
             },
             "overwrite": {
                 "type": "boolean",
@@ -207,6 +208,10 @@ Use this instead of ad-hoc COM scripts.
         output_arg = str(kwargs.get("output_path") or "").strip()
         if output_arg:
             output_path = self._resolve_path(output_arg)
+            if not output_path.lower().endswith(".pdf"):
+                return ToolResult(
+                    f"Error: output_path must end with .pdf: {output_path}", error=True
+                )
         else:
             # 默认与源文件同目录，避免批量转换把同名 PDF 堆到工作区根。
             output_path = _default_output_path(abs_path, generated)

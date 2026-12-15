@@ -24,6 +24,10 @@ class TabPool:
     def touch(self, tab_index: int, page, now: float) -> None:
         self.pages[tab_index] = (page, now)
         self.active = tab_index
+        # 被使用中的页不再是空闲页：过期回收后显式指定 tab_index 复用的页
+        # 若仍留在 free 里，下一次 new/借用会把它再次分配出去覆盖内容。
+        if tab_index in self.free:
+            self.free.remove(tab_index)
 
     def at_capacity(self) -> bool:
         """池已满（开着的页数达到上限）。"""

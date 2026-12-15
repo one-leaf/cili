@@ -1072,6 +1072,36 @@ class TestFixedTabPool:
         assert "a" not in service._read_session().session_tabs
         page.goto.assert_called_with("about:blank", timeout=5000)
 
+    def test_touch_removes_tab_from_free_list(self):
+        """被使用中的页离开空闲队列：过期回收后显式指定 tab 不会再被 new 分配出去。"""
+        from core.browser.browser_tabs import TabPool
+
+        pool = TabPool(max_tabs=3)
+        pool.pages = {1: ("a", 0.0), 2: ("b", 0.0), 3: ("c", 0.0)}
+        pool.free = [1, 3]
+        pool.touch(1, "a", 1.0)
+        assert pool.free == [3]
+        pool.touch(2, "b", 2.0)  # 不在 free 也不报错
+        assert pool.free == [3]
+
+    def test_explicit_tab_after_expired_recycle_not_reused_by_new_tab(self):
+        """复现自检：过期回收 tab1 → 显式 navigate(tab_index=1) → tabs new 不得再拿到 1。"""
+        service = self._service()
+        service._prefill_pool()
+        service._session_local.key = "a"
+        idx = service._ensure_page(None)
+        assert idx == 1
+        page = service._page_pool[idx][0]
+        page.url = "https://example.com"
+        service._tabs.pages[idx] = (page, 0.0)
+        service._tabs.active = None
+        service._cleanup_expired_tabs()
+        assert 1 in service._tabs.free
+
+        assert service._ensure_page(1) == 1
+        assert 1 not in service._tabs.free
+        assert service._open_new_page() != 1
+
 
 class TestNavigateTabChoice:
     """navigate 的 tab 选择：默认新开；reuse_tab=True 复用本会话的页。"""
@@ -1210,6 +1240,70 @@ class TestPlaywrightPoisonedThread:
         assert done.wait(timeout=5), "没有触发后台换代"
         assert rebuilt == [True]
         assert "asyncio loop" in service._start_playwright_error()
+
+
+class TestConnectionInvalidationCleanup:
+    """连接失效时清掉连接级残留（死 context / 页池 / 会话 tab 映射），保留 Playwright。"""
+
+    def test_clear_connection_state_keeps_playwright(self):
+        from core.browser.browser_service import BrowserService
+
+        service = BrowserService()
+        sess = service._session_for("s1")
+        pw = MagicMock()
+        sess.playwright = pw
+        sess.browser = MagicMock()
+        sess.context = MagicMock()
+        sess.extra_contexts["c1"] = object()
+        sess.tab_contexts[1] = object()
+        sess.session_tabs["s1"] = 1
+        sess.tabs.pages[1] = ("p", 0.0)
+        sess.tabs.active = 1
+        sess.tabs.free = [2]
+
+        service._clear_connection_state(sess)
+
+        assert sess.playwright is pw
+        assert sess.browser is None
+        assert sess.context is None
+        assert sess.extra_contexts == {}
+        assert sess.tab_contexts == {}
+        assert sess.session_tabs == {}
+        assert sess.tabs.pages == {}
+        assert sess.tabs.active is None
+        assert sess.tabs.free == []
+        assert sess.tabs.next_index == 1
+
+    def test_ensure_connected_invalid_connection_clears_stale_state(self):
+        from core.browser.browser_service import BrowserService
+        from core.tools.result import ToolResult
+
+        service = BrowserService()
+        sess = service._session_for("s1")
+        sess.playwright = MagicMock()
+        dead = MagicMock()
+        dead.is_connected.return_value = False
+        sess.browser = dead
+        sess.extra_contexts["ctx1215"] = MagicMock()
+        sess.tab_contexts[5] = object()
+        sess.session_tabs["s1"] = 5
+        sess.tabs.pages[5] = (MagicMock(), 0.0)
+        service._external_cdp = False
+        service._ensure_playwright = lambda: True
+        service._run_in_worker = lambda func, *a, **k: func(*a, **k)
+        service._ensure_chrome_transport = lambda: ToolResult("no chrome", error=True)
+
+        result = service._ensure_connected()
+
+        assert result is not None and result.error
+        assert sess.browser is None
+        assert sess.context is None
+        assert sess.extra_contexts == {}
+        assert sess.tab_contexts == {}
+        assert sess.session_tabs == {}
+        assert sess.tabs.pages == {}
+        assert sess.playwright is not None
+
 
 class TestChromeProcessRefPopenInterface:
     """ChromeProcessRef 必须实现调用方真正用到的 Popen 接口。

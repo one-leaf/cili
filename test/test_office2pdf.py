@@ -291,6 +291,19 @@ class TestOffice2PDFConversion:
         assert (tmp_path / "out" / "result.pdf").exists()
         assert fake_worker[0][1] == "excel"
 
+    def test_output_path_must_end_with_pdf(self, tmp_path, cache_dir, fake_worker):
+        """output_path 扩展名不是 .pdf 时直接拒绝，不写 PDF 内容到 .svg 等文件。"""
+        (tmp_path / "a.docx").write_bytes(b"fake docx")
+        tool = Office2PDFTool(cwd=str(tmp_path))
+        result = tool.execute(file_path="a.docx", output_path="ext.svg")
+        assert result.is_error
+        assert "must end with .pdf" in result.output
+        assert not (tmp_path / "ext.svg").exists()
+        # 扩展名大小写不敏感
+        ok = tool.execute(file_path="a.docx", output_path="OUT.PDF")
+        assert not ok.is_error
+        assert (tmp_path / "OUT.PDF").exists()
+
     def test_conversion_failure(self, tmp_path, cache_dir, monkeypatch):
         (tmp_path / "a.docx").write_bytes(b"fake")
 

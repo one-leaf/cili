@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 from unittest.mock import MagicMock, patch
 
@@ -1289,11 +1290,32 @@ class TestEnhancedActions:
         assert "网络请求：1" in report
         assert "已隐藏扩展请求 1" in report
 
+    @staticmethod
+    def _export_page(cookies, open_pages):
+        """构造手动导出用的 mock page；open_pages: [(url, origin, {k: v}), ...]。"""
+        page = MagicMock()
+        context = page.context
+        context.cookies.return_value = list(cookies)
+        fake_pages = []
+        for url, origin, entries in open_pages:
+            p = MagicMock()
+            p.is_closed.return_value = False
+            p.url = url
+
+            def _evaluate(expr, _origin=origin, _entries=entries):
+                if expr == "location.origin":
+                    return _origin
+                return [{"name": k, "value": v} for k, v in _entries.items()]
+
+            p.evaluate = MagicMock(side_effect=_evaluate)
+            fake_pages.append(p)
+        context.pages = fake_pages
+        return page
+
     def test_context_export_receipt_wording(self, tmp_path):
         """回执写「导出所用 tab」，不给模型造成 tab 是活跃页的误解。"""
         service = self._service()
-        page = MagicMock()
-        page.context.storage_state.return_value = {"cookies": [], "origins": []}
+        page = self._export_page([], [])
         result = self._run(service, "context_export_storage", page,
                            path=str(tmp_path / "state.json"), tab_index=0)
         assert not result.error
@@ -1303,9 +1325,10 @@ class TestEnhancedActions:
     def test_context_export_receipt_reports_context_and_counts(self, tmp_path):
         """导出回执要写明 context、cookie/origin 数量，并提示凭证风险。"""
         service = self._service()
-        page = MagicMock()
-        page.context.storage_state.return_value = {
-            "cookies": [{}, {}], "origins": [{"origin": "https://x"}]}
+        page = self._export_page(
+            [{}, {}],
+            [("https://x/page", "https://x", {"k": "v"})],
+        )
         path = str(tmp_path / "state.json")
         result = self._run(service, "context_export_storage", page,
                            path=path, tab_index=0)
@@ -1315,16 +1338,101 @@ class TestEnhancedActions:
         assert "Origins with storage: 1" in result.output
         assert "login credentials" in result.output
         assert result.meta["cookies"] == 2
-        page.context.storage_state.assert_called_once_with(path=path)
+        assert result.meta["origins"] == 1
+        # 不走 Playwright storage_state（它内部会导航 origin，可能拖死浏览器）
+        page.context.storage_state.assert_not_called()
+        data = json.loads((tmp_path / "state.json").read_text(encoding="utf-8"))
+        assert data["cookies"] == [{}, {}]
+        assert data["origins"] == [
+            {"origin": "https://x", "localStorage": [{"name": "k", "value": "v"}]}
+        ]
+
+    def test_context_export_skips_non_http_and_failing_pages(self, tmp_path):
+        """非 http(s) 页面与 evaluate 失败的页面跳过，其余 origin 仍导出。"""
+        service = self._service()
+        page = self._export_page([], [
+            ("chrome-error://chromewebdata/", "chrome-error://chromewebdata", {}),
+            ("https://x/page", "https://x", {"a": "1"}),
+        ])
+        bad = MagicMock()
+        bad.is_closed.return_value = False
+        bad.url = "https://y/"
+        bad.evaluate.side_effect = RuntimeError("boom")
+        real_pages = list(page.context.pages)
+        page.context.pages = real_pages[:1] + [bad] + real_pages[1:]
+        path = str(tmp_path / "s.json")
+        result = self._run(service, "context_export_storage", page,
+                           path=path, tab_index=0)
+        assert not result.error
+        data = json.loads((tmp_path / "s.json").read_text(encoding="utf-8"))
+        assert [o["origin"] for o in data["origins"]] == ["https://x"]
 
     def test_context_export_names_extra_context(self, tmp_path):
         service = self._service()
-        page = MagicMock()
-        page.context.storage_state.return_value = {"cookies": [], "origins": []}
+        page = self._export_page([], [])
         service._extra_contexts["ctx1"] = page.context
         result = self._run(service, "context_export_storage", page,
                            path=str(tmp_path / "s.json"), tab_index=0)
         assert "Context: ctx1" in result.output
+
+    def test_context_new_storage_state_does_not_pass_to_playwright(self, tmp_path):
+        """导入不经 new_context(storage_state=)：cookies 直接写，localStorage 走 init script。"""
+        state = {
+            "cookies": [{"name": "c1", "value": "v", "domain": "x"},
+                        {"name": "c2", "value": "v2", "domain": "y"}],
+            "origins": [{"origin": "https://ntp.msn.cn",
+                         "localStorage": [{"name": "k", "value": "v"}]}],
+        }
+        state_path = tmp_path / "state.json"
+        state_path.write_text(json.dumps(state), encoding="utf-8")
+        service = self._service()
+        page = MagicMock()
+        ctx = MagicMock()
+        ctx.new_page.return_value = MagicMock()
+        page.context.browser.new_context.return_value = ctx
+
+        result = self._run(service, "context_new", page, name="imp",
+                           storage_state=str(state_path))
+
+        assert not result.error
+        page.context.browser.new_context.assert_called_once_with()
+        ctx.add_cookies.assert_called_once_with(state["cookies"])
+        ctx.add_init_script.assert_called_once()
+        script = ctx.add_init_script.call_args.kwargs["script"]
+        assert "https://ntp.msn.cn" in script
+        assert "localStorage.setItem" in script
+        assert "cookies 2/2" in result.output
+        assert "localStorage origins 1" in result.output
+
+    def test_context_new_invalid_storage_state_fails_before_browser(self, tmp_path):
+        bad = tmp_path / "bad.json"
+        bad.write_text("{not json", encoding="utf-8")
+        service = self._service()
+        page = MagicMock()
+        result = self._run(service, "context_new", page, name="imp",
+                           storage_state=str(bad))
+        assert result.error
+        assert "invalid storage_state" in result.output
+        page.context.browser.new_context.assert_not_called()
+
+    def test_context_new_storage_state_cookie_fallback_per_entry(self, tmp_path):
+        """整批 add_cookies 失败时逐条降级，跳过非法条目并回报数量。"""
+        state = {"cookies": [{"name": "a"}, {"name": "b"}], "origins": []}
+        state_path = tmp_path / "state.json"
+        state_path.write_text(json.dumps(state), encoding="utf-8")
+        service = self._service()
+        page = MagicMock()
+        ctx = MagicMock()
+        ctx.new_page.return_value = MagicMock()
+        ctx.add_cookies.side_effect = [RuntimeError("bad batch"), None,
+                                       RuntimeError("bad single")]
+        page.context.browser.new_context.return_value = ctx
+
+        result = self._run(service, "context_new", page, name="imp",
+                           storage_state=str(state_path))
+
+        assert not result.error
+        assert "cookies 1/2" in result.output
 
     def test_download_private_url_blocked_without_approval(self, tmp_path):
         service = self._service(tmp_path)

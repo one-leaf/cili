@@ -269,6 +269,71 @@ def _route_pattern(pattern: str) -> str:
     return p + "*"
 
 
+def _load_storage_state(path: str) -> tuple[list[dict], dict[str, dict[str, str]]]:
+    """读取并校验 storage_state JSON；返回 (cookies, {origin: {key: value}})。
+
+    只取 cookies 与 origins：导入不再交给 Playwright 的
+    ``new_context(storage_state=...)``，因为它在恢复 localStorage 时会自动开页
+    导航每个 origin，遇到会拖垮浏览器的站点（实测 https://ntp.msn.cn 令 Edge
+    崩溃）会把整个共享浏览器连接带死。
+    """
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+    except OSError as e:
+        raise ValueError(f"cannot read storage state file: {e}") from e
+    except json.JSONDecodeError as e:
+        raise ValueError(f"storage state is not valid JSON: {e}") from e
+    if not isinstance(data, dict):
+        raise ValueError("storage state must be a JSON object")
+    raw_cookies = data.get("cookies") or []
+    raw_origins = data.get("origins") or []
+    if not isinstance(raw_cookies, list) or not isinstance(raw_origins, list):
+        raise ValueError("'cookies' and 'origins' must be arrays")
+    cookies = [c for c in raw_cookies if isinstance(c, dict) and c.get("name")]
+    origins: dict[str, dict[str, str]] = {}
+    for item in raw_origins:
+        if not isinstance(item, dict):
+            continue
+        origin = str(item.get("origin") or "").strip()
+        if not origin.startswith(("http://", "https://")):
+            continue
+        entries = item.get("localStorage")
+        if not isinstance(entries, list):
+            continue
+        kv: dict[str, str] = {}
+        for entry in entries:
+            if not isinstance(entry, dict) or not entry.get("name"):
+                continue
+            kv[str(entry["name"])] = str(entry.get("value", ""))
+        if kv:
+            origins[origin] = kv
+    return cookies, origins
+
+
+def _local_storage_init_script(origins: dict[str, dict[str, str]]) -> str:
+    """生成按 origin 延迟补写 localStorage 的 init script。
+
+    只在元素缺失时写入、不主动导航任何站点：避免导入流程经过 Playwright 的
+    storage_state 内部导航，站点自己更新后的值也不会被覆盖。
+    """
+    payload = json.dumps(origins, ensure_ascii=True)
+    return (
+        "(() => {\n"
+        "  try {\n"
+        f"    const data = {payload};\n"
+        "    const entries = data[location.origin];\n"
+        "    if (!entries) return;\n"
+        "    for (const [k, v] of Object.entries(entries)) {\n"
+        "      try {\n"
+        "        if (localStorage.getItem(k) === null) localStorage.setItem(k, v);\n"
+        "      } catch (e) {}\n"
+        "    }\n"
+        "  } catch (e) {}\n"
+        "})();"
+    )
+
+
 def _status_matches(status: int, expr: str) -> bool:
     """状态筛选：failed / 4xx / 500 / 200-299。"""
     expr = (expr or "").strip().lower()
@@ -1133,13 +1198,8 @@ class BrowserService:
             logger.debug(f"[BrowserService] Playwright stop skipped: {e}")
             sess.playwright = None
 
-    def _clear_session_state(self, sess: BrowserSession,
-                             stop_playwright: bool = True) -> None:
-        # 先 stop 再置空：只置空会毒化 worker 线程（见 _stop_playwright_in_worker）。
-        # 已经 stop 过的（重新换代路径）这里是幂等空操作。
-        if stop_playwright:
-            self._stop_playwright_in_worker(sess)
-        sess.playwright = None
+    def _clear_connection_state(self, sess: BrowserSession) -> None:
+        """清连接级状态但保留仍在运行的 Playwright 实例（断连重建用）。"""
         sess.browser = None
         sess.context = None
         sess.external_cdp = False
@@ -1164,6 +1224,15 @@ class BrowserService:
         sess.last_error = ""
         sess.tab_urls.clear()
         sess.session_tabs.clear()
+
+    def _clear_session_state(self, sess: BrowserSession,
+                             stop_playwright: bool = True) -> None:
+        # 先 stop 再置空：只置空会毒化 worker 线程（见 _stop_playwright_in_worker）。
+        # 已经 stop 过的（重新换代路径）这里是幂等空操作。
+        if stop_playwright:
+            self._stop_playwright_in_worker(sess)
+        sess.playwright = None
+        self._clear_connection_state(sess)
 
     def _restart_worker(self, stop_playwright: bool = True) -> None:
         """全局重置：换代所有会话 worker（Chrome 重启后调用）。
@@ -1855,9 +1924,10 @@ class BrowserService:
         def _invalidate_connection():
             # 必须走工作线程：_context/_browser 由工作线程的
             # _do_connect/_disconnect/_open_new_page 读写，在主调线程直接赋值
-            # 会与之竞争（无锁）
-            self._context = None
-            self._browser = None
+            # 会与之竞争（无锁）。连接已死：除 browser/context 外，页池、隔离
+            # context、会话 tab 映射等连接级状态一并清掉，避免重连后列出死对象
+            # 或旧映射落到重建后的新页上；Playwright 实例保留（仍可复用）。
+            self._clear_connection_state(self._read_session())
 
         try:
             is_valid = self._run_in_worker(_check_connection)
@@ -1882,8 +1952,7 @@ class BrowserService:
             except Exception as inner:
                 # 工作线程已不可用：此时不存在并发写，直接清空
                 logger.debug(f"[BrowserService] 清理连接状态失败: {inner}")
-                self._context = None
-                self._browser = None
+                self._clear_connection_state(self._read_session())
 
         # 确保 Chrome 在跑（持锁，只做启动/端口判定），然后连接共享 CDP（连接后预建固定页池）。
         error = self._ensure_chrome_transport()
@@ -2216,44 +2285,94 @@ class BrowserService:
     # ==================== 隔离 context ====================
 
     def context_new(self, name: str = "", storage_state: str | None = None) -> ToolResult:
-        """新建隔离 context 并打开一个 tab；storage_state 可导入登录态。"""
+        """新建隔离 context 并打开一个 tab；storage_state 可导入登录态。
+
+        导入不走 Playwright 的 ``new_context(storage_state=...)``（它会自动开页
+        导航每个 origin 写 localStorage，部分站点会让浏览器进程崩溃）：cookies
+        用 ``add_cookies`` 立即写入，localStorage 用 init script 在首次访问对应
+        origin 时按需补写。
+        """
+        cookies: list[dict] = []
+        origins: dict[str, dict[str, str]] = {}
+        if storage_state:
+            try:
+                cookies, origins = _load_storage_state(storage_state)
+            except ValueError as e:
+                return ToolResult(f"Error: invalid storage_state: {e}", error=True)
+
         def _do_new(page):
             browser = page.context.browser or self._browser
-            kwargs: dict = {}
-            if storage_state:
-                kwargs["storage_state"] = storage_state
             if name and name in self._extra_contexts:
                 return ToolResult(f"Context '{name}' already exists", error=True)
-            ctx = browser.new_context(**kwargs)
-            if name:
-                ctx_id = name
-            else:
-                n = 1
-                while f"ctx{n}" in self._extra_contexts:
-                    n += 1
-                ctx_id = f"ctx{n}"
-            self._extra_contexts[ctx_id] = ctx
-            new_page = ctx.new_page()
-            tab_index = self._tabs.allocate()
-            if tab_index is None:
-                # 固定池已满：淘汰一个默认 context 的 tab 释放槽位
-                victim_idx, victim_page = self._evict_lru_tab()
-                if victim_page is not None:
-                    self._close_page_internal(victim_idx, victim_page)
+            ctx = browser.new_context()
+            registered = False
+            tab_index = None
+            try:
+                applied = 0
+                if cookies:
+                    try:
+                        ctx.add_cookies(cookies)
+                        applied = len(cookies)
+                    except Exception:  # noqa: BLE001 —— 整批失败时逐条降级，跳过非法条目
+                        for cookie in cookies:
+                            try:
+                                ctx.add_cookies([cookie])
+                                applied += 1
+                            except Exception:  # noqa: BLE001
+                                continue
+                if origins:
+                    ctx.add_init_script(script=_local_storage_init_script(origins))
+                if name:
+                    ctx_id = name
+                else:
+                    n = 1
+                    while f"ctx{n}" in self._extra_contexts:
+                        n += 1
+                    ctx_id = f"ctx{n}"
+                new_page = ctx.new_page()
                 tab_index = self._tabs.allocate()
-            if tab_index is None:
-                return ToolResult("No free tab slot in the fixed pool", error=True)
-            entry = self._page_pool.get(tab_index)
-            if entry is not None:
-                # 空闲页槽位：关掉旧页，编号交给新 context 的页
-                self._close_page_internal(tab_index, entry[0])
-                if tab_index in self._tabs.free:
-                    self._tabs.free.remove(tab_index)
-            self._doc_generation[tab_index] = 0
-            self._tab_contexts[tab_index] = ctx
-            self._touch_page(tab_index, new_page)
+                if tab_index is None:
+                    # 固定池已满：淘汰一个默认 context 的 tab 释放槽位
+                    victim_idx, victim_page = self._evict_lru_tab()
+                    if victim_page is not None:
+                        self._close_page_internal(victim_idx, victim_page)
+                    tab_index = self._tabs.allocate()
+                if tab_index is None:
+                    try:
+                        ctx.close()
+                    except Exception:  # noqa: BLE001
+                        pass
+                    return ToolResult("No free tab slot in the fixed pool", error=True)
+                entry = self._page_pool.get(tab_index)
+                if entry is not None:
+                    # 空闲页槽位：关掉旧页，编号交给新 context 的页
+                    self._close_page_internal(tab_index, entry[0])
+                    if tab_index in self._tabs.free:
+                        self._tabs.free.remove(tab_index)
+                self._doc_generation[tab_index] = 0
+                self._extra_contexts[ctx_id] = ctx
+                registered = True
+                self._tab_contexts[tab_index] = ctx
+                self._touch_page(tab_index, new_page)
+            except Exception:
+                if registered:
+                    self._extra_contexts.pop(ctx_id, None)
+                if tab_index is not None:
+                    self._tab_contexts.pop(tab_index, None)
+                try:
+                    ctx.close()
+                except Exception:  # noqa: BLE001
+                    pass
+                raise
+            lines = [f"Context '{ctx_id}' created (tab {tab_index})"]
+            if storage_state:
+                lines.append(
+                    f"Storage state: cookies {applied}/{len(cookies)}, "
+                    f"localStorage origins {len(origins)} "
+                    "(localStorage is seeded on first visit to each origin)"
+                )
             return ToolResult(
-                f"Context '{ctx_id}' created (tab {tab_index})",
+                "\n".join(lines),
                 meta={"context_id": ctx_id, "tab_index": tab_index},
             )
 
@@ -2291,24 +2410,69 @@ class BrowserService:
 
     def context_export_storage(self, path: str,
                                tab_index: int | None = None) -> ToolResult:
-        """导出指定标签页所属 context 的 storage state 到文件。"""
+        """导出指定标签页所属 context 的 storage state 到文件。
+
+        不走 ``context.storage_state()``：它会为不在当前页面上的 origin 开临时页
+        导航收集 localStorage，遇特定站点会让整个浏览器进程崩溃。这里改为读
+        cookies + 当前打开页面的 localStorage；未打开页面的 origin 不导出。
+        """
         def _do_export(page):
+            context = page.context
             context_id = "default"
             for ctx_id, ctx in self._extra_contexts.items():
-                if ctx is page.context:
+                if ctx is context:
                     context_id = ctx_id
                     break
-            os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
-            state = page.context.storage_state(path=path) or {}
-            cookies = len(state.get("cookies") or [])
-            origins = len(state.get("origins") or [])
+            cookies = list(context.cookies() or [])
+            origins: list[dict] = []
+            seen: set[str] = set()
+            for p in list(context.pages or []):
+                try:
+                    if p.is_closed():
+                        continue
+                    url = p.url or ""
+                except Exception:  # noqa: BLE001
+                    continue
+                if not url.startswith(("http://", "https://")):
+                    continue
+                try:
+                    origin = p.evaluate("location.origin")
+                except Exception:  # noqa: BLE001
+                    continue
+                if (not isinstance(origin, str)
+                        or not origin.startswith(("http://", "https://"))
+                        or origin in seen):
+                    continue
+                seen.add(origin)
+                try:
+                    items = p.evaluate(
+                        "() => Object.entries(localStorage).map("
+                        "([name, value]) => ({name, value}))"
+                    )
+                except Exception:  # noqa: BLE001
+                    continue
+                if not isinstance(items, list):
+                    continue
+                entries = [
+                    {"name": str(item["name"]), "value": str(item.get("value", ""))}
+                    for item in items
+                    if isinstance(item, dict) and "name" in item
+                ]
+                origins.append({"origin": origin, "localStorage": entries})
+            abs_path = os.path.abspath(path)
+            os.makedirs(os.path.dirname(abs_path), exist_ok=True)
+            state = {"cookies": cookies, "origins": origins}
+            with open(abs_path, "w", encoding="utf-8") as f:
+                json.dump(state, f, ensure_ascii=False, indent=2)
             return ToolResult(
                 f"Storage state exported: {path}\n"
                 f"Context: {context_id} (exported from tab {self._find_tab_index(page)})\n"
-                f"Cookies: {cookies} | Origins with storage: {origins}\n"
+                f"Cookies: {len(cookies)} | Origins with storage: {len(origins)}\n"
+                "Note: localStorage is collected only from pages currently open in "
+                "this context; origins without an open page are not exported.\n"
                 "Warning: the file contains live login credentials; keep it private.",
                 meta={"path": path, "context_id": context_id,
-                      "cookies": cookies, "origins": origins},
+                      "cookies": len(cookies), "origins": len(origins)},
             )
 
         return self._execute_operation("context_export", _do_export, tab_index=tab_index)
@@ -3740,11 +3904,29 @@ class BrowserService:
             try:
                 download.save_as(abs_path)
             except Exception as exc:  # noqa: BLE001 —— 附上下载失败原因，便于定位
+                artifact = ""
+                try:
+                    path_value = download.path()
+                    if isinstance(path_value, str):
+                        artifact = path_value
+                except Exception:  # noqa: BLE001
+                    artifact = ""
+                detail = ""
+                if artifact:
+                    try:
+                        detail = (f"\nDownload artifact: {artifact} "
+                                  f"(exists={os.path.exists(artifact)})")
+                    except OSError:
+                        detail = f"\nDownload artifact: {artifact}"
+                logger.warning(
+                    "[BrowserService] download save_as failed: %s artifact=%r exists=%s",
+                    self._short_error(exc), artifact,
+                    os.path.exists(artifact) if artifact else None,
+                )
                 return ToolResult(
                     f"Browser download failed while saving: {self._short_error(exc)}\n"
-                    f"Failure reason: {failure or 'none reported'}. "
-                    "The downloaded temp file may have been cancelled or cleaned up; "
-                    "retry the download.",
+                    f"Failure reason: {failure or 'none reported'}.{detail} "
+                    "The downloaded temp file was missing when saving; retry the download.",
                     error=True,
                 )
             return ToolResult(
