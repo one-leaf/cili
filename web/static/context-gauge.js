@@ -49,7 +49,7 @@ function _fmtBytes(n) {
 }
 
 function _fmtSpeed(v) {
-    return `${(Number(v) || 0).toLocaleString(undefined, { maximumFractionDigits: 2 })} t/s`;
+    return `${Math.round(Number(v) || 0).toLocaleString()} t/s`;
 }
 
 // ── 数据获取 ──────────────────────────────────────────────────────────
@@ -177,18 +177,23 @@ function _renderPopover(data) {
             ? '<span class="ctx-tag">上次请求实际 · 已压缩</span>'
             : '<span class="ctx-tag">上次请求实际</span>')
         : (data.estimated ? '<span class="ctx-tag">存盘估算</span>' : '');
-    const modelLabel = `${escapeHtml(model.name || '—')}`
-        + (model.protocol ? `（${escapeHtml(model.protocol)}）` : '')
-        + sourceTag;
+    const modelLabel = escapeHtml(model.name || '—')
+        + (model.protocol ? ` · ${escapeHtml(model.protocol)}` : '');
+    const thresholdTokens = Number(data.compact_threshold_tokens) || 0;
+    const thresholdLabel = thresholdTokens > 0
+        ? ` · 压缩阈值 ${thresholdPct}%（${_fmtInt(thresholdTokens)} tokens）`
+        : ` · 压缩阈值 ${thresholdPct}%`;
 
-    // 按模型分桶：最多 5 条
+    // 仅在多模型时展示分桶明细（单模型已在上方「模型」行体现）
     const buckets = Object.entries(usage.models || {}).filter(([, b]) => b && typeof b === 'object');
-    const shown = buckets.slice(0, 5).map(([name, b]) => (
-        `<div class="ctx-model">${escapeHtml(name)}——${_fmtInt(b.api_calls)} 次，`
-        + `输入 ${_fmtInt(b.input_tokens)} / 输出 ${_fmtInt(b.output_tokens)}</div>`
-    )).join('');
-    const more = buckets.length > 5
-        ? `<div class="ctx-model">等 ${buckets.length} 个模型</div>` : '';
+    const breakdown = buckets.length > 1
+        ? '<div class="ctx-model-title">按模型</div>'
+            + buckets.slice(0, 5).map(([name, b]) => (
+                `<div class="ctx-model"><span class="ctx-model-name">${escapeHtml(name)}</span>`
+                + `${_fmtInt(b.api_calls)} 次 · 输入 ${_fmtInt(b.input_tokens)} / 输出 ${_fmtInt(b.output_tokens)}</div>`
+            )).join('')
+            + (buckets.length > 5 ? `<div class="ctx-model">等 ${buckets.length} 个模型</div>` : '')
+        : '';
     const msgBreakdown = Number(sess.subagent_message_count) > 0
         ? `（主 ${_fmtInt(sess.main_message_count)} + 子代理 ${_fmtInt(sess.subagent_message_count)}）`
         : '';
@@ -204,47 +209,53 @@ function _renderPopover(data) {
         </div>
         <div class="ctx-bar" data-level="${level}">
             <div class="ctx-bar-fill" style="width:${barWidth}%"></div>
-            <div class="ctx-bar-mark" style="left:${thresholdPct}%"></div>
+            <div class="ctx-bar-mark" style="left:${thresholdPct}%" title="自动压缩阈值 ${thresholdPct}%（${_fmtInt(thresholdTokens)} tokens）"></div>
         </div>
         <div class="ctx-bar-meta">
-            ${_fmtInt(tokens)} / ${_fmtInt(maxTokens)} tokens · 剩余 ${_fmtInt(data.remaining_tokens)}
+            已用 ${_fmtInt(tokens)} / ${_fmtInt(maxTokens)} tokens · 剩余 ${_fmtInt(data.remaining_tokens)}${thresholdLabel}
             ${data.stale ? ' · 已压缩，下一轮请求后更新' : ''}
             ${last && last.note ? ` · ${escapeHtml(last.note)}` : ''}
         </div>
+        <div class="ctx-model-line">
+            <span class="ctx-key">模型</span>
+            <span class="ctx-model-val">${modelLabel}</span>
+            ${sourceTag}
+        </div>
         ${warning}
-        <div class="ctx-section">
-            ${_row('模型', modelLabel)}
-            ${_row('预算', `${_fmtInt(maxTokens)} tokens`)}
-            ${_row('请求体大小', _fmtBytes(data.body_size))}
-        </div>
-        <div class="ctx-section-title">上下文构成</div>
-        <div class="ctx-section">
-            ${last ? _row('上次请求', `${_fmtInt(last.prompt_tokens)} + ${_fmtInt(last.output_tokens)} = ${_fmtInt(last.total_tokens)} tokens`) : ''}
-            ${_row('消息体', `${_fmtInt(messageTokens)} tokens`)}
-            ${_row('系统提示词', data.system_prompt_tokens == null
-                ? '—（需下一次回合后统计）' : `≈ ${_fmtInt(data.system_prompt_tokens)} tokens`)}
-            ${_row('工具定义', data.tool_schema_tokens == null
-                ? '—（需下一次回合后统计）' : `≈ ${_fmtInt(data.tool_schema_tokens)} tokens`)}
-            ${_row('合计', data.total_context_tokens == null
-                ? '—' : `${_fmtInt(data.total_context_tokens)} tokens`)}
-        </div>
-        <div class="ctx-section-title">会话</div>
-        <div class="ctx-section">
-            ${_row('会话 ID', escapeHtml(data.session_id || ''),
-                '<button class="ctx-copy" type="button" data-copy-session '
-                + 'title="复制会话 ID" aria-label="复制会话 ID">⧉</button>')}
-            ${_row('消息', `${_fmtInt(sess.message_count)} 条${msgBreakdown} · 用户 ${_fmtInt(sess.user_turn_count)} 轮`)}
-            ${_row('创建', escapeHtml(sess.created_at || '未知'))}
-            ${_row('更新', escapeHtml(sess.updated_at || '未知'))}
-        </div>
-        <div class="ctx-section-title">用量</div>
-        <div class="ctx-section">
-            ${_row('API 调用', `${_fmtInt(usage.api_calls)} 次`)}
-            ${_row('输入 / 输出', `${_fmtInt(usage.input_tokens)} / ${_fmtInt(usage.output_tokens)}`)}
-            ${_row('缓存读 / 写', `${_fmtInt(usage.cache_read_tokens)} / ${_fmtInt(usage.cache_creation_tokens)}`)}
-            ${_row('缓存比', _fmtPct(usage.cache_hit_ratio))}
-            ${_row('速度', `预填充 ${_fmtSpeed(usage.prefill_speed)} · 生成 ${_fmtSpeed(usage.generation_speed)}`)}
-            ${shown}${more}
+        <div class="ctx-grid">
+            <div class="ctx-col">
+                <div class="ctx-section-title">上下文构成（tokens）</div>
+                <div class="ctx-section">
+                    ${_row('消息历史', _fmtInt(messageTokens))}
+                    ${_row('系统提示词', data.system_prompt_tokens == null
+                        ? '—（下一轮后统计）' : `≈ ${_fmtInt(data.system_prompt_tokens)}`)}
+                    ${_row('工具定义', data.tool_schema_tokens == null
+                        ? '—（下一轮后统计）' : `≈ ${_fmtInt(data.tool_schema_tokens)}`)}
+                    ${_row('合计', data.total_context_tokens == null
+                        ? '—' : `≈ ${_fmtInt(data.total_context_tokens)}`)}
+                    ${_row('请求体大小', _fmtBytes(data.body_size))}
+                </div>
+            </div>
+            <div class="ctx-col">
+                <div class="ctx-section-title">会话</div>
+                <div class="ctx-section">
+                    ${_row('会话 ID', escapeHtml(data.session_id || ''),
+                        '<button class="ctx-copy" type="button" data-copy-session '
+                        + 'title="复制会话 ID" aria-label="复制会话 ID">⧉</button>')}
+                    ${_row('消息', `${_fmtInt(sess.message_count)} 条${msgBreakdown} · 用户 ${_fmtInt(sess.user_turn_count)} 轮`)}
+                    ${_row('创建', escapeHtml(sess.created_at || '未知'))}
+                    ${_row('更新', escapeHtml(sess.updated_at || '未知'))}
+                </div>
+                <div class="ctx-section-title">累计用量</div>
+                <div class="ctx-section">
+                    ${_row('API 调用', `${_fmtInt(usage.api_calls)} 次`)}
+                    ${_row('输入 / 输出', `${_fmtInt(usage.input_tokens)} / ${_fmtInt(usage.output_tokens)}`)}
+                    ${_row('缓存读 / 写', `${_fmtInt(usage.cache_read_tokens)} / ${_fmtInt(usage.cache_creation_tokens)}`)}
+                    ${_row('缓存命中率', _fmtPct(usage.cache_hit_ratio))}
+                    ${_row('速度', `预填充 ${_fmtSpeed(usage.prefill_speed)} · 生成 ${_fmtSpeed(usage.generation_speed)}`)}
+                    ${breakdown}
+                </div>
+            </div>
         </div>
         `;
 }

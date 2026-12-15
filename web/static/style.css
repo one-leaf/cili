@@ -2365,10 +2365,10 @@ html:not([data-theme="dark"]) .message.thinking {
 
 /* ── 上下文面板（openAnchoredMenu 定位，fixed） ───────────────────── */
 .context-popover {
-    width: 320px;
+    width: max-content;
     max-width: calc(100vw - 24px);
-    max-height: 60vh;
-    overflow-y: auto;
+    max-height: calc(100vh - 12px);
+    overflow-y: auto; /* 仅极小视口兜底，常规窗口按两列平铺 */
     padding: 12px 14px;
     background: var(--sidebar-bg);
     border: 1px solid var(--border-color);
@@ -2447,6 +2447,7 @@ html:not([data-theme="dark"]) .message.thinking {
     margin-top: 4px;
     color: var(--text-light);
     font-variant-numeric: tabular-nums;
+    white-space: nowrap;
 }
 
 .ctx-warning {
@@ -2455,6 +2456,47 @@ html:not([data-theme="dark"]) .message.thinking {
     border-radius: 4px;
     background: var(--tool-use-bg);
     color: var(--error-color);
+}
+
+.ctx-grid {
+    display: grid;
+    grid-template-columns: repeat(2, auto);
+    gap: 0 18px;
+    align-items: start;
+    margin-top: 8px;
+}
+
+.ctx-model-line {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-top: 4px;
+    white-space: nowrap;
+}
+
+.ctx-model-line .ctx-tag {
+    margin-left: 0;
+}
+
+.ctx-model-title {
+    margin-top: 6px;
+    padding-top: 6px;
+    border-top: 1px dashed var(--border-color);
+    color: var(--text-light);
+    font-size: 11px;
+}
+
+.ctx-model-name {
+    margin-right: 6px;
+    color: var(--text-color);
+}
+
+.ctx-col {
+    min-width: 0;
+}
+
+.ctx-col > .ctx-section-title:first-child {
+    margin-top: 0;
 }
 
 .ctx-section {
@@ -2473,8 +2515,9 @@ html:not([data-theme="dark"]) .message.thinking {
 .ctx-row {
     display: flex;
     justify-content: space-between;
-    gap: 12px;
+    gap: 16px;
     padding: 2px 0;
+    white-space: nowrap;
 }
 
 .ctx-key {
@@ -2484,7 +2527,7 @@ html:not([data-theme="dark"]) .message.thinking {
 
 .ctx-val {
     text-align: right;
-    word-break: break-all;
+    word-break: normal;
 }
 
 .ctx-copy {
@@ -2514,6 +2557,21 @@ html:not([data-theme="dark"]) .message.thinking {
 .ctx-model {
     padding: 1px 0;
     color: var(--text-light);
+    white-space: nowrap;
+}
+
+/* 窄屏兜底：两列改单列并允许折行 */
+@media (max-width: 560px) {
+    .ctx-grid {
+        grid-template-columns: 1fr;
+    }
+
+    .ctx-row,
+    .ctx-model-line,
+    .ctx-model,
+    .ctx-bar-meta {
+        white-space: normal;
+    }
 }
 
 
