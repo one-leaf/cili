@@ -4,12 +4,15 @@ from __future__ import annotations
 
 
 class TabPool:
-    def __init__(self) -> None:
+    def __init__(self, max_tabs: int | None = None) -> None:
         # tab_index → (page, last_active_ts)
         self.pages: dict[int, tuple] = {}
         self.next_index = 1
         self.free: list[int] = []
         self.active: int | None = None
+        # 池容量上限（None = 不限制）。达到上限后 allocate() 返回 None，
+        # 调用方负责排队等待（见 BrowserService._open_new_page）。
+        self.max_tabs = max_tabs
 
     def get(self, tab_index: int):
         entry = self.pages.get(tab_index)
@@ -22,25 +25,37 @@ class TabPool:
         self.pages[tab_index] = (page, now)
         self.active = tab_index
 
-    def allocate(self) -> int:
+    def at_capacity(self) -> bool:
+        """池已满（开着的页数达到上限）。"""
+        return self.max_tabs is not None and len(self.pages) >= self.max_tabs
+
+    def allocate(self) -> int | None:
+        """分配一个 tab 编号；池满时返回 None（调用方需等待空闲槽位）。"""
         if self.free:
-            return self.free.pop()
+            return self.free.pop(0)
+        if self.max_tabs is not None and len(self.pages) >= self.max_tabs:
+            return None
         index = self.next_index
         self.next_index += 1
         return index
 
     def release(self, tab_index: int) -> None:
         self.pages.pop(tab_index, None)
-        if tab_index not in self.free:
-            self.free.append(tab_index)
+        self.mark_free(tab_index)
         if self.active == tab_index:
             self.active = None
 
+    def mark_free(self, tab_index: int) -> None:
+        """把槽位标记为可借（页仍在池里）。"""
+        if tab_index not in self.free:
+            self.free.append(tab_index)
+            self.free.sort()
+
     def expired(self, now: float, idle_timeout: float) -> list[tuple[int, object]]:
-        """超过空闲时限且非活跃的页。"""
+        """超过空闲时限且非活跃的页（空闲可借的页不参与）。"""
         return [
             (idx, page) for idx, (page, ts) in self.pages.items()
-            if now - ts > idle_timeout and idx != self.active
+            if now - ts > idle_timeout and idx != self.active and idx not in self.free
         ]
 
     def clear(self, *, reset_indices: bool = False) -> None:

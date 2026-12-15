@@ -92,11 +92,16 @@ class ChromeProcessRef:
 
 
 def is_port_listening(port: int) -> bool:
-    """检查端口是否在监听（Chrome 是否在运行）。"""
+    """检查端口是否在监听（Chrome 是否在运行）。
+
+    用 IPv4 直连而非 ``localhost``：Windows 上 ``localhost`` 会先试 IPv6，
+    Chrome 只监听 IPv4 时每次都要等满 socket 超时才失败，探测密集的路径
+    （端口选择/启动轮询）会被拖慢数倍。
+    """
     try:
         sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        sock.settimeout(1)
-        result = sock.connect_ex(('localhost', port))
+        sock.settimeout(0.5)
+        result = sock.connect_ex(('127.0.0.1', port))
         sock.close()
         return result == 0
     except Exception:
@@ -223,12 +228,22 @@ def kill_process_tree(process) -> None:
 
 
 def probe_cdp(playwright, port: int) -> bool:
-    """探测 CDP 端口是否可连接（连接后立即关闭）。"""
-    if playwright is None:
-        return False
+    """探测 CDP 是否就绪。
+
+    只看 CDP 的 HTTP 端点（``/json/version``），**绝不建立 Playwright 连接**：
+    ``connect_over_cdp()`` 会接管浏览器进程，随之的 ``browser.close()`` 会把
+    整个 Chrome 关掉——用它做「探测」等于每探一次就杀一次，启动循环里
+    Chrome 永远到不了就绪状态（实测 20s 超时、并发会话全崩）。
+
+    ``playwright`` 参数保留只为兼容既有调用点（探测本身不再需要它）。
+    """
     try:
-        browser = playwright.chromium.connect_over_cdp(f"http://localhost:{port}")
-        browser.close()
+        import json as _json
+        import urllib.request
+
+        with urllib.request.urlopen(
+                f"http://127.0.0.1:{port}/json/version", timeout=1.0) as resp:
+            _json.loads(resp.read() or b"{}")
         return True
     except Exception:
         return False

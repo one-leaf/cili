@@ -52,7 +52,7 @@ from .browser_snapshot import (
 )
 from .browser_tabs import TabPool
 from .browser_url_policy import check_navigate_url
-from .browser_worker import WorkerExecutor, WorkerRestarted
+from .browser_worker import WorkerBusy, WorkerExecutor, WorkerRestarted
 
 # 每 tab 的 console / network / dialog 缓冲上限；WS 帧单独限量
 BUFFER_MAXLEN = 1000
@@ -65,6 +65,12 @@ DEFAULT_CDP_PORT = 9222
 
 # Tab idle timeout: auto-close tabs inactive for this many seconds (10 minutes)
 TAB_IDLE_TIMEOUT = 600
+
+# 固定 tab 池容量：浏览器就绪后预建这么多页，之后全局排队复用，页数恒定。
+# 实测：全新浏览器 8 并发搜索 8/8；固定 10 页复用 30 次 30/30；池化 10 页 +
+# 10 会话并发 10/10；而浏览器里挂 12 条以上「连接 + 页」时 8 并发直接 0/8
+# （页面拖死渲染器后整体瘫痪），所以容量保持保守值。
+MAX_TABS = 10
 
 # 工作线程任务执行超时（秒）
 _WORKER_TASK_TIMEOUT = 60
@@ -117,6 +123,10 @@ _STATEFUL_OPS = frozenset({
     "select_option", "fill_form", "upload", "go_back", "go_forward", "reload",
     "switch_tab",
 })
+# 需要展示响应 body 的读取类动作：进入时在 worker 线程补读缓冲里的 body。
+# body 不在 response 事件回调里读（会阻塞 driver 派发、堵死 CDP，见
+# _capture_response 的注释），只在真正要输出它的动作里按需读。
+_BODY_READ_OPS = frozenset({"requests", "request_detail"})
 # worker 等待时间必须大于操作自身超时，否则外层先抛 TimeoutError、操作仍在跑
 _NAV_WORKER_TIMEOUT = _NAV_TIMEOUT_MS / 1000 + 20
 _DOWNLOAD_WORKER_TIMEOUT = _DOWNLOAD_TIMEOUT_MS / 1000 + 20
@@ -726,13 +736,13 @@ class BrowserService:
         object.__setattr__(self, "_recovering_sessions", set())
         object.__setattr__(self, "_last_recovery_by_session", {})
 
-        # Playwright 连接（每会话独立）
+        # Playwright 连接（所有会话共享同一条，见 _session_for）
         self._playwright = None
         self._browser = None
         self._context = None
 
-        # Tab 池：页码分配/回收、活跃页与空闲过期（见 core.browser.browser_tabs）
-        self._tabs = TabPool()
+        # 固定容量 Tab 池：页码分配/回收、空闲过期（见 core.browser.browser_tabs）
+        self._tabs = TabPool(max_tabs=MAX_TABS)
 
         # Chrome 进程（全局唯一）
         self._chrome_process: subprocess.Popen | None = None
@@ -762,7 +772,7 @@ class BrowserService:
         # 环境变量（用于 Chrome 启动）
         self._env = os.environ.copy()
 
-        # 专用工作线程在会话创建时建立（每会话一个）。
+        # 专用工作线程在共享会话创建时建立（全进程一个）。
 
         # ref 定位：(tab_index, frame_index) → {ref: {ref, role, name}}；
         # frame_index None/0 均归一为主 frame（None 为默认主 frame 上下文）。
@@ -789,6 +799,9 @@ class BrowserService:
         # 自愈状态：工作线程卡死（被原生弹窗/渲染器阻塞的 sync 调用占住）时，
         # 杀 Chrome 让卡住的调用失败；仍未退出则换代重建 worker
         self._recovery_lock = threading.Lock()
+        # 恢复是全局操作：同一时刻只允许一场恢复真正执行，否则多个会话同时
+        # 超时会把共享 Chrome 来回杀/重启，撕成不可恢复状态。
+        self._recovery_serial = threading.Lock()
         self._recovering = False
         self._last_recovery_ts = 0.0
         self._stopping = False
@@ -827,24 +840,51 @@ class BrowserService:
         return self._read_session()
 
     def _session_for(self, key: str) -> BrowserSession:
-        key = key or self._default_session_key
+        """返回共享的浏览器状态容器（所有会话同一条连接、同一个固定页池）。
+
+        为什么不再每会话一条连接：页面 target 虽能被多条 Playwright 连接
+        看到，但一条连接在页上装的 ``page.route``（SSRF 守卫）会让**别的
+        连接**对该页的导航永久超时（实测 ERR_ABORTED / 20s 超时）。页池因此
+        只能由唯一连接独占，所有会话的浏览器操作串行到同一条 worker。调用方
+        传入的 ``key`` 仅用于日志与诊断归属。
+        """
         sessions = object.__getattribute__(self, "_sessions")
         with object.__getattribute__(self, "_sessions_lock"):
-            sess = sessions.get(key)
-            if sess is None:
-                sess = BrowserSession(key)
-                sess.worker = WorkerExecutor(
-                    name=f"BrowserService-{key}",
+            shared = sessions.get(self._default_session_key)
+            if shared is None:
+                shared = BrowserSession(self._default_session_key)
+                shared.tabs = TabPool(max_tabs=MAX_TABS)
+                sess_ref = shared
+                shared.worker = WorkerExecutor(
+                    name="BrowserService",
                     task_timeout=_WORKER_TASK_TIMEOUT,
-                    on_timeout=lambda reason, k=key: self._schedule_recovery(reason, k),
-                    before_task=lambda s=sess: self._run_before_task(s),
+                    on_timeout=lambda reason: self._schedule_recovery(reason),
+                    before_task=lambda s=sess_ref: self._run_before_task(s),
                 )
-                sessions[key] = sess
-            return sess
+                sessions[self._default_session_key] = shared
+            return shared
 
     def _run_before_task(self, sess: BrowserSession) -> None:
         self._session_local.session = sess
         self._cleanup_expired_tabs()
+
+    def _remember_session_tab(self, tab_index: int) -> None:
+        """记录本会话最近使用的 tab（池跨会话共享，按会话回退定位）。"""
+        self._read_session().session_tabs[self._current_session_key()] = tab_index
+        self._tabs.active = tab_index
+
+    def _session_tab(self) -> int | None:
+        """本会话最近使用的 tab（无效/已关返回 None）。"""
+        idx = self._read_session().session_tabs.get(self._current_session_key())
+        if idx is None:
+            return None
+        entry = self._page_pool.get(idx)
+        if not entry:
+            return None
+        try:
+            return None if entry[0].is_closed() else idx
+        except Exception:
+            return None
 
     @contextmanager
     def session_scope(self, key: str | None = None):
@@ -871,7 +911,7 @@ class BrowserService:
     @_page_pool.setter
     def _page_pool(self, value: dict[int, tuple]) -> None:
         if getattr(self, "_tabs", None) is None:
-            self._tabs = TabPool()
+            self._tabs = TabPool(max_tabs=MAX_TABS)
         self._tabs.pages = value
 
     @property
@@ -881,7 +921,7 @@ class BrowserService:
     @_next_tab_index.setter
     def _next_tab_index(self, value: int) -> None:
         if getattr(self, "_tabs", None) is None:
-            self._tabs = TabPool()
+            self._tabs = TabPool(max_tabs=MAX_TABS)
         self._tabs.next_index = value
 
     @property
@@ -891,7 +931,7 @@ class BrowserService:
     @_free_tab_indices.setter
     def _free_tab_indices(self, value: list[int]) -> None:
         if getattr(self, "_tabs", None) is None:
-            self._tabs = TabPool()
+            self._tabs = TabPool(max_tabs=MAX_TABS)
         self._tabs.free = value
 
     @property
@@ -901,7 +941,7 @@ class BrowserService:
     @_active_tab_index.setter
     def _active_tab_index(self, value: int | None) -> None:
         if getattr(self, "_tabs", None) is None:
-            self._tabs = TabPool()
+            self._tabs = TabPool(max_tabs=MAX_TABS)
         self._tabs.active = value
 
     # ==================== 生命周期方法 ====================
@@ -923,11 +963,10 @@ class BrowserService:
     def _run_in_worker(self, func, *args, timeout: float | None = None,
                        session_key: str | None = None, recover: bool = True,
                        **kwargs):
-        """在会话专用工作线程中执行函数（每个会话一个 Playwright 连接）。
+        """在共享浏览器工作线程中执行函数（全进程一个 Playwright 连接）。
 
-        ``recover=False`` 用于清理类调用（会话释放）：超时只放弃该会话的
-        worker，不触发全局恢复——为一个正在被摘除的会话杀共享 Chrome，
-        会连带作废其他会话的页面。
+        ``recover=False`` 用于清理类调用（会话释放）：超时只放弃本次结果，
+        不触发全局恢复（恢复会杀掉共享 Chrome 并作废所有会话的页面）。
         """
         key = session_key or self._current_session_key()
         sess = self._session_for(key)
@@ -986,15 +1025,13 @@ class BrowserService:
         排进卡死的 worker 队列，60s 后报「页面被弹窗卡住」——把复位误报成
         页面故障。这里直接说明原因，让调用方几秒后重试即可。
         """
-        # 只挡正在恢复的那个会话：杀不到 Chrome 时其他会话的 worker 与页面
-        # 都没被动过，不该跟着失败。
-        key = self._current_session_key()
-        if key not in getattr(self, "_recovering_sessions", set()):
+        # 连接与页池是进程级共享的：任一会话触发恢复时所有会话的操作都该快速失败
+        if not getattr(self, "_recovering_sessions", set()):
             return None
         elapsed = max(0.0, time.time() - getattr(self, "_last_recovery_ts", 0.0))
         detail = f" ({exc})" if exc else ""
         return ToolResult(
-            f"Browser {operation_name} did not run: this session is being recovered "
+            f"Browser {operation_name} did not run: the browser is being recovered "
             f"(started {elapsed:.0f}s ago){detail}.\n"
             "Recovery restarts the shared Chrome (all tabs are gone). Retry the call "
             "in a few seconds — it will reconnect automatically.",
@@ -1014,48 +1051,58 @@ class BrowserService:
         """
         sess = self._session_for(session_key)
         try:
-            logger.warning(
-                f"[BrowserService] 恢复会话 {session_key}（{reason}）"
-            )
-            sess.recoveries += 1
-            worker = sess.worker
-            thread = worker.thread
-
-            # 1) 杀 Chrome：这是唯一能打断阻塞中的 sync 调用的手段。
-            killed = self._kill_chrome_internal()
-            if not killed and thread is not None:
-                # 杀不到（外部附着的用户浏览器）：只能寄希望于 join 让线程退出。
-                logger.warning(
-                    f"[BrowserService] 会话 {session_key} 卡死但未找到本项目 Chrome "
-                    "进程（可能是外部附着），无法主动打断"
+            # 恢复是全局操作（杀共享 Chrome + 全套换代），多个会话同时超时
+            # 会各自起一个恢复线程。若不加互斥，它们会同时 _kill_chrome_internal
+            # 并各自换代，把浏览器服务撕成不可恢复状态（实测 8 会话并发全崩后
+            # 连单次导航都超时）。用非阻塞锁：后到者看到已有恢复在跑就直接跳过，
+            # 因为那次恢复已经把 Chrome 换掉，本会话只需等下一条指令重连。
+            if not self._recovery_serial.acquire(blocking=False):
+                logger.info(
+                    f"[BrowserService] 恢复会话 {session_key} 跳过："
+                    "另一场恢复正在进行（共享 Chrome 将被统一替换）"
                 )
-
-            # 2) 让旧线程在 Chrome 消失后自行抛错退出；超时则放弃（daemon）。
-            if thread is not None:
-                thread.join(timeout=_RECOVERY_WORKER_GRACE_S)
-                if thread.is_alive():
-                    logger.warning(
-                        f"[BrowserService] 会话 {session_key} 旧 worker 仍存活，"
-                        "放弃该线程（daemon），由 OS 回收"
-                    )
-
-            # 3) 换代。杀掉的是共享 Chrome，所有会话的连接都已失效，逐个复位，
-            #    以免别的会话还拿着指向死进程的 browser 对象。杀不到时（外部
-            #    附着的用户浏览器）共享浏览器仍然存活，只能复位本会话，动别的
-            #    会话会把它们的 page 池与连接一并作废。
-            with self._sessions_lock:
-                still_registered = session_key in self._sessions
-            # 这里是超时自愈：worker 正卡死，投递 stop 只会白等，直接换代。
-            if killed:
-                self._restart_worker(stop_playwright=False)
-            elif still_registered:
-                self._restart_session_worker(sess, stop_playwright=False)
-            # 已被 release_session 摘除的会话无人消费，不再为它起新线程。
+                return
+            try:
+                self._recover_serial(sess, session_key, reason)
+            finally:
+                self._recovery_serial.release()
         finally:
             with self._recovery_lock:
                 self._recovering_sessions.discard(session_key)
                 if not self._recovering_sessions:
                     self._recovering = False
+
+    def _recover_serial(self, sess, session_key: str, reason: str) -> None:
+        """真正执行恢复（调用方已持有 ``_recovery_serial``）。"""
+        logger.warning(
+            f"[BrowserService] 恢复会话 {session_key}（{reason}）"
+        )
+        sess.recoveries += 1
+        worker = sess.worker
+        thread = worker.thread
+
+        # 1) 杀 Chrome：这是唯一能打断阻塞中的 sync 调用的手段。
+        killed = self._kill_chrome_internal()
+        if not killed and thread is not None:
+            # 杀不到（外部附着的用户浏览器）：只能寄希望于 join 让线程退出。
+            logger.warning(
+                f"[BrowserService] 会话 {session_key} 卡死但未找到本项目 Chrome "
+                "进程（可能是外部附着），无法主动打断"
+            )
+
+        # 2) 让旧线程在 Chrome 消失后自行抛错退出；超时则放弃（daemon）。
+        if thread is not None:
+            thread.join(timeout=_RECOVERY_WORKER_GRACE_S)
+            if thread.is_alive():
+                logger.warning(
+                    f"[BrowserService] 会话 {session_key} 旧 worker 仍存活，"
+                    "放弃该线程（daemon），由 OS 回收"
+                )
+
+        # 3) 换代。连接与页池是共享的：杀掉 Chrome 后（或外部附着无法打断时）
+        #    统一换代唯一的共享 worker，下一次操作会重新连接并预建池。
+        #    这里是超时自愈：worker 正卡死，投递 stop 只会白等，直接换代。
+        self._restart_worker(stop_playwright=False)
 
     def _stop_playwright_in_worker(self, sess: BrowserSession,
                                    timeout: float = 10) -> None:
@@ -1119,6 +1166,7 @@ class BrowserService:
         sess.last_url = ""
         sess.last_error = ""
         sess.tab_urls.clear()
+        sess.session_tabs.clear()
 
     def _restart_worker(self, stop_playwright: bool = True) -> None:
         """全局重置：换代所有会话 worker（Chrome 重启后调用）。
@@ -1361,23 +1409,26 @@ class BrowserService:
 
     def session_status(self, key: str) -> dict:
         """返回指定会话的浏览器诊断信息（不启动浏览器，不触碰 Page）。"""
-        sess = self._sessions.get(key)
+        sess = self._sessions.get(self._default_session_key)
         if sess is None:
             return {"active": False}
         worker = sess.worker
+        active_tab = sess.session_tabs.get(key)
+        if active_tab is not None and active_tab not in sess.tabs.pages:
+            active_tab = None
         # 先复制键再排序：请求线程与浏览器 worker 线程并发读写 tab 池，直接
         # sorted(dict) 可能在字典扩容时抛 "changed size during iteration"。
         tab_indices = list(sess.tabs.pages)
         tabs = [
             {"index": idx, "url": sess.tab_urls.get(idx, ""),
-             "active": idx == sess.tabs.active}
+             "active": idx == active_tab}
             for idx in sorted(tab_indices)
         ]
         return {
             "active": True,
             "tabs": len(tabs),
             "tab_list": tabs,
-            "active_tab": sess.tabs.active,
+            "active_tab": active_tab,
             "url": sess.last_url,
             "worker_alive": bool(worker and worker.thread and worker.thread.is_alive()),
             "generation": worker.generation if worker else 0,
@@ -1389,34 +1440,41 @@ class BrowserService:
         }
 
     def release_session(self, key: str) -> None:
-        """释放一个 cili 会话的 Playwright 连接/页面/worker（幂等）。
+        """释放一个 cili 会话的浏览器归属（幂等）。
 
-        runner 淘汰/关闭时调用；共享 Chrome 不受影响。
+        runner 淘汰/关闭时调用：只解除该会话的 tab 映射并把它的 tab 回收为空闲
+        （重置为 about:blank）；共享连接、固定页池和其他会话不受影响。
         """
-        sess = self._sessions.get(key)
+        sess = self._sessions.get(self._default_session_key)
         if sess is None:
             return
-
-        if sess.worker is not None and sess.worker.thread is not None:
-            def _cleanup():
-                self._disconnect_internal()
-                if self._playwright:
-                    try:
-                        self._playwright.stop()
-                    except Exception:
-                        pass
-                    self._playwright = None
-
-            try:
-                self._run_in_worker(_cleanup, timeout=10, session_key=key,
-                                    recover=False)
-            except Exception as e:  # noqa: BLE001
-                logger.debug(f"[BrowserService] release_session cleanup failed: {e}")
-            sess.worker.stop(join_timeout=3)
-
-        self._clear_session_state(sess)
         with self._sessions_lock:
-            self._sessions.pop(key, None)
+            tab_index = sess.session_tabs.pop(key, None)
+        if tab_index is None:
+            return
+
+        def _recycle():
+            # Page 对象只能在 worker 线程访问（Playwright sync API 线程绑定）
+            entry = self._tabs.pages.get(tab_index)
+            if entry is None:
+                return None
+            page = entry[0]
+            try:
+                closed = page.is_closed()
+            except Exception:
+                closed = True
+            if closed:
+                self._close_page_internal(tab_index, page)
+                return None
+            self._reset_tab_page(tab_index, page)
+            self._tabs.pages[tab_index] = (page, time.time())
+            self._tabs.mark_free(tab_index)
+            return None
+
+        try:
+            self._run_in_worker(_recycle, timeout=8, session_key=key, recover=False)
+        except Exception as e:  # noqa: BLE001 —— worker 不可用就等空闲回收兜底
+            logger.debug(f"[BrowserService] release_session recycle failed: {e}")
 
     # ==================== 内部方法 ====================
 
@@ -1718,7 +1776,13 @@ class BrowserService:
         if self._playwright is None:
             return False
 
-        external = self._port_owner_is_foreign(self._cdp_port)
+        # 端口归属判定要起 PowerShell 子进程（1-3s）。已持有本项目 Chrome 的
+        # 进程句柄时无需重判：那说明 Chrome 就是本项目起的，绝不可能是外来浏览器。
+        # 否则多会话首次并发连接时这些子进程互相争抢，把后到会话的 goto 预算耗尽。
+        if self._chrome_process is not None and not self._external_cdp:
+            external = False
+        else:
+            external = self._port_owner_is_foreign(self._cdp_port)
 
         def _do_connect():
             # 先关闭旧的 browser 对象（如果存在）
@@ -1744,16 +1808,27 @@ class BrowserService:
                 if not external and self._chrome_process is None:
                     # 复用已存在的自家浏览器时也要记录 PID，否则 reset/空闲关闭
                     # 杀不到旧进程，只能反复连接同一个坏实例。
-                    self._chrome_process = self._find_chrome_process_by_profile()
-                    if self._chrome_process is None:
-                        pid = self._find_pid_by_port(self._cdp_port)
-                        if pid is not None and self._pid_uses_our_profile(pid):
-                            self._chrome_process = _ChromeProcessRef(pid)
+                    # 用锁串行化：多会话并发首连时，这一段会起 PowerShell 查进程，
+                    # 每个会话都跑一遍既慢又互相争抢。
+                    with self._chrome_lock:
+                        if self._chrome_process is None:
+                            self._chrome_process = self._find_chrome_process_by_profile()
+                            if self._chrome_process is None:
+                                pid = self._find_pid_by_port(self._cdp_port)
+                                if pid is not None and self._pid_uses_our_profile(pid):
+                                    self._chrome_process = _ChromeProcessRef(pid)
             return ok
         except Exception as e:
             logger.debug(f"[BrowserService] CDP connect failed: {e}")
             self._browser = None
             return False
+
+    def _prefill_pool_after_connect(self) -> None:
+        """连接建立后确保池里预建好 MAX_TABS 个空闲页（失败不影响连接）。"""
+        try:
+            self._run_in_worker(self._prefill_pool)
+        except Exception as e:  # noqa: BLE001
+            logger.debug(f"[BrowserService] pool prefill failed: {e}")
 
     def _ensure_connected(self) -> ToolResult | None:
         """确保浏览器已连接，必要时启动 Chrome。失败时返回错误 ToolResult。"""
@@ -1813,47 +1888,48 @@ class BrowserService:
                 self._context = None
                 self._browser = None
 
-        return self._ensure_chrome_transport()
+        # 确保 Chrome 在跑（持锁，只做启动/端口判定），然后连接共享 CDP（连接后预建固定页池）。
+        error = self._ensure_chrome_transport()
+        if error is not None:
+            return error
+        if self._connect_browser():
+            self._prefill_pool_after_connect()
+            return None
+        return ToolResult(
+            f"Error: CDP connection failed.\n"
+            f"Port: {self._cdp_port}\n"
+            f"Chrome alive: {self._chrome_process.poll() is None if self._chrome_process else False}\n"
+            f"Port listening: {self._is_port_listening(self._cdp_port)}",
+            error=True,
+        )
 
     def _ensure_chrome_transport(self) -> ToolResult | None:
-        """确保共享 Chrome 进程在跑，并让当前会话连上 CDP。
+        """确保共享 Chrome 进程在跑。
 
-        多个会话 worker 可能同时首次进入；用进程级锁串行化端口选择、启动与
-        重连，避免每个会话各起一个 Chrome。
+        启动 Chrome 由进程级锁串行化；CDP 连接在锁外由唯一的共享 worker 建立。
         """
         with self._chrome_lock:
             # 默认端口若被用户自己的浏览器占用，先切到随机端口，绝不复用其登录态。
-            if self._is_port_listening(self._cdp_port) and self._port_owner_is_foreign(self._cdp_port):
+            # 已持有本项目 Chrome 句柄时跳过这项探测（它要起 PowerShell 子进程）：
+            # Chrome 就是本项目起的，端口一定不是外来的。
+            if (self._chrome_process is None
+                    and self._is_port_listening(self._cdp_port)
+                    and self._port_owner_is_foreign(self._cdp_port)):
                 logger.warning(
                     f"[BrowserService] Port {self._cdp_port} is owned by a foreign browser; "
                     f"switching to a dedicated port"
                 )
                 self._cdp_port = self._pick_free_port()
 
-            # 尝试连接到现有的 Chrome。端口没监听时直接跳过：
-            # connect_over_cdp 对 ECONNREFUSED 会重试约 2.5s 才返回失败，
-            # reset 后每次首连都白等。
-            if self._is_port_listening(self._cdp_port) and self._connect_browser():
-                return None  # 已连接
-
-            # 连接失败 - 检查 Chrome 是否已在运行
+            # 端口没监听时不必尝试连接：connect_over_cdp 对 ECONNREFUSED 会
+            # 重试约 2.5s 才返回失败，reset 后每次首连都白等。
             if self._is_port_listening(self._cdp_port):
-                logger.debug(f"[BrowserService] Port {self._cdp_port} listening but CDP failed, retrying...")
-                # Chrome 在运行但连不上 - 重试连接
-                for attempt in range(_CDP_CONNECT_RETRIES):
-                    time.sleep(_POLL_INTERVAL_S)
-                    logger.debug(f"[BrowserService] CDP retry attempt {attempt + 1}/3")
-                    if self._connect_browser():
-                        return None
-                # 全部失败，杀死并重启
-                logger.warning("[BrowserService] CDP retry failed, restarting Chrome")
-                self._kill_chrome_internal()
-                # _kill_chrome_internal 已等待端口释放并清理锁文件
-            else:
-                # 没有 Chrome 在运行，先清理可能残留的锁文件
-                self._remove_chrome_locks(self._chrome_profile_dir)
+                return None  # Chrome 在跑，连接交给锁外的 _ensure_connected
 
-            # 没有 Chrome 在运行（或已杀死旧进程）- 启动新的
+            # 没有 Chrome 在运行，先清理可能残留的锁文件
+            self._remove_chrome_locks(self._chrome_profile_dir)
+
+            # 启动 Chrome（锁内串行，避免每个会话各起一个实例）
             success, error_msg = self._start_chrome(self._cdp_port)
             if not success:
                 chrome_path = self._find_browser()
@@ -1869,49 +1945,29 @@ class BrowserService:
                     error=True,
                 )
 
-            # 再次尝试连接
-            if not self._connect_browser():
-                return ToolResult(
-                    f"Error: Chrome started but CDP connection failed.\n"
-                    f"Port: {self._cdp_port}\n"
-                    f"Chrome PID: {self._chrome_process.pid if self._chrome_process else 'None'}\n"
-                    f"Chrome alive: {self._chrome_process.poll() is None if self._chrome_process else False}\n"
-                    f"Port listening: {self._is_port_listening(self._cdp_port)}",
-                    error=True,
-                )
-
-            return None  # 成功
+            return None
 
     def _get_page(self, tab_index: int | None = None) -> "Page | None":
-        """获取指定 tab_index 的 page，或当前活跃 page。
+        """获取指定 tab_index 的 page，或本会话最近使用的 page。
 
         Args:
-            tab_index: 指定 tab 编号，None 表示使用活跃 tab
+            tab_index: 指定 tab 编号，None 表示使用本会话的 tab
 
         Returns:
             Page 对象，无效时返回 None
         """
-        if tab_index is not None:
-            entry = self._page_pool.get(tab_index)
-            if entry:
-                page, _ = entry
-                try:
-                    if not page.is_closed():
-                        return page
-                except Exception:
-                    pass
-            return None
-
-        # 使用活跃 tab
-        if self._active_tab_index is not None:
-            entry = self._page_pool.get(self._active_tab_index)
-            if entry:
-                page, _ = entry
-                try:
-                    if not page.is_closed():
-                        return page
-                except Exception:
-                    pass
+        if tab_index is None:
+            tab_index = self._session_tab()
+            if tab_index is None:
+                return None
+        entry = self._page_pool.get(tab_index)
+        if entry:
+            page, _ = entry
+            try:
+                if not page.is_closed():
+                    return page
+            except Exception:
+                pass
         return None
 
     def _ensure_page(self, tab_index: int | None = None) -> int:
@@ -1919,8 +1975,8 @@ class BrowserService:
 
         策略：
         - 如果指定了 tab_index，切换到该 tab（无效则报错）
-        - 如果 _active_tab_index 有效，复用它
-        - 否则创建新 tab
+        - 否则用本会话最近使用的 tab；没有则借用空闲池 tab
+        - 仍没有则从池里分配/回收一个
 
         Returns:
             int: 使用的 tab_index
@@ -1933,14 +1989,28 @@ class BrowserService:
             self._touch_page(tab_index, page)
             return tab_index
 
-        # 使用活跃 tab
-        if self._active_tab_index is not None:
-            page = self._get_page(self._active_tab_index)
+        # 本会话最近使用的 tab（池跨会话共享，不能看全局 active）
+        own = self._session_tab()
+        if own is not None:
+            page = self._get_page(own)
             if page is not None:
-                self._touch_page(self._active_tab_index, page)
-                return self._active_tab_index
+                self._touch_page(own, page)
+                return own
 
-        # 无有效 tab，创建新的
+        # 借用空闲池 tab（预建页 / 已回收页）
+        for cand in list(self._tabs.free):
+            entry = self._page_pool.get(cand)
+            if entry is not None:
+                try:
+                    alive = not entry[0].is_closed()
+                except Exception:
+                    alive = False
+                if alive:
+                    self._tabs.free.remove(cand)
+                    self._touch_page(cand, entry[0])
+                    return cand
+
+        # 无可用 tab，从池里分配或回收
         return self._open_new_page()
 
     @staticmethod
@@ -1960,12 +2030,47 @@ class BrowserService:
         contexts = self._browser.contexts
         self._context = contexts[0] if contexts else self._browser.new_context()
 
-    def _open_new_page(self) -> int:
-        """创建新 tab，加入池并设为活跃 tab。
+    def _prefill_pool(self) -> None:
+        """连接就绪后把页池预建到 MAX_TABS（固定页数，之后跨会话复用）。
 
-        Returns:
-            int: 新 tab 的 index
+        必须在 worker 线程调用。预建页保持 about:blank 并标记为空闲槽位。
         """
+        if self._context is None:
+            if self._browser is None:
+                return
+            contexts = self._browser.contexts
+            if contexts:
+                self._context = contexts[0]
+            else:
+                self._context = self._browser.new_context()
+        # 重连后池里可能还留着旧连接的死页：先清掉，空出的槽位用来补页
+        for idx, (old_page, _ts) in list(self._tabs.pages.items()):
+            try:
+                alive = not old_page.is_closed()
+            except Exception:
+                alive = False
+            if not alive:
+                self._close_page_internal(idx, old_page)
+        created: list[int] = []
+        try:
+            while not self._tabs.at_capacity():
+                tab_index = self._tabs.allocate()
+                if tab_index is None:
+                    break
+                try:
+                    page = self._context.new_page()
+                except Exception as exc:  # noqa: BLE001
+                    logger.debug(f"[BrowserService] 预建 tab 失败: {exc}")
+                    break
+                self._doc_generation[tab_index] = 0
+                self._tabs.pages[tab_index] = (page, time.time())
+                created.append(tab_index)
+        finally:
+            for tab_index in created:
+                self._tabs.mark_free(tab_index)
+
+    def _create_page_at(self, tab_index: int) -> int:
+        """在指定槽位创建新 page 并登记到池。"""
         # 获取或创建 context
         if self._context is None:
             contexts = self._browser.contexts
@@ -1984,12 +2089,126 @@ class BrowserService:
             self._reconnect_after_target_closed()
             new_page = self._context.new_page()
 
-        tab_index = self._tabs.allocate()
         self._doc_generation[tab_index] = 0
-
         self._touch_page(tab_index, new_page)
         self._add_evidence_tab(tab_index, new_page)
         return tab_index
+
+    def _open_new_page(self) -> int:
+        """从固定池取一个 tab：复用空闲槽位，池满则回收最久未用的 tab。
+
+        Returns:
+            int: tab 的 index
+        """
+        # 空闲槽位：有存活页直接复用，页已关闭则补建
+        while self._tabs.free:
+            tab_index = self._tabs.free.pop(0)
+            entry = self._page_pool.get(tab_index)
+            if entry is not None:
+                try:
+                    alive = not entry[0].is_closed()
+                except Exception:
+                    alive = False
+                if alive:
+                    self._touch_page(tab_index, entry[0])
+                    return tab_index
+            return self._create_page_at(tab_index)
+
+        tab_index = self._tabs.allocate()
+        if tab_index is not None:
+            return self._create_page_at(tab_index)
+
+        # 池已满：回收最久未用的 tab（原地重置为 about:blank，不新建页）
+        tab_index, page = self._evict_lru_tab()
+        if page is None:
+            # 淘汰的是隔离 context 的 tab：已关闭移除，槽位直接建新页
+            if tab_index in self._tabs.free:
+                self._tabs.free.remove(tab_index)
+            return self._create_page_at(tab_index)
+        try:
+            alive = not page.is_closed()
+        except Exception:
+            alive = False
+        if not alive:
+            self._listener_pages.discard(id(page))
+            return self._create_page_at(tab_index)
+        self._reset_tab_page(tab_index, page)
+        self._touch_page(tab_index, page)
+        return tab_index
+
+    def _evict_lru_tab(self) -> tuple[int, object | None]:
+        """挑选可回收的 tab：已关闭的优先，否则最久未用的。
+
+        优先回收不属于任何会话的 tab，其次非本会话的。隔离 context 的 tab
+        不能转作默认 context 页；只有池里全是隔离 tab 时才关掉最久未用的一个
+        释放槽位（返回 page=None，调用方负责新建页）。
+        """
+        sess = self._read_session()
+        own = self._session_tab()
+        owned = set(sess.session_tabs.values())
+        candidates = [idx for idx in self._page_pool
+                      if idx not in self._tab_contexts and idx != own]
+        if not candidates and not any(
+                idx not in self._tab_contexts for idx in self._page_pool):
+            victim = min(self._page_pool,
+                         key=lambda idx: self._page_pool[idx][1])
+            victim_page = self._page_pool[victim][0]
+            self._close_page_internal(victim, victim_page)
+            for key, mapped in list(sess.session_tabs.items()):
+                if mapped == victim:
+                    sess.session_tabs.pop(key, None)
+            return victim, None
+        if not candidates:
+            candidates = [idx for idx in self._page_pool
+                          if idx not in self._tab_contexts] or [own]
+
+        def _dead(idx: int) -> bool:
+            try:
+                return self._page_pool[idx][0].is_closed()
+            except Exception:
+                return True
+
+        dead = [idx for idx in candidates if _dead(idx)]
+        preferred = [idx for idx in candidates if idx not in owned] or candidates
+        if dead:
+            tab_index = dead[0]
+        else:
+            tab_index = min(preferred, key=lambda idx: self._page_pool[idx][1])
+        # 解除指向该 tab 的会话映射，避免旧会话继续落到回收后的页
+        for key, mapped in list(sess.session_tabs.items()):
+            if mapped == tab_index:
+                sess.session_tabs.pop(key, None)
+        if tab_index in self._tabs.free:
+            self._tabs.free.remove(tab_index)
+        return tab_index, self._page_pool[tab_index][0]
+
+    def _reset_tab_page(self, tab_index: int, page) -> None:
+        """原地回收一个 tab：回到 about:blank，清掉该 tab 的文档状态。
+
+        监听器绑定的缓冲区保留对象、只清空内容；page 对象继续复用，
+        不新建 CDP target。
+        """
+        try:
+            if not page.is_closed() and (page.url or "") != "about:blank":
+                page.goto("about:blank", timeout=5000)
+        except Exception:
+            pass
+        self._doc_generation[tab_index] = 0
+        self._snapshot_refs = {k: v for k, v in self._snapshot_refs.items() if k[0] != tab_index}
+        self._snapshot_gen = {k: v for k, v in self._snapshot_gen.items() if k[0] != tab_index}
+        for buffers in (self._console_buffers, self._request_buffers,
+                        self._dialog_buffers, self._page_error_buffers,
+                        self._ws_buffers):
+            buf = buffers.get(tab_index)
+            if buf is not None:
+                buf.clear()
+        self._tab_contexts.pop(tab_index, None)
+        try:
+            sess = self._read_session()
+            sess.tab_urls.pop(tab_index, None)
+            sess.evidence_tabs.discard(tab_index)
+        except Exception:
+            pass
 
     def _add_evidence_tab(self, tab_index: int, page) -> None:
         """录制期间新开的 tab 纳入证据范围（仅限同一 context）。"""
@@ -2019,6 +2238,20 @@ class BrowserService:
             self._extra_contexts[ctx_id] = ctx
             new_page = ctx.new_page()
             tab_index = self._tabs.allocate()
+            if tab_index is None:
+                # 固定池已满：淘汰一个默认 context 的 tab 释放槽位
+                victim_idx, victim_page = self._evict_lru_tab()
+                if victim_page is not None:
+                    self._close_page_internal(victim_idx, victim_page)
+                tab_index = self._tabs.allocate()
+            if tab_index is None:
+                return ToolResult("No free tab slot in the fixed pool", error=True)
+            entry = self._page_pool.get(tab_index)
+            if entry is not None:
+                # 空闲页槽位：关掉旧页，编号交给新 context 的页
+                self._close_page_internal(tab_index, entry[0])
+                if tab_index in self._tabs.free:
+                    self._tabs.free.remove(tab_index)
             self._doc_generation[tab_index] = 0
             self._tab_contexts[tab_index] = ctx
             self._touch_page(tab_index, new_page)
@@ -2183,6 +2416,33 @@ class BrowserService:
         except Exception:
             pass
 
+    def _read_pending_bodies(self, tab_index: int) -> None:
+        """补读缓冲里尚未读 body 的响应（仅在 worker 线程调用）。
+
+        ``resp.body()`` 是同步协议往返，在 response 事件回调里调用会阻塞 driver
+        的事件派发；页面响应一多就把 CDP 通道堵死，之后任何连接都超时。所以
+        回调只记下 ``_resp`` 引用，读取推迟到真正要展示 body 的动作里，此时已
+        离开回调上下文，读 body 不会阻塞派发。
+        """
+        buf = self._request_buffers.get(tab_index)
+        if not buf:
+            return
+        for entry in list(buf):
+            resp = entry.get("_resp")
+            if resp is None:
+                continue
+            entry.pop("_resp", None)
+            try:
+                body = resp.body()
+            except Exception:  # noqa: BLE001 —— 响应已被清理/连接已换代
+                continue
+            try:
+                if len(body) <= _BODY_CAPTURE_MAX_CHARS:
+                    entry["body_text"] = body.decode("utf-8", errors="replace")
+                    entry["size"] = len(body)
+            except Exception:  # noqa: BLE001
+                pass
+
     def _capture_response(self, buf: deque, resp) -> None:
         """捕获响应详情为 dict（driver 线程回调，绝不调 page 方法，全部 try/except 包裹）。
 
@@ -2224,21 +2484,20 @@ class BrowserService:
             except Exception:
                 pass
             entry.setdefault("size", _int_or_zero(resp.headers.get("content-length")))
-            # 先入缓冲再读 body：resp.body() 在事件回调里可能阻塞一轮协议往返，
-            # 后 append 会让 requests() 在泵完事件后仍看不到刚完成的请求。
-            buf.append(entry)
+            # 记下「这个响应值得读 body」，body 本身延迟到动作里读（见 _read_pending_bodies）。
+            # 绝不能在这里调 resp.body()：response 事件在 driver 线程派发，读 body 会
+            # 触发一轮协议往返并阻塞事件派发；页面响应一多就把 CDP 通道堵死，之后
+            # 任何连接都 20s 超时（实测一次本地页导航即可让 Chrome 不可用）。
             try:
                 ct = (resp.headers.get("content-type") or "").lower()
                 cl = resp.headers.get("content-length")
                 if ("text/" in ct or "json" in ct or "xml" in ct) \
                         and (cl is None or not cl.isdigit()
                              or int(cl) <= _BODY_CAPTURE_MAX_CHARS * 4):
-                    body = resp.body()
-                    if len(body) <= _BODY_CAPTURE_MAX_CHARS:
-                        entry["body_text"] = body.decode("utf-8", errors="replace")
-                        entry["size"] = len(body)
+                    entry["_resp"] = resp
             except Exception:
                 pass
+            buf.append(entry)
         except Exception:
             pass
 
@@ -2266,6 +2525,9 @@ class BrowserService:
         for idx, (pool_page, _ts) in self._page_pool.items():
             if pool_page is page:
                 return idx
+        session_tab = self._session_tab()
+        if session_tab is not None:
+            return session_tab
         return self._active_tab_index
 
     def _resolve_frame(self, page, frame: int | None = None):
@@ -2346,8 +2608,9 @@ class BrowserService:
         return split_snapshot(yaml_text), ref_map
 
     def _touch_page(self, tab_index: int, page) -> None:
-        """更新 page 的最后活动时间，设为活跃 tab。"""
+        """更新 page 的最后活动时间，设为当前会话的 tab。"""
         self._tabs.touch(tab_index, page, time.time())
+        self._remember_session_tab(tab_index)
         try:
             sess = self._read_session()
             sess.last_url = page.url or ""
@@ -2357,18 +2620,36 @@ class BrowserService:
         self._ensure_listeners(page, tab_index)
 
     def _cleanup_expired_tabs(self) -> None:
-        """关闭超过 TAB_IDLE_TIMEOUT 无活动的 tab。
+        """回收超过 TAB_IDLE_TIMEOUT 无活动的 tab。
 
-        保留活跃 tab，只回收非活跃的旧 tab。
+        默认 context 的旧 tab 原地重置为 about:blank 并标记空闲（固定池不缩小）；
+        隔离 context 的 tab 仍然关闭移除。活跃（最近使用）的 tab 保留。
         """
         tabs_to_close = self._tabs.expired(time.time(), TAB_IDLE_TIMEOUT)
-
+        sess = self._read_session()
         for tab_index, page in tabs_to_close:
-            self._close_page_internal(tab_index, page)
+            if tab_index in self._tab_contexts:
+                self._close_page_internal(tab_index, page)
+                continue
+            try:
+                alive = not page.is_closed()
+            except Exception:
+                alive = False
+            if not alive:
+                self._close_page_internal(tab_index, page)
+                continue
+            self._reset_tab_page(tab_index, page)
+            for key, mapped in list(sess.session_tabs.items()):
+                if mapped == tab_index:
+                    sess.session_tabs.pop(key, None)
+            if tab_index == self._tabs.active:
+                self._tabs.active = None
+            self._tabs.pages[tab_index] = (page, time.time())
+            self._tabs.mark_free(tab_index)
 
         if tabs_to_close:
-            logger.debug(f"[BrowserService] Closed {len(tabs_to_close)} idle tab(s), "
-                        f"{len(self._page_pool)} remaining")
+            logger.debug(f"[BrowserService] Recycled {len(tabs_to_close)} idle tab(s), "
+                        f"{len(self._page_pool)} in pool")
 
     def _close_page_internal(self, tab_index: int, page) -> None:
         """关闭单个 page 并从池中移除（index 归还给空闲列表复用）。"""
@@ -2426,6 +2707,11 @@ class BrowserService:
             # 同步 API 的事件回调只在协议调用在飞时派发；进操作前先泵一次，
             # 读缓冲的操作才能看到空闲期到达的网络/console/dialog 事件。
             self._pump_events(page)
+
+            # 走到这里已在 worker 线程（非事件回调），此时读响应 body 安全。
+            # 只给真正要展示 body 的读取类动作补读，别的动作不花这部分开销。
+            if operation_name in _BODY_READ_OPS:
+                self._read_pending_bodies(actual_tab_index)
 
             try:
                 gen_before = self._doc_generation.get(actual_tab_index, 0)
@@ -2521,6 +2807,13 @@ class BrowserService:
                 f"Browser {operation_name} did not run: {e}", error=True)
             self._log_browser_action(key, operation_name, started, "recovering", blocked)
             return blocked
+        except WorkerBusy as e:
+            busy = ToolResult(
+                f"Browser {operation_name} did not run: {e}. "
+                "The browser is busy with other operations; retry shortly.",
+                error=True)
+            self._log_browser_action(key, operation_name, started, "busy", busy)
+            return busy
         except TimeoutError as e:
             self._log_browser_action(key, operation_name, started, "timeout")
             # _run_in_worker 已在超时处触发自愈（杀 Chrome → 换代重建 worker）
@@ -2604,7 +2897,8 @@ class BrowserService:
     def navigate(self, url: str, tab_index: int | None = None,
                  approved_non_public: bool = False,
                  wait_until: str = "load",
-                 timeout_ms: int = _NAV_TIMEOUT_MS) -> ToolResult:
+                 timeout_ms: int = _NAV_TIMEOUT_MS,
+                 reuse_tab: bool = False) -> ToolResult:
         """导航到 URL 并返回页面文本内容。
 
         Args:
@@ -2614,6 +2908,8 @@ class BrowserService:
                 只跳过私网/环回判定；scheme 白名单与云元数据端点仍硬拒绝。
             wait_until: Playwright 的等待条件；搜索等重子资源页面可用 domcontentloaded。
             timeout_ms: 导航超时。
+            reuse_tab: tab_index 为 None 时改为本会话最近使用的页（没有则借用池里的空闲页），
+                而不是新建 tab（web_search 等需要复用同一会话页的场景）。
 
         Returns:
             ToolResult，data 包含 tab_index 字段
@@ -2664,9 +2960,11 @@ class BrowserService:
                 origin = _url_origin(url)
                 if origin:
                     self._approved_origins.add(origin)
-            # 创建新 tab 或使用指定 tab
+            # 创建新 tab、复用本会话 tab 或使用指定 tab
             if tab_index is not None:
                 actual_tab_index = self._ensure_page(tab_index)
+            elif reuse_tab:
+                actual_tab_index = self._ensure_page(None)
             else:
                 actual_tab_index = self._open_new_page()
             page = self._get_page(actual_tab_index)
@@ -2677,7 +2975,7 @@ class BrowserService:
             except Exception:
                 # 本次新建的 tab 导航失败时关掉并从池中移除，避免留下
                 # about:blank 墓碑并被设为活跃 tab。
-                if tab_index is None:
+                if tab_index is None and not reuse_tab:
                     try:
                         self._close_page_internal(actual_tab_index, page)
                     except Exception:  # noqa: BLE001
@@ -2692,13 +2990,18 @@ class BrowserService:
         except WorkerRestarted as e:
             return self._recovery_block_result("navigate", e) or ToolResult(
                 f"Browser navigate did not run: {e}", error=True)
+        except WorkerBusy as e:
+            return ToolResult(
+                f"Browser navigate did not run: {e}. "
+                "The browser is busy with other operations; retry shortly.",
+                error=True)
         except TimeoutError as e:
             # worker 超时后不能再跨线程关页（违反 Playwright 单线程约束），
             # 新建的 tab 可能残留，如实告知并让用户显式 list/close。
             leftover = (
                 "\nIf tab_index was omitted, a new tab may have been left open; "
                 "call browser_tabs(action=\"list\") to check."
-                if tab_index is None else ""
+                if tab_index is None and not reuse_tab else ""
             )
             return ToolResult(
                 f"Browser navigate timed out ({e}).\n"
@@ -3803,6 +4106,10 @@ class BrowserService:
             evidence_ctx.tracing.stop(path=trace_path)
             since = sess.evidence_since
             active_tab = self._find_tab_index(page)
+            # 导出要写 body 文件，先补读缓冲里延迟的响应 body（仍在 worker 线程）。
+            for t in set(sess.evidence_tabs) | ({sess.evidence_tab}
+                                                if sess.evidence_tab is not None else set()):
+                self._read_pending_bodies(t)
             # 缓冲覆盖开始时的 tab 与录制期间同一 context 新开的 tab；
             # start 时页面未能定位（如 mock/已关闭）则退回活跃 tab。
             recorded_tabs = set(sess.evidence_tabs)
@@ -4294,9 +4601,10 @@ class BrowserService:
                     self._close_page_internal(idx, entry[0])
             if not self._page_pool:
                 return ToolResult("No tabs open")
+            active_tab = self._session_tab()
             lines = []
             for idx, (page, ts) in sorted(self._page_pool.items()):
-                active = " [ACTIVE]" if idx == self._active_tab_index else ""
+                active = " [ACTIVE]" if idx == active_tab else ""
                 try:
                     if page.is_closed():
                         status = "closed"
@@ -4324,16 +4632,16 @@ class BrowserService:
             return ToolResult(f"Browser list_tabs failed with worker error: {e}", error=True)
 
     def close_tab(self, tab_index: int | None = None) -> ToolResult:
-        """关闭指定 tab；未指定时关闭当前活跃 tab。
+        """关闭指定 tab；未指定时关闭本会话当前使用的 tab。
 
         Args:
-            tab_index: 要关闭的 tab 编号；None = 当前活跃 tab
+            tab_index: 要关闭的 tab 编号；None = 本会话当前使用的 tab
 
         Returns:
             ToolResult 包含关闭结果
         """
         def _do_close():
-            idx = tab_index if tab_index is not None else self._active_tab_index
+            idx = tab_index if tab_index is not None else self._session_tab()
             if idx is None:
                 return ToolResult("No active tab to close", error=True)
             entry = self._page_pool.get(idx)

@@ -17,21 +17,36 @@ class WorkerRestarted(RuntimeError):
     """换代时还没执行的排队任务：立即失败，让调用方重试而不是空等自己的超时。"""
 
 
+class WorkerBusy(RuntimeError):
+    """排队超时：本次任务还没开始执行，worker 正被其他任务占用。
+
+    与执行超时（``TimeoutError``）区分开：排队久是负载问题，不该杀掉共享
+    Chrome 自愈——那会把正在正常执行的别的任务一起废掉。
+    """
+
+
 class WorkerExecutor:
     def __init__(self, *, name: str, task_timeout: float, on_timeout,
-                 before_task=None):
+                 before_task=None, queue_timeout: float | None = None):
         self._name = name
         self._task_timeout = task_timeout
         self._on_timeout = on_timeout
         self._before_task = before_task
+        # 排队上限：超过即报 WorkerBusy。None 时按执行预算推导（见 _queue_budget）。
+        self._queue_timeout = queue_timeout
 
         self._thread: threading.Thread | None = None
         self._queue: queue.Queue = queue.Queue()
         self._generation = 0
-        # 每次提交分配独立结果槽位（task_id → Event / 结果）
+        # 每次提交分配独立结果槽位（task_id → Event / 结果）；_starts 用于
+        # 区分「排队」与「执行」——执行预算只在任务被取走后开始计时。
         self._task_lock = threading.Lock()
         self._events: dict[int, threading.Event] = {}
+        self._starts: dict[int, threading.Event] = {}
         self._results: dict[int, tuple[bool, object]] = {}
+        # 调用方已放弃（排队超时）的任务：worker 取到后跳过不执行，避免
+        # 晚到的导航又开出无人认领的 tab。
+        self._abandoned: set[int] = set()
         self._counter = 0
         # RLock：submit 持锁提交，ensure_started 内部再次加锁
         self.start_lock = threading.RLock()
@@ -79,6 +94,19 @@ class WorkerExecutor:
                     break
 
                 task_id, task_func, task_args, task_kwargs = item
+                # 取到任务即视为开始执行：通知等待方把计时从「排队」切到「执行」。
+                # 调用方排队超时已放弃的任务跳过执行，免得晚到的导航再开出
+                # 无人认领的 tab。
+                with self._task_lock:
+                    start_event = self._starts.pop(task_id, None)
+                    abandoned = task_id in self._abandoned
+                    if abandoned:
+                        self._abandoned.discard(task_id)
+                        self._events.pop(task_id, None)
+                if start_event is not None:
+                    start_event.set()
+                if abandoned:
+                    continue
                 if self._before_task is not None:
                     try:
                         self._before_task()
@@ -110,9 +138,13 @@ class WorkerExecutor:
         """让仍在等待的任务立即失败（换代/停止时排队中或被遗弃的任务）。"""
         with self._task_lock:
             event = self._events.pop(task_id, None)
+            start_event = self._starts.pop(task_id, None)
+            self._abandoned.discard(task_id)
             if event is not None:
                 self._results[task_id] = (False, exc or WorkerRestarted(
                     "browser worker was replaced before this task ran; retry"))
+        if start_event is not None:
+            start_event.set()
         if event is not None:
             event.set()
 
@@ -134,11 +166,25 @@ class WorkerExecutor:
             if isinstance(item, tuple) and item:
                 self._fail_task(item[0])
 
+    def _queue_budget(self, timeout: float | None) -> float:
+        """排队上限。默认按执行预算推导：任务串行执行时，排在后面的调用
+        仍允许等前面积压的任务跑完，而不是把排队时间算进自己的执行预算。
+        """
+        if self._queue_timeout is not None:
+            return self._queue_timeout
+        exec_budget = timeout if timeout is not None else self._task_timeout
+        return max(self._task_timeout, exec_budget * 4)
+
     def submit(self, func, *args, timeout: float | None = None,
                notify_timeout: bool = True, **kwargs):
         """在工作线程执行函数；worker 内部调用时直接执行。
 
-        ``notify_timeout=False`` 供清理类调用使用：超时只抛错放弃，不触发
+        计时分两段：``queue_budget`` 内还没被取走 → ``WorkerBusy``（负载问题，
+        不触发自愈）；取走后按 ``timeout`` 执行预算计时 → ``TimeoutError``
+        （卡死，触发自愈）。以前两段共用一个从提交时刻起算的计时器，排队
+        久一点就会被误判成卡死，进而杀掉共享 Chrome、废掉整批并发任务。
+
+        ``notify_timeout=False`` 供清理类调用使用：执行超时只抛错放弃，不触发
         自愈回调（自愈会重启整个浏览器）。
         """
         if threading.current_thread() is self._thread:
@@ -149,21 +195,40 @@ class WorkerExecutor:
             self._ensure_started_locked()
             task_id = self._next_task_id()
             event = threading.Event()
+            start_event = threading.Event()
             with self._task_lock:
                 self._events[task_id] = event
+                self._starts[task_id] = start_event
             self._queue.put((task_id, func, args, kwargs))
 
-        effective_timeout = timeout if timeout is not None else self._task_timeout
-        if not event.wait(timeout=effective_timeout):
+        exec_timeout = timeout if timeout is not None else self._task_timeout
+        queue_budget = self._queue_budget(timeout)
+
+        # 第一段：排队。被 worker 取走或被 _fail_task 遗弃时 start_event 置位。
+        if not start_event.wait(timeout=queue_budget):
+            with self._task_lock:
+                # 仍在 _starts → 确实还没开始执行；否则是取走与超时几乎同时发生
+                queued = task_id in self._starts
+                if queued:
+                    self._starts.pop(task_id, None)
+                    self._events.pop(task_id, None)
+                    self._abandoned.add(task_id)
+            if queued:
+                raise WorkerBusy(
+                    f"worker busy: task still queued after {queue_budget:.0f}s")
+
+        if not event.wait(timeout=exec_timeout):
             with self._task_lock:
                 self._events.pop(task_id, None)
             if notify_timeout and self._on_timeout is not None:
                 self._on_timeout(
-                    f"worker task timeout ({effective_timeout:.0f}s)"
+                    f"worker task timeout ({exec_timeout:.0f}s)"
                 )
-            raise TimeoutError(f"Task execution timeout ({effective_timeout:.0f}s)")
+            raise TimeoutError(f"Task execution timeout ({exec_timeout:.0f}s)")
 
         with self._task_lock:
+            self._starts.pop(task_id, None)
+            self._abandoned.discard(task_id)
             success, result = self._results.pop(task_id)
         if not success:
             raise result

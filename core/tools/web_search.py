@@ -5,7 +5,9 @@
 2. 调用 service 进行导航和提取
 3. 解析和格式化搜索结果
 
-Tab 管理：每次搜索临时创建 tab，提取完成后立即关闭；结果页不保留。
+Tab 管理：每个会话复用一个专用搜索 tab，连续搜索在它上面重新导航；
+tab 来自 BrowserService 的固定页池（长期不活动会被原地回收为空闲页），
+不再每次搜索临时开/关 tab。
 """
 
 from __future__ import annotations
@@ -56,7 +58,7 @@ class WebSearchTool(Tool):
         "(titles, URLs, and brief descriptions) — NOT full page content. "
         "To read the full content of a specific page, use the browser tool "
         "to visit the URL directly. "
-        "The search tab is closed after extraction; use the browser tool on a result URL for full content. "
+        "Search results are extracted from a reusable tab in the browser's fixed tab pool; use the browser tool on a result URL for full content. "
         "The search engine is configured in system settings (default: Bing). "
         "Use time_range to filter results by recency."
     )
@@ -85,6 +87,14 @@ class WebSearchTool(Tool):
         # 注册表注入的全局配置；独立构造（测试）时退回默认搜索源
         self._config = config
 
+    def _session_key(self) -> str:
+        """实时读取会话标识（runner 可在构造后 attach/切换会话）。"""
+        session = getattr(self, "session", None)
+        sid = getattr(session, "session_id", "") if session is not None else ""
+        if not sid:
+            sid = getattr(self, "workspace_uuid", "") or ""
+        return str(sid) or "default"
+
     def _engine(self) -> str:
         system = getattr(self._config, "system", None) if self._config else None
         return getattr(system, "search_engine", "bing") or "bing"
@@ -95,9 +105,29 @@ class WebSearchTool(Tool):
         max_results: int = 30,
         time_range: str | None = None,
     ) -> ToolResult:
-        """使用浏览器访问搜索引擎进行搜索。"""
+        """使用浏览器访问搜索引擎进行搜索（在所属会话的作用域内）。"""
         if not query:
             return ToolResult("Error: query is required", error=True)
+
+        from core.browser.browser_service import get_service
+
+        service = get_service()
+        scope = getattr(service, "session_scope", None)
+        if scope is None:
+            return self._execute_search(service, query, max_results, time_range)
+        # 搜索 tab 与 browser 工具一样按会话隔离：不同会话的搜索各自排队、
+        # 各自开 tab，不再全部挤在 default worker 上互相踩踏。
+        with scope(self._session_key()):
+            return self._execute_search(service, query, max_results, time_range)
+
+    def _execute_search(
+        self,
+        service,
+        query: str,
+        max_results: int,
+        time_range: str | None,
+    ) -> ToolResult:
+        """执行搜索（调用方已标注会话作用域）。"""
 
         # 限制结果数量（强制转int，防止LLM传字符串）
         try:
@@ -114,10 +144,6 @@ class WebSearchTool(Tool):
                 error=True,
             )
 
-        # 获取浏览器服务
-        from core.browser.browser_service import get_service
-
-        service = get_service()
         if not service.is_running():
             return ToolResult("Error: Browser service not available", error=True)
 
@@ -140,109 +166,102 @@ class WebSearchTool(Tool):
                 elif engine == "google":
                     search_url += f"&tbs={time_filter}"
 
-        # 导航到搜索结果页面（每次搜索开新 tab）。
+        # reuse_tab：浏览器服务按会话复用其固定页池里的 tab（首次借用空闲页，
+        # 之后落在同一页上），不自己缓存索引——池回收后旧索引可能已分配给别的会话。
         # 搜索页的广告/统计子资源经常永远不结束，等 load 会白烧 60s；
         # 用 domcontentloaded + 20s，随后仍由 wait_for(.b_algo/#rso) 判定结果页。
         nav_result = service.navigate(
-            search_url, wait_until="domcontentloaded", timeout_ms=20000
+            search_url, wait_until="domcontentloaded", timeout_ms=20000,
+            reuse_tab=True,
         )
-
         if nav_result.error:
             return ToolResult(f"Error: failed to access {error_domain}: {nav_result.output}", error=True)
 
-        # 从 navigate 结果中获取 tab_index
         tab_index = nav_result.meta.get("tab_index") if nav_result.meta else None
 
-        # 使用 try/finally 确保所有路径都关闭 tab
-        try:
-            # 等待搜索结果加载（使用同一个 tab）
-            wait_result = service.wait_for(search_config["wait_selector"], timeout=15000, tab_index=tab_index)
-            if wait_result.error:
-                # 偶发未渲染（反爬拦截/慢加载）：reload 后重等一次，仍失败才报错。
-                # reload 本身失败就直接返回，不再白等一个 15 秒周期。
-                reload_result = service.reload(tab_index=tab_index)
-                if reload_result.error:
-                    return ToolResult(
-                        f"Error: search page failed to load (reload failed): {reload_result.output}",
-                        error=True,
-                    )
-                wait_result = service.wait_for(search_config["wait_selector"], timeout=15000, tab_index=tab_index)
-            if wait_result.error:
-                # 结果页没加载出来（反爬拦截/超时），明确报错而非让 LLM 看到 "Found 0 results"
+        # 等待搜索结果加载（使用同一个 tab）
+        wait_result = service.wait_for(search_config["wait_selector"], timeout=15000, tab_index=tab_index)
+        if wait_result.error:
+            # 偶发未渲染（反爬拦截/慢加载）：reload 后重等一次，仍失败才报错。
+            # reload 本身失败就直接返回，不再白等一个 15 秒周期。
+            reload_result = service.reload(tab_index=tab_index)
+            if reload_result.error:
                 return ToolResult(
-                    f"Error: search page failed to load (possibly blocked by anti-bot or timeout): {wait_result.output}",
+                    f"Error: search page failed to load (reload failed): {reload_result.output}",
                     error=True,
                 )
-
-            # 根据搜索引擎使用不同的 JS 提取代码
-            if engine == "google":
-                js_code = self._get_google_js(max_results)
-            else:
-                js_code = self._get_bing_js(max_results)
-
-            # 执行 JS（使用同一个 tab）
-            extract_result = service.execute_script(js_code, tab_index=tab_index)
-
-            if extract_result.error:
-                return ToolResult(f"Error: failed to extract results: {extract_result.output}", error=True)
-
-            # 解析 JSON 结果
-            try:
-                output = extract_result.output
-                if output.startswith("JavaScript result:"):
-                    output = output[len("JavaScript result:"):].strip()
-                if '{' in output:
-                    json_start = output.index('{')
-                    output = output[json_start:]
-                data = json.loads(output)
-            except (json.JSONDecodeError, ValueError) as e:
-                return ToolResult(f"Error: failed to parse results: {e}\n\nRaw output: {extract_result.output[:500]}", error=True)
-
-            # 格式化输出
-            num_results = len(data.get("results", []))
-            output_lines = [
-                f"Search results for: {query}",
-                f"Engine: {engine_name}",
-                f"URL: {data.get('url', '')}",
-                f"Found {num_results} results",
-            ]
-
-            output_lines.append("")
-
-            for i, result in enumerate(data.get('results', []), 1):
-                output_lines.append(f"{i}. {result.get('title', 'No title')}")
-                output_lines.append(f"   {result.get('url', '')}")
-                if result.get('snippet'):
-                    output_lines.append(f"   {result['snippet']}")
-                output_lines.append("")
-
-            # 如果结果为 0 且有调试信息，附加到输出
-            debug = data.get('_debug')
-            if not data.get('results') and debug:
-                output_lines.append("[Debug Info]")
-                output_lines.append(f"  #rso exists: {debug.get('rsoExists', 'N/A')}")
-                output_lines.append(f"  .g elements: {debug.get('gCount', 'N/A')}")
-                body_text = debug.get('bodyText', '')[:300]
-                if body_text:
-                    output_lines.append(f"  Page text preview: {body_text}")
-
-            # 提示：以上为搜索结果摘要，如需完整内容请用 browser 工具访问
-            if data.get('results'):
-                urls_hint = (
-                    "\n提示：以上仅为搜索摘要（snippet）。如需获取某页面的完整内容，"
-                    "请使用 browser 工具直接访问对应的 URL。"
-                )
-                output_lines.append(urls_hint.strip())
-
+            wait_result = service.wait_for(search_config["wait_selector"], timeout=15000, tab_index=tab_index)
+        if wait_result.error:
+            # 结果页没加载出来（反爬拦截/超时），明确报错而非让 LLM 看到 "Found 0 results"
             return ToolResult(
-                UNTRUSTED_DATA_BEGIN + "\n".join(output_lines) + UNTRUSTED_DATA_END,
-                meta={"num_results": num_results},
+                f"Error: search page failed to load (possibly blocked by anti-bot or timeout): {wait_result.output}",
+                error=True,
             )
 
-        finally:
-            # 搜索完成，关闭 tab 释放资源（所有路径都会执行）
-            if tab_index is not None:
-                service.close_tab(tab_index)
+        # 根据搜索引擎使用不同的 JS 提取代码
+        if engine == "google":
+            js_code = self._get_google_js(max_results)
+        else:
+            js_code = self._get_bing_js(max_results)
+
+        # 执行 JS（使用同一个 tab）
+        extract_result = service.execute_script(js_code, tab_index=tab_index)
+
+        if extract_result.error:
+            return ToolResult(f"Error: failed to extract results: {extract_result.output}", error=True)
+
+        # 解析 JSON 结果
+        try:
+            output = extract_result.output
+            if output.startswith("JavaScript result:"):
+                output = output[len("JavaScript result:"):].strip()
+            if '{' in output:
+                json_start = output.index('{')
+                output = output[json_start:]
+            data = json.loads(output)
+        except (json.JSONDecodeError, ValueError) as e:
+            return ToolResult(f"Error: failed to parse results: {e}\n\nRaw output: {extract_result.output[:500]}", error=True)
+
+        # 格式化输出
+        num_results = len(data.get("results", []))
+        output_lines = [
+            f"Search results for: {query}",
+            f"Engine: {engine_name}",
+            f"URL: {data.get('url', '')}",
+            f"Found {num_results} results",
+        ]
+
+        output_lines.append("")
+
+        for i, result in enumerate(data.get('results', []), 1):
+            output_lines.append(f"{i}. {result.get('title', 'No title')}")
+            output_lines.append(f"   {result.get('url', '')}")
+            if result.get('snippet'):
+                output_lines.append(f"   {result['snippet']}")
+            output_lines.append("")
+
+        # 如果结果为 0 且有调试信息，附加到输出
+        debug = data.get('_debug')
+        if not data.get('results') and debug:
+            output_lines.append("[Debug Info]")
+            output_lines.append(f"  #rso exists: {debug.get('rsoExists', 'N/A')}")
+            output_lines.append(f"  .g elements: {debug.get('gCount', 'N/A')}")
+            body_text = debug.get('bodyText', '')[:300]
+            if body_text:
+                output_lines.append(f"  Page text preview: {body_text}")
+
+        # 提示：以上为搜索结果摘要，如需完整内容请用 browser 工具访问
+        if data.get('results'):
+            urls_hint = (
+                "\n提示：以上仅为搜索摘要（snippet）。如需获取某页面的完整内容，"
+                "请使用 browser 工具直接访问对应的 URL。"
+            )
+            output_lines.append(urls_hint.strip())
+
+        return ToolResult(
+            UNTRUSTED_DATA_BEGIN + "\n".join(output_lines) + UNTRUSTED_DATA_END,
+            meta={"num_results": num_results},
+        )
 
     def _get_bing_js(self, max_results: int) -> str:
         """Generate JavaScript for extracting Bing search results."""

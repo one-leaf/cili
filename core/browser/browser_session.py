@@ -1,7 +1,7 @@
-"""浏览器会话状态：每个 cili 会话独立的 tab 池、ref 代际与采集缓冲。
+"""浏览器会话状态：共享的 Playwright 连接、固定 tab 池、ref 代际与采集缓冲。
 
-Chrome 进程/CDP 端口仍是全局唯一的；会话之间共享同一个 Chrome，但各自维护
-自己的 Playwright 连接、工作线程、tab 池与缓冲区，超时/故障不会波及其他会话。
+Chrome 进程/CDP 端口与 Playwright 连接都是进程级唯一的（见
+BrowserService._session_for）；各 cili 会话只记录自己最近使用的 tab。
 """
 
 from __future__ import annotations
@@ -14,7 +14,7 @@ class BrowserSession:
     def __init__(self, key: str) -> None:
         self.key = key
 
-        # Playwright 连接（每会话独立，连同一个 Chrome）
+        # Playwright 连接（进程内共享一条）
         self.playwright = None
         self.browser = None
         self.context = None
@@ -53,6 +53,10 @@ class BrowserSession:
         self.last_error = ""
         self.recoveries = 0
         self.tab_urls: dict = {}
+        # 会话 key → 该会话最近使用的 tab（连接与页池进程级共享，见
+        # BrowserService._session_for；让「不指定 tab_index」的操作落在各自
+        # 会话上次用的页上，而不是抢全局 active）。
+        self.session_tabs: dict = {}
 
         # 专用工作线程（懒启动）
         self.worker: WorkerExecutor | None = None

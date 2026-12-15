@@ -101,13 +101,20 @@ class TestWebSearchRetry:
             self.waits = 0
             self.reloads = 0
             self.nav_kwargs = {}
+            self.navs = []
+            self.closed = []
 
         def is_running(self) -> bool:
             return True
 
+        def session_scope(self, key=None):
+            import contextlib
+            return contextlib.nullcontext()
+
         def navigate(self, url, **kwargs):
             from core.tools.result import ToolResult
             self.nav_kwargs = kwargs
+            self.navs.append(kwargs.get("tab_index"))
             return ToolResult("ok", meta={"tab_index": 1})
 
         def wait_for(self, selector, timeout=0, tab_index=None):
@@ -132,7 +139,7 @@ class TestWebSearchRetry:
             )
 
         def close_tab(self, tab_index):
-            pass
+            self.closed.append(tab_index)
 
     def _run(self, service, monkeypatch):
         import core.browser.browser_service as browser_service
@@ -173,3 +180,98 @@ class TestWebSearchRetry:
         assert "reload failed" in result.output
         assert service.waits == 1  # 不再白等第二个 15 秒
         assert service.reloads == 1
+
+
+class TestWebSearchTabReuse:
+    """搜索不指定 tab_index，由浏览器服务按会话复用固定页池里的 tab。"""
+
+    class _FakeService:
+        """模拟按会话复用的页池：navigate(tab_index=None) 落到本会话的 tab。"""
+
+        def __init__(self):
+            self.next_tab = 1
+            self.navs: list[int | None] = []
+            self.tab_used: list[int | None] = []
+            self.closed: list[int] = []
+            self.current_key = None
+            self.session_tabs: dict = {}
+
+        def is_running(self) -> bool:
+            return True
+
+        def session_scope(self, key=None):
+            svc = self
+
+            class _Scope:
+                def __enter__(self):
+                    self.prev = svc.current_key
+                    svc.current_key = key
+
+                def __exit__(self, *args):
+                    svc.current_key = self.prev
+
+            return _Scope()
+
+        def navigate(self, url, tab_index=None, **kwargs):
+            from core.tools.result import ToolResult
+            self.navs.append(tab_index)
+            if tab_index is None:
+                tab_index = self.session_tabs.get(self.current_key)
+                if tab_index is None:
+                    tab_index = self.next_tab
+                    self.next_tab += 1
+                    self.session_tabs[self.current_key] = tab_index
+            return ToolResult("ok", meta={"tab_index": tab_index})
+
+        def wait_for(self, selector, timeout=0, tab_index=None):
+            from core.tools.result import ToolResult
+            self.tab_used.append(tab_index)
+            return ToolResult("ok")
+
+        def reload(self, tab_index=None):
+            from core.tools.result import ToolResult
+            return ToolResult("ok")
+
+        def execute_script(self, js_code, tab_index=None):
+            from core.tools.result import ToolResult
+            return ToolResult('JavaScript result: {"url": "u", "results": []}')
+
+        def close_tab(self, tab_index):
+            self.closed.append(tab_index)
+
+    def _run(self, service, monkeypatch, session_id: str = "s1"):
+        import core.browser.browser_service as browser_service
+        import core.config as config_mod
+        from core.tools.web_search import WebSearchTool
+
+        monkeypatch.setattr(browser_service, "get_service", lambda: service)
+        monkeypatch.setattr(config_mod, "load_global_config", lambda: {})
+        tool = WebSearchTool()
+        tool.session = type("S", (), {"session_id": session_id})()
+        return tool
+
+    def test_navigate_leaves_tab_choice_to_service(self, monkeypatch):
+        service = self._FakeService()
+        tool = self._run(service, monkeypatch)
+        tool.execute(query="a")
+        tool.execute(query="b")
+        # 工具不缓存也不传旧索引（池回收后索引可能已分给别的会话）
+        assert service.navs == [None, None]
+        assert service.next_tab == 2, "第二次搜索应复用会话的 tab"
+        assert service.tab_used == [1, 1]
+
+    def test_search_does_not_close_tab(self, monkeypatch):
+        service = self._FakeService()
+        tool = self._run(service, monkeypatch)
+        tool.execute(query="a")
+        assert service.closed == [], "搜索不应在结束时关闭 tab"
+
+    def test_tabs_are_isolated_per_session(self, monkeypatch):
+        service = self._FakeService()
+        tool = self._run(service, monkeypatch)
+        tool.execute(query="a")                 # 会话 s1 用 tab 1
+        tool.session = type("S", (), {"session_id": "s2"})()
+        tool.execute(query="b")                 # 会话 s2 用 tab 2
+        assert service.next_tab == 3
+        assert service.session_tabs == {"s1": 1, "s2": 2}
+        assert service.tab_used == [1, 2]

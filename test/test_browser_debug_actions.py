@@ -119,8 +119,9 @@ class TestNetworkCapture:
         assert entry["req_body"] == '{"a":1}'
         assert entry["redirect_chain"] == ["https://x/old"]
         assert entry["timing"]["responseEnd"] == 12.5
-        assert entry["body_text"] == '{"ok":1}'
-        assert entry["size"] == 8
+        # body 不在事件回调里读（会堵死 CDP），只记 _resp 引用，动作期间补读
+        assert "body_text" not in entry
+        assert entry["_resp"] is resp
         assert entry["ts"] > 0
 
     def test_capture_failed_request(self):

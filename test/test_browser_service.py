@@ -172,13 +172,13 @@ class TestGetPage:
         result = service._get_page(999)
         assert result is None
 
-    def test_get_page_with_none_uses_active(self):
+    def test_get_page_with_none_uses_session_tab(self):
         from core.browser.browser_service import BrowserService
         service = BrowserService()
         mock_page = MagicMock()
         mock_page.is_closed.return_value = False
         service._page_pool = {1: (mock_page, 1234567890.0)}
-        service._active_tab_index = 1
+        service._remember_session_tab(1)
 
         result = service._get_page(None)
         assert result is mock_page
@@ -290,9 +290,9 @@ class TestExecuteScriptErrors:
 
 
 class TestCloseTabDefault:
-    """close_tab() 不传 tab_index 时关闭当前活跃 tab。"""
+    """close_tab() 不传 tab_index 时关闭本会话当前使用的 tab。"""
 
-    def test_defaults_to_active_tab(self):
+    def test_defaults_to_session_tab(self):
         from unittest.mock import MagicMock
 
         from core.browser.browser_service import BrowserService
@@ -301,7 +301,7 @@ class TestCloseTabDefault:
         page.is_closed.return_value = False
         page.url = "https://example.com"
         service._page_pool = {1: (page, 1234567890.0)}
-        service._active_tab_index = 1
+        service._remember_session_tab(1)
         service._run_in_worker = lambda func: func()
 
         result = service.close_tab()
@@ -731,8 +731,8 @@ class TestWorkerRecovery:
         assert "being recovered" in result.output
         run.assert_not_called()
 
-    def test_other_session_not_blocked_while_one_recovers(self):
-        """只挡正在恢复的会话：别的会话页面没被动过，不该跟着失败。"""
+    def test_recovery_blocks_all_sessions(self):
+        """连接与页池是共享的：恢复进行中别的会话也不能排队，直接失败。"""
         from core.browser.browser_service import BrowserService
         from core.tools.base import ToolResult
 
@@ -748,8 +748,9 @@ class TestWorkerRecovery:
                 patch.object(service, "_pump_events"):
             result = service._execute_operation(
                 "requests", lambda page: ToolResult("ok"))
-        assert not result.error
-        run.assert_called_once()
+        assert result.error
+        assert "being recovered" in result.output
+        run.assert_not_called()
 
 
 class TestResetAction:
@@ -911,41 +912,50 @@ class TestAttachedBrowserLifecycle:
 
 
 class TestSessionIsolation:
-    """会话各自的 tab 池 / worker；超时会换代本会话并重启共享 Chrome。"""
+    """所有会话共享唯一连接/worker/固定页池，各会话只记自己的 tab。"""
 
-    def test_sessions_have_separate_tabs_and_workers(self):
+    def test_sessions_share_connection_and_pool(self):
         from core.browser.browser_service import BrowserService
 
         service = BrowserService()
         a = service._session_for("session-a")
         b = service._session_for("session-b")
-        assert a is not b
-        assert a.tabs is not b.tabs
-        assert a.worker is not b.worker
-        assert a.snapshot_refs is not b.snapshot_refs
+        assert a is b
+        assert a.tabs is b.tabs
+        assert a.worker is b.worker
+        assert len(service._sessions) == 1
 
-        def _touch():
+        def _touch(key):
             service._tabs.touch(1, "page-a", 0.0)
+            service._remember_session_tab(1)
 
-        service._run_in_worker(_touch, session_key="session-a")
-        assert 1 in a.tabs.pages
-        assert 1 not in b.tabs.pages
+        service._run_in_worker(lambda: _touch("session-a"), session_key="session-a")
+        assert a.session_tabs["session-a"] == 1
+        assert "session-b" not in a.session_tabs
 
-    def test_release_session_stops_worker_and_forgets_state(self):
+    def test_release_session_only_drops_session_mapping(self):
         from core.browser.browser_service import BrowserService
 
         service = BrowserService()
         sess = service._session_for("session-to-release")
-        service._run_in_worker(lambda: None, session_key="session-to-release")
-        assert sess.worker.thread is not None
+        page = MagicMock()
+        page.is_closed.return_value = False
+        service._page_pool = {1: (page, 0.0)}
+        sess.session_tabs["session-to-release"] = 1
+        sess.session_tabs["other"] = 2
+        service._reset_tab_page = MagicMock()
 
         service.release_session("session-to-release")
-        assert "session-to-release" not in service._sessions
-        assert sess.worker.thread is None
+
+        assert "session-to-release" not in sess.session_tabs
+        assert sess.session_tabs["other"] == 2
+        assert 1 in sess.tabs.free
+        assert "default" in service._sessions
+        assert sess.worker.thread is not None
         # 幂等
         service.release_session("session-to-release")
 
-    def test_timeout_only_restarts_timed_out_session(self):
+    def test_timeout_restarts_shared_worker(self):
         import threading as _threading
         import time
 
@@ -954,7 +964,6 @@ class TestSessionIsolation:
 
         service = BrowserService()
         a = service._session_for("session-a")
-        b = service._session_for("session-b")
         block = _threading.Event()
 
         def stuck():
@@ -973,13 +982,128 @@ class TestSessionIsolation:
                 time.sleep(0.01)
 
         assert a.worker.generation >= 2
-        # 杀不到 Chrome 时共享浏览器仍然存活，只能复位超时的那个会话；
-        # 会话 B 的 page 池与连接必须原样保留（不换代、不重建）。
-        assert b.worker.generation == 0
-        # 会话 B 的 worker 仍可正常执行
+        # 共享 worker 换代后仍可继续执行任务
         assert service._run_in_worker(lambda: "ok", timeout=5,
                                       session_key="session-b") == "ok"
         block.set()
+
+
+class TestFixedTabPool:
+    """固定容量页池：预建 MAX_TABS 页、会话借用/复用、池满回收不新建页。"""
+
+    def _service(self):
+        from core.browser.browser_service import BrowserService
+
+        service = BrowserService()
+        service._ensure_listeners = lambda page, tab_index: None
+        ctx = MagicMock()
+
+        def new_page():
+            page = MagicMock()
+            page.is_closed.return_value = False
+            page.url = "about:blank"
+            return page
+
+        ctx.new_page.side_effect = new_page
+        service._context = ctx
+        service._browser = MagicMock()
+        return service
+
+    def test_prefill_creates_max_tabs_free_pages(self):
+        from core.browser.browser_service import MAX_TABS
+
+        service = self._service()
+        service._prefill_pool()
+        assert len(service._page_pool) == MAX_TABS
+        assert sorted(service._tabs.free) == list(range(1, MAX_TABS + 1))
+        # 再次预建不重复创建
+        service._prefill_pool()
+        assert len(service._page_pool) == MAX_TABS
+        assert service._context.new_page.call_count == MAX_TABS
+
+    def test_sessions_borrow_distinct_tabs_and_reuse_them(self):
+        service = self._service()
+        service._prefill_pool()
+        service._session_local.key = "a"
+        ia = service._ensure_page(None)
+        service._session_local.key = "b"
+        ib = service._ensure_page(None)
+        assert ia != ib
+        assert service._ensure_page(None) == ib
+        service._session_local.key = "a"
+        assert service._ensure_page(None) == ia
+
+    def test_full_pool_recycles_instead_of_creating_pages(self):
+        from core.browser.browser_service import MAX_TABS
+
+        service = self._service()
+        service._prefill_pool()
+        used = []
+        for i in range(MAX_TABS):
+            service._session_local.key = f"s{i}"
+            used.append(service._ensure_page(None))
+        assert len(set(used)) == MAX_TABS
+
+        service._session_local.key = "overflow"
+        idx = service._ensure_page(None)
+        assert idx in set(used)
+        assert len(service._page_pool) == MAX_TABS
+        assert service._context.new_page.call_count == MAX_TABS
+        # 被回收的旧会话映射已解除，下次它操作会重新借用
+        assert sum(1 for key in service._read_session().session_tabs
+                   if key != "overflow") == MAX_TABS - 1
+
+    def test_expired_tab_recycled_to_free_pool(self):
+        from core.browser.browser_service import MAX_TABS
+
+        service = self._service()
+        service._prefill_pool()
+        service._session_local.key = "a"
+        idx = service._ensure_page(None)
+        page = service._page_pool[idx][0]
+        page.url = "https://example.com"
+        service._tabs.pages[idx] = (page, 0.0)
+        service._tabs.active = None
+
+        service._cleanup_expired_tabs()
+
+        assert idx in service._tabs.free
+        assert len(service._page_pool) == MAX_TABS
+        assert "a" not in service._read_session().session_tabs
+        page.goto.assert_called_with("about:blank", timeout=5000)
+
+
+class TestNavigateTabChoice:
+    """navigate 的 tab 选择：默认新开；reuse_tab=True 复用本会话的页。"""
+
+    def _service(self):
+        from core.browser.browser_service import BrowserService
+
+        service = BrowserService()
+        service._ensure_connected = lambda: None
+        page = MagicMock()
+        page.title.return_value = "Example"
+        page.inner_text.return_value = "body"
+        calls = []
+        service._ensure_page = lambda tab_index=None: calls.append(tab_index) or 1
+        service._open_new_page = lambda: calls.append("new") or 2
+        service._get_page = lambda idx=None: page
+        service._run_in_worker = lambda fn, timeout=None: fn()
+        return service, calls
+
+    def test_default_none_opens_new_tab(self):
+        service, calls = self._service()
+        with patch("core.browser.browser_service.time.sleep"):
+            result = service.navigate("https://example.com")
+        assert not result.error
+        assert calls == ["new"]
+
+    def test_reuse_tab_uses_session_page(self):
+        service, calls = self._service()
+        with patch("core.browser.browser_service.time.sleep"):
+            result = service.navigate("https://example.com", reuse_tab=True)
+        assert not result.error
+        assert calls == [None]
 
 
 class TestChromeCommand:
@@ -1047,13 +1171,12 @@ class TestPlaywrightPoisonedThread:
         """空闲关闭不能只清引用：有 worker 时必须换代拿干净线程。"""
         from core.browser.browser_service import BrowserService
         service = BrowserService()
-        service._session_for("s1")  # 注册目标会话
+        sess = service._session_for("s1")  # 共享会话
         rebuilt = []
         with patch.object(service, "_restart_session_worker",
                           lambda s: rebuilt.append(s.key)):
             service._reset_state_in_worker()
-        # 默认会话也是注册着的，只要求目标会话被换代
-        assert "s1" in rebuilt
+        assert rebuilt == [sess.key]
 
     def test_ensure_playwright_reports_real_error(self):
         """启动失败要把真实异常带给调用方，而不是固定文案。"""
@@ -1133,3 +1256,99 @@ class TestChromeProcessRefPopenInterface:
             success, msg = service._start_chrome(9222)
 
         assert success is True, msg
+class TestWorkerQueueBudget:
+    """排队超时（WorkerBusy）与执行超时（TimeoutError）必须区分开。
+
+    以前两者共用同一个从提交时刻起算的计时器：并发任务在队列里排队久了，
+    还没开始执行就报「超时」，进而触发自愈杀掉共享 Chrome，把整批并发任务
+    一起废掉（实测 20 路并发搜索 20/20 失败）。
+    """
+
+    def test_queue_budget_derives_from_exec_budget(self):
+        from core.browser.browser_worker import WorkerExecutor
+
+        worker = WorkerExecutor(name="t", task_timeout=60, on_timeout=None)
+        assert worker._queue_budget(None) == 240        # 默认 60 * 4
+        assert worker._queue_budget(30) == 120          # 显式预算 30 * 4
+
+    def test_explicit_queue_timeout_overrides(self):
+        from core.browser.browser_worker import WorkerExecutor
+
+        worker = WorkerExecutor(name="t", task_timeout=5, on_timeout=None,
+                                queue_timeout=2)
+        assert worker._queue_budget(30) == 2
+
+    def test_queue_timeout_raises_worker_busy_not_exec_timeout(self):
+        """排队超时报 WorkerBusy，且不触发 on_timeout（不杀 Chrome）。"""
+        import threading as _threading
+
+        from core.browser.browser_worker import WorkerBusy, WorkerExecutor
+
+        fired: list = []
+        worker = WorkerExecutor(name="t", task_timeout=5,
+                                on_timeout=lambda r: fired.append(r),
+                                queue_timeout=0.2)
+        gate = _threading.Event()
+        # 占住 worker，让后续任务只能排队
+        _threading.Thread(target=worker.submit, args=(gate.wait, 10),
+                          daemon=True).start()
+        errors: list = []
+
+        def queued():
+            try:
+                worker.submit(lambda: "never", timeout=30)
+            except Exception as e:  # noqa: BLE001
+                errors.append(e)
+
+        t = _threading.Thread(target=queued, daemon=True)
+        t.start()
+        t.join(timeout=5)
+        gate.set()
+        worker.stop(join_timeout=0.1)
+        assert errors and isinstance(errors[0], WorkerBusy)
+        assert not fired, "排队超时是负载问题，绝不能触发自愈去杀共享 Chrome"
+
+    def test_exec_timeout_still_triggers_recovery(self):
+        """真正执行超时仍触发 on_timeout（保留原有自愈能力）。"""
+        import threading as _threading
+
+        from core.browser.browser_worker import WorkerExecutor
+
+        fired: list = []
+        worker = WorkerExecutor(name="t", task_timeout=0.2, on_timeout=fired.append)
+        with pytest.raises(TimeoutError):
+            worker.submit(lambda: _threading.Event().wait(5), timeout=0.2)
+        assert fired, "卡死的执行超时仍应触发自愈"
+        worker.stop(join_timeout=0.1)
+
+    def test_abandoned_task_skipped_after_queue_timeout(self):
+        """排队超时放弃的任务，worker 取到后跳过不执行（不白开 tab）。"""
+        import threading as _threading
+        import time as _time
+
+        from core.browser.browser_worker import WorkerBusy, WorkerExecutor
+
+        worker = WorkerExecutor(name="t", task_timeout=5, on_timeout=None,
+                                queue_timeout=0.2)
+        ran: list = []
+        gate = _threading.Event()
+        _threading.Thread(target=worker.submit, args=(gate.wait, 10),
+                          daemon=True).start()
+
+        def queued():
+            try:
+                worker.submit(lambda: ran.append(True), timeout=30)
+            except Exception as e:  # noqa: BLE001
+                assert isinstance(e, WorkerBusy)
+
+        t = _threading.Thread(target=queued, daemon=True)
+        t.start()
+        for _ in range(200):
+            if worker._queue.qsize() >= 1:
+                break
+            _time.sleep(0.01)
+        t.join(timeout=5)           # 调用方已放弃（超时）
+        _time.sleep(0.2)            # 给 worker 取到该任务的机会
+        gate.set()
+        worker.stop(join_timeout=0.1)
+        assert ran == [], "已放弃的任务不应被执行"

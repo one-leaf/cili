@@ -770,7 +770,9 @@ class TestEnhancedActions:
         self._run(service, "requests", page, clear=True)
         assert len(service._request_buffers[0]) == 0
 
-    def test_capture_response_text_body(self):
+    def test_capture_response_text_body_deferred(self):
+        """回调里绝不读 body（会阻塞 driver 派发、堵死 CDP）：只留 _resp 引用，
+        body 由 _read_pending_bodies 在 worker 线程动作里补读。"""
         from collections import deque
         service = self._service()
         buf = deque()
@@ -787,7 +789,16 @@ class TestEnhancedActions:
         assert entry["url"] == "https://x/a"
         assert entry["status"] == 200
         assert entry["req_headers"] == {"user-agent": "u"}
+        assert "body_text" not in entry
+        assert entry["_resp"] is resp
+        resp.body.assert_not_called(), "事件回调里不允许读 body"
+
+        # 模拟动作期间补读（_read_pending_bodies 从缓冲里取 _resp 并读 body）
+        service._request_buffers[0] = buf
+        service._read_pending_bodies(0)
         assert entry["body_text"] == "<p>hi</p>"
+        assert entry["size"] == 9
+        assert "_resp" not in entry
 
     def test_capture_response_binary_skips_body(self):
         from collections import deque
@@ -1341,6 +1352,7 @@ class TestEnhancedActions:
         service._recovery_lock = threading.Lock()
         service._recovering_sessions = set()
         service._recovering = False
+        service._recovery_serial = threading.Lock()
         kill = MagicMock(return_value=True)
         restart = MagicMock()
         with patch.object(service, "_kill_chrome_internal", kill), \
@@ -1352,23 +1364,23 @@ class TestEnhancedActions:
         assert "s1" not in service._recovering_sessions
         assert service._session_for("s1").recoveries == 1
 
-    def test_auto_recover_without_kill_only_restarts_own_session(self):
-        """杀不到 Chrome（外部附着）时共享浏览器仍活着，不能波及别的会话。"""
+    def test_auto_recover_without_kill_still_restarts_shared_worker(self):
+        """连杀不到 Chrome（外部附着）也要换代共享 worker；所有会话共用它。"""
         import threading
         service = self._service()
         service._recovery_lock = threading.Lock()
         service._recovering_sessions = set()
         service._recovering = False
+        service._recovery_serial = threading.Lock()
         other = service._session_for("s2")
         restart = MagicMock()
         with patch.object(service, "_kill_chrome_internal", MagicMock(return_value=False)), \
                 patch.object(service, "_restart_worker", restart), \
                 patch.object(service, "_restart_session_worker") as restart_one:
             service._recover("worker task timeout (60s)", "s1")
-        restart.assert_not_called()
         # 超时自愈时 worker 正卡死，不再投递 stop（会白等），直接换代
-        restart_one.assert_called_once_with(service._session_for("s1"),
-                                            stop_playwright=False)
+        restart.assert_called_once_with(stop_playwright=False)
+        restart_one.assert_not_called()
         assert service._session_for("s2") is other
 
     def test_release_session_timeout_does_not_recover(self):
