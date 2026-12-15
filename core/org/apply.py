@@ -129,6 +129,7 @@ def apply_config(
 
     applied: dict[str, str] = {}
     skipped: list[str] = []
+    first_bind = not previous_applied and not old_key
     for role in selected:
         model_key = str(role_map.get(role) or "")
         if model_key not in models:
@@ -138,7 +139,6 @@ def apply_config(
         agent = dict(agents.get(role) or {})
         current = str(agent.get("model") or "")
         old_applied = str(previous_applied.get(role) or "")
-        first_bind = not previous_applied and not old_key
         managed = (
             first_bind
             or not current
@@ -199,7 +199,6 @@ def apply_config(
             "last_sync": now_str(),
             "last_error": "部分角色未绑定（用户已手动改模型或组织模型键无效）" if skipped else "",
             "session_invalid": False,
-            "master_auto_ref": org_ref if auto_bind else "",
         }
     )
     if auto_bind:

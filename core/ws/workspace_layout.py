@@ -17,6 +17,18 @@ def _segment(value: str) -> str:
     return _SEGMENT_RE.sub("_", str(value or "")).strip("._") or "unknown"
 
 
+def ensure_workspace_skeleton(directory: Path) -> Path:
+    """创建工作区 ``.cili`` 骨架目录并写入 layout marker；返回 ``.cili`` 数据目录。"""
+    data_dir = Path(directory) / ".cili"
+    (data_dir / "sessions").mkdir(parents=True, exist_ok=True)
+    from .layout_migration import write_layout_marker
+
+    write_layout_marker(data_dir)
+    (data_dir / "config" / "approval_rules").mkdir(parents=True, exist_ok=True)
+    (data_dir / "config" / "sensitive_words" / "rules").mkdir(parents=True, exist_ok=True)
+    return data_dir
+
+
 def workspace_runtime_dir(workspace_uuid: str) -> Path:
     return get_workspace_data_dir(workspace_uuid) / "runtime"
 

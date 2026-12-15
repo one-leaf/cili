@@ -1077,6 +1077,21 @@ async def rename_session(workspace_uuid: str, session_id: str, request: RenameSe
         raise HTTPException(status_code=500, detail="Failed to rename session")
 
 
+def _set_session_hidden_state(
+    workspace_uuid: str, session_id: str, session_dir: Path, hidden: bool,
+) -> None:
+    """统一隐藏/恢复会话：内存有 runner 走 session.set_hidden，否则改 meta.json。"""
+    key = session_key(workspace_uuid, session_id)
+    runner = registry.get(key)
+    if runner:
+        runner.session.set_hidden(hidden)
+        return
+    meta = read_meta(session_dir)
+    meta.setdefault("metadata", {})["hidden"] = hidden
+    meta["metadata"]["updated_at"] = now_str()
+    atomic_write_json(session_dir / META_FILE, meta)
+
+
 @router.post("/api/workspaces/{workspace_uuid}/sessions/{session_id}/hidden")
 async def set_session_hidden(workspace_uuid: str, session_id: str, request: SetHiddenRequest, ws_dir: Path = Depends(require_workspace_data_dir)):
     """Set session hidden status.
@@ -1093,19 +1108,10 @@ async def set_session_hidden(workspace_uuid: str, session_id: str, request: SetH
     require_session_dir(session_dir)
     _ensure_session_owned(session_dir)
 
-    now = now_str()
-    key = session_key(workspace_uuid, session_id)
-
     try:
-        runner = registry.get(key)
-        if runner:
-            runner.session.set_hidden(request.hidden)
-            return {"success": True}
-
-        meta = read_meta(session_dir)
-        meta.setdefault("metadata", {})["hidden"] = request.hidden
-        meta["metadata"]["updated_at"] = now
-        atomic_write_json(session_dir / META_FILE, meta)
+        await asyncio.to_thread(
+            _set_session_hidden_state, workspace_uuid, session_id, session_dir, request.hidden
+        )
         return {"success": True}
     except Exception as e:
         logger.error(f"Failed to set hidden status for session {session_id}: {e}")
@@ -1158,10 +1164,11 @@ async def batch_session_operation(workspace_uuid: str, request: BatchSessionRequ
                 publish_session_changed(workspace_uuid, session_id, "deleted")
                 results.append({"session_id": session_id, "success": True})
             elif request.action in ("hide", "unhide"):
-                # Set hidden status in meta.json
-                meta = read_meta(session_dir)
-                meta.setdefault("metadata", {})["hidden"] = (request.action == "hide")
-                atomic_write_json(session_dir / META_FILE, meta)
+                await asyncio.to_thread(
+                    _set_session_hidden_state,
+                    workspace_uuid, session_id, session_dir,
+                    request.action == "hide",
+                )
                 results.append({"session_id": session_id, "success": True})
             else:
                 results.append({"session_id": session_id, "success": False, "error": f"Unknown action: {request.action}"})

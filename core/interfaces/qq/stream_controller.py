@@ -9,8 +9,8 @@
 两个必须处理的坑
 ----------------
 1. **前缀发散**：新文本不再以已下发内容为前缀时——
-   - 更短 → 视为**新回复**：收尾当前流，另开一条
-   - 更长但发散 → **只追加发散出来的尾巴**（不能回退已下发内容）
+   - 无论更长还是更短 → 均视为**新回复**：收尾当前流，另开一条
+     （已下发内容无法回退或再被 replace 更新，继续追加尾巴会逐片重复发散）
    比较前先**归一化空白**（模型重发时空白常有差异）。
 
 2. **runner 的 413 去图重试**会发 ``RETRY_CLEAR_SENTINEL`` 要求清空已流式输出的
@@ -137,23 +137,14 @@ class StreamingController:
             return  # 内容没变，不必重复下发
 
         if self._accepted and not _is_prefix_extension(self._accepted, text):
-            if len(text) < len(self._accepted):
-                # 长度回退 → 新回复：收尾当前流，另开一条
-                logger.info(
-                    f"[qq/stream_controller] 前缀发散且更短（{len(self._accepted)}→{len(text)}），"
-                    f"作为新回复另开一条流"
-                )
-                self._target.restart()
-                self._accepted = ""
-            else:
-                # 更长但前缀发散 → 已下发内容无法再被 replace 更新，按新回复另开一条流。
-                # 继续“追加尾巴”会让下一片再次基于分叉文本比较，逐片重复追加。
-                logger.warning(
-                    f"[qq/stream_controller] 前缀发散且更长（{len(self._accepted)}→{len(text)}），"
-                    f"作为新回复另开一条流"
-                )
-                self._target.restart()
-                self._accepted = ""
+            # 前缀发散（无论更长还是更短）：已下发内容无法再被 replace 更新，
+            # 按新回复另开一条流；继续“追加尾巴”会逐片重复追加。
+            logger.warning(
+                f"[qq/stream_controller] 前缀发散（{len(self._accepted)}→{len(text)}），"
+                f"作为新回复另开一条流"
+            )
+            self._target.restart()
+            self._accepted = ""
 
         self._target.push(text, final=final)
         self._accepted = text

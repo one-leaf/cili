@@ -61,7 +61,6 @@ def _status_footer(ctx: CommandContext) -> list[str]:
 def build_commands() -> dict[str, Command]:
     """构建指令表：键含别名，别名指向同一个 ``Command`` 对象。"""
     return _build_commands(
-        channel="wechat",
         session_title="微信会话",
         status_owner_label="Owner",
         status_owner_lines=_status_owner_lines,

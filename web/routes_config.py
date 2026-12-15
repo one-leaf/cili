@@ -91,13 +91,13 @@ async def get_system_node():
     return get_node_identity()
 
 
-@router.put("/api/system/node", dependencies=[])
+@router.put("/api/system/node")
 async def update_system_node(request: NodeNameRequest):
     from core.platform.node_identity import update_node_name
     return update_node_name(request.name)
 
 
-@router.post("/api/system/node/regenerate", dependencies=[])
+@router.post("/api/system/node/regenerate")
 async def regenerate_system_node():
     from core.platform.node_identity import regenerate_node_identity
     return regenerate_node_identity()

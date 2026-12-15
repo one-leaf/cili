@@ -93,8 +93,8 @@ class InboxItem:
     def is_deleted(self) -> bool:
         return bool(self.deleted_at)
 
-    def to_dict(self, *, include_body: bool = True) -> dict[str, Any]:
-        data: dict[str, Any] = {
+    def _base_fields(self) -> dict[str, Any]:
+        return {
             "id": self.id,
             "created_at": self.created_at,
             "level": self.level,
@@ -107,6 +107,9 @@ class InboxItem:
             "read_at": self.read_at,
             "deleted_at": self.deleted_at,
         }
+
+    def to_dict(self, *, include_body: bool = True) -> dict[str, Any]:
+        data = self._base_fields()
         if include_body:
             data["body"] = self.body
         else:
@@ -114,22 +117,11 @@ class InboxItem:
         return data
 
     def to_storage_dict(self) -> dict[str, Any]:
-        return {
-            "id": self.id,
-            "created_at": self.created_at,
-            "level": self.level,
-            "title": self.title,
-            "body": self.body,
-            "source": dict(self.source),
-            "workspace_uuid": self.workspace_uuid,
-            "workspace_name": self.workspace_name,
-            "session_id": self.session_id,
-            "session_title": self.session_title,
-            "dedupe_key": self.dedupe_key,
-            "payload": dict(self.payload or {}),
-            "read_at": self.read_at,
-            "deleted_at": self.deleted_at,
-        }
+        data = self._base_fields()
+        data["dedupe_key"] = self.dedupe_key
+        data["payload"] = dict(self.payload or {})
+        data["body"] = self.body
+        return data
 
     @classmethod
     def from_dict(cls, data: Any) -> "InboxItem | None":

@@ -32,6 +32,7 @@ import threading
 from typing import Any
 
 from core.interfaces.common.ask_user import render_questions
+from core.interfaces.common.sink import BaseSink
 from core.interfaces.qq import stream_api
 from core.interfaces.qq.runtime import QQRuntime
 from core.interfaces.qq.stream_controller import StreamingController
@@ -151,7 +152,7 @@ def _next_msg_seq(runtime: QQRuntime) -> int:
         return random.randint(0, 65535)
 
 
-class QQSink:
+class QQSink(BaseSink):
     """一次 QQ 回合的输出接收端（单流 transcript + 节流 + 降级）。"""
 
     def __init__(
@@ -165,7 +166,7 @@ class QQSink:
         self._rt = runtime
         self._openid = openid
         self._msg_id = msg_id
-        self._base = base or OutputSink()
+        super().__init__(base=base)
 
         self._target = _QQStreamTarget(runtime, openid, msg_id)
         self._controller = StreamingController(
@@ -201,9 +202,7 @@ class QQSink:
             snapshot = self._buffer
         self._controller.push(snapshot)
 
-    def on_thinking(self, text: str) -> None:
-        """thinking 不推给 QQ（对齐官方插件「剥离 thinking 标签」），只走全局流。"""
-        self._base.on_thinking(text)
+    # thinking 不推给 QQ（对齐官方插件「剥离 thinking 标签」），只走全局流。
 
     def on_tool_call(self, tool_name: str, tool_input: dict, tool_use_id: str) -> None:
         self._base.on_tool_call(tool_name, tool_input, tool_use_id)
@@ -227,15 +226,7 @@ class QQSink:
             snapshot = self._buffer
         self._controller.push(snapshot)
 
-    def on_tool_result(self, tool_name: str, output: str, is_error: bool, tool_use_id: str) -> None:
-        # 工具结果**不推给 QQ**（只显示"在调什么"），但全局流要收到
-        self._base.on_tool_result(tool_name, output, is_error, tool_use_id)
-
-    def on_session_start(self, exec_id: str, task_summary: str) -> None:
-        self._base.on_session_start(exec_id, task_summary)
-
-    def on_session_complete(self, exec_id: str, status: str = "completed") -> None:
-        self._base.on_session_complete(exec_id, status)
+    # 工具结果**不推给 QQ**（只显示"在调什么"），但全局流要收到（由 BaseSink 转发）。
 
     def on_turn_complete(self) -> None:
         """回合收尾：关流 + 降级兜底 + 通知全局流。"""
@@ -249,20 +240,6 @@ class QQSink:
             self._fallback_static(pending)
 
         self._base.on_turn_complete()
-
-    # ── 组装 ────────────────────────────────────────────────────────
-
-    def build(self) -> OutputSink:
-        """产出交给 ``runner.run(sink=...)`` 的 OutputSink。"""
-        return OutputSink(
-            on_text=self.on_text,
-            on_thinking=self.on_thinking,
-            on_tool_call=self.on_tool_call,
-            on_tool_result=self.on_tool_result,
-            on_session_start=self.on_session_start,
-            on_session_complete=self.on_session_complete,
-            on_turn_complete=self.on_turn_complete,
-        )
 
     # ── 内部 ────────────────────────────────────────────────────────
 

@@ -18,13 +18,12 @@ _SUBPROCESS_CALLS = {
     "Popen", "call", "run", "check_call", "check_output",
     "getoutput", "getstatusoutput",
 }
-_BUILTINS_DENY = _DENY_DIRECT_CALLS  # 与 _DENY_DIRECT_CALLS 必须同值，别名引用防止漂移出漏洞
 _IMPORTLIB_DENY = {"import_module"}
 # 危险模块 → 需拦截的方法：import os as o / builtins.eval / importlib.import_module
 _DANGEROUS_MODULES = {
     "os": _OS_SHELL_ATTRS,
     "subprocess": _SUBPROCESS_CALLS,
-    "builtins": _BUILTINS_DENY,
+    "builtins": _DENY_DIRECT_CALLS,
     "importlib": _IMPORTLIB_DENY,
 }
 # 无需显式 import 即存在的全局名（__builtins__ 是内建全局）
@@ -161,7 +160,7 @@ def find_dynamic_exec(code: str) -> str | None:
             if isinstance(obj, ast.Name):
                 obj_id = obj.id
                 # __builtins__.eval(...) / __builtins__["eval"] 未显式 import
-                if obj_id in _ALWAYS_DANGEROUS and attr in _BUILTINS_DENY:
+                if obj_id in _ALWAYS_DANGEROUS and attr in _DENY_DIRECT_CALLS:
                     return f"{obj_id}.{attr}() 动态代码执行被禁止"
                 for mod, attrs in _DANGEROUS_MODULES.items():
                     if obj_id not in aliases[mod] or attr not in attrs:

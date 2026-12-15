@@ -4,7 +4,7 @@
 （放行 MathJax 标签与 iframe）、mermaid 代码块渲染为 SVG、相对路径图片改写为
 ``/api/workspaces/{uuid}/files/...``、PDF 转 iframe 预览。
 
-注册时机：``web/deps.py`` import 本模块（所有 web 路由的公共依赖）。
+注册时机：``web/web_api.py`` 的 lifespan 内 import 本模块。
 """
 
 from core.interface_profile import InterfaceProfile, register_profile

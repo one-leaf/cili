@@ -19,10 +19,9 @@ from __future__ import annotations
 
 import fnmatch
 import logging
-from dataclasses import dataclass, field, fields
+from dataclasses import dataclass, field
 
-from core.coerce import INVALID as _INVALID
-from core.coerce import coerce_value as _coerce
+from core.coerce import coerce_persist_fields, persist_dict
 from core.config import load_global_config
 from core.session.session_modes import normalize_session_mode
 
@@ -120,20 +119,10 @@ class EmailConfig:
         """从账号字典构造；只读白名单字段，其余（含旧调参键）一律忽略。"""
         if not isinstance(data, dict):
             return cls()
-        types = {f.name: f.type for f in fields(cls)}
-        kwargs: dict = {}
-        for name in _PERSIST_FIELDS:
-            if name in ("allowed_senders", "allowed_recipients"):
-                continue
-            if name not in data:
-                continue
-            coerced = _coerce(types.get(name, "str"), data[name])
-            if coerced is _INVALID:
-                logger.warning(
-                    f"[email] 配置项 {name}={data[name]!r} 类型不合法，改用默认值"
-                )
-                continue
-            kwargs[name] = coerced
+        kwargs = coerce_persist_fields(
+            cls, data, _PERSIST_FIELDS, log_tag="email", logger=logger,
+            skip=("allowed_senders", "allowed_recipients"),
+        )
         kwargs["allowed_senders"] = _coerce_senders(data.get("allowed_senders"))
         # 键缺失（旧配置）→ 默认全放行；显式给空列表 → 关掉全放行
         if "allowed_recipients" in data:
@@ -148,7 +137,7 @@ class EmailConfig:
 
     def to_dict(self) -> dict:
         """只序列化白名单字段（运行参数不落盘）。"""
-        return {name: getattr(self, name) for name in _PERSIST_FIELDS}
+        return persist_dict(self, _PERSIST_FIELDS)
 
     def is_ready(self) -> bool:
         """配置是否足以启动轮询（白名单为空也能启动——拦截统计可见）。"""

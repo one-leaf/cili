@@ -11,7 +11,7 @@
 按回合门控
 ----------
 本工具是**接口专属**：只有声明了本工具的接口驱动回合时才出现在模型的工具列表
-里（见 ``core/session_runner.py`` 的 ``INTERFACE_TOOLS``）。其他回合里它既不在
+里（见 ``core/session/session_runner.py`` 的 ``_interface_allows``）。其他回合里它既不在
 ``tool_schemas``、也不在 ``tool_search`` 的可激活集合里，硬调会被拒。
 
 描述按接口生成

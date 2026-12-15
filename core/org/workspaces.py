@@ -140,11 +140,9 @@ def apply_workspaces(
             if remote_error:
                 raise RuntimeError(remote_error)
             directory.mkdir(parents=True, exist_ok=True)
-            (directory / ".cili" / "sessions").mkdir(parents=True, exist_ok=True)
-            from core.ws.layout_migration import write_layout_marker
-            write_layout_marker(directory / ".cili")
-            (directory / ".cili" / "config" / "approval_rules").mkdir(parents=True, exist_ok=True)
-            (directory / ".cili" / "config" / "sensitive_words" / "rules").mkdir(parents=True, exist_ok=True)
+            from core.ws.workspace_layout import ensure_workspace_skeleton
+
+            ensure_workspace_skeleton(directory)
             if not save_workspace_meta(uuid, config):
                 raise RuntimeError("工作区索引写入失败")
             if remote:
@@ -230,15 +228,15 @@ def sync_managed_workspaces(entries: list[dict], token: str = "") -> list[dict]:
     return results
 
 
-def prune_managed_workspaces(org_id: str, keep_keys: set[str]) -> None:
-    """服务端已移除的共享工作区：清凭证并从索引移除，文件保留。"""
+def _deactivate_org_workspaces(org_id: str, *, keep_keys: set[str] | None = None) -> None:
+    """停用组织托管的共享工作区：清 Git 凭证并重置托管字段，文件与索引条目保留。"""
     for entry in load_workspaces_index():
         if str(entry.get("org_id") or "") != str(org_id):
             continue
         if not entry.get("org_managed"):
             continue
         key = str(entry.get("org_workspace_key") or "")
-        if key and key in keep_keys:
+        if keep_keys is not None and key and key in keep_keys:
             continue
         uuid = str(entry.get("uuid") or "")
         directory = Path(entry.get("directory") or "")
@@ -254,26 +252,13 @@ def prune_managed_workspaces(org_id: str, keep_keys: set[str]) -> None:
             config["org_active"] = False
             config["updated_at"] = now_str()
             save_workspace_meta(uuid, config)
+
+
+def prune_managed_workspaces(org_id: str, keep_keys: set[str]) -> None:
+    """服务端已移除的共享工作区：清凭证并移出托管，文件保留。"""
+    _deactivate_org_workspaces(org_id, keep_keys=keep_keys)
 
 
 def disconnect_workspaces(org_id: str) -> None:
     """退出/失效时清理组织工作区；文件与索引条目保留。"""
-    for entry in load_workspaces_index():
-        if str(entry.get("org_id") or "") != str(org_id):
-            continue
-        if not entry.get("org_managed"):
-            continue
-        uuid = str(entry.get("uuid") or "")
-        directory = Path(entry.get("directory") or "")
-        try:
-            (directory / ".git" / "cili-credentials").unlink(missing_ok=True)
-        except OSError:
-            pass
-        if uuid:
-            config = dict(entry)
-            config["git_username"] = ""
-            config["git_token"] = ""
-            config["org_managed"] = False
-            config["org_active"] = False
-            config["updated_at"] = now_str()
-            save_workspace_meta(uuid, config)
+    _deactivate_org_workspaces(org_id)

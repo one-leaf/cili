@@ -8,7 +8,7 @@
 状态放服务端而非浏览器：刷新、切会话、多标签、换接入端都不丢队列。
 P1 仅内存存储；P4 可持久化到 ``{session_dir}/queue.json``。
 
-设计文档：``workspace/default/cili-input-queue-plan-2026-10-29.md``。
+设计文档：``workspaces/default/cili-input-queue-plan-2026-10-29.md``。
 """
 
 from __future__ import annotations

@@ -29,6 +29,7 @@ import logging
 import os
 import re
 import threading
+import time
 from dataclasses import dataclass
 from dataclasses import replace as dc_replace
 from datetime import date
@@ -176,6 +177,22 @@ def _read_config_at(path: Path) -> tuple[dict, bool]:
     return (data if isinstance(data, dict) else {}), ok
 
 
+_SIG_CACHE: dict[str, tuple[float, tuple | None]] = {}
+_SIG_TTL_SECONDS = 1.0
+
+
+def _config_sig_cached(path: Path) -> tuple | None:
+    """目录/文件指纹（短 TTL 缓存，避免每请求 rglob 整个规则目录）。"""
+    key = os.path.normcase(str(path))
+    now = time.monotonic()
+    cached = _SIG_CACHE.get(key)
+    if cached is not None and now - cached[0] < _SIG_TTL_SECONDS:
+        return cached[1]
+    sig = _config_sig(path)
+    _SIG_CACHE[key] = (now, sig)
+    return sig
+
+
 def _config_sig(path: Path) -> tuple | None:
     try:
         if path.is_dir():
@@ -257,7 +274,7 @@ def load_rules(sensitive_dir: str | Path) -> SensitiveRules:
     """读取并缓存工作区规则；文件/目录不存在视为未启用。"""
     path = config_path(sensitive_dir)
     key = os.path.normcase(str(path))
-    sig = _config_sig(path)
+    sig = _config_sig_cached(path)
 
     with _cache_lock:
         cached = _cache.get(key)
@@ -306,8 +323,10 @@ def write_config(sensitive_dir: str | Path, data: Any) -> dict:
     else:
         path.parent.mkdir(parents=True, exist_ok=True)
         atomic_write_json(path, normalized)
+    key = os.path.normcase(str(path))
     with _cache_lock:
-        _cache.pop(os.path.normcase(str(path)), None)
+        _cache.pop(key, None)
+    _SIG_CACHE.pop(key, None)
     return normalized
 
 

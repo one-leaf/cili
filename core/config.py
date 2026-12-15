@@ -618,7 +618,6 @@ class Config:
 
     def apply_env_overrides(self, model_override: str | None = None) -> "Config":
         """env/CLI 覆盖：只作用于 master 的接入层/模型 ID，不改变模型归属。"""
-        # ── env/CLI 覆盖：只作用于 master 的接入层/模型 ID，不改变模型归属 ──
         master_ref = self.master_ref()
         provider_key, _, model_key = master_ref.partition("/")
         provider = self.providers[provider_key]
@@ -670,13 +669,10 @@ class Config:
 # 导入期取值：让既有 monkeypatch.setattr(config, "DATA_DIR", ...) 的测试隔离
 # 继续生效。消费方应直接 import core.paths（T1.5 逐批迁移），全部迁完后删除。
 PROJECT_ROOT = paths.project_root()
-DATA_ROOT = paths.data_root()
 DATA_DIR = paths.data_dir()
 GLOBAL_CONFIG_PATH = paths.global_config_path()
 WORKSPACES_JSON = paths.workspaces_json_path()
-SYSTEM_DATA_DIR = paths.system_data_dir()
 SYSTEM_WORKSPACE_UUID = paths.SYSTEM_WORKSPACE_UUID
-sessions_dir_for_data_dir = paths.sessions_dir_for_data_dir
 
 # ─── 工作区路径查询（权威实现在 core.ws.workspaces） ─────────────────────
 # 只保留同名转发，兼容既有 `from core.config import get_workspace_data_dir`。
@@ -738,13 +734,6 @@ def remove_workspace_entry(workspace_uuid: str) -> bool:
     return _remove(workspace_uuid)
 
 
-def get_default_workspace_uuid() -> str:
-    """默认工作区的 uuid（实现见 core.ws.workspaces）。"""
-    from core.ws.workspaces import get_default_workspace_uuid as _get
-
-    return _get()
-
-
 def get_workspace_meta(workspace_uuid: str) -> dict:
     """工作区元数据（实现见 core.ws.workspaces）。"""
     from core.ws.workspaces import get_workspace_meta as _get
@@ -766,44 +755,9 @@ def get_workspace_data_dir(workspace_uuid: str) -> Path:
     return _get(workspace_uuid)
 
 
-def get_system_workspace_data_dir() -> Path:
-    """System 工作区的数据目录（实现见 core.ws.workspaces）。"""
-    from core.ws.workspaces import get_system_workspace_data_dir as _get
-
-    return _get()
-
-
-def get_workspace_tools_dir(workspace_uuid: str) -> Path:
-    """工作区的工具数据目录（实现见 core.ws.workspaces）。"""
-    from core.ws.workspaces import get_workspace_tools_dir as _get
-
-    return _get(workspace_uuid)
-
-
 def get_workspace_sessions_dir(workspace_uuid: str = "") -> Path:
     """工作区的 sessions 目录（实现见 core.ws.workspaces）。"""
     from core.ws.workspaces import get_workspace_sessions_dir as _get
-
-    return _get(workspace_uuid)
-
-
-def get_all_workspace_uuids() -> list[str]:
-    """全部工作区 uuid（实现见 core.ws.workspaces）。"""
-    from core.ws.workspaces import get_all_workspace_uuids as _get
-
-    return _get()
-
-
-def workspace_uuid_for_sessions_dir(sessions_dir: Path | str) -> str | None:
-    """反查 sessions 目录所属工作区（实现见 core.ws.workspaces）。"""
-    from core.ws.workspaces import workspace_uuid_for_sessions_dir as _get
-
-    return _get(sessions_dir)
-
-
-def get_workspace_cwd(workspace_uuid: str = "") -> str:
-    """工作区的用户可见目录（实现见 core.ws.workspaces）。"""
-    from core.ws.workspaces import get_workspace_cwd as _get
 
     return _get(workspace_uuid)
 

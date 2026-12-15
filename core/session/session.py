@@ -430,9 +430,6 @@ def append_exec_messages(path: Path | str, messages: list[dict], state: dict) ->
 # ========== 消息 <-> 行 / 提交 序列化 ==========
 # 格式契约在 core.session.session_format（迁移与会话存储共用），这里保留私有别名。
 
-_strip_block_meta = session_format.strip_block_meta
-_extract_block_meta = session_format.extract_block_meta
-_MEMORY_ONLY_META = session_format.MEMORY_ONLY_META
 _merge_block_meta = session_format.merge_block_meta
 _jsonl_line = session_format.jsonl_line
 message_from_line = session_format.message_from_line

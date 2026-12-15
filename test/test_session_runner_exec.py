@@ -115,24 +115,6 @@ class TestForwardsPassthrough:
         assert result["content"] == "ok"
         assert result["is_error"] is False
 
-    def test_resolve_tool_results_agent_matches_runner(self, runner, tmp_path):
-        """resolve 经 agent 转发与经 runner 直调产物一致（行为中立）。"""
-        runner.session_dir = tmp_path
-        (tmp_path / "tu1.txt").write_text("data", encoding="utf-8")
-        block = {
-            "type": "tool_result",
-            "tool_use_id": "tu1",
-            "content": None,
-            "_meta": {"output_path": "tu1.txt", "file_size": 4, "truncated": False},
-        }
-        m1 = [{"role": "user", "content": [dict(block)]}]
-        m2 = [{"role": "user", "content": [dict(block)]}]
-        runner._resolve_tool_results(m1)
-        runner.runner._resolve_tool_results(m2)
-        assert m1 == m2
-        assert m1[0]["content"][0]["content"] == "data"
-
-
 class TestImageDemotion:
     def test_demote_all_images_in_batches_without_touching_messages(self, runner):
         images = []

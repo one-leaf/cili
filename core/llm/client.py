@@ -59,8 +59,8 @@ def _extract_json_dict(text: str) -> dict | None:
     end_turn 兜底：模型未调用工具但直接在正文输出 JSON（小模型/工具调用异常时
     常见）。依次尝试整段解析、去掉 markdown 围栏后解析、取最外层 {...} 子串解析。
     """
-    candidates = [text.strip()]
     stripped = text.strip()
+    candidates = [stripped]
     if stripped.startswith("```"):
         stripped = re.sub(r"^```[a-zA-Z]*\s*\n?", "", stripped)
         stripped = re.sub(r"\n?\s*```$", "", stripped)
@@ -82,32 +82,39 @@ def _extract_json_dict(text: str) -> dict | None:
     return None
 
 
+def _iter_unquoted(text: str):
+    """逐字符产出仅在 JSON 字符串外看到的位置与字符（字符串/转义内容跳过）。"""
+    i = 0
+    n = len(text)
+    while i < n:
+        c = text[i]
+        if c == '"':
+            i += 1
+            while i < n:
+                ch = text[i]
+                if ch == "\\":
+                    i += 2
+                    continue
+                if ch == '"':
+                    i += 1
+                    break
+                i += 1
+            continue
+        yield i, c
+        i += 1
+
+
 def _balance_close(text: str) -> str | None:
     """补齐未闭合的 {} 与 []；若截断点非法（闭合多于开启）返回 None。"""
     stack: list[str] = []
-    in_string = False
-    i = 0
-    n = len(text)
     pairs = {"}": "{", "]": "["}
-    while i < n:
-        c = text[i]
-        if in_string:
-            if c == "\\":
-                i += 2
-                continue
-            if c == '"':
-                in_string = False
-            i += 1
-            continue
-        if c == '"':
-            in_string = True
-        elif c in "{[":
+    for _i, c in _iter_unquoted(text):
+        if c in "{[":
             stack.append(c)
         elif c in "}]":
             if not stack or stack[-1] != pairs[c]:
                 return None
             stack.pop()
-        i += 1
     for opener in reversed(stack):
         text += "}" if opener == "{" else "]"
     return text
@@ -115,25 +122,7 @@ def _balance_close(text: str) -> str | None:
 
 def _cut_positions(text: str, cap: int = 40) -> list[int]:
     """可作为安全截断点的位置（从后往前）：每个完整 } 或 ] 之后。"""
-    positions: list[int] = []
-    in_string = False
-    i = 0
-    n = len(text)
-    while i < n:
-        c = text[i]
-        if in_string:
-            if c == "\\":
-                i += 2
-                continue
-            if c == '"':
-                in_string = False
-            i += 1
-            continue
-        if c == '"':
-            in_string = True
-        elif c in "}]":
-            positions.append(i + 1)
-        i += 1
+    positions = [i + 1 for i, c in _iter_unquoted(text) if c in "}]"]
     positions.reverse()
     return positions[:cap]
 

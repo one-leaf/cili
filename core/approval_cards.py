@@ -420,6 +420,35 @@ def _audit_decision(session, permission: dict, decision: str, *, persisted: bool
     })
 
 
+def _expire_pending(
+    session,
+    pending: dict,
+    *,
+    source: str,
+    permission_store=None,
+    audit: bool = True,
+) -> None:
+    """结算一张过期审批占位：写 expired 文本、审计与清理单槽 pending。"""
+    permission = pending.get("permission") or {}
+    tool_use_id = pending.get("tool_use_id") or ""
+    timeout = int(permission.get("timeout_seconds") or 0)
+    settle_placeholder(
+        session, tool_use_id,
+        EXPIRED_TEXT.format(window=_format_window(timeout)),
+        outcome="expired",
+        extra_meta={"permission_outcome": "expired"},
+    )
+    if audit:
+        append_permission_audit(getattr(session, "session_dir", None), "expired", {
+            "source": source,
+            "decision_id": permission.get("decision_id", ""),
+            "tool": permission.get("tool", ""),
+            "kind": permission.get("kind", "command"),
+            **audit_action_fields(permission.get("command", "")),
+        })
+    _clear_pending_if_match(permission_store, permission.get("decision_id", ""))
+
+
 def _apply_permission_side_effects(
     permission: dict,
     decision: str,
@@ -565,21 +594,9 @@ def apply_answer(
             decision = DECISION_DENY
 
         if is_expired(pending):
-            timeout = int(permission.get("timeout_seconds") or 0)
-            settle_placeholder(
-                session, tool_use_id,
-                EXPIRED_TEXT.format(window=_format_window(timeout)),
-                outcome="expired",
-                extra_meta={"permission_outcome": "expired"},
+            _expire_pending(
+                session, pending, source="user", permission_store=permission_store,
             )
-            append_permission_audit(getattr(session, "session_dir", None), "expired", {
-                "source": "user",
-                "decision_id": permission.get("decision_id", ""),
-                "tool": permission.get("tool", ""),
-                "kind": permission.get("kind", "command"),
-                **audit_action_fields(permission.get("command", "")),
-            })
-            _clear_pending_if_match(permission_store, permission.get("decision_id", ""))
             return "expired"
 
         persisted, rule_id, reason = _apply_permission_side_effects(
@@ -657,22 +674,9 @@ def settle_expired_approvals(
         }
         if not is_expired(pending, now=now):
             continue
-        timeout = int((permission or {}).get("timeout_seconds") or 0)
-        settle_placeholder(
-            session, tool_use_id,
-            EXPIRED_TEXT.format(window=_format_window(timeout)),
-            outcome="expired",
-            extra_meta={"permission_outcome": "expired"},
+        _expire_pending(
+            session, pending, source="watchdog",
+            permission_store=permission_store, audit=audit,
         )
-        if audit:
-            append_permission_audit(getattr(session, "session_dir", None), "expired", {
-                "source": "watchdog",
-                "decision_id": (permission or {}).get("decision_id", ""),
-                "tool": (permission or {}).get("tool", ""),
-                "kind": (permission or {}).get("kind", "command"),
-                **audit_action_fields((permission or {}).get("command", "")),
-            })
-        _clear_pending_if_match(
-            permission_store, (permission or {}).get("decision_id", ""))
         settled.append(tool_use_id)
     return settled

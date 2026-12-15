@@ -12,7 +12,7 @@ import logging
 from dataclasses import dataclass, field
 from typing import Any, Iterable
 
-from core.llm.adapter import Adapter, merge_consecutive_same_role
+from core.llm.adapter import Adapter, merge_consecutive_same_role, system_blocks
 from core.llm.thinking import is_probe_request, resolve_level, thinking_disabled
 from core.llm.types import (
     ContentBlock,
@@ -87,9 +87,8 @@ class OpenAIAdapter(Adapter):
         if system:
             # OpenAI 不支持 cache_control，list[str] 直接 join 为单字符串
             # 过滤掉 DYNAMIC_BOUNDARY 标记（仅 Anthropic 使用）
-            from core.prompt.prompt_builder import DYNAMIC_BOUNDARY
             if isinstance(system, list):
-                system = "\n\n".join(s for s in system if s != DYNAMIC_BOUNDARY)
+                system = "\n\n".join(system_blocks(system, skip_empty=False))
             openai_messages.append({"role": "system", "content": system})
 
         for msg in messages:
@@ -353,11 +352,8 @@ class OpenAIAdapter(Adapter):
         - "true"：强制启用（适用于支持 cache_control 的兼容网关）
         - "false"：强制禁用
         """
-        setting = self.config.cache_control
-        if setting == "true":
-            return True
-        # auto 和 false 都不启用
-        return False
+        # 仅 "true" 启用（auto / false 都不启用）
+        return self.config.cache_control == "true"
 
     def apply_prompt_cache(
         self,
@@ -377,13 +373,14 @@ class OpenAIAdapter(Adapter):
             return
 
         # system 最后一段加 cache_control
-        if "system" in body and isinstance(body["system"], list) and body["system"]:
-            last_sys = body["system"][-1]
+        sys_blocks = body.get("system")
+        if isinstance(sys_blocks, list) and sys_blocks:
+            last_sys = sys_blocks[-1]
             if isinstance(last_sys, dict) and "text" in last_sys:
                 last_sys["cache_control"] = {"type": "ephemeral"}
 
         # tools 最后一个加 cache_control
-        if tools and isinstance(tools, list):
+        if tools:
             tools[-1] = {**tools[-1], "cache_control": {"type": "ephemeral"}}
             body["tools"] = tools
 
@@ -414,13 +411,7 @@ class OpenAIAdapter(Adapter):
 
         # 处理 system 消息：如果启用 cache_control，转为 list 格式
         if self.cache_enabled:
-            from core.prompt.prompt_builder import DYNAMIC_BOUNDARY
-            if isinstance(system, list):
-                sys_list = [{"type": "text", "text": s} for s in system if s != DYNAMIC_BOUNDARY and s]
-            elif system:
-                sys_list = [{"type": "text", "text": system}]
-            else:
-                sys_list = []
+            sys_list = [{"type": "text", "text": s} for s in system_blocks(system)]
             converted_messages = self._convert_messages(messages, "")  # 不传 system，后面单独处理
         else:
             sys_list = None

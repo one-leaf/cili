@@ -156,12 +156,15 @@ def resolve_doc_policy(doc: dict | None, default_preset: str) -> tuple[str, dict
     return preset, normalize_policy(PRESETS[preset])
 
 
-def load_workspace_permission_config(config, workspace_uuid: str) -> PermissionConfig:
-    """工作区策略 + 全局运行时参数 → 完整 PermissionConfig（引擎消费）。"""
+def _resolve_workspace(config, workspace_uuid: str):
+    """读取工作区权限文档并解析出 (runtime, doc, preset, policy)。"""
     runtime = get_permission_config(config)
     doc = load_workspace_doc(workspace_uuid)
-    _preset, policy = resolve_doc_policy(doc, runtime.default_preset)
-    dirs = doc.get("additional_directories") if doc else []
+    preset, policy = resolve_doc_policy(doc, runtime.default_preset)
+    return runtime, doc, preset, policy
+
+
+def _build_permission_config(runtime, policy: dict, dirs) -> PermissionConfig:
     merged = {
         **expand_policy(policy),
         "additional_directories": list(dirs or []),
@@ -173,12 +176,18 @@ def load_workspace_permission_config(config, workspace_uuid: str) -> PermissionC
     return PermissionConfig.from_dict(merged)
 
 
+def load_workspace_permission_config(config, workspace_uuid: str) -> PermissionConfig:
+    """工作区策略 + 全局运行时参数 → 完整 PermissionConfig（引擎消费）。"""
+    runtime, doc, _preset, policy = _resolve_workspace(config, workspace_uuid)
+    dirs = doc.get("additional_directories") if doc else []
+    return _build_permission_config(runtime, policy, dirs)
+
+
 def describe_workspace_permission(config, workspace_uuid: str) -> dict:
     """API 读取口径：当前预设/策略/额外目录 + 展开后的实际策略。"""
-    runtime = get_permission_config(config)
-    doc = load_workspace_doc(workspace_uuid)
-    preset, policy = resolve_doc_policy(doc, runtime.default_preset)
-    cfg = load_workspace_permission_config(config, workspace_uuid)
+    runtime, doc, preset, policy = _resolve_workspace(config, workspace_uuid)
+    dirs = doc.get("additional_directories") if doc else []
+    cfg = _build_permission_config(runtime, policy, dirs)
     return {
         "preset": preset,
         "policy": policy,

@@ -698,12 +698,9 @@ def create_workspaces(
                 raise WorkspaceWizardError("工作区索引写入失败")
             saved_uuid = uuid
 
-            data_dir = directory / ".cili"
-            (data_dir / "sessions").mkdir(parents=True, exist_ok=True)
-            from .layout_migration import write_layout_marker
-            write_layout_marker(data_dir)
-            (data_dir / "config" / "approval_rules").mkdir(parents=True, exist_ok=True)
-            (data_dir / "config" / "sensitive_words" / "rules").mkdir(parents=True, exist_ok=True)
+            from .workspace_layout import ensure_workspace_skeleton
+
+            ensure_workspace_skeleton(directory)
 
             git_message = ""
             if git_enabled:

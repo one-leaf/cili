@@ -42,12 +42,6 @@ class BashTool(ShellToolBase):
         "Commit or create branches only when the user explicitly asks; never amend, reset --hard, or revert the user's changes.",
     )
     _FINDING_PATTERNS = _PATTERNS
-    _action_label = "shell command"
-    _command_param_desc = (
-        "The shell command to execute (action='run'). Do NOT include 'timeout' in the command "
-        "— use the timeout parameter instead."
-    )
-    _working_dir_desc = "Override the working directory for this command. Defaults to the agent's cwd."
 
     def _build_description(self) -> str:
         """Build tool description with background task support."""

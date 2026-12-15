@@ -128,7 +128,7 @@ def _stamp_marker(
     mark_session_meta(_sessions_dir(workspace_uuid) / session_id, marker)
 
 
-def _legacy_adoptable(chat: ChatState, channel: str, title: str) -> bool:
+def _legacy_adoptable(chat: ChatState, title: str) -> bool:
     """旧绑定是否可被收养为该通道的独立会话。
 
     条件：会话存在、没有任何通道标记、标题等于该通道的旧默认标题
@@ -219,7 +219,7 @@ def resolve_turn_session(
         return chat
 
     mode = _effective_mode(chat, cfg)
-    if mode == SESSION_MODE_DEDICATED and _legacy_adoptable(chat, channel, title):
+    if mode == SESSION_MODE_DEDICATED and _legacy_adoptable(chat, title):
         _stamp_marker(chat.workspace_uuid, chat.session_id, channel, account_id, chat_id)
         chat.pinned = True
         logger.info(
@@ -260,7 +260,7 @@ def peek_turn_session(
     mode = _effective_mode(chat, cfg)
     if mode == SESSION_MODE_DEDICATED:
         sid = newest_marked_session(chat.workspace_uuid, channel, account_id, chat_id)
-        if not sid and _legacy_adoptable(chat, channel, title):
+        if not sid and _legacy_adoptable(chat, title):
             return chat.session_id
         return sid
     return newest_visible_session(chat.workspace_uuid)
@@ -272,7 +272,6 @@ def ensure_session(
     cfg,
     *,
     session_title: str,
-    log_tag: str,
     channel: str,
     account_id: str = "",
 ) -> ChatState:

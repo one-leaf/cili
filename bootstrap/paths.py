@@ -25,8 +25,6 @@ deps_python_exe = os.path.join(DEPS_PYTHON_DIR, "python.exe")
 
 # 当前解释器就是 deps Python 时才算运行在托管环境里：site-packages 里的
 # 二进制扩展按 ABI 匹配，其它解释器下插入它的 site-packages 会污染 sys.path。
-deps_python_dir = DEPS_PYTHON_DIR
-deps_site_packages = os.path.join(DEPS_PYTHON_DIR, "Lib", "site-packages")
 running_in_deps = (
     os.path.exists(deps_python_exe)
     and os.path.normcase(os.path.realpath(sys.executable))

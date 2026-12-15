@@ -22,23 +22,6 @@ from core.tools.base import Tool, ToolResult
 class BrowserTool(Tool):
     # 内部动作分发器的稳定标识；导航审批规则按此名归档，改名会让旧 allow 规则失效。
     name = "browser"
-    search_keywords = ("浏览器", "网页", "网页操作", "chrome", "browser")
-    prompt_guidelines = (
-        "Use only when search results are insufficient or a real browser is needed (JS, login, anti-bot).",
-    )
-    description = """Connect to a real Chrome browser for sites that block bots or need JS rendering.
-
-Actions:
-- navigate (new tab, returns tab_index; localhost/private IP needs approval), snapshot/find (Playwright AI accessibility tree + stable refs), click/fill/type/press/hover/drag/upload/fill_form/select_option/scroll/extract/extract_table, download, dialogs, get_frames, cookies (get/clear/set), go_back/go_forward/reload, console/requests, screenshot, save_pdf, execute JS, get_text/get_links, wait_for, switch_tab/list_tabs/close_tab, reset.
-- click supports button='right'/'middle'; fill_form takes fields=[{ref, value}]; requests supports details/body; reset kills Chrome and restarts on the next action.
-- execute takes an expression; wrap statements containing a top-level `return` in an IIFE: `(() => { ... })()`.
-- get_cookies defaults to the current site, masks sensitive values, and refuses cross-site URLs.
-Element flow: snapshot → act by ref → refs stay valid until the page navigates; re-snapshot after navigation.
-Frames: iframe refs look like 'f1e2'; pass them directly to actions (no frame index needed).
-Tabs: navigate opens a tab; inactive tabs auto-close after 10 minutes; close_tab when done.
-Use web_search for simple lookups; use browser when results are insufficient or the site needs a real browser.
-"""
-
     @property
     def _session_key(self) -> str:
         """实时读取 session（runner 可在构造后 attach/切换会话）。"""
@@ -287,9 +270,8 @@ Use web_search for simple lookups; use browser when results are insufficient or 
                 return ToolResult("Error: 青少年模式已开启：浏览器上传需要家长授权。", error=True)
             # P1-23：upload 把本地文件内容交给网页（外传向量），与其他写工具
             # 一样接入路径审批门：工作区内放行，越界需审批/拒绝
-            resolved = path if os.path.isabs(path) else os.path.join(self.cwd, path)
             path, gate = PathFence(self._gate(), action="browser.upload").write_intent(
-                path, "browser.upload", resolved=resolved)
+                path, "browser.upload")
             if gate:
                 return gate
             return service.upload(ref, path, frame=frame, tab_index=tab_index)

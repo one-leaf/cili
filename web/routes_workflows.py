@@ -36,14 +36,19 @@ def _handle_error(exc: Exception) -> HTTPException:
 
 
 def _teen_guard() -> None:
-    from core.teen_mode import get_teen_mode
+    """青少年模式守卫：拒绝时写审计与计数（与 routes_cron 口径一致）。"""
+    from core.teen_mode import deny_message, get_teen_mode
 
-    teen = get_teen_mode()
-    if (teen.is_enabled()
-            and (teen.policy().get("workflows") or "deny") == "deny"
-            and not teen.is_unlocked()):
-        raise HTTPException(status_code=403,
-                            detail="青少年模式已开启：工作流修改与运行需要家长授权")
+    tm = get_teen_mode()
+    if not tm.is_enabled():
+        return
+    if (tm.policy().get("workflows") or "deny") != "deny":
+        return
+    if tm.is_unlocked():
+        return
+    tm.audit("deny", action="workflows_modify", source="web")
+    tm.record_denied("workflows_modify")
+    raise HTTPException(status_code=403, detail=deny_message("workflows_modify"))
 
 
 @router.get("/api/workspaces/{workspace_uuid}/workflows")

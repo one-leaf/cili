@@ -164,8 +164,7 @@ def _gen_context(block: dict, runner) -> str:
 def _gen_memory(block: dict, runner) -> str:
     """memory 块：检索指令 + 基础摘要 + 本机详细摘要。
 
-    目前每轮构建都重算目录指纹（读取 936 个条目的 frontmatter，约 160ms）；
-    后续在缓存失效阶段按目录指纹缓存，避免工具循环里重复扫描。
+    渲染结果由 ``prompt_sections._MEMORY_RENDER_CACHE`` 按文件 stat 签名缓存。
     """
     from .prompt_sections import build_memory_section
     active = as_turn_context(runner).active_tools or runner.tools

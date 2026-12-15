@@ -85,9 +85,7 @@
     "clock",
     "runtime_status"
   ],
-  "skills": [],
   "streaming": true,
   "mcp": false,
-  "max_epochs": 1,
   "max_iterations": 200
 }

@@ -61,6 +61,6 @@ def ensure_session(
 
     return _ensure(
         account, chat_id, cfg,
-        session_title=_store.session_title, log_tag=_store.log_tag,
+        session_title=_store.session_title,
         channel=_store.channel, account_id=account_id,
     )

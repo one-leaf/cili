@@ -151,7 +151,7 @@ def _extract_retry_after(body_text: str | None, headers) -> float | None:
             return None
         err = data.get("error") if isinstance(data.get("error"), dict) else {}
         for key in ("retry_after", "retry-after"):
-            val = err.get(key) if isinstance(err, dict) else None
+            val = err.get(key)
             if val is None:
                 val = data.get(key)
             if val is not None:
@@ -173,10 +173,7 @@ def _classify_429(body_text: str | None) -> tuple[str, bool, str | None, str | N
     lowered = (body_text or "").lower()
     if any(m in lowered for m in _NON_RETRYABLE_429_TEXT):
         return KIND_QUOTA, False, error_type, error_code
-    if tokens & _RETRYABLE_429_TOKENS:
-        return KIND_RATE_LIMIT, True, error_type, error_code
-    if any(m in lowered for m in _RETRYABLE_429_TEXT):
-        return KIND_RATE_LIMIT, True, error_type, error_code
+    # 其余（含命中 _RETRYABLE_429_*）均按限流处理
     return KIND_RATE_LIMIT, True, error_type, error_code
 
 
@@ -263,6 +260,15 @@ def _looks_like_mid_system_rejection(text: str) -> bool:
             or "'input': 'system'" in lowered
             or '"input": "system"' in lowered
         )
+    )
+
+
+def _http_error_info(kind: str, status: int, message: str, error_type: str | None,
+                     error_code: str | None, *, should_retry: bool = False) -> LLMErrorInfo:
+    return LLMErrorInfo(
+        kind=kind, status_code=status, message=message,
+        error_type=error_type, error_code=error_code,
+        should_retry=should_retry,
     )
 
 
@@ -357,22 +363,20 @@ def classify_llm_error(e: Exception, base_url: str = "") -> LLMErrorInfo:
                 info.retry_after_s = retry_after
             return info
         if status in (401, 403):
-            info = LLMErrorInfo(
-                kind=KIND_AUTH, status_code=status,
-                message=f"LLM API 认证失败 (HTTP {status})，请检查 API Key 是否正确",
-                error_type=error_type, error_code=error_code,
+            info = _http_error_info(
+                KIND_AUTH, status,
+                f"LLM API 认证失败 (HTTP {status})，请检查 API Key 是否正确",
+                error_type, error_code,
             )
         elif status == 402:
-            info = LLMErrorInfo(
-                kind=KIND_QUOTA, status_code=status,
-                message="LLM API 余额不足 (HTTP 402)，请充值或更换 API Key",
-                error_type=error_type, error_code=error_code,
+            info = _http_error_info(
+                KIND_QUOTA, status, "LLM API 余额不足 (HTTP 402)，请充值或更换 API Key",
+                error_type, error_code,
             )
         elif status == 413:
-            info = LLMErrorInfo(
-                kind=KIND_CONTEXT_LENGTH, status_code=status,
-                message="LLM 请求体过大 (HTTP 413)，上下文过长",
-                error_type=error_type, error_code=error_code,
+            info = _http_error_info(
+                KIND_CONTEXT_LENGTH, status, "LLM 请求体过大 (HTTP 413)，上下文过长",
+                error_type, error_code,
             )
         elif status == 429:
             kind, should_retry, _, _ = _classify_429(body_text)
@@ -386,45 +390,42 @@ def classify_llm_error(e: Exception, base_url: str = "") -> LLMErrorInfo:
                 message = "LLM API 请求过于频繁 (HTTP 429)，上游限流"
             if detail:
                 message = f"{message}: {detail}"
-            info = LLMErrorInfo(
-                kind=kind, status_code=status, message=message,
-                error_type=error_type, error_code=error_code,
+            info = _http_error_info(
+                kind, status, message, error_type, error_code,
                 should_retry=should_retry,
             )
         elif status >= 500:
-            info = LLMErrorInfo(
-                kind=KIND_SERVER, status_code=status,
-                message=f"LLM 服务器错误 (HTTP {status}): {body_text[:200]}",
-                error_type=error_type, error_code=error_code,
-                should_retry=True,
+            info = _http_error_info(
+                KIND_SERVER, status,
+                f"LLM 服务器错误 (HTTP {status}): {body_text[:200]}",
+                error_type, error_code, should_retry=True,
             )
         elif status == 400 and _looks_like_mid_system_rejection(body_text):
             # 已决定：直接报错，不做运行时降级（见上下文注入设计 5.10.11）
-            info = LLMErrorInfo(
-                kind=KIND_BAD_REQUEST, status_code=status,
-                message=(
+            info = _http_error_info(
+                KIND_BAD_REQUEST, status,
+                (
                     "该模型不支持中途 system 消息（动态环境/事件需要），"
                     "请更换模型。"
                     f"原始错误: {body_text[:300]}"
                 ),
-                error_type="mid_system_unsupported", error_code=error_code,
+                "mid_system_unsupported", error_code,
             )
         elif status == 400 and _looks_like_image_rejection(body_text):
-            info = LLMErrorInfo(
-                kind=KIND_BAD_REQUEST, status_code=status,
-                message=(
+            info = _http_error_info(
+                KIND_BAD_REQUEST, status,
+                (
                     "LLM 拒绝了请求中的图片 (HTTP 400)：单图 base64 需 ≤5MB，"
                     "多图时单边尺寸与图片数量也有上限。"
                     "请减少单次图片数量或降低分辨率。"
                     f"原始错误: {body_text[:300]}"
                 ),
-                error_type=error_type, error_code=error_code,
+                error_type, error_code,
             )
         else:
-            info = LLMErrorInfo(
-                kind=KIND_BAD_REQUEST, status_code=status,
-                message=f"LLM 错误 {status}: {body_text[:200]}",
-                error_type=error_type, error_code=error_code,
+            info = _http_error_info(
+                KIND_BAD_REQUEST, status, f"LLM 错误 {status}: {body_text[:200]}",
+                error_type, error_code,
             )
         if retry_after is not None:
             info.retry_after_s = retry_after

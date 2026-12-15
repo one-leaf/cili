@@ -10,6 +10,10 @@ from core.tool_limits import READ_MAX_CHARS_PER_LINE, READ_MAX_OUTPUT_TOKENS
 from core.tools.base import Tool, ToolResult
 
 
+def _max_output_tokens(default: int) -> int:
+    return int(os.environ.get("CILI_FILE_READ_MAX_OUTPUT_TOKENS", str(default)))
+
+
 class ReadTool(Tool):
     name = "read"
     concurrency_safe = True
@@ -124,7 +128,7 @@ class ReadTool(Tool):
             output = "".join(parts)
 
             # Token 预算截断（保留开头+结尾，中间用标记替代）
-            max_tokens = int(os.environ.get("CILI_FILE_READ_MAX_OUTPUT_TOKENS", str(self.MAX_OUTPUT_TOKENS)))
+            max_tokens = _max_output_tokens(self.MAX_OUTPUT_TOKENS)
             output = self.truncate_middle(output, max_tokens)
 
             # 如果仍然超长（极端情况），再按字符截断
@@ -209,7 +213,7 @@ class ReadTool(Tool):
                 return result
 
             # Token budget truncation
-            max_tokens = int(os.environ.get("CILI_FILE_READ_MAX_OUTPUT_TOKENS", str(self.MAX_OUTPUT_TOKENS)))
+            max_tokens = _max_output_tokens(self.MAX_OUTPUT_TOKENS)
             return ToolResult(
                 self.truncate_middle(result, max_tokens),
                 meta={"pages": len(page_list)},

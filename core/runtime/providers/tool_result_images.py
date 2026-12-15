@@ -14,8 +14,8 @@ import hashlib
 from pathlib import Path
 
 from core.image_pipeline import (
-    DEFAULT_MAX_BYTES,
     normalize_image_block,
+    read_image_budget,
     write_tool_image_sidecar,
 )
 from core.kernel.turn_context import as_turn_context
@@ -27,14 +27,12 @@ def image_settings(runner) -> dict:
     """读取 ``setting.json -> images`` 里与工具结果相关的参数。"""
     runner = as_turn_context(runner)
     cfg = getattr(runner.config, "images", None)
-    request_target = int(
-        getattr(cfg, "request_image_max_bytes", DEFAULT_MAX_BYTES) or DEFAULT_MAX_BYTES
-    )
+    max_dimension, target_bytes, jpeg_quality = read_image_budget(runner.config)
     return {
-        "max_dimension": int(getattr(cfg, "max_dimension", 4096) or 4096),
+        "max_dimension": max_dimension,
         # DeepSeek 单图编码目标 2 MiB；不允许超过 image_pipeline 的默认目标
-        "target_bytes": max(1, min(request_target, DEFAULT_MAX_BYTES)),
-        "jpeg_quality": int(getattr(cfg, "jpeg_quality", 85) or 85),
+        "target_bytes": target_bytes,
+        "jpeg_quality": jpeg_quality,
         "per_result_limit": max(
             1, int(getattr(cfg, "max_images_per_tool_result", 8) or 8)
         ),

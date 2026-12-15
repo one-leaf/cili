@@ -1034,7 +1034,6 @@ def _run_consolidation_for_journal(
 
         if not isinstance(ops, list):
             ops = []
-        ops = _bind_op_cursors(ops, pending)
         pending_cursors = {int(r.get("cursor", 0)) for r in pending}
         covered = {_op_cursor(op) for op in ops if _op_cursor(op) in pending_cursors}
         unhandled = sorted(pending_cursors - covered)

@@ -1,6 +1,6 @@
 """会话时间线：只读 messages.jsonl + meta.json，生成 Git 风格事件列表。
 
-设计见 workspace/default/session-about-timeline-design-2026-11-14.md。
+设计见 workspaces/default/session-about-timeline-design-2026-11-14.md。
 不读取 index.json，不兼容推断旧会话的压缩信息。
 """
 

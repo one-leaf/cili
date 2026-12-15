@@ -67,19 +67,9 @@ def migrate_workspace_paths_relative(workspaces_json: Path,
     return found
 
 
-def migrate_placeholder_meta(workspaces_json: Path, get_data_dir) -> int:
-    """会话占位标记 ``completed`` → ``ask_user_completed``（旧会话一次性重写）。
-
-    block 级 _meta 实际存在 index.json 的 commits[].blocks；messages.jsonl
-    只存内容历史。两处都扫一遍兼容更老的格式。幂等（新键存在即跳过）。
-    """
-    changed = 0
-    try:
-        entries = json.loads(Path(workspaces_json).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return 0
-    if not isinstance(entries, list):
-        return 0
+def _iter_workspace_sessions(workspaces_json: Path, get_data_dir):
+    """遍历 workspaces.json 中所有工作区的既有会话目录，产出 ``(uuid, session_dir)``。"""
+    entries = _load_workspaces_entries(workspaces_json)
     for entry in entries:
         if not isinstance(entry, dict):
             continue
@@ -87,12 +77,30 @@ def migrate_placeholder_meta(workspaces_json: Path, get_data_dir) -> int:
         if not sessions_dir.is_dir():
             continue
         for session_dir in sessions_dir.iterdir():
-            if not session_dir.is_dir():
-                continue
-            if _rewrite_index_json(session_dir / INDEX_FILE):
-                changed += 1
-            if _rewrite_messages_jsonl(session_dir / "messages.jsonl"):
-                changed += 1
+            if session_dir.is_dir():
+                yield entry.get("uuid", ""), session_dir
+
+
+def _load_workspaces_entries(workspaces_json: Path) -> list:
+    try:
+        entries = json.loads(Path(workspaces_json).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    return entries if isinstance(entries, list) else []
+
+
+def migrate_placeholder_meta(workspaces_json: Path, get_data_dir) -> int:
+    """会话占位标记 ``completed`` → ``ask_user_completed``（旧会话一次性重写）。
+
+    block 级 _meta 实际存在 index.json 的 commits[].blocks；messages.jsonl
+    只存内容历史。两处都扫一遍兼容更老的格式。幂等（新键存在即跳过）。
+    """
+    changed = 0
+    for _uuid, session_dir in _iter_workspace_sessions(workspaces_json, get_data_dir):
+        if _rewrite_index_json(session_dir / INDEX_FILE):
+            changed += 1
+        if _rewrite_messages_jsonl(session_dir / "messages.jsonl"):
+            changed += 1
     return changed
 
 
@@ -122,25 +130,11 @@ def migrate_session_meta_completed(workspaces_json: Path, get_data_dir) -> int:
     幂等：第二次运行已无 ``completed`` 键，返回 0。
     """
     changed = 0
-    try:
-        entries = json.loads(Path(workspaces_json).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return 0
-    if not isinstance(entries, list):
-        return 0
-    for entry in entries:
-        if not isinstance(entry, dict):
-            continue
-        sessions_dir = Path(get_data_dir(entry.get("uuid", ""))) / "sessions"
-        if not sessions_dir.is_dir():
-            continue
-        for session_dir in sessions_dir.iterdir():
-            if not session_dir.is_dir():
-                continue
-            if _rewrite_index_json(session_dir / INDEX_FILE, _retire_completed):
-                changed += 1
-            if _rewrite_messages_jsonl(session_dir / "messages.jsonl", _retire_completed):
-                changed += 1
+    for _uuid, session_dir in _iter_workspace_sessions(workspaces_json, get_data_dir):
+        if _rewrite_index_json(session_dir / INDEX_FILE, _retire_completed):
+            changed += 1
+        if _rewrite_messages_jsonl(session_dir / "messages.jsonl", _retire_completed):
+            changed += 1
     return changed
 
 
@@ -314,46 +308,44 @@ def migrate_chatgpt_oauth_naming(global_config_path: Path) -> bool:
     return changed
 
 
+def _map_session_channel(workspaces_json: Path, get_data_dir, mapping: dict[str, str]) -> int:
+    """把会话 metadata 的 ``channel`` / ``interface`` 按映射表改写，返回改动文件数。"""
+    changed = 0
+    for _uuid, session_dir in _iter_workspace_sessions(workspaces_json, get_data_dir):
+        meta_path = session_dir / "meta.json"
+        if not meta_path.is_file():
+            continue
+        try:
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(meta, dict):
+            continue
+        metadata = meta.get("metadata")
+        if not isinstance(metadata, dict):
+            continue
+        touched = False
+        for key in ("channel", "interface"):
+            value = metadata.get(key)
+            if not isinstance(value, str):
+                continue
+            mapped = mapping.get(value)
+            if mapped is not None:
+                metadata[key] = mapped
+                touched = True
+        if touched:
+            atomic_write_text(meta_path, json.dumps(meta, ensure_ascii=False, indent=2))
+            changed += 1
+    return changed
+
+
 def migrate_tui_channel(workspaces_json: Path, get_data_dir) -> int:
     """历史步骤：旧会话 metadata 的通道/档案名 `tui` → `cli`。
 
     CLI 客户端移除后，``migrate_cli_channel_to_web`` 会紧接着把 ``cli`` 统一
     归到 ``web``；保留本步骤是为了让尚未跑过它的旧安装按原顺序迁移。
     """
-    changed = 0
-    try:
-        entries = json.loads(Path(workspaces_json).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return 0
-    if not isinstance(entries, list):
-        return 0
-    for entry in entries:
-        if not isinstance(entry, dict):
-            continue
-        sessions_dir = Path(get_data_dir(entry.get("uuid", ""))) / "sessions"
-        if not sessions_dir.is_dir():
-            continue
-        for meta_path in sessions_dir.glob("*/meta.json"):
-            try:
-                meta = json.loads(meta_path.read_text(encoding="utf-8"))
-            except (OSError, ValueError):
-                continue
-            if not isinstance(meta, dict):
-                continue
-            metadata = meta.get("metadata")
-            if not isinstance(metadata, dict):
-                continue
-            touched = False
-            for key in ("channel", "interface"):
-                if metadata.get(key) == "tui":
-                    metadata[key] = "cli"
-                    touched = True
-            if touched:
-                atomic_write_text(
-                    meta_path, json.dumps(meta, ensure_ascii=False, indent=2)
-                )
-                changed += 1
-    return changed
+    return _map_session_channel(workspaces_json, get_data_dir, {"tui": "cli"})
 
 
 def migrate_cli_channel_to_web(workspaces_json: Path, get_data_dir) -> int:
@@ -362,40 +354,7 @@ def migrate_cli_channel_to_web(workspaces_json: Path, get_data_dir) -> int:
     与 ``migrate_tui_channel`` 配合：更早的 ``tui`` 先被改为 ``cli``，本步骤
     再统一归到 ``web``；已运行过旧步骤的安装也会执行本步骤。幂等。
     """
-    changed = 0
-    try:
-        entries = json.loads(Path(workspaces_json).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return 0
-    if not isinstance(entries, list):
-        return 0
-    for entry in entries:
-        if not isinstance(entry, dict):
-            continue
-        sessions_dir = Path(get_data_dir(entry.get("uuid", ""))) / "sessions"
-        if not sessions_dir.is_dir():
-            continue
-        for meta_path in sessions_dir.glob("*/meta.json"):
-            try:
-                meta = json.loads(meta_path.read_text(encoding="utf-8"))
-            except (OSError, ValueError):
-                continue
-            if not isinstance(meta, dict):
-                continue
-            metadata = meta.get("metadata")
-            if not isinstance(metadata, dict):
-                continue
-            touched = False
-            for key in ("channel", "interface"):
-                if metadata.get(key) in ("cli", "tui"):
-                    metadata[key] = "web"
-                    touched = True
-            if touched:
-                atomic_write_text(
-                    meta_path, json.dumps(meta, ensure_ascii=False, indent=2)
-                )
-                changed += 1
-    return changed
+    return _map_session_channel(workspaces_json, get_data_dir, {"cli": "web", "tui": "web"})
 
 
 _LEGACY_FILE_URL_PREFIXES = ("/api/workspace/files/", "/api/workspace/")
@@ -408,22 +367,11 @@ def migrate_legacy_file_urls(workspaces_json: Path, get_data_dir) -> int:
     ``/api/workspaces/{uuid}/files/...``，扫描 messages.jsonl。
     """
     changed = 0
-    try:
-        entries = json.loads(Path(workspaces_json).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return 0
-    if not isinstance(entries, list):
-        return 0
-    for entry in entries:
-        if not isinstance(entry, dict):
-            continue
-        uuid = str(entry.get("uuid") or "")
+    for uuid, session_dir in _iter_workspace_sessions(workspaces_json, get_data_dir):
+        uuid = str(uuid or "")
         if not uuid:
             continue
-        sessions_dir = Path(get_data_dir(uuid)) / "sessions"
-        if not sessions_dir.is_dir():
-            continue
-        for jsonl in sessions_dir.glob("*/messages.jsonl"):
+        for jsonl in session_dir.glob("messages.jsonl"):
             try:
                 text = jsonl.read_text(encoding="utf-8")
             except (OSError, UnicodeDecodeError):
@@ -441,7 +389,6 @@ def migrate_legacy_file_urls(workspaces_json: Path, get_data_dir) -> int:
                 atomic_write_text(jsonl, new_text)
                 changed += 1
     return changed
-
 
 def migrate_mcp_servers_to_workspace(global_config_path: Path,
                                      workspaces_json: Path,

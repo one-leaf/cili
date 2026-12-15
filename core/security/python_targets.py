@@ -577,12 +577,6 @@ def _target_names(target: ast.AST) -> list[str]:
     return []
 
 
-def _assign_names(node: ast.AST) -> list[str]:
-    """赋值语句被赋值的变量名（含元组/解包目标）。"""
-    targets = node.targets if isinstance(node, ast.Assign) else [getattr(node, "target", None)]
-    return [name for t in targets for name in _target_names(t)]
-
-
 def collect_python_targets(code: str, cwd: str) -> list[PathTarget]:
     """AST 收集 python 代码中的写/删目标（语法错误返回空列表）。"""
     try:

@@ -141,7 +141,7 @@ class InboundHandler:
             return
         key, runner, chat, _workspace_dir = prepared
 
-        async def _before(errors) -> None:
+        async def _before(_errors) -> None:
             # 回合内先亮出「正在输入…」——微信侧唯一的进度信号（sink 在回合末停）
             if self._rt.typing is not None:
                 await self._rt.typing.start(user_id, self._rt.tokens.token(user_id))

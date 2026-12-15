@@ -369,7 +369,6 @@ def _unique(table: dict[str, Command]) -> list[Command]:
 
 def build_commands(
     *,
-    channel: str,
     session_title: str,
     status_owner_label: str,
     save_state,

@@ -13,7 +13,7 @@
 - **不污染统计**：不调 ``_update_usage``、不写 ``_last_server_usage``、不经过
   ``_capture_request_prefix``，否则 ``/context`` 面板会被标题调用混入。
 
-调用方（``core/turn_hooks``）负责判断触发时机与写回会话。
+调用方（``core/turn/turn_hooks.py``）负责判断触发时机与写回会话。
 """
 
 from __future__ import annotations

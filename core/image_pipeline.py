@@ -49,6 +49,22 @@ DEFAULT_MAX_BYTES = 2 * 1024 * 1024  # 2 MiB（原始编码字节）
 DEFAULT_JPEG_QUALITY = 85
 
 
+def read_image_budget(config) -> tuple[int, int, int]:
+    """读取 ``config.images`` 的 ``(max_dimension, target_bytes, jpeg_quality)``。"""
+    images_cfg = getattr(config, "images", None)
+    max_dimension = int(
+        getattr(images_cfg, "max_dimension", DEFAULT_MAX_DIMENSION) or DEFAULT_MAX_DIMENSION
+    )
+    request_target = int(
+        getattr(images_cfg, "request_image_max_bytes", DEFAULT_MAX_BYTES) or DEFAULT_MAX_BYTES
+    )
+    target_bytes = max(1, min(request_target, DEFAULT_MAX_BYTES))
+    jpeg_quality = int(
+        getattr(images_cfg, "jpeg_quality", DEFAULT_JPEG_QUALITY) or DEFAULT_JPEG_QUALITY
+    )
+    return max_dimension, target_bytes, jpeg_quality
+
+
 def _ext_for_mime(mime: str) -> str:
     return _MIME_EXTS.get((mime or "").split(";", 1)[0].strip().lower(), ".img")
 
@@ -817,19 +833,10 @@ def normalize_image_block(
 
     用于工具结果与请求投影：保证发往服务端的图片满足尺寸/体积上限。
     """
-    if hasattr(block, "data"):
-        data_b64 = str(getattr(block, "data", "") or "")
-        media_type = str(getattr(block, "mime_type", "") or "image/png")
-        is_object = True
-    elif isinstance(block, dict):
-        source = block.get("source")
-        if not isinstance(source, dict):
-            return None
-        data_b64 = str(source.get("data") or "")
-        media_type = str(source.get("media_type") or "image/png")
-        is_object = False
-    else:
+    source_fields = _extract_image_source(block)
+    if source_fields is None:
         return None
+    data_b64, media_type, is_object = source_fields
     normalized = normalize_base64_image(
         data_b64, media_type,
         max_dimension=max_dimension, max_bytes=max_bytes, jpeg_quality=jpeg_quality,
@@ -843,6 +850,49 @@ def normalize_image_block(
     else:
         block["source"] = {"type": "base64", "media_type": mime, "data": b64}
     return payload, mime, width, height
+
+
+def _extract_image_source(block: Any) -> tuple[str, str, bool] | None:
+    """提取图片块的 ``(data_b64, media_type, is_object)``；不支持的形态返回 None。"""
+    if hasattr(block, "data"):
+        return (
+            str(getattr(block, "data", "") or ""),
+            str(getattr(block, "mime_type", "") or "image/png"),
+            True,
+        )
+    if isinstance(block, dict):
+        source = block.get("source")
+        if not isinstance(source, dict):
+            return None
+        return (
+            str(source.get("data") or ""),
+            str(source.get("media_type") or "image/png"),
+            False,
+        )
+    return None
+
+
+def _image_ref_meta(
+    path: Path,
+    workspace_dir: Path | None,
+    media_type: str,
+    digest: str,
+    width: int | None,
+    height: int | None,
+) -> dict[str, Any]:
+    rel = str(path)
+    if workspace_dir is not None:
+        try:
+            rel = path.relative_to(workspace_dir).as_posix()
+        except ValueError:
+            rel = str(path)
+    return {
+        "path": rel,
+        "media_type": media_type,
+        "width": width,
+        "height": height,
+        "attachment_id": f"sha256:{digest}",
+    }
 
 
 def save_image_payload(
@@ -862,19 +912,7 @@ def save_image_payload(
     uploads_dir.mkdir(parents=True, exist_ok=True)
     path = uploads_dir / name
     path.write_bytes(payload)
-    rel = str(path)
-    if workspace_dir is not None:
-        try:
-            rel = path.relative_to(workspace_dir).as_posix()
-        except ValueError:
-            rel = str(path)
-    return {
-        "path": rel,
-        "media_type": mime,
-        "width": width,
-        "height": height,
-        "attachment_id": f"sha256:{digest}",
-    }
+    return _image_ref_meta(path, workspace_dir, mime, digest, width, height)
 
 
 def write_tool_image_sidecar(
@@ -894,15 +932,10 @@ def write_tool_image_sidecar(
     ``payload`` 已由调用方归一化时直接复用，避免二次解码/重编码。
     """
     if payload is None:
-        if hasattr(block, "data"):
-            data_b64 = getattr(block, "data", "")
-            media_type = getattr(block, "mime_type", "") or "image/png"
-        elif isinstance(block, dict):
-            source = block.get("source") or {}
-            data_b64 = str(source.get("data") or "")
-            media_type = str(source.get("media_type") or "image/png")
-        else:
+        source_fields = _extract_image_source(block)
+        if source_fields is None:
             return None
+        data_b64, media_type, _is_object = source_fields
         if not data_b64:
             return None
         try:
@@ -925,19 +958,7 @@ def write_tool_image_sidecar(
     attachments.mkdir(parents=True, exist_ok=True)
     path = attachments / f"{safe_id}-{image_index}{suffix}"
     path.write_bytes(payload)
-    rel = str(path)
-    if workspace_dir is not None:
-        try:
-            rel = path.relative_to(workspace_dir).as_posix()
-        except ValueError:
-            rel = str(path)
-    return {
-        "path": rel,
-        "media_type": mime,
-        "width": width,
-        "height": height,
-        "attachment_id": f"sha256:{digest}",
-    }
+    return _image_ref_meta(path, workspace_dir, mime, digest, width, height)
 
 
 def ensure_user_image_meta(

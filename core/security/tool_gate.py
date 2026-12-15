@@ -52,6 +52,7 @@ class ToolGate:
         self.store = store
         self.rules = rules
         self._resolver = resolver
+        self._path_policy: PathPolicy | None = None
 
     # ── 依赖 ──────────────────────────────────────────────────────
 
@@ -65,17 +66,28 @@ class ToolGate:
         return self._resolver
 
     def path_policy(self) -> PathPolicy:
-        """本工具工作区（= cwd）的路径权限判定器。"""
-        return PathPolicy(
-            workspace_root=self.cwd, cwd=self.cwd,
-            permission_policy=self.policy(),
-            permission_store=self.store,
-            permission_rules=self.rules,
-        )
+        """本工具工作区（= cwd）的路径权限判定器（懒构造后缓存）。"""
+        if self._path_policy is None:
+            self._path_policy = PathPolicy(
+                workspace_root=self.cwd, cwd=self.cwd,
+                permission_policy=self.policy(),
+                permission_store=self.store,
+                permission_rules=self.rules,
+            )
+        return self._path_policy
 
     def has_channel(self) -> bool:
         """是否有用户审批通道（共享 PermissionStore）。独立工具 fail-closed。"""
         return self.store is not None
+
+    @staticmethod
+    def _approval_result(approval: dict) -> ToolResult:
+        """构造审批占位结果（await approval，附权限元数据）。"""
+        return ToolResult(
+            permission_placeholder_text(approval),
+            conclusion=Await(kind="approval"),
+            meta={META_KEY: approval},
+        )
 
     # ── 解析 ──────────────────────────────────────────────────────
 
@@ -171,11 +183,7 @@ class ToolGate:
             approval = policy.permission_meta(pending, tool=self.tool)
             approval["targets"] = [policy.target_evidence(t) for t in targets]
             approval["findings"] = []
-            return ToolResult(
-                permission_placeholder_text(approval),
-                conclusion=Await(kind="approval"),
-                meta={META_KEY: approval},
-            )
+            return self._approval_result(approval)
         return None
 
     def read(self, paths: list[str]) -> ToolResult | None:
@@ -203,11 +211,7 @@ class ToolGate:
             approval = policy.permission_meta(pending, tool=self.tool)
             approval["targets"] = [policy.target_evidence(t) for t in targets]
             approval["findings"] = []
-            return ToolResult(
-                permission_placeholder_text(approval),
-                conclusion=Await(kind="approval"),
-                meta={META_KEY: approval},
-            )
+            return self._approval_result(approval)
         return None
 
     def pending_meta(
@@ -260,11 +264,7 @@ class ToolGate:
             if verdict.action == "deny":
                 return ToolResult(denied_rule_text(approval, verdict.rule), error=True)
             return ToolResult(no_channel_text(approval), error=True)
-        return ToolResult(
-            permission_placeholder_text(approval),
-            conclusion=Await(kind="approval"),
-            meta={META_KEY: approval},
-        )
+        return self._approval_result(approval)
 
     # ── 命令 / 脚本 / URL 门 ──────────────────────────────────────
 
@@ -410,11 +410,7 @@ class ToolGate:
             approval["dynamic_kind"] = dynamic_kind
         if scope_key:
             approval["scope_key"] = scope_key
-        return ToolResult(
-            permission_placeholder_text(approval),
-            conclusion=Await(kind="approval"),
-            meta={META_KEY: approval},
-        )
+        return self._approval_result(approval)
 
     # ── 青少年门 ──────────────────────────────────────────────────
 

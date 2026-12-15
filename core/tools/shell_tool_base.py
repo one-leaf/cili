@@ -160,20 +160,9 @@ class ShellToolBase(ShellMixin, BackgroundMixin, Tool):
         """Execute a shell command or manage background tasks."""
         effective_action = action or "run"
 
-        if effective_action == "list":
-            return self._list_background_tasks()
-        if effective_action == "read":
-            if not task_id:
-                return ToolResult("Error: action='read' requires 'task_id' parameter (e.g. 'bg-1')", error=True)
-            return self._read_background_task(task_id)
-        if effective_action == "kill":
-            if not task_id:
-                return ToolResult("Error: action='kill' requires 'task_id' parameter (e.g. 'bg-1')", error=True)
-            return self._kill_background_task(task_id)
-        if effective_action == "write_stdin":
-            if not task_id:
-                return ToolResult("Error: action='write_stdin' requires 'task_id' and 'text' parameters", error=True)
-            return self._write_stdin_to_task(task_id, text or "")
+        bg_result = self._dispatch_background_action(effective_action, task_id, text)
+        if bg_result is not None:
+            return bg_result
 
         if not command:
             return ToolResult("Error: command is required", error=True)

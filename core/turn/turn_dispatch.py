@@ -79,11 +79,14 @@ def prepare_turn(
 
     注入有竞态：占位符可能已消失，此时回退为普通消息。
     """
+    resolved_input = user_input if user_input is not None else content
+    permission_store = getattr(runner, "permission_store", None)
+    permission_rules = getattr(runner, "permission_rules", None)
     pending_id = None
     kind = None
     if content:
         classified = classify_pending(
-            runner.session, getattr(runner, "permission_store", None))
+            runner.session, permission_store)
         if classified is not None:
             kind, pending_id = classified
 
@@ -92,24 +95,24 @@ def prepare_turn(
         if pending is not None and is_expired(pending):
             apply_answer(
                 runner.session, pending_id, text=content,
-                permission_store=getattr(runner, "permission_store", None),
-                permission_rules=getattr(runner, "permission_rules", None),
+                permission_store=permission_store,
+                permission_rules=permission_rules,
             )
             logger.info("[turn_dispatch] 审批已过期并结算，本次输入按普通消息处理")
             return PreparedTurn(runner=runner, mode="run",
-                                user_input=user_input if user_input is not None else content)
+                                user_input=resolved_input)
 
         if not is_decision_text(content):
             # 有待答审批卡时，普通指令不能被「未知文本=拒绝」吞掉；保留卡片，
             # 让用户先处理它，或把这条输入当作新回合正常执行。
             logger.info("[turn_dispatch] 审批卡待答，本次输入不是决定，按普通消息处理")
             return PreparedTurn(runner=runner, mode="run",
-                                user_input=user_input if user_input is not None else content)
+                                user_input=resolved_input)
         decision = decision_from_text(content)
         outcome = apply_answer(
             runner.session, pending_id, decision=decision,
-            permission_store=getattr(runner, "permission_store", None),
-            permission_rules=getattr(runner, "permission_rules", None),
+            permission_store=permission_store,
+            permission_rules=permission_rules,
         )
         if outcome == "aborted":
             return PreparedTurn(
@@ -121,7 +124,7 @@ def prepare_turn(
         if outcome == "expired":
             # 超时结算完成：本次输入是用户的新消息，不能被旧审批吞掉
             return PreparedTurn(runner=runner, mode="run",
-                                user_input=user_input if user_input is not None else content)
+                                user_input=resolved_input)
         if outcome == "answered":
             return PreparedTurn(
                 runner=runner,
@@ -132,14 +135,14 @@ def prepare_turn(
         # 竞态：占位符已消失，回退普通消息
         logger.info("[turn_dispatch] 审批占位符已消失，回退为普通消息")
         return PreparedTurn(runner=runner, mode="run",
-                            user_input=user_input if user_input is not None else content)
+                            user_input=resolved_input)
 
     if pending_id and kind == "question":
         answer = build_other_answer(runner.session, pending_id, content)
         outcome = apply_answer(
             runner.session, pending_id, text=answer,
-            permission_store=getattr(runner, "permission_store", None),
-            permission_rules=getattr(runner, "permission_rules", None),
+            permission_store=permission_store,
+            permission_rules=permission_rules,
         )
         if outcome == "answered":
             return PreparedTurn(
@@ -151,7 +154,7 @@ def prepare_turn(
         # 竞态：占位符已消失，回退普通消息
         logger.info("[turn_dispatch] ask_user 占位符已消失，回退为普通消息")
 
-    return PreparedTurn(runner=runner, mode="run", user_input=user_input if user_input is not None else content)
+    return PreparedTurn(runner=runner, mode="run", user_input=resolved_input)
 
 
 def execute_turn(

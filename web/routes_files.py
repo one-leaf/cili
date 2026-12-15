@@ -52,14 +52,18 @@ def _workspace_info_or_404(workspace_uuid: str) -> dict:
     return info
 
 
-def require_workspace_root(workspace_uuid: str) -> Path:
-    """取工作区目录；目录缺失或不存在时 404。"""
-    info = _workspace_info_or_404(workspace_uuid)
+def _workspace_root_from_info(info: dict) -> Path:
+    """从工作区索引条目取目录；目录缺失或不存在时 404。"""
     directory = info.get("directory", "")
     path = Path(directory)
     if not directory or not path.exists():
         raise HTTPException(status_code=404, detail="Workspace directory not found")
     return path
+
+
+def require_workspace_root(workspace_uuid: str) -> Path:
+    """取工作区目录；目录缺失或不存在时 404。"""
+    return _workspace_root_from_info(_workspace_info_or_404(workspace_uuid))
 
 # 单次上传文件大小上限
 _MAX_UPLOAD_SIZE = 100 * 1024 * 1024  # 100 MB
@@ -577,7 +581,7 @@ def delete_files(request: FileDeleteRequest, request_raw: Request = None):
     Returns:
         Deletion result
     """
-    _workspace_info_or_404(request.workspace_uuid)
+    info = _workspace_info_or_404(request.workspace_uuid)
 
     # 青少年模式：文件删除可由家长锁定（默认放开——正常写代码需要删文件）
     tm = get_teen_mode()
@@ -586,7 +590,7 @@ def delete_files(request: FileDeleteRequest, request_raw: Request = None):
         tm.record_denied("file_delete")
         raise HTTPException(status_code=403, detail=deny_message("file_delete"))
 
-    workspace_dir = require_workspace_root(request.workspace_uuid)
+    workspace_dir = _workspace_root_from_info(info)
 
     deleted = []
     errors = []
@@ -741,7 +745,7 @@ def open_in_explorer(request: OpenInExplorerRequest, request_raw: Request = None
     目录直接打开；文件用 /select 定位。仅限本机调用（与 /api/fs/browse 同）；
     青少年模式开启且未全局解锁时拒绝——资源管理器可越出工作区浏览整盘。
     """
-    _workspace_info_or_404(request.workspace_uuid)
+    info = _workspace_info_or_404(request.workspace_uuid)
 
     client_ip = require_localhost(request_raw, "Access denied: open_in_explorer is localhost-only")
 
@@ -751,7 +755,7 @@ def open_in_explorer(request: OpenInExplorerRequest, request_raw: Request = None
         tm.record_denied("open_in_explorer")
         raise HTTPException(status_code=403, detail="青少年模式已开启：不允许打开系统资源管理器")
 
-    workspace_dir = require_workspace_root(request.workspace_uuid)
+    workspace_dir = _workspace_root_from_info(info)
     workspace_root = workspace_dir.resolve()
 
     target = (workspace_dir / request.path).resolve() if request.path else workspace_root
@@ -786,7 +790,7 @@ def open_file(request: OpenFileRequest, request_raw: Request = None):
     与 /api/open-in-explorer 同样限本机调用，青少年模式下拒绝。
     仅允许 Office 扩展名，避免用默认程序执行工作区里的任意可执行文件。
     """
-    _workspace_info_or_404(request.workspace_uuid)
+    info = _workspace_info_or_404(request.workspace_uuid)
 
     client_ip = require_localhost(request_raw, "Access denied: open_file is localhost-only")
 
@@ -796,7 +800,7 @@ def open_file(request: OpenFileRequest, request_raw: Request = None):
         tm.record_denied("open_file")
         raise HTTPException(status_code=403, detail="青少年模式已开启：不允许用外部程序打开文件")
 
-    workspace_dir = require_workspace_root(request.workspace_uuid)
+    workspace_dir = _workspace_root_from_info(info)
     workspace_root = workspace_dir.resolve()
 
     if not request.path.strip():

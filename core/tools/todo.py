@@ -87,18 +87,6 @@ class TodoWriteTool(Tool):
         "required": ["todos"]
     }
 
-    def __init__(
-        self,
-        cwd: str = ".",
-        workspace_uuid: str = "",
-        session=None,
-        permission_rules=None,
-    ):
-        super().__init__(
-            cwd, workspace_uuid, session,
-            permission_rules=permission_rules,
-        )
-
     def execute(self, **kwargs: Any) -> ToolResult:
         """Execute the todo_write tool.
 

@@ -25,6 +25,7 @@ from contextlib import suppress
 from typing import Any
 
 from core.interfaces.common.ask_user import render_questions
+from core.interfaces.common.sink import BaseSink
 from core.interfaces.wechat.protocol import WechatApiError, WechatAuthError
 from core.interfaces.wechat.runtime import WechatRuntime
 from core.interfaces.wechat.sanitize import sanitize_wechat_text
@@ -39,7 +40,7 @@ logger = logging.getLogger(__name__)
 PROGRESS_CHECKPOINTS = (1, 2, 4, 8, 16, 32, 64)
 
 
-class WechatSink:
+class WechatSink(BaseSink):
     """一次微信回合的输出接收端（工具进度节拍 + 正文缓冲 + 回合末切分发送）。"""
 
     def __init__(
@@ -51,7 +52,7 @@ class WechatSink:
     ) -> None:
         self._rt = runtime
         self._user_id = user_id
-        self._base = base or OutputSink()
+        super().__init__(base=base)
 
         self._buffer = ""              # 累积正文（只含回答与 ask_user，不含工具轨迹）
         self._tool_count = 0           # 本回合累计工具调用次数
@@ -73,9 +74,7 @@ class WechatSink:
         with self._lock:
             self._buffer += text
 
-    def on_thinking(self, text: str) -> None:
-        """thinking 不推给微信（清洗后本就不剩什么），只走全局流。"""
-        self._base.on_thinking(text)
+    # thinking 不推给微信（清洗后本就不剩什么），只走全局流；工具结果同理只转发全局流。
 
     def on_tool_call(self, tool_name: str, tool_input: dict, tool_use_id: str) -> None:
         self._base.on_tool_call(tool_name, tool_input, tool_use_id)
@@ -104,18 +103,6 @@ class WechatSink:
                 count = self._tool_count
             self._submit(self._send_progress(count, names))
 
-    def on_tool_result(
-        self, tool_name: str, output: str, is_error: bool, tool_use_id: str,
-    ) -> None:
-        # 工具结果不推给微信（进度消息已交代「在干什么」），但全局流要收到
-        self._base.on_tool_result(tool_name, output, is_error, tool_use_id)
-
-    def on_session_start(self, exec_id: str, task_summary: str) -> None:
-        self._base.on_session_start(exec_id, task_summary)
-
-    def on_session_complete(self, exec_id: str, status: str = "completed") -> None:
-        self._base.on_session_complete(exec_id, status)
-
     def on_turn_complete(self) -> None:
         """回合收尾：把缓冲交给宿主 loop 去发（这里在 runner 线程上，不能 await）。"""
         with self._lock:
@@ -123,20 +110,6 @@ class WechatSink:
             self._buffer = ""
         self._submit(self._flush(pending))
         self._base.on_turn_complete()
-
-    # ── 组装 ────────────────────────────────────────────────────────
-
-    def build(self) -> OutputSink:
-        """产出交给 ``runner.run(sink=...)`` 的 OutputSink。"""
-        return OutputSink(
-            on_text=self.on_text,
-            on_thinking=self.on_thinking,
-            on_tool_call=self.on_tool_call,
-            on_tool_result=self.on_tool_result,
-            on_session_start=self.on_session_start,
-            on_session_complete=self.on_session_complete,
-            on_turn_complete=self.on_turn_complete,
-        )
 
     # ── 内部 ────────────────────────────────────────────────────────
 

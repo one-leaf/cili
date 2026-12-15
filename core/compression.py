@@ -1,6 +1,6 @@
 """消息压缩工具：microcompact 与 token 估算，供 SessionRunner 使用。
 
-LLM 摘要（full compact / handoff）在 ``core/session_runner_runtime/executor.py``。
+LLM 摘要（full compact / handoff）在 ``core/runtime/providers/compaction.py``。
 """
 
 from __future__ import annotations
@@ -110,53 +110,7 @@ def microcompact_mark_orphans(messages: list[dict]) -> int:
     Returns:
         标记失效的消息数
     """
-    invalidated_count = 0
-
-    # ─── 任务 1：孤立 tool_result 标记 ─────────────────────────────────
-    # 收集所有有效消息中的 tool_use_id
-    valid_tool_use_ids: set[str] = set()
-    for msg in messages:
-        # 跳过已标记失效的消息
-        if msg.get("_meta", {}).get("valid") is False:
-            continue
-        if msg.get("role") != "assistant":
-            continue
-        content = msg.get("content", "")
-        if not isinstance(content, list):
-            continue
-        for block in content:
-            if block.get("type") == "tool_use":
-                tool_id = block.get("id", "")
-                if tool_id:
-                    valid_tool_use_ids.add(tool_id)
-
-    # 检查所有 user 消息中的 tool_result，标记孤立的
-    for msg in messages:
-        if msg.get("_meta", {}).get("valid") is False:
-            continue  # 已标记失效，跳过
-        if msg.get("role") != "user":
-            continue
-        content = msg.get("content", "")
-        if not isinstance(content, list):
-            continue
-
-        has_orphan = False
-        for block in content:
-            if block.get("type") != "tool_result":
-                continue
-            tool_use_id = block.get("tool_use_id", "")
-            if tool_use_id and tool_use_id not in valid_tool_use_ids:
-                has_orphan = True
-                break
-
-        if has_orphan:
-            if "_meta" not in msg:
-                msg["_meta"] = {}
-            msg["_meta"]["valid"] = False
-            invalidated_count += 1
-
-    invalidated_count += _enforce_tool_pairing(messages)
-    return invalidated_count
+    return _enforce_tool_pairing(messages)
 
 
 

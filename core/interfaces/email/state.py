@@ -79,6 +79,6 @@ def ensure_session(
 ) -> EmailChatState:
     return _ensure_session(
         account, chat_id, cfg,
-        session_title="邮件会话", log_tag=_LOG_TAG,
+        session_title="邮件会话",
         channel="email", account_id=account_id,
     )

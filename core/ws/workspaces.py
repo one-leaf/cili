@@ -72,12 +72,8 @@ def _encode_entries(entries: list[dict], root: Path | str | None) -> list[dict]:
     return entries
 
 
-def load_index(path: Path, *, root: Path | str | None = None) -> list[dict]:
-    """读取索引（mtime+size 缓存；返回深拷贝，调用方可就地把修改）。
-
-    ``root`` 是相对路径的解析根（通常是 PROJECT_ROOT）；None 时由
-    core.paths 延迟取当前项目根。返回值中的 directory 一律是绝对路径。
-    """
+def _load_index_cached(path: Path, *, root: Path | str | None = None) -> list[dict]:
+    """读取索引缓存（**不复制**）：仅限只读调用方，修改前必须自行复制。"""
     global _WORKSPACES_CACHE, _WORKSPACES_SIG
     path_key = str(path)
     root_key = _root_key(root)
@@ -88,7 +84,7 @@ def load_index(path: Path, *, root: Path | str | None = None) -> list[dict]:
         sig = None
     with _WORKSPACES_LOCK:
         if sig is not None and sig == _WORKSPACES_SIG:
-            return copy.deepcopy(_WORKSPACES_CACHE)
+            return _WORKSPACES_CACHE
         data: list[dict] = []
         if sig is not None:
             try:
@@ -108,7 +104,16 @@ def load_index(path: Path, *, root: Path | str | None = None) -> list[dict]:
         _hydrate_entries(data, root)
         _WORKSPACES_CACHE = data
         _WORKSPACES_SIG = sig
-        return copy.deepcopy(data)
+        return data
+
+
+def load_index(path: Path, *, root: Path | str | None = None) -> list[dict]:
+    """读取索引（mtime+size 缓存；返回深拷贝，调用方可就地把修改）。
+
+    ``root`` 是相对路径的解析根（通常是 PROJECT_ROOT）；None 时由
+    core.paths 延迟取当前项目根。返回值中的 directory 一律是绝对路径。
+    """
+    return copy.deepcopy(_load_index_cached(path, root=root))
 
 
 def save_index(path: Path, workspaces: list[dict], *,
@@ -133,9 +138,9 @@ def save_index(path: Path, workspaces: list[dict], *,
 
 def find_entry(path: Path, workspace_uuid: str, *,
                root: Path | str | None = None) -> dict | None:
-    for entry in load_index(path, root=root):
+    for entry in _load_index_cached(path, root=root):
         if entry.get("uuid") == workspace_uuid:
-            return entry
+            return copy.deepcopy(entry)
     return None
 
 

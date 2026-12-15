@@ -52,7 +52,6 @@ def _status_footer(ctx: CommandContext) -> list[str]:
 
 def build_commands() -> dict[str, Command]:
     return _build_commands(
-        channel="email",
         session_title="邮件会话",
         status_owner_label="最近来信",
         status_owner_lines=_status_owner_lines,

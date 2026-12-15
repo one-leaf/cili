@@ -20,7 +20,7 @@ import json
 import logging
 from typing import Any, Iterable
 
-from core.llm.adapter import Adapter, merge_consecutive_same_role
+from core.llm.adapter import Adapter, merge_consecutive_same_role, system_blocks
 from core.llm.errors import LLMStreamFailedError
 from core.llm.thinking import is_probe_request, resolve_level
 from core.llm.types import (
@@ -320,11 +320,7 @@ class OpenAIResponsesAdapter(Adapter):
         """Serialize to OpenAI Responses API format."""
         messages = merge_consecutive_same_role(messages)
 
-        from core.prompt.prompt_builder import DYNAMIC_BOUNDARY
-        if isinstance(system, list):
-            instructions = "\n\n".join(s for s in system if s and s != DYNAMIC_BOUNDARY)
-        else:
-            instructions = system or ""
+        instructions = "\n\n".join(system_blocks(system))
 
         body: dict[str, Any] = {
             "model": model,

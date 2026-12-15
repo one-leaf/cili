@@ -125,7 +125,7 @@ class InboundHandler:
             body = sink.final_text().strip()
             if not body and errors:
                 body = f"回合执行出错：{errors[0]}"
-            await self._deliver_letter(_runner, key, ctx, body, chat)
+            await self._deliver_letter(_runner, key, ctx, body)
 
         await run_inbound_turn(
             runner=runner, key=key, text=text, media_items=media_items,
@@ -140,7 +140,7 @@ class InboundHandler:
 
     # ── 出站：正文 + 附件装进同一封信 ───────────────────────────────
 
-    async def _deliver_letter(self, runner, key: str, ctx, body: str, chat) -> None:
+    async def _deliver_letter(self, runner, key: str, ctx, body: str) -> None:
         files = drain_files(key)
         selected, skipped = self._fit_files(files)
         if skipped:

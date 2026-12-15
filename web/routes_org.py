@@ -68,7 +68,7 @@ async def org_status():
     return await asyncio.to_thread(get_org_service().status)
 
 
-@router.post("/api/org/discover", dependencies=[])
+@router.post("/api/org/discover")
 async def org_discover(payload: DiscoverRequest):
     try:
         orgs = await asyncio.to_thread(
@@ -79,7 +79,7 @@ async def org_discover(payload: DiscoverRequest):
         raise _http_error(exc) from exc
 
 
-@router.post("/api/org/sms/send", dependencies=[])
+@router.post("/api/org/sms/send")
 async def org_send_sms(payload: SmsSendRequest):
     try:
         data = await asyncio.to_thread(
@@ -93,7 +93,7 @@ async def org_send_sms(payload: SmsSendRequest):
         raise _http_error(exc) from exc
 
 
-@router.post("/api/org/login", dependencies=[])
+@router.post("/api/org/login")
 async def org_login(payload: OrgLoginRequest):
     try:
         status = await asyncio.to_thread(
@@ -109,11 +109,11 @@ async def org_login(payload: OrgLoginRequest):
         raise _http_error(exc) from exc
 
 
-@router.post("/api/org/sync", dependencies=[])
+@router.post("/api/org/sync")
 async def org_sync():
     return await asyncio.to_thread(get_org_service().sync, force=True, wait=True)
 
 
-@router.post("/api/org/logout", dependencies=[])
+@router.post("/api/org/logout")
 async def org_logout():
     return await asyncio.to_thread(get_org_service().logout)

@@ -74,7 +74,7 @@ class Tool:
     placeholder_output: bool = False
     # 可能修改工作区文件：回合结束后广播 files_changed
     mutates_workspace: bool = False
-    # 接口专属工具：只在声明该接口的回合可见（见 INTERFACE_TOOLS）
+    # 接口专属工具：只在声明该接口的回合可见（见 session_runner._interface_allows）
     interface_scoped: frozenset[str] = frozenset()
     # 当前角色名（registry.create_tools 实例化后写入，供通知等工具记录来源）
     agent_role: str = ""

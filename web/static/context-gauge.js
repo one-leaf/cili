@@ -172,11 +172,8 @@ function _renderPopover(data) {
     const thresholdPct = Math.round((Number(data.compact_threshold_ratio) || 0.8) * 100);
     const overThreshold = maxTokens > 0 && tokens >= Number(data.compact_threshold_tokens || 0);
 
-    const sourceTag = last
-        ? (data.stale
-            ? '<span class="ctx-tag">上次请求实际 · 已压缩</span>'
-            : '<span class="ctx-tag">上次请求实际</span>')
-        : (data.estimated ? '<span class="ctx-tag">存盘估算</span>' : '');
+    const sourceTag = !last && data.estimated
+        ? '<span class="ctx-tag">存盘估算</span>' : '';
     const modelLabel = escapeHtml(model.name || '—')
         + (model.protocol ? ` · ${escapeHtml(model.protocol)}` : '');
     const thresholdTokens = Number(data.compact_threshold_tokens) || 0;

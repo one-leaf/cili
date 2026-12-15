@@ -1018,10 +1018,6 @@ class BrowserService:
         """工作线程代号（每次换代 +1；测试与自愈流程只读）。"""
         return self._worker.generation
 
-    def _start_worker_thread(self) -> None:
-        """启动专用工作线程；每次启动分配新队列与代号（换代）。"""
-        self._worker.ensure_started()
-
     def _run_in_worker(self, func, *args, timeout: float | None = None,
                        session_key: str | None = None, recover: bool = True,
                        **kwargs):

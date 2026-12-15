@@ -4,7 +4,7 @@
 - ``mode=interactive``（master）→ 会话持久化、流式输出、ask_user/审批、可恢复循环
 - ``mode=autonomous``（worker/lite）→ pinned 任务消息、自主执行、检查阶段/预算预警/进度持久化
 
-系统提示词由 ``core/prompt_builder.build_system_prompt()`` 按角色 JSON 的
+系统提示词由 ``core/prompt/prompt_builder.build_system_prompt()`` 按角色 JSON 的
 blocks 拼装；注入型 user 层（project_instructions/context）在 ``_get_messages_with_header``
 中合并并做防连续 user 合并。模型取 ``config.{role}_model or config.model``。
 """

@@ -44,10 +44,10 @@ from core.session_runner_runtime.executor import (
 )
 from core.stream_executor import get_stream_executor
 from core.teen_mode import TeenModeDenied, get_teen_mode
-from core.tool_output import resolve_tool_results_for_context
+from core.tool_output import read_tool_output_chunk, resolve_tool_results_for_context
 from core.turn.turn_dispatch import PreparedTurn, prepare_turn
 from core.turn.turn_queue import QueuedTurn, QueueError, merge_queued_turns, turn_queue
-from core.ws.workspaces import get_workspace_sessions_dir
+from core.ws.workspaces import get_workspace_cwd, get_workspace_sessions_dir
 from web import presence
 from web.deps import (
     _SAFE_ID_RE,
@@ -82,6 +82,8 @@ def _persist_command_exchange(sm, session_key: str, content: str, reply: str) ->
     sm.add_message("user", content, flush=False)
     sm.add_message("assistant", [{"type": "text", "text": reply}], flush=False)
     sm.save()
+
+
 logger = logging.getLogger(__name__)
 
 
@@ -229,6 +231,24 @@ async def set_session_model(
     return _model_payload(config, sm)
 
 
+def _turn_input_context(workspace_uuid: str, key: str, runner=None):
+    """发送/入队共用的入参上下文：返回 ``(uploads_dir, image_config)``。
+
+    优先取已注册 runner 的 cwd/config；未运行（或入队时尚未建 runner）则按
+    工作区目录与全局配置构造，保证排队消息与直接发送落盘位置一致。
+    """
+    if runner is None:
+        runner = registry.get(key)
+    config = getattr(runner, "config", None) if runner is not None else None
+    if config is None:
+        config = load_config()
+    cwd = str(getattr(runner, "cwd", "") or "") if runner is not None else ""
+    if not cwd:
+        cwd = get_workspace_cwd(workspace_uuid)
+    uploads_dir = Path(cwd) / "uploads" if cwd else None
+    return uploads_dir, getattr(config, "images", None)
+
+
 def _build_user_input(content: str, images: list[dict] | None,
                       *, uploads_dir: Path | None = None,
                       image_config=None) -> Any:
@@ -314,8 +334,6 @@ def _read_tool_output_chunk(
     key: str = "",
 ) -> dict:
     """读取工具输出增量（实现见 core.tool_output）。"""
-    from core.tool_output import read_tool_output_chunk
-
     return read_tool_output_chunk(
         session_dir, tool_use_id, offset, _MAX_STREAM_CHUNK,
         workspace_uuid=workspace_uuid, key=key,
@@ -489,12 +507,11 @@ async def send_message(workspace_uuid: str, session_id: str, request: SendMessag
 
     # 本轮是「普通消息」还是「ask_user 的答案」——判定与注入逻辑在 core.turn.turn_dispatch
     # （接口无关，Web 与 QQ 共用）。多模态入参在这里构造好一并传入。
-    runner_cwd = getattr(runner, "cwd", "")
-    uploads_dir = Path(runner_cwd) / "uploads" if runner_cwd else None
+    uploads_dir, image_config = _turn_input_context(workspace_uuid, key, runner)
     user_input: Any = _build_user_input(
         content, getattr(request, "images", None),
         uploads_dir=uploads_dir,
-        image_config=getattr(getattr(runner, "config", None), "images", None),
+        image_config=image_config,
     )
     extra_messages = _build_attachment_messages(
         getattr(request, "attachments", None))
@@ -992,14 +1009,15 @@ async def enqueue_message(workspace_uuid: str, session_id: str, request: QueueRe
         raise HTTPException(status_code=400, detail="消息不能为空")
 
     key = session_key(workspace_uuid, session_id)
+    uploads_dir, image_config = _turn_input_context(workspace_uuid, key)
     try:
         item = turn_queue.enqueue(key, QueuedTurn(
             item_id="",
             content=content,
             user_input=_build_user_input(
                 content, request.images,
-                uploads_dir=ws_dir / "uploads",
-                image_config=load_config().images,
+                uploads_dir=uploads_dir,
+                image_config=image_config,
             ),
             interface="web",
             client_id=request.client_id,

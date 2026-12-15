@@ -105,12 +105,17 @@ def _project_blocks(runner) -> list[dict]:
     return list(build() or [])
 
 
-def _injected_blocks(runner) -> tuple[list[dict], list[int]]:
-    """全部注入 block + 其中的 user 层（项目指令/工作流面板）下标。"""
-    snapshot = gather(runner)                   # 单一来源，避免与 diff 基准漂移
-    texts = snapshot["user_blocks"] + snapshot["user_layer_blocks"]
+def _injected_blocks_from(snapshot: dict) -> tuple[list[dict], list[int]]:
+    """由已收集 snapshot 构造全部注入 block + user 层（项目指令/工作流面板）下标。"""
+    user_blocks = snapshot.get("user_blocks") or []
+    texts = list(user_blocks) + list(snapshot.get("user_layer_blocks") or [])
     blocks = [{"type": "text", "text": text} for text in texts]
-    return blocks, list(range(len(snapshot["user_blocks"]), len(blocks)))
+    return blocks, list(range(len(user_blocks), len(blocks)))
+
+
+def _injected_blocks(runner) -> tuple[list[dict], list[int]]:
+    """全部注入 block + 其中的 user 层下标（独立收集入口，测试可替换）。"""
+    return _injected_blocks_from(gather(runner))
 
 
 def _first_text_index(blocks: list[dict], start: int) -> int | None:
@@ -232,7 +237,8 @@ def ensure_baseline(runner) -> None:
         insert_pending_system(session, messages)
         return
 
-    injected, user_layer = _injected_blocks(runner)
+    snapshot = gather(runner)
+    injected, user_layer = _injected_blocks_from(snapshot)
     original = _to_blocks(first.get("content"))
     if not original:
         return
@@ -250,14 +256,14 @@ def ensure_baseline(runner) -> None:
         first["content"] = blocks
         first["_meta"] = new_meta
         session.mark_dirty()
-        environment = _environment_text(runner)
+        environment = (snapshot.get("system_blocks") or [""])[0]
         if environment:
             idx = _env_index_after_first(messages, first_idx)
             session.insert_message(
                 idx, "system", environment,
                 meta={"dynamic_context": "baseline", "dynamic_kind": "environment"},
             )
-        _save_snapshot(session, gather(runner))
+        _save_snapshot(session, snapshot)
         return
 
     # 旧会话：只读 overlay，不写 messages / jsonl / metadata。
@@ -265,7 +271,7 @@ def ensure_baseline(runner) -> None:
     ctx = as_turn_context(runner)
     ctx.overlay_blocks = injected
     ctx.overlay_user_layer = user_layer
-    ctx.overlay_env = _environment_text(runner)
+    ctx.overlay_env = snapshot["system_blocks"][0] if snapshot["system_blocks"] else ""
 
 
 def _compose_pending(session) -> tuple[str, dict]:
@@ -387,6 +393,24 @@ def _diff_blocks(old: list[str], new: list[str]) -> list[str]:
     return parts
 
 
+def _sync_diff_section(runner, session, snapshot: dict, current: dict,
+                       key: str, kind: str) -> None:
+    old = list(snapshot.get(key) or [])
+    new = list(current.get(key) or [])
+    if new == old:
+        return
+    parts = _diff_blocks(old, new)
+    if parts:
+        prepare_turn_boundary(runner)
+        header = _user_layer_diff_header(old, new) + "\n" if kind == "user_layer" else ""
+        session.add_message("user", [{
+            "type": "text",
+            "text": "<system-reminder>\n" + header + "\n".join(parts) + "\n</system-reminder>",
+        }], meta={"dynamic_context": "diff", "dynamic_kind": kind})
+    snapshot[key] = new
+    session.metadata[DYNAMIC_SNAPSHOT_KEY] = snapshot
+
+
 def sync_diff(runner) -> None:
     """完整循环结束后按 block index 比较并追加变化（overlay 不落盘）。"""
     session = getattr(runner, "session", None)
@@ -397,32 +421,8 @@ def sync_diff(runner) -> None:
         return
 
     current = gather(runner)
-    old_user = list(snapshot.get("user_blocks") or [])
-    new_user = list(current.get("user_blocks") or [])
-    if new_user != old_user:
-        parts = _diff_blocks(old_user, new_user)
-        if parts:
-            prepare_turn_boundary(runner)
-            session.add_message("user", [{
-                "type": "text",
-                "text": "<system-reminder>\n" + "\n".join(parts) + "\n</system-reminder>",
-            }], meta={"dynamic_context": "diff", "dynamic_kind": "user_reminder"})
-        snapshot["user_blocks"] = new_user
-        session.metadata[DYNAMIC_SNAPSHOT_KEY] = snapshot
-
-    old_layer = list(snapshot.get("user_layer_blocks") or [])
-    new_layer = list(current.get("user_layer_blocks") or [])
-    if new_layer != old_layer:
-        parts = _diff_blocks(old_layer, new_layer)
-        if parts:
-            prepare_turn_boundary(runner)
-            session.add_message("user", [{
-                "type": "text",
-                "text": "<system-reminder>\n" + _user_layer_diff_header(old_layer, new_layer)
-                        + "\n" + "\n".join(parts) + "\n</system-reminder>",
-            }], meta={"dynamic_context": "diff", "dynamic_kind": "user_layer"})
-        snapshot["user_layer_blocks"] = new_layer
-        session.metadata[DYNAMIC_SNAPSHOT_KEY] = snapshot
+    _sync_diff_section(runner, session, snapshot, current, "user_blocks", "user_reminder")
+    _sync_diff_section(runner, session, snapshot, current, "user_layer_blocks", "user_layer")
 
     old_system = list(snapshot.get("system_blocks") or [])
     new_system = list(current.get("system_blocks") or [])

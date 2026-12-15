@@ -71,10 +71,6 @@ class WorkflowTool(Tool):
         "run only on explicit request and never invent inputs."
     )
 
-    def __init__(self, *args, session=None, workspace_uuid: str = "", **kwargs):
-        super().__init__(*args, session=session, workspace_uuid=workspace_uuid, **kwargs)
-        self.workspace_uuid = workspace_uuid
-
     @property
     def parameters(self) -> dict:
         return {
@@ -214,13 +210,12 @@ class WorkflowTool(Tool):
                 "message": str(exc),
                 "missing": exc.missing,
             }, ensure_ascii=False), error=True)
-        except WorkflowValidationError as exc:
-            return ToolResult(f"Error: {exc}", error=True)
-        except service.WorkflowBusyError as exc:
-            return ToolResult(f"Error: {exc}", error=True)
-        except service.WorkflowNotFoundError as exc:
-            return ToolResult(f"Error: {exc}", error=True)
-        except service.WorkflowForbiddenError as exc:
+        except (
+            WorkflowValidationError,
+            service.WorkflowBusyError,
+            service.WorkflowNotFoundError,
+            service.WorkflowForbiddenError,
+        ) as exc:
             return ToolResult(f"Error: {exc}", error=True)
         return ToolResult(f"Error: unknown action {action!r}", error=True)
 
@@ -279,7 +274,7 @@ class WorkflowTool(Tool):
     def _update(self, workflow_id: str, name, description, steps,
                 input_schema=None) -> ToolResult:
         service, _store = _svc()
-        teen = self._gate().teen_workflow()
+        teen = self._teen_gate()
         if teen:
             return teen
         old = service.get_workflow(self.workspace_uuid, workflow_id)
@@ -313,7 +308,7 @@ class WorkflowTool(Tool):
 
     def _run(self, workflow_id: str, inputs: Any = None) -> ToolResult:
         service, _store = _svc()
-        teen = self._gate().teen_workflow()
+        teen = self._teen_gate()
         if teen:
             return teen
         values = inputs if isinstance(inputs, dict) else None
@@ -329,7 +324,7 @@ class WorkflowTool(Tool):
         service, _store = _svc()
         if step is None or step == "":
             return ToolResult("Error: run_step 需要 step（步骤序号或名称）", error=True)
-        teen = self._gate().teen_workflow()
+        teen = self._teen_gate()
         if teen:
             return teen
         state = service.run_workflow_step(self.workspace_uuid, workflow_id, step)
@@ -341,7 +336,7 @@ class WorkflowTool(Tool):
 
     def _stop(self, workflow_id: str) -> ToolResult:
         service, _store = _svc()
-        teen = self._gate().teen_workflow()
+        teen = self._teen_gate()
         if teen:
             return teen
         stopped = service.stop_workflow(self.workspace_uuid, workflow_id)
@@ -408,7 +403,7 @@ class WorkflowTool(Tool):
 
     def _fork(self, workflow_id: str) -> ToolResult:
         service, _store = _svc()
-        teen = self._gate().teen_workflow()
+        teen = self._teen_gate()
         if teen:
             return teen
         workflow = service.fork_workflow(self.workspace_uuid, workflow_id)
@@ -421,7 +416,7 @@ class WorkflowTool(Tool):
 
     def _delete(self, workflow_id: str) -> ToolResult:
         service, _store = _svc()
-        teen = self._gate().teen_workflow()
+        teen = self._teen_gate()
         if teen:
             return teen
         panel = self._panel_meta() or {}
@@ -444,22 +439,24 @@ class WorkflowTool(Tool):
 
     # ── 辅助 ───────────────────────────────────────────────
 
-    def _panel_meta(self) -> dict | None:
+    def _meta_dict(self, key: str) -> dict | None:
         session = self.session
         metadata = getattr(session, "metadata", None)
         if not isinstance(metadata, dict):
             return None
-        panel = metadata.get("workflow_panel")
-        return panel if isinstance(panel, dict) else None
+        value = metadata.get(key)
+        return value if isinstance(value, dict) else None
+
+    def _panel_meta(self) -> dict | None:
+        return self._meta_dict("workflow_panel")
 
     def _results_meta(self) -> dict | None:
         """旧结果会话绑定（已不再新建）：只开放运行类动作。"""
-        session = self.session
-        metadata = getattr(session, "metadata", None)
-        if not isinstance(metadata, dict):
-            return None
-        results = metadata.get("run_results")
-        return results if isinstance(results, dict) else None
+        return self._meta_dict("run_results")
+
+    def _teen_gate(self) -> ToolResult | None:
+        """青少年模式写操作门（未开启或已解锁返回 None）。"""
+        return self._gate().teen_workflow()
 
 
 

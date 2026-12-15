@@ -311,17 +311,8 @@ class OrgService:
             state.pop("bind_roles", None)
             # force（手动「立即同步」/登录后）跳过 ETag，强制全量拉取并重新应用模型。
             # 组织托管配置必须每次全量物化，防止本地误改 provider/models/api_key。
-            etag = ""
-            provider_key = str(state.get("provider_key") or "")
-            if etag and provider_key:
-                from core.config import load_global_config
-
-                if provider_key not in (load_global_config().get("providers") or {}):
-                    etag = ""  # 本地 provider 丢了，强制全量拉取
-            if etag and not state.get("workspaces_synced"):
-                etag = ""  # 旧状态没有工作区同步标记，补一次全量
             try:
-                not_modified, payload = client.fetch_config(token, etag)
+                not_modified, payload = client.fetch_config(token)
             except OrgAuthError as exc:
                 if _is_session_invalid(exc):
                     self._mark_invalid(state, "登录已失效，请重新验证手机号")

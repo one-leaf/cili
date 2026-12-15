@@ -132,11 +132,20 @@ def summary_needs_refresh(memory_dir: str | Path) -> bool:
     return _entries_latest_mtime(Path(memory_dir)) > mtime
 
 
+_SUMMARY_CHECK_AT: dict[tuple[str, str], float] = {}
+_SUMMARY_CHECK_INTERVAL_SECONDS = 30.0
+
+
 def ensure_summary(workspace_uuid: str) -> None:
     """启动/回合后兜底：确保共享基础摘要存在，并按 TTL 后台重建详细摘要。"""
     if not workspace_uuid or not memory_enabled(workspace_uuid):
         return
     memory_dir = get_workspace_data_dir(workspace_uuid) / "memory"
+    check_key = (workspace_uuid, str(memory_dir))
+    now = time.time()
+    if now - _SUMMARY_CHECK_AT.get(check_key, 0) < _SUMMARY_CHECK_INTERVAL_SECONDS:
+        return
+    _SUMMARY_CHECK_AT[check_key] = now
     try:
         from .memory_store import MemoryStore
         store = MemoryStore(str(memory_dir))

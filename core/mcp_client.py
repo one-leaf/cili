@@ -181,6 +181,16 @@ def _normalize_nullable_schema(schema: dict[str, Any]) -> dict[str, Any]:
     return normalized
 
 
+def _tool_input_schema(tool_def) -> dict:
+    """取 tool 定义的输入 schema（mcp 1.x 用 inputSchema，2.x 改为 input_schema）。"""
+    schema = (
+        getattr(tool_def, "input_schema", None)
+        or getattr(tool_def, "inputSchema", None)
+        or {}
+    )
+    return _normalize_schema(schema)
+
+
 def _normalize_schema(schema: Any) -> dict[str, Any]:
     """把 MCP 提供的 schema 归一化为规范 JSON Schema（input_schema 承载）。
 
@@ -498,13 +508,7 @@ class MCPProvider:
             wrapped_name = _sanitize_mcp_tool_name(f"mcp_{name}_{raw_name}")
             if not allow_all and raw_name not in enabled and wrapped_name not in enabled:
                 continue
-            # mcp 1.x 用 inputSchema，2.x 改为 input_schema（snake_case）
-            input_schema = (
-                getattr(tool_def, "input_schema", None)
-                or getattr(tool_def, "inputSchema", None)
-                or {}
-            )
-            parameters = _normalize_schema(input_schema)
+            parameters = _tool_input_schema(tool_def)
             wrappers.append(MCPToolWrapper(
                 provider=self,
                 workspace_uuid=workspace_uuid,
@@ -531,30 +535,30 @@ class MCPProvider:
         if session is None:
             return ToolResult(f"Error: MCP server '{server_name}' 未连接", error=True)
 
-        try:
-            result = await asyncio.wait_for(
-                session.call_tool(tool_name, arguments=kwargs), timeout=timeout
+        async def _call(target) -> Any:
+            return await asyncio.wait_for(
+                target.call_tool(tool_name, arguments=kwargs), timeout=timeout
             )
+
+        try:
+            result = await _call(session)
         except asyncio.TimeoutError:
             return ToolResult(f"Error: MCP tool 调用超时（{timeout} 秒）", error=True)
         except Exception as exc:
-            if _is_transient(exc):
-                logger.warning(f"[MCP] tool 调用遇临时错误 ({type(exc).__name__})，重试一次")
-                await asyncio.sleep(1)
-                # 等待期间可能已重连并替换 session：重试前重新取用（审查 P2）
-                session = self._connections.get(key)
-                if session is None:
-                    return ToolResult(f"Error: MCP server '{server_name}' 已断开", error=True)
-                try:
-                    result = await asyncio.wait_for(
-                        session.call_tool(tool_name, arguments=kwargs), timeout=timeout
-                    )
-                except asyncio.TimeoutError:
-                    return ToolResult(f"Error: MCP tool 调用超时（{timeout} 秒）", error=True)
-                except Exception as exc2:
-                    return ToolResult(f"Error: MCP tool 调用失败: {exc2}", error=True)
-            else:
+            if not _is_transient(exc):
                 return ToolResult(f"Error: MCP tool 调用失败: {exc}", error=True)
+            logger.warning(f"[MCP] tool 调用遇临时错误 ({type(exc).__name__})，重试一次")
+            await asyncio.sleep(1)
+            # 等待期间可能已重连并替换 session：重试前重新取用（审查 P2）
+            session = self._connections.get(key)
+            if session is None:
+                return ToolResult(f"Error: MCP server '{server_name}' 已断开", error=True)
+            try:
+                result = await _call(session)
+            except asyncio.TimeoutError:
+                return ToolResult(f"Error: MCP tool 调用超时（{timeout} 秒）", error=True)
+            except Exception as exc2:
+                return ToolResult(f"Error: MCP tool 调用失败: {exc2}", error=True)
 
         text = _render_tool_result(result)
         return ToolResult(text, error=bool(getattr(result, "isError", False)))
@@ -619,11 +623,7 @@ class MCPProvider:
                 {
                     "name": t.name,
                     "description": getattr(t, "description", None) or t.name,
-                    "input_schema": _normalize_schema(
-                        getattr(t, "input_schema", None)
-                        or getattr(t, "inputSchema", None)
-                        or {}
-                    ),
+                    "input_schema": _tool_input_schema(t),
                 }
                 for t in tools.tools
             ]

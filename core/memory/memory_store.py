@@ -325,15 +325,7 @@ class MemoryStore:
     def _locate(self, name: str) -> tuple[Path, dict, str] | None:
         """按 name 在 entries/ 与 archive/ 全类型下定位条目，返回 (path, fm, body)。"""
         validate_name(name)
-        for base in (self.entries_dir, self.archive_dir):
-            for type_ in MEMORY_TYPES:
-                path = base / type_ / f"{name}.md"
-                if path.is_file():
-                    fm, body = self._load_file(path)
-                    fm.setdefault("type", type_)
-                    fm.setdefault("name", name)
-                    return path, fm, body
-        return None
+        return self._locate_in(name, self.entries_dir) or self._locate_in(name, self.archive_dir)
 
     def _locate_in(self, name: str, base: Path) -> tuple[Path, dict, str] | None:
         validate_name(name)
@@ -346,14 +338,16 @@ class MemoryStore:
                 return path, fm, body
         return None
 
-    def _iter_entries(self, type_: str | None = None, *, include_body: bool = False) -> list[dict]:
-        """遍历 entries/ 下所有条目 frontmatter；需要正文时带 _body。不包含 archive/。"""
+    def _iter_dir(self, base: Path, type_: str | None, *,
+                  include_body: bool, validate_type: bool) -> list[dict]:
         results: list[dict] = []
         types = [type_] if type_ else list(MEMORY_TYPES)
         for t in types:
             if t not in MEMORY_TYPES:
-                raise ValueError(f"Unknown memory type: {t!r} (allowed: {', '.join(MEMORY_TYPES)})")
-            tdir = self.entries_dir / t
+                if validate_type:
+                    raise ValueError(f"Unknown memory type: {t!r} (allowed: {', '.join(MEMORY_TYPES)})")
+                continue
+            tdir = base / t
             if not tdir.is_dir():
                 continue
             for f in tdir.iterdir():
@@ -369,27 +363,24 @@ class MemoryStore:
                 results.append(fm)
         return results
 
+    def _iter_entries(self, type_: str | None = None, *, include_body: bool = False) -> list[dict]:
+        """遍历 entries/ 下所有条目 frontmatter；需要正文时带 _body。不包含 archive/。"""
+        return self._iter_dir(
+            self.entries_dir, type_, include_body=include_body, validate_type=True,
+        )
+
     def _iter_archived(self, type_: str | None = None, *, include_body: bool = False) -> list[dict]:
-        results: list[dict] = []
-        types = [type_] if type_ else list(MEMORY_TYPES)
-        for t in types:
-            if t not in MEMORY_TYPES:
-                continue
-            tdir = self.archive_dir / t
-            if not tdir.is_dir():
-                continue
-            for f in tdir.iterdir():
-                if not f.name.endswith(".md") or f.name.endswith(".tmp"):
-                    continue
-                fm, body = self._load_file(f)
-                if not fm:
-                    continue
-                fm.setdefault("type", t)
-                fm["_path"] = str(f)
-                if include_body:
-                    fm["_body"] = body
-                results.append(fm)
-        return results
+        return self._iter_dir(
+            self.archive_dir, type_, include_body=include_body, validate_type=False,
+        )
+
+    def _move_entry(self, src: Path, dest: Path, fm: dict, body: str, *, stop: Path) -> None:
+        """移动条目文件到 dest、写入更新后的 frontmatter 并清理源侧空目录。"""
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        os.replace(src, dest)
+        fm.pop("_body", None)
+        self._save_file(dest, fm, body)
+        self._cleanup_empty_dirs(src, stop)
 
     @staticmethod
     def _cleanup_empty_dirs(path: Path, stop: Path) -> None:
@@ -708,14 +699,10 @@ class MemoryStore:
                 raise ValueError(f"no active memory entry named '{name}'")
             path, fm, body = found
             dest = self._archive_entry_path(fm.get("type") or "fact", name)
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            os.replace(path, dest)
             fm["previous_status"] = fm.get("status") or STATUS_ACTIVE
             fm["status"] = STATUS_ARCHIVED
             fm["updated"] = now_str()
-            fm.pop("_body", None)
-            self._save_file(dest, fm, body)
-            self._cleanup_empty_dirs(path, self.entries_dir)
+            self._move_entry(path, dest, fm, body, stop=self.entries_dir)
         return {"name": name, "archived": True}
 
     def restore(self, name: str, type_: str | None = None) -> dict:
@@ -733,15 +720,11 @@ class MemoryStore:
             dest = self._entry_path(fm_type, name)
             if dest.exists():
                 raise ValueError(f"active entry '{name}' already exists, can't restore")
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            os.replace(path, dest)
             fm["type"] = fm_type
             previous = str(fm.pop("previous_status", "") or "")
             fm["status"] = previous if previous in (STATUS_ACTIVE, STATUS_STALE) else STATUS_ACTIVE
             fm["updated"] = now_str()
-            fm.pop("_body", None)
-            self._save_file(dest, fm, body)
-            self._cleanup_empty_dirs(path, self.archive_dir)
+            self._move_entry(path, dest, fm, body, stop=self.archive_dir)
         return {"name": name, "restored": True}
 
     def list(self, type_: str | None = None, status: str | None = None) -> list[dict]:
@@ -880,13 +863,9 @@ class MemoryStore:
                     path = Path(fm["_path"])
                     body = fm.get("_body", "")
                     dest = self._archive_entry_path(fm.get("type") or "fact", fm["name"])
-                    dest.parent.mkdir(parents=True, exist_ok=True)
-                    os.replace(path, dest)
                     fm["previous_status"] = fm.get("status") or STATUS_ACTIVE
                     fm["status"] = STATUS_ARCHIVED
                     fm["updated"] = now_str()
-                    fm.pop("_body", None)
-                    self._save_file(dest, fm, body)
-                    self._cleanup_empty_dirs(path, self.entries_dir)
+                    self._move_entry(path, dest, fm, body, stop=self.entries_dir)
                     archived.append(fm["name"])
         return archived

@@ -532,21 +532,21 @@ def migrate_interfaces_to_multi_account() -> None:
             f"（qq={qq_account_id or '无'}, wechat={wechat_account_id}）"
         )
 
-    _migrate_qq_state_file(qq_account_id)
-    _migrate_wechat_state_file(wechat_account_id)
+    _migrate_state_file(qq_account_id, channel="qq", owner_key="owner_openid", label="QQ")
+    _migrate_state_file(wechat_account_id, channel="wechat", owner_key="owner_user_id", label="微信")
     _migrate_wechat_account_file(wechat_account_id)
     _migrate_qq_ws_sessions()
 
 
-def _migrate_qq_state_file(account_id: str) -> None:
-    """旧 ``{owner_openid, workspace_uuid, session_id}`` → 两级结构（§9.1）。"""
+def _migrate_state_file(account_id: str, *, channel: str, owner_key: str, label: str) -> None:
+    """旧扁平状态文件 → 账号/聊天两级结构（§9.1）。"""
     if not account_id:
         return
-    path = paths.data_dir() / "tools" / "qq" / "state.json"
+    path = paths.data_dir() / "tools" / channel / "state.json"
     data = _read_json_if_exists(path)
     if data is None or "accounts" in data:
         return
-    owner = str(data.get("owner_openid") or "")
+    owner = str(data.get(owner_key) or "")
     chats: dict = {}
     if owner:
         chats[owner] = {
@@ -555,27 +555,7 @@ def _migrate_qq_state_file(account_id: str) -> None:
         }
     _backup_data_file(path)
     atomic_write_json(path, {"accounts": {account_id: {"owner": owner, "chats": chats}}})
-    logger.info(f"[migration] QQ 状态已迁移为账号/聊天两级（账号 {account_id}）")
-
-
-def _migrate_wechat_state_file(account_id: str) -> None:
-    """旧 ``{owner_user_id, workspace_uuid, session_id}`` → 两级结构（§9.1）。"""
-    if not account_id:
-        return
-    path = paths.data_dir() / "tools" / "wechat" / "state.json"
-    data = _read_json_if_exists(path)
-    if data is None or "accounts" in data:
-        return
-    owner = str(data.get("owner_user_id") or "")
-    chats: dict = {}
-    if owner:
-        chats[owner] = {
-            "workspace_uuid": str(data.get("workspace_uuid") or ""),
-            "session_id": str(data.get("session_id") or ""),
-        }
-    _backup_data_file(path)
-    atomic_write_json(path, {"accounts": {account_id: {"owner": owner, "chats": chats}}})
-    logger.info(f"[migration] 微信状态已迁移为账号/聊天两级（账号 {account_id}）")
+    logger.info(f"[migration] {label} 状态已迁移为账号/聊天两级（账号 {account_id}）")
 
 
 def _migrate_wechat_account_file(account_id: str) -> None:

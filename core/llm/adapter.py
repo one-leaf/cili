@@ -147,6 +147,15 @@ def join_api_url(base_url: str, path: str) -> str:
     return base + "/" + "/".join(path_segs[overlap:])
 
 
+def system_blocks(system: str | list[str], *, skip_empty: bool = True) -> list[str]:
+    """把 system 参数归一为文本块列表：过滤 Anthropic 专用的 DYNAMIC_BOUNDARY 标记。"""
+    from core.prompt.prompt_builder import DYNAMIC_BOUNDARY
+
+    if isinstance(system, list):
+        return [s for s in system if s != DYNAMIC_BOUNDARY and (s or not skip_empty)]
+    return [system] if system else []
+
+
 class Adapter(ABC):
     """Abstract adapter for LLM providers.
 

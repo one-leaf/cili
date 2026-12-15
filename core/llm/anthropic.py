@@ -11,7 +11,7 @@ import json
 import logging
 from typing import Any, Iterable
 
-from core.llm.adapter import Adapter, merge_consecutive_same_role
+from core.llm.adapter import Adapter, merge_consecutive_same_role, system_blocks
 from core.llm.thinking import is_probe_request, resolve_level, thinking_disabled
 from core.llm.types import (
     SERVER_BLOCK_TYPES,
@@ -48,13 +48,8 @@ class AnthropicAdapter(Adapter):
         - "true"：强制启用
         - "false"：强制禁用
         """
-        setting = self.config.cache_control
-        if setting == "false":
-            return False
-        if setting == "true":
-            return True
-        # auto：使用 Anthropic 协议即启用
-        return True
+        # auto / true 启用；仅 "false" 关闭
+        return self.config.cache_control != "false"
 
     def default_auth_headers(self) -> dict[str, str]:
         """auth_type="auto" 的默认认证头。"""
@@ -249,8 +244,7 @@ class AnthropicAdapter(Adapter):
         if not self.cache_enabled:
             # 非官方端点：system 直接 join 为字符串（或透传 str）
             if isinstance(system, list):
-                body["system"] = "\n\n".join(s for s in system
-                                              if s != DYNAMIC_BOUNDARY)
+                body["system"] = "\n\n".join(system_blocks(system, skip_empty=False))
             elif system:
                 body["system"] = system
             return
@@ -301,20 +295,20 @@ class AnthropicAdapter(Adapter):
 
         # ── 消息断点：messages[-3]（稳定区尾部）+ messages[-1]（最新尾部）──
         n = len(anthropic_messages)
-        # messages[-3] 断点：tool-use loop 中，这条之前的内容在多轮内稳定
+        # messages[-3]：tool-use loop 中，这条之前的内容在多轮内稳定
         if n >= 3:
-            third_last_content = anthropic_messages[-3].get("content")
-            if isinstance(third_last_content, list) and third_last_content:
-                last_block = third_last_content[-1]
-                if last_block.get("type") in self._CACHEABLE_BLOCK_TYPES:
-                    last_block["cache_control"] = {"type": "ephemeral"}
-        # messages[-1] 断点：捕获最新上下文
+            self._mark_last_cacheable(anthropic_messages[-3])
+        # messages[-1]：捕获最新上下文
         if n >= 1:
-            last_content = anthropic_messages[-1].get("content")
-            if isinstance(last_content, list) and last_content:
-                last_block = last_content[-1]
-                if last_block.get("type") in self._CACHEABLE_BLOCK_TYPES:
-                    last_block["cache_control"] = {"type": "ephemeral"}
+            self._mark_last_cacheable(anthropic_messages[-1])
+
+    def _mark_last_cacheable(self, message: dict[str, Any]) -> None:
+        """给消息最后一个可缓存 block 打 cache_control 断点。"""
+        content = message.get("content")
+        if isinstance(content, list) and content:
+            last_block = content[-1]
+            if last_block.get("type") in self._CACHEABLE_BLOCK_TYPES:
+                last_block["cache_control"] = {"type": "ephemeral"}
 
     def parse_response(self, data: dict[str, Any]) -> tuple[list[ContentBlock], str, UsageData]:
         """Parse Anthropic API response."""

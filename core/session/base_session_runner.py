@@ -19,7 +19,7 @@ from typing import Any, Callable
 
 from core.cache_state import CacheState
 from core.config import Config
-from core.image_pipeline import DEFAULT_MAX_BYTES, ensure_user_image_meta
+from core.image_pipeline import ensure_user_image_meta, read_image_budget
 from core.kernel.turn_context import TurnContext
 from core.llm import LLMClient, LLMResponse, Message
 from core.output_sink import OutputSink
@@ -172,14 +172,9 @@ class BaseSessionRunner:
     def add_message(self, role: str, content: Any, meta: dict | None = None) -> None:
         """Add a message to internal message list (delegated to ConversationStore)."""
         if role == "user" and isinstance(content, list) and self.current_turn_id:
-            images_cfg = getattr(getattr(self, "config", None), "images", None)
-            max_dimension = int(getattr(images_cfg, "max_dimension", 4096) or 4096)
-            request_target = int(
-                getattr(images_cfg, "request_image_max_bytes", DEFAULT_MAX_BYTES)
-                or DEFAULT_MAX_BYTES
+            max_dimension, raw_target, jpeg_quality = read_image_budget(
+                getattr(self, "config", None)
             )
-            raw_target = max(1, min(request_target, DEFAULT_MAX_BYTES))
-            jpeg_quality = int(getattr(images_cfg, "jpeg_quality", 85) or 85)
             for block in content:
                 if not isinstance(block, dict):
                     continue

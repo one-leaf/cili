@@ -71,7 +71,6 @@
     "send_notification",
     "runtime_status"
   ],
-  "skills": [],
   "streaming": true,
   "mcp": false,
   "approval": false,

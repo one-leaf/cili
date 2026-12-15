@@ -1,7 +1,7 @@
 """Shell 工具基础设施：venv 路径、shell 探测、命令字符串处理与同步执行 mixin。
 
 从 base.py 抽取的 shell 域：环境常量与查找器、deny-scan 前的字符串剥离、
-_run_shell/_run_bash/_run_pwsh 命令执行族（Tool 以 ShellMixin 继承）。
+_run_shell/_run_bash/_run_pwsh 命令执行族（由 ShellToolBase 等工具类混入）。
 """
 
 from __future__ import annotations

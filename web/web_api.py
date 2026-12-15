@@ -172,24 +172,25 @@ def _teen_share_blocked() -> bool:
     return tm.is_enabled() and bool(tm.policy().get("deny_share")) and not tm.is_unlocked()
 
 
-@app.get("/s/{workspace_uuid}/{session_id}")
-async def session_view(workspace_uuid: str, session_id: str):
-    """独立会话查看页（完整会话模式）。"""
+def _serve_session_page():
+    """独立会话查看页（两者共用；青少年模式 deny_share 时返回拦截页）。"""
     if _teen_share_blocked():
         return HTMLResponse(_SHARE_BLOCKED_HTML, status_code=403)
     response = FileResponse(str(WEB_DIR / "static" / "session.html"))
     response.headers["Cache-Control"] = "no-store"
     return response
+
+
+@app.get("/s/{workspace_uuid}/{session_id}")
+async def session_view(workspace_uuid: str, session_id: str):
+    """独立会话查看页（完整会话模式）。"""
+    return _serve_session_page()
 
 
 @app.get("/s/{workspace_uuid}/{session_id}/{msg_ids}")
 async def session_message_view(workspace_uuid: str, session_id: str, msg_ids: str):
     """独立会话查看页（指定消息模式，msg_ids 为逗号分隔的消息 ID）。"""
-    if _teen_share_blocked():
-        return HTMLResponse(_SHARE_BLOCKED_HTML, status_code=403)
-    response = FileResponse(str(WEB_DIR / "static" / "session.html"))
-    response.headers["Cache-Control"] = "no-store"
-    return response
+    return _serve_session_page()
 
 
 @app.get("/v/{workspace_uuid}")

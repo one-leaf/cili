@@ -53,11 +53,11 @@ _PROCESS_KINDS = ("shell", "python")
 
 @dataclass
 class BackgroundTask:
-    """A background task (shell command or SessionRunner).
+    """A background task (shell/python subprocess or remote agent runner).
 
-    Supports two task types:
+    Supports task kinds:
     - "shell"/"python": subprocess.Popen (command execution)
-    - "session": SessionRunner instance (autonomous runner loop)
+    - "agent": background subagent runner (see agent_background.py)
     """
     task_id: str
     command: str = ""  # For shell tasks
@@ -278,12 +278,32 @@ def owned_task(task_id: str, session: Any):
 
 
 class BackgroundMixin:
-    """后台 shell 命令方法族，经 Tool(ShellMixin, BackgroundMixin) MRO 挂到 Tool 实例。
+    """后台 shell 命令方法族，由 ShellToolBase / PythonTool 等工具类混入。
 
     依赖宿主 Tool 提供的 self.cwd / self.output_file / self.on_output /
     self._emit_output / self._kill_process_tree（来自 ShellMixin）。
     后台子代理 Runner 方法在 ``core.tools.agent_background.AgentBackgroundMixin``。
     """
+
+    def _dispatch_background_action(
+        self, action: str | None, task_id: str | None, text: str | None,
+    ) -> ToolResult | None:
+        """处理 list/read/kill/write_stdin 四个后台动作；非后台动作返回 None。"""
+        if action == "list":
+            return self._list_background_tasks()
+        if action == "read":
+            if not task_id:
+                return ToolResult("Error: action='read' requires 'task_id' parameter (e.g. 'bg-1')", error=True)
+            return self._read_background_task(task_id)
+        if action == "kill":
+            if not task_id:
+                return ToolResult("Error: action='kill' requires 'task_id' parameter (e.g. 'bg-1')", error=True)
+            return self._kill_background_task(task_id)
+        if action == "write_stdin":
+            if not task_id:
+                return ToolResult("Error: action='write_stdin' requires 'task_id' and 'text' parameters", error=True)
+            return self._write_stdin_to_task(task_id, text or "")
+        return None
 
     def _background_env(self) -> dict[str, str]:
         """后台子进程环境：与前台一致的 TEMP/TMP/TMPDIR/CILI_TMP + venv PATH。"""

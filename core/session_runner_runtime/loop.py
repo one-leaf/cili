@@ -61,9 +61,6 @@ CHECK_PROMPT = (
     "（type 选 skill 或 fact）\n"
 )
 
-# 循环重复警告（检测到连续相同操作时注入）
-# 等待/轮询类调用重复是合理的，不计入「相同操作」死循环。
-# 按 action 收窄：clock 只有 sleep 合理，clock now 连续重复仍应警告。
 def should_persist_judge_decision(decision, cfg, teen_unlocked: bool) -> bool:
     """判定器放行后是否允许自动落盘规则：只接受低风险 + 显式建议。"""
     return bool(

@@ -231,6 +231,11 @@ class HttpTransport:
         return True
 
     @staticmethod
+    def _retry_after_delay(seconds: float) -> float:
+        """Retry-After 秒数 → 退避延迟：与指数退避共用上限，加 0~0.5s 抖动。"""
+        return min(_MAX_DELAY, max(0.0, seconds)) + random.uniform(0, 0.5)
+
+    @staticmethod
     def retry_delay(attempt: int, retry_after: str | None = None) -> float:
         """Compute delay for exponential backoff with jitter.
 
@@ -239,8 +244,7 @@ class HttpTransport:
         """
         if retry_after:
             try:
-                # 与指数退避共用上限：异常大的 Retry-After 不得让调用长时间挂起
-                return min(_MAX_DELAY, max(0.0, float(retry_after))) + random.uniform(0, 0.5)
+                return HttpTransport._retry_after_delay(float(retry_after))
             except (ValueError, TypeError):
                 pass
         delay = min(_BASE_DELAY * (2 ** attempt), _MAX_DELAY)
@@ -325,8 +329,7 @@ class HttpTransport:
                     raise
 
                 if info.retry_after_s is not None:
-                    # 与指数退避共用上限：服务端给的 Retry-After 不得让调用长时间挂起
-                    delay = min(_MAX_DELAY, max(0.0, info.retry_after_s)) + random.uniform(0, 0.5)
+                    delay = self._retry_after_delay(info.retry_after_s)
                 else:
                     delay = self.retry_delay(attempt, e.response.headers.get("retry-after"))
 

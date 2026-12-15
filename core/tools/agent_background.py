@@ -150,18 +150,8 @@ class AgentBackgroundMixin:
                     except ValueError:
                         pass
                     _background_runners_cond.notify_all()
-                # 注销子 runner 的 AgentMailbox 注册（exec_id + 所有别名如 label）
-                try:
-                    # 终态后关闭消息队列：只注销名字不清队列时，按 session_id
-                    # （exec_id）send 仍会「成功」并把消息投进无人消费的队列。
-                    from core.agent_mailbox import unregister_session_agents
-                    unregister_session_agents(exec_id)
-                except Exception as e:
-                    logger.warning(
-                        f"Failed to unregister background Runner from AgentMailbox {task_id}: {e}"
-                    )
                 # T18: 资源/统计对称 —— 后台子 runner 结束也 close LLM client 并转发 usage，
-                # 与同步委派（agent_tool.py）保持一致。
+                # 与同步委派（agent_tool.py）保持一致（同为 close → release 顺序）。
                 try:
                     runner.close()
                 except Exception:
@@ -173,6 +163,16 @@ class AgentBackgroundMixin:
                         or getattr(runner, "current_session_id", ""))
                 except Exception:
                     pass
+                # 注销子 runner 的 AgentMailbox 注册（exec_id + 所有别名如 label）
+                try:
+                    # 终态后关闭消息队列：只注销名字不清队列时，按 session_id
+                    # （exec_id）send 仍会「成功」并把消息投进无人消费的队列。
+                    from core.agent_mailbox import unregister_session_agents
+                    unregister_session_agents(exec_id)
+                except Exception as e:
+                    logger.warning(
+                        f"Failed to unregister background Runner from AgentMailbox {task_id}: {e}"
+                    )
                 # 用量不在这里转发：runner 已把累计用量写进 exec 日志
                 # metadata.usage，会话总量由读取端聚合。
                 status = (task.result or {}).get("status", "completed")
@@ -188,11 +188,9 @@ class AgentBackgroundMixin:
                     # 全局事件流：后台模式补发 session_complete + 保留 on_session_complete 回调
                     # + 通过 message_bus 发送通知给 master（使其在空闲时也能收到通知）
                     try:
-                        publish = getattr(self, "_publish", None)
-                        if publish:
-                            stats = AgentStats.from_dict((task.result or {}).get("stats"))
-                            publish("session_complete", exec_id=exec_id, status=status,
-                                    stats=stats.to_dict())
+                        stats = AgentStats.from_dict((task.result or {}).get("stats"))
+                        # 与同步路径一致：事件广播 + subagent/end 钩子 + on_session_complete
+                        self._notify_session_complete(exec_id, status=status, stats=stats)
                         # 通过 message_bus 发送通知给 master，使其在空闲时也能收到通知
                         sm = getattr(self, "session", None)
                         master_session_id = getattr(sm, "session_id", None) if sm else None
@@ -229,8 +227,6 @@ class AgentBackgroundMixin:
                                 logger.debug(
                                     f"Failed to send notification via message_bus: {e}"
                                 )
-                        if getattr(self, "on_session_complete", None):
-                            self.on_session_complete(exec_id, status)
                     except Exception as e:
                         logger.warning(
                             f"Failed to notify background Runner complete {task_id}: {e}"

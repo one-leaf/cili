@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from pathlib import Path
 
 from core.coerce import coerce_int
@@ -18,26 +18,6 @@ ROLE_DIR = project_root() / "core" / "agents"
 
 VALID_MODES = ("interactive", "autonomous")
 
-# Defaults applied to any role field not present in its JSON
-_DEFAULTS = {
-    "mode": "autonomous",
-    "tools": [],
-    "deferred_tools": [],
-    "skills": [],
-    "streaming": True,
-    "approval": False,
-    "check_phase": False,
-    "check_iterations": 10,  # 检查阶段允许的最大工具调用轮次；null = 不设上限（仅由总迭代额度兜底）
-    "budget_notice": False,
-    "max_iterations": None,  # None -> config.system.max_iterations
-    "max_epochs": 1,  # same logical worker run can continue in a new epoch
-    "max_consecutive_failures": 5,
-    "system_prompt": {},
-    "user_layers": [],
-    "mcp": False,  # 是否注入已配置的 MCP 服务器工具
-}
-
-
 @dataclass
 class RoleConfig:
     """A single runner role loaded from core/agents/{role}.json."""
@@ -46,18 +26,24 @@ class RoleConfig:
     mode: str = "autonomous"  # "interactive" | "autonomous"
     tools: list[str] = field(default_factory=list)  # tool name whitelist
     deferred_tools: list[str] = field(default_factory=list)  # tools whose schemas are hidden until activated
-    skills: list[str] = field(default_factory=list)  # [] or ["*"] = all visible
     streaming: bool = True
     approval: bool = False
     check_phase: bool = False
     check_iterations: int | None = 10  # 检查阶段允许的最大工具调用轮次；None = 不设上限（仅由总迭代额度兜底）
     budget_notice: bool = False
     max_iterations: int | None = None  # None -> config.system.max_iterations
-    max_epochs: int = 1  # continuation epochs for worker/lite
     max_consecutive_failures: int = 5
     system_prompt: dict = field(default_factory=dict)  # {"blocks": [...]}
     user_layers: list[dict] = field(default_factory=list)
     mcp: bool = False  # 是否注入已配置的 MCP 服务器工具
+
+
+# Defaults applied to any role field not present in its JSON（由 dataclass 字段默认值派生）
+_DEFAULTS = {
+    f.name: getattr(RoleConfig(name=""), f.name)
+    for f in fields(RoleConfig)
+}
+_DEFAULTS.pop("name", None)
 
 
 def _role_file(role: str) -> Path:
@@ -92,7 +78,6 @@ def load_role(role: str, config: Config | None = None) -> RoleConfig:
         mode=merged["mode"],
         tools=list(merged["tools"]),
         deferred_tools=list(merged["deferred_tools"]),
-        skills=list(merged["skills"]),
         streaming=bool(merged["streaming"]),
         approval=bool(merged["approval"]),
         check_phase=bool(merged["check_phase"]),
@@ -105,7 +90,6 @@ def load_role(role: str, config: Config | None = None) -> RoleConfig:
             coerce_int(merged["max_iterations"], 200, minimum=1)
             if merged["max_iterations"] is not None else None
         ),
-        max_epochs=coerce_int(merged["max_epochs"], 1, minimum=1),
         max_consecutive_failures=coerce_int(
             merged["max_consecutive_failures"], 5, minimum=1
         ),

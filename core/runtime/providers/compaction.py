@@ -28,9 +28,6 @@ from core.usage import format_usage_summary
 
 logger = logging.getLogger(__name__)
 
-# 完整压缩后保留的原文上限（默认读 context.keep_tokens）
-COMPACT_KEEP_MAX_TOKENS = 32000
-
 SUMMARY_INSTRUCTION_TEMPLATE = """请总结以上旧区间的内容（摘要只覆盖这段旧区间，更新的消息会在摘要之后出现）。
 按以下结构用中文总结，每节用简短条目（无内容写"无"）。不要调用任何工具，只输出总结文本。
 总结正文建议 1200–2500 字；材料不足时宁可写"无"，不要省略关键决策与证据。

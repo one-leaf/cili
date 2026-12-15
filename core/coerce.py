@@ -53,3 +53,28 @@ def coerce_value(type_name, value):
     except (TypeError, ValueError):
         return INVALID
     return value
+
+def coerce_persist_fields(cls, data: dict, persist_fields, *, log_tag: str = "",
+                          skip: tuple = (), logger=None) -> dict:
+    """按字段类型白名单宽松转换账号配置；非法值告警后跳过（用默认值）。"""
+    from dataclasses import fields
+
+    types = {f.name: f.type for f in fields(cls)}
+    kwargs: dict = {}
+    for name in persist_fields:
+        if name in skip or name not in data:
+            continue
+        coerced = coerce_value(types.get(name, "str"), data[name])
+        if coerced is INVALID:
+            if logger is not None:
+                logger.warning(
+                    f"[{log_tag}] 配置项 {name}={data[name]!r} 类型不合法，改用默认值"
+                )
+            continue
+        kwargs[name] = coerced
+    return kwargs
+
+
+def persist_dict(obj, persist_fields) -> dict:
+    """只序列化白名单字段（运行参数不落盘）。"""
+    return {name: getattr(obj, name) for name in persist_fields}

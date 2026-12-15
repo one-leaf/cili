@@ -93,6 +93,8 @@ CONTEXT_FORCE_COMPACT_RATIO = 1.00
 SUBAGENT_WRAPUP_RATIO = 0.90
 # 完整压缩后保留的原文上限（默认读 context.keep_tokens）
 COMPACT_KEEP_MAX_TOKENS = 32000
+# L3 应急降级请求体阈值：仅 full 模式生效（current_turn 由请求级图片预算负责）
+MAX_REQUEST_BODY_EMERGENCY_BYTES = 10_000_000
 _LARGE_OUTPUT_THRESHOLD = LARGE_OUTPUT_EXTERNALIZE_BYTES
 
 # tool_use_id 白名单：只允许字母、数字、下划线、短横线，防止恶意 ID 路径穿越
@@ -834,15 +836,21 @@ class TurnExecutor:
             keep = min(keep, max(1000, int(max_tokens * 0.25)))
         return max(1000, min(keep, COMPACT_KEEP_MAX_TOKENS))
 
-    def _prompt_overhead_tokens(self) -> int:
+    def _prompt_overhead_tokens(self, system_prompt=None) -> int:
         """系统提示词 + 工具定义的估算 token；缺构建能力时返回 0。"""
         try:
             from core.compression import count_prompt_overhead
 
-            build = getattr(self.ctx, "build_system_prompt", None)
-            if not callable(build):
-                return 0
-            system_text = "\n".join(build())
+            if system_prompt is None:
+                build = getattr(self.ctx, "build_system_prompt", None)
+                if not callable(build):
+                    return 0
+                system_prompt = build()
+            system_text = (
+                "\n".join(system_prompt)
+                if isinstance(system_prompt, (list, tuple))
+                else str(system_prompt)
+            )
             return count_prompt_overhead(
                 system_text, self.ctx.tool_schemas
             )["overhead_tokens"]
@@ -851,12 +859,22 @@ class TurnExecutor:
 
     def _measure_context(self, messages: list[dict]) -> int:
         """完整请求 token 估算：usage 锚点 + 新增消息；不满足条件时全量估算。"""
-        overhead = self._prompt_overhead_tokens()
+        current_system = None
+        build = getattr(self.ctx, "build_system_prompt", None)
+        if callable(build):
+            try:
+                current_system = build()
+            except Exception:  # noqa: BLE001 —— 构建失败按无锚点处理
+                current_system = None
+        try:
+            overhead = self._prompt_overhead_tokens(current_system)
+        except TypeError:
+            # 兼容测试中替换成零参数 callable 的 _prompt_overhead_tokens
+            overhead = self._prompt_overhead_tokens()
         anchor = self.ctx.last_usage_anchor
         client = self.runner.client
-        if anchor and len(messages) >= int(anchor.get("message_count") or 0):
+        if current_system is not None and anchor and len(messages) >= int(anchor.get("message_count") or 0):
             try:
-                current_system = self.ctx.build_system_prompt()
                 same_prefix = (
                     anchor.get("fingerprint") == self._prefix_fingerprint(current_system)
                     and anchor.get("model") == getattr(client, "model_name", "")
@@ -1026,11 +1044,6 @@ class TurnExecutor:
             microcompact_mark_orphans,
         )
 
-        # 10MB：仅用于 full 模式的应急降级。current_turn 模式的图片由请求级
-        # 载体预算（apply_image_budget）负责，L3 不再重复降级，否则会把预算
-        # 刚保留下来的图片再次砍掉。
-        MAX_BODY_SIZE = 10_000_000
-
         # Layer 1: Microcompact
         invalidated = microcompact_mark_orphans(self.runner.messages)
         if invalidated > 0:
@@ -1061,26 +1074,27 @@ class TurnExecutor:
         body_size = self._estimate_request_body_size(messages)
         logger.debug(f"[上下文] 估算请求体大小: {body_size:,} 字节 ({body_size/1024/1024:.2f} MB)")
 
-        if body_size > MAX_BODY_SIZE:
-            # 详细分析大小分布
-            text_size = 0
-            image_size = 0
-            tool_size = 0
-            for btype, data in self.iter_content_blocks(messages):
-                if btype in ("text", "tool_result_text", "tool_result_str"):
-                    text_size += len(data.encode('utf-8')) if isinstance(data, str) else len(data)
-                elif btype == "tool_use":
-                    tool_size += len(json.dumps(data.get("input", {}), ensure_ascii=False).encode('utf-8'))
-                elif btype in ("tool_result_image", "image"):
-                    image_size += len(data)
-            logger.debug(f"[上下文] 大小分布: 文本={text_size:,}B, 图片={image_size:,}B, 工具={tool_size:,}B")
+        if body_size > MAX_REQUEST_BODY_EMERGENCY_BYTES:
+            if logger.isEnabledFor(logging.DEBUG):
+                # 详细分析大小分布
+                text_size = 0
+                image_size = 0
+                tool_size = 0
+                for btype, data in self.iter_content_blocks(messages):
+                    if btype in ("text", "tool_result_text", "tool_result_str"):
+                        text_size += len(data.encode('utf-8')) if isinstance(data, str) else len(data)
+                    elif btype == "tool_use":
+                        tool_size += len(json.dumps(data.get("input", {}), ensure_ascii=False).encode('utf-8'))
+                    elif btype in ("tool_result_image", "image"):
+                        image_size += len(data)
+                logger.debug(f"[上下文] 大小分布: 文本={text_size:,}B, 图片={image_size:,}B, 工具={tool_size:,}B")
 
             logger.info("[上下文] 请求体过大，正在降级图片为引用...")
             if self._image_mode() == "current_turn":
                 # current_turn：数量/字节预算已在上一步执行；这里只记录，不重复降级
                 logger.debug("[上下文] current_turn 模式由请求级图片预算处理，跳过 L3")
             else:
-                saved = self._mark_old_images_invalid(max_body_size=MAX_BODY_SIZE)
+                saved = self._mark_old_images_invalid(max_body_size=MAX_REQUEST_BODY_EMERGENCY_BYTES)
                 if saved > 0:
                     logger.info(f"[上下文] 图片替换完成，节省 {saved} 字节")
                     self.ctx.last_usage_anchor = None
@@ -1423,7 +1437,7 @@ class TurnExecutor:
         共享的消息预处理管道（non-streaming / streaming / 413 重试 / 超时兜底）。
         ``pad_dangling``：为悬挂 tool_use 补占位（重试或超时兜底路径已修补过，跳过）。
         ``resolve_results``：从外部文件解析工具输出并剥离内部 _meta
-        （non-streaming 413 重试路径首轮已解析过，跳过）。
+        （413 重试路径会重复调用，已解析过的 block 会被跳过，保持幂等）。
         ``force_reference``：图片全部降级为路径引用（摘要/交接用，避免重复发送 base64）。
         """
         if pad_dangling:

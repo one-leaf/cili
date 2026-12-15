@@ -149,15 +149,6 @@ class TurnContext:
         return getattr(self._host, "max_iterations", 0)
 
     @property
-    def streaming(self) -> bool | None:
-        value = getattr(self._host, "_streaming", None)
-        return None if value is None else bool(value)
-
-    @property
-    def max_consecutive_failures(self) -> int | None:
-        return getattr(self._host, "max_consecutive_failures", None)
-
-    @property
     def epoch(self) -> int:
         return getattr(self._host, "epoch", 1)
 

@@ -130,6 +130,19 @@ class PermissionResolver:
             return new
         return current
 
+    def _rule_decision(self, decision: str, rule: dict | None, *,
+                       allow_display: str = "命中白名单") -> PermissionVerdict | None:
+        """把规则引擎结果转为 PermissionVerdict；未知 decision 返回 None。"""
+        if decision == "deny":
+            return PermissionVerdict("deny", (rule or {}).get("note", "命中黑名单"), rule)
+        if decision == "ask":
+            return PermissionVerdict("ask", (rule or {}).get("note", "命中灰名单"), rule)
+        if decision == "allow":
+            return PermissionVerdict(
+                "allow", (rule or {}).get("display", allow_display), rule, approved=True
+            )
+        return None
+
     # ── 命令 ──────────────────────────────────────────────────────
 
     def command_verdict(
@@ -178,12 +191,11 @@ class PermissionResolver:
         verdict: PermissionVerdict | None = None
         if self.rules is not None:
             decision, rule = self.rules.evaluate_command(tool, command)
-            if decision == "deny":
-                return PermissionVerdict("deny", (rule or {}).get("note", "命中黑名单"), rule)
-            if decision == "ask":
-                return PermissionVerdict("ask", (rule or {}).get("note", "命中灰名单"), rule)
-            if decision == "allow":
-                verdict = PermissionVerdict("allow", (rule or {}).get("display", "命中白名单"), rule, approved=True)
+            ruled = self._rule_decision(decision, rule)
+            if ruled is not None:
+                if ruled.action != "allow":
+                    return ruled
+                verdict = ruled
 
         store_hit = bool(
             decision_id and self.store is not None and self.store.is_approved(decision_id)
@@ -319,10 +331,8 @@ class PermissionResolver:
         allow_rule = None
         if subject and self.rules is not None:
             decision, rule = self.rules.evaluate_path(kind, subject, tool)
-            if decision == "deny":
-                return PermissionVerdict("deny", (rule or {}).get("note", "命中黑名单"), rule)
-            if decision == "ask":
-                return PermissionVerdict("ask", (rule or {}).get("note", "命中灰名单"), rule)
+            if decision in ("deny", "ask"):
+                return self._rule_decision(decision, rule)
             if decision == "allow":
                 allow_rule = rule
 
@@ -379,12 +389,9 @@ class PermissionResolver:
             return PermissionVerdict("allow", "权限系统已关闭")
         if self.rules is not None:
             decision, rule = self.rules.evaluate_url(url, tool)
-            if decision == "deny":
-                return PermissionVerdict("deny", (rule or {}).get("note", "命中黑名单"), rule)
-            if decision == "ask":
-                return PermissionVerdict("ask", (rule or {}).get("note", "命中灰名单"), rule)
-            if decision == "allow":
-                return PermissionVerdict("allow", (rule or {}).get("display", "命中白名单"), rule, approved=True)
+            ruled = self._rule_decision(decision, rule)
+            if ruled is not None:
+                return ruled
         if decision_id and self.store is not None and self.store.is_approved(decision_id):
             return PermissionVerdict("allow", "会话已批准", approved=True)
         return self._mode_or_judge(self.config.outside.navigate, "非公网导航")

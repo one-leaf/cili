@@ -250,7 +250,7 @@ def init_web_deps() -> None:
 
 
 def _get_workspace_info(workspace_uuid: str) -> dict | None:
-    """Read workspace info from setting.json. Returns None if not found."""
+    """Read workspace meta from workspaces.json. Returns None if not found."""
     config = get_workspace_meta(workspace_uuid)
     return config or None
 

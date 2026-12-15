@@ -18,11 +18,10 @@ id 取旧单文件凭证里的 ``ilink_bot_id``（见 :func:`legacy_compat_accou
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass, fields
+from dataclasses import dataclass
 
+from core.coerce import coerce_persist_fields, persist_dict
 from core.config import load_global_config
-from core.interfaces.common.coerce import INVALID as _INVALID
-from core.interfaces.common.coerce import coerce_value as _coerce
 from core.session.session_modes import normalize_session_mode
 
 logger = logging.getLogger(__name__)
@@ -109,25 +108,16 @@ class WechatConfig:
         """从账号字典构造；只读白名单字段，其余（含旧调参键）一律忽略。"""
         if not isinstance(data, dict):
             return cls()
-        types = {f.name: f.type for f in fields(cls)}
-        kwargs: dict = {}
-        for name in _PERSIST_FIELDS:
-            if name not in data:
-                continue
-            coerced = _coerce(types.get(name, "str"), data[name])
-            if coerced is _INVALID:
-                logger.warning(
-                    f"[wechat] 配置项 {name}={data[name]!r} 类型不合法，改用默认值"
-                )
-                continue
-            kwargs[name] = coerced
+        kwargs = coerce_persist_fields(
+            cls, data, _PERSIST_FIELDS, log_tag="wechat", logger=logger,
+        )
         if "session_mode" in kwargs:
             kwargs["session_mode"] = normalize_session_mode(kwargs["session_mode"])
         return cls(**kwargs)
 
     def to_dict(self) -> dict:
         """只序列化白名单字段（运行参数不落盘）。"""
-        return {name: getattr(self, name) for name in _PERSIST_FIELDS}
+        return persist_dict(self, _PERSIST_FIELDS)
 
 
 def legacy_compat_account_id() -> str:

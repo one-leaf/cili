@@ -92,6 +92,26 @@ class AgentMailbox:
             self._messages.pop(session_id, None)
             self._session_names.pop(session_id, None)
 
+    def _append_locked(self, session_id: str, msg: BusMessage) -> None:
+        """入队并执行溢出淘汰（调用方已持有锁）：先淘汰已读，再淘汰最旧未读并告警。"""
+        queue = self._messages.setdefault(session_id, [])
+        queue.append(msg)
+        overflow = len(queue) - self.MAX_MESSAGES_PER_SESSION
+        if overflow <= 0:
+            return
+        for item in list(queue):
+            if overflow <= 0:
+                break
+            if item.read:
+                queue.remove(item)
+                overflow -= 1
+        if overflow > 0:
+            logger.warning(
+                "BusMessage overflow: dropping %d unread message(s) for %s",
+                overflow, session_id,
+            )
+            del queue[:overflow]
+
     def send(self, from_session_id: str, to_session_id: str,
              content: str, message_type: str = "text") -> bool:
         """Send a message from one session to another.
@@ -112,23 +132,7 @@ class AgentMailbox:
                     f"(sender: {from_session_id})"
                 )
                 return False
-            queue = self._messages[to_session_id]
-            queue.append(msg)
-            overflow = len(queue) - self.MAX_MESSAGES_PER_SESSION
-            if overflow > 0:
-                # 先淘汰已读，再淘汰最旧未读；未读被丢时留一条日志。
-                for item in list(queue):
-                    if overflow <= 0:
-                        break
-                    if item.read:
-                        queue.remove(item)
-                        overflow -= 1
-                if overflow > 0:
-                    logger.warning(
-                        "BusMessage overflow: dropping %d unread message(s) for %s",
-                        overflow, to_session_id,
-                    )
-                    del queue[:overflow]
+            self._append_locked(to_session_id, msg)
         logger.info(
             f"BusMessage sent: {from_session_id} -> {to_session_id}: "
             f"{content[:self.LOG_CONTENT_TRUNCATE]}"
@@ -245,10 +249,7 @@ class AgentMailbox:
                 content=content,
                 message_type=message_type,
             )
-            queue = self._messages.get(target_session, [])
-            queue.append(msg)
-            if len(queue) > self.MAX_MESSAGES_PER_SESSION:
-                del queue[: len(queue) - self.MAX_MESSAGES_PER_SESSION]
+            self._append_locked(target_session, msg)
         logger.info(
             f"Agent message sent: {from_agent} -> {to_agent}: "
             f"{content[:self.LOG_CONTENT_TRUNCATE]}"

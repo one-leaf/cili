@@ -2,12 +2,13 @@
 
 统一 Agent 架构下，固定模板文案（原 ROOT/SUB_PROMPT_TEMPLATE）迁入各角色
 JSON 的 text block（core/agents/{role}.json）；本模块仅保留动态生成函数，
-供 core/prompt_builder.py 的块/层生成器调用：
+供 core/prompt/prompt_builder.py 的块/层生成器调用：
 
 - _build_tools_section() — 从工具实例生成工具列表段（tools 块）
 - _build_skills_section() — 生成技能发现提示（skills 块；技能清单不常驻，按需搜索）
-- build_instructions_message() — 项目指令文件注入消息（项目指令层）
 - build_environment_context() — 动态环境上下文（context 层）
+
+项目指令注入已迁至 ``core/project_instructions``。
 """
 
 from __future__ import annotations

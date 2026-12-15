@@ -167,20 +167,9 @@ class PythonTool(ShellMixin, BackgroundMixin, Tool):
         - action='list': list all background tasks
         """
         # Handle background task operations
-        if action == "list":
-            return self._list_background_tasks()
-        if action == "read":
-            if not task_id:
-                return ToolResult("Error: action='read' requires 'task_id' parameter (e.g. 'bg-1')", error=True)
-            return self._read_background_task(task_id)
-        if action == "kill":
-            if not task_id:
-                return ToolResult("Error: action='kill' requires 'task_id' parameter (e.g. 'bg-1')", error=True)
-            return self._kill_background_task(task_id)
-        if action == "write_stdin":
-            if not task_id:
-                return ToolResult("Error: action='write_stdin' requires 'task_id' and 'text' parameters", error=True)
-            return self._write_stdin_to_task(task_id, text or "")
+        bg_result = self._dispatch_background_action(action, task_id, text)
+        if bg_result is not None:
+            return bg_result
 
         # Regular actions
         if action == "execute":

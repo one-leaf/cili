@@ -135,9 +135,10 @@ class GlobTool(Tool):
             search_dir = Path(self.cwd)
         if not search_dir.is_dir():
             return ToolResult(f"Error: path is not a directory: {search_dir}", error=True)
-        gate = fence.read_intent(str(search_dir))[1]
-        if gate is not None:
-            return gate
+        if not path:
+            gate = fence.read_intent(str(search_dir))[1]
+            if gate is not None:
+                return gate
 
         # Build glob patterns
         required_exts: set[str] | None = None
