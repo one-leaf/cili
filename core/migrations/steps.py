@@ -502,3 +502,186 @@ def migrate_mcp_servers_to_workspace(global_config_path: Path,
     atomic_write_text(config_path, json.dumps(raw, ensure_ascii=False, indent=2))
     logger.info("[migration] 已把 %d 个 MCP 服务器迁移到 Default 工作区 .cili/mcp/", len(servers))
     return True
+
+
+def _permission_rules_key(rule: dict) -> tuple:
+    match = rule.get("match") or {}
+    return (
+        rule.get("tool", "*"),
+        rule.get("kind"),
+        rule.get("decision"),
+        match.get("type"),
+        str(match.get("value")).lower(),
+    )
+
+
+def _rename_migrated(path: Path) -> None:
+    """把旧文件/目录改名带 .migrated 后缀（重名时加时间戳），保留回滚现场。"""
+    if not path.exists():
+        return
+    target = path.with_name(path.name + ".migrated")
+    if target.exists():
+        from datetime import datetime
+
+        target = path.with_name(
+            f"{path.name}.migrated-{datetime.now().strftime('%Y%m%d-%H%M%S')}"
+        )
+    path.rename(target)
+
+
+def migrate_permissions_to_workspaces(global_config_path: Path,
+                                      workspaces_json: Path,
+                                      get_data_dir) -> bool:
+    """全局 ``permissions`` 策略字段 → 各工作区 ``.cili/config/permission.json``。
+
+    同时把旧全局规则（``data/cili/approval_rules.json`` 或
+    ``data/cili/config/approval_rules/``）合并进每个工作区的规则，然后把
+    ``setting.json → permissions`` 收缩为运行时参数子集（default_preset /
+    judge 其余字段 / approval / rules_hot_reload）。
+
+    幂等：``permissions._migrated_workspace_scope`` 已存在直接返回 False；
+    已有 ``permission.json`` 的工作区不覆盖。任一步写盘失败抛
+    ``RuntimeError``，由 run_pending 下次启动重试（全局规则原文件只在全部
+    工作区合并成功后才改名）。
+    """
+    config_path = Path(global_config_path)
+    if not config_path.is_file():
+        return False
+    try:
+        raw = json.loads(config_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        raise RuntimeError(f"无法读取 {config_path}: {e}") from e
+    if not isinstance(raw, dict):
+        return False
+    permissions = raw.get("permissions")
+    if not isinstance(permissions, dict):
+        return False
+    if permissions.get("_migrated_workspace_scope") is True:
+        return False
+
+    from core.permission_settings import PermissionConfig
+    from core.security.permission_rules import (
+        PermissionRules,
+        new_rule_id,
+    )
+    from core.security.workspace_permission import doc_from_config
+
+    legacy_cfg = PermissionConfig.from_dict(permissions)
+    workspace_doc = doc_from_config(legacy_cfg)
+
+    # ── 枚举工作区数据目录（索引条目 + system + 默认兜底） ──
+    uuids: list[str] = []
+    try:
+        entries = json.loads(Path(workspaces_json).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        entries = []
+    if isinstance(entries, list):
+        for entry in entries:
+            if isinstance(entry, dict) and entry.get("uuid"):
+                uuids.append(str(entry["uuid"]))
+    uuids.extend(["system", ""])
+
+    data_dirs: list[Path] = []
+    seen_dirs: set[str] = set()
+    for uuid in uuids:
+        try:
+            d = Path(get_data_dir(uuid))
+        except Exception as e:  # noqa: BLE001 —— 单个条目解析失败不阻断其余
+            logger.warning("[migration] 解析工作区 %r 数据目录失败: %s", uuid, e)
+            continue
+        key = str(d).lower()
+        if key not in seen_dirs:
+            seen_dirs.add(key)
+            data_dirs.append(d)
+
+    # ── 1) 每个工作区写 permission.json（已有则跳过） ──
+    written = 0
+    try:
+        for data_dir in data_dirs:
+            target = data_dir / "config" / "permission.json"
+            if target.exists():
+                continue
+            target.parent.mkdir(parents=True, exist_ok=True)
+            atomic_write_json(target, workspace_doc)
+            written += 1
+    except OSError as e:
+        raise RuntimeError(f"写入工作区 permission.json 失败: {e}") from e
+
+    # ── 2) 合并全局规则到每个工作区 ──
+    global_data_dir = config_path.parent
+    global_rules_path = global_data_dir / "approval_rules.json"
+    global_rules_dir = global_data_dir / "config" / "approval_rules"
+    global_rules: list[dict] = []
+    global_constraints: list[dict] = []
+    if global_rules_path.exists() or global_rules_dir.exists():
+        src = PermissionRules(global_rules_path, hot_reload=False)
+        global_rules = src.all_rules()
+        global_constraints = list(src._workspace_constraints)
+
+    merged_rules = 0
+    if global_rules or global_constraints:
+        for data_dir in data_dirs:
+            store = PermissionRules(
+                data_dir / "approval_rules.json", hot_reload=False
+            )
+            existing = store.all_rules()
+            seen_keys = {_permission_rules_key(r) for r in existing}
+            ids = {r.get("id") for r in existing}
+            for rule in global_rules:
+                rkey = _permission_rules_key(rule)
+                if rkey in seen_keys:
+                    continue
+                new_rule = {k: v for k, v in rule.items() if k != "scope"}
+                if new_rule.get("id") in ids:
+                    new_rule["id"] = new_rule_id()
+                saved = store.add_rule(new_rule)
+                if saved:
+                    merged_rules += 1
+                    seen_keys.add(rkey)
+                    ids.add(saved.get("id"))
+            if global_constraints:
+                path = data_dir / "config" / "approval_rules" / "_constraints.json"
+                if store._workspace_path and store._workspace_path.is_dir():
+                    try:
+                        cdata = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+                    except (OSError, ValueError):
+                        cdata = {}
+                    existing_c = {
+                        c.get("id"): c for c in (cdata.get("constraints") or [])
+                        if isinstance(c, dict)
+                    }
+                    for c in global_constraints:
+                        existing_c.setdefault(c.get("id"), c)
+                    try:
+                        path.parent.mkdir(parents=True, exist_ok=True)
+                        atomic_write_json(path, {
+                            "version": 1,
+                            "constraints": list(existing_c.values()),
+                        })
+                    except OSError as e:
+                        raise RuntimeError(f"合并全局约束失败: {e}") from e
+
+        _rename_migrated(global_rules_path)
+        _rename_migrated(global_rules_dir)
+
+    # ── 3) 收缩 setting.json → permissions 为运行时参数子集 ──
+    judge = legacy_cfg.judge.to_dict()
+    judge.pop("enabled", None)
+    runtime_permissions = {
+        "default_preset": "standard",
+        "judge": judge,
+        "approval": legacy_cfg.approval.to_dict(),
+        "rules_hot_reload": legacy_cfg.rules_hot_reload,
+        "_migrated_workspace_scope": True,
+    }
+    raw["permissions"] = runtime_permissions
+    try:
+        atomic_write_json(config_path, raw)
+    except OSError as e:
+        raise RuntimeError(f"收缩 setting.json 权限配置失败: {e}") from e
+
+    logger.info(
+        "[migration] 权限下放工作区：%d 个工作区写入 permission.json，合并 %d 条全局规则",
+        written, merged_rules,
+    )
+    return True

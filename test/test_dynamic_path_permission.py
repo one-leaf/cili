@@ -132,7 +132,7 @@ def test_command_approval_covers_opaque_shell_targets(tmp_path):
     assert built.rule["match"]["type"] == "exact"
     rules = PermissionRules(tmp_path / "permission_rules.json")
     for rule in built.rules:
-        rules.add_rule(rule, "workspace")
+        rules.add_rule(rule)
     policy2 = PermissionResolver(
         PermissionConfig(), rules, PermissionStore(),
         workspace_root=str(tmp_path), cwd=str(tmp_path),
@@ -158,7 +158,7 @@ def test_prefixed_rule_persisted_and_matched(tmp_path):
     assert result.rule["match"]["type"] == "prefix"
 
     rules = PermissionRules(tmp_path / "permission_rules.json")
-    added = rules.add_rule(result.rule, "workspace")
+    added = rules.add_rule(result.rule)
     assert added is not None
     assert rules.evaluate_path(
         "path:write",
@@ -229,7 +229,7 @@ def test_prefixed_path_verdict_hits_rule(tmp_path):
         suggested=target.suggested_rule, granted_by="user",
     )
     rules = PermissionRules(tmp_path / "permission_rules.json")
-    rules.add_rule(built.rule, "workspace")
+    rules.add_rule(built.rule)
     policy = PathPolicy(
         workspace_root=str(tmp_path), cwd=str(tmp_path),
         permission_rules=rules, permission_store=PermissionStore(),
@@ -246,7 +246,7 @@ def test_relative_path_rule_is_rejected(tmp_path):
         "kind": "path:write", "decision": "allow", "tool": "python",
         "match": {"type": "prefix", "value": "f'.cili/tmp"},
     }
-    assert rules.add_rule(rule, "workspace") is None
+    assert rules.add_rule(rule) is None
 
 
 def test_permission_meta_exposes_dynamic_fields(tmp_path):

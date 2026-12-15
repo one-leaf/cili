@@ -7971,3 +7971,16 @@ details.p-headers-panel .p-headers {
     color: var(--text-strong);
     font-weight: 500;
 }
+
+/* ── 工作区权限预设 ── */
+.perm-preset-list { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
+.perm-preset-item {
+    display: flex; align-items: baseline; gap: 10px;
+    padding: 8px 10px;
+    border: 1px solid var(--border-color); border-radius: 6px;
+    cursor: pointer;
+}
+.perm-preset-item.active { border-color: var(--accent-ink); background: var(--accent-tint); }
+.perm-preset-item input { margin: 0; }
+.perm-preset-title { font-size: var(--ms-fs-body); font-weight: 600; white-space: nowrap; }
+.perm-preset-desc { color: var(--ms-muted); font-size: var(--ms-fs-label); }

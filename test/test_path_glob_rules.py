@@ -57,11 +57,11 @@ class TestGlobRuleValidation:
     def test_glob_rule_rejected_for_command_kind(self, tmp_path):
         rule = _glob_rule("E:/ws/out/*.png", kind="command")
         rules = _rules(tmp_path, [rule])
-        assert rules.all_rules("workspace") == []
+        assert rules.all_rules() == []
 
     def test_glob_rule_rejected_when_relative(self, tmp_path):
         rules = _rules(tmp_path, [_glob_rule("out/*.png")])
-        assert rules.all_rules("workspace") == []
+        assert rules.all_rules() == []
 
     def test_deny_glob_beats_allow_prefix(self, tmp_path):
         allow_prefix = {

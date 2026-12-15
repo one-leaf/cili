@@ -282,7 +282,7 @@ class SessionRunner(BaseSessionRunner):
         self.client = self._build_client(self.model)
 
         if self._mode == "interactive":
-            # 权限三件套：会话级存储 + 统一规则引擎（全局层 + 工作区层）+ 裁决器。
+            # 权限三件套：会话级存储 + 统一规则引擎（当前工作区规则）+ 裁决器。
             # 根/子代理共享 store 与 rules 实例（子代理经 agent_tool 透传）。
             _store_rules = build_permission_store_rules(
                 config,
@@ -327,6 +327,7 @@ class SessionRunner(BaseSessionRunner):
         )
         self.permission_policy = _stack.resolver
         self.permission_judge = _stack.judge
+        self.permission_cfg = _stack.config
 
         self._streaming = self.role_cfg.streaming
         self._rebuild_tools()
@@ -896,6 +897,7 @@ class SessionRunner(BaseSessionRunner):
             )
             self.permission_policy = _stack.resolver
             self.permission_judge = _stack.judge
+            self.permission_cfg = _stack.config
             old_client.close()
             self._rebuild_tools()
         except Exception as e:
@@ -1216,7 +1218,8 @@ class SessionRunner(BaseSessionRunner):
         卡片载荷（`_meta.pending_approval`）随消息落盘：含期限、发卡接口与
         auto_resume 快照，供看门狗超时结算/自动恢复与重启后重建。
         """
-        approval_cfg = get_permission_config(self.config).approval
+        permission_cfg = getattr(self, "permission_cfg", None) or get_permission_config(self.config)
+        approval_cfg = permission_cfg.approval
         now = time.time()
         pending_payload = dict(permission)
         pending_payload.update({

@@ -1,7 +1,8 @@
 """权限判定器：规则未命中且策略为 ``ai`` 时做一次结构化 LLM 判定。
 
 调用形态：一次性 ``chat_structured``（复用 memory_pipeline 的 lite 先例），不起子 agent。
-配置来自顶层 ``config.permissions.judge``（``setting.json → permissions``）。
+配置默认来自 ``config.permissions.judge``；运行时由工作区权限解析结果
+（``PermissionConfig``，含工作区策略 judge_enabled + 全局 judge 运行时字段）覆盖。
 
 - 超时、失败策略、连错降级、高置信门槛、会话缓存与旧审批判定器一致；
 - 输入可带最近用户消息（``judge.intent_context``），用于判断授权而非动作危险性；
@@ -161,8 +162,10 @@ class PermissionJudge:
         workspace_root: str = "",
         cwd: str = "",
         session_dir=None,
+        permission_cfg=None,
     ) -> None:
         self.config = config
+        self.permission_cfg = permission_cfg
         self.rules = rules
         self.store = store
         self.role = role
@@ -468,4 +471,6 @@ class PermissionJudge:
         })
 
     def _cfg(self):
+        if self.permission_cfg is not None:
+            return self.permission_cfg
         return get_permission_config(self.config)

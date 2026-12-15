@@ -676,7 +676,9 @@ class Loop:
         judge = getattr(runner, "permission_judge", None)
         rules = getattr(runner, "permission_rules", None)
         store = getattr(runner, "permission_store", None)
-        cfg = get_permission_config(runner.config) if getattr(runner, "config", None) is not None else PermissionConfig()
+        cfg = getattr(runner, "permission_cfg", None)
+        if cfg is None:
+            cfg = get_permission_config(runner.config) if getattr(runner, "config", None) is not None else PermissionConfig()
         from core.teen_mode import get_teen_mode
 
         teen = get_teen_mode()
@@ -791,11 +793,11 @@ class Loop:
                         strict=True)
                     if built.rule:
                         for rule in built.rules:
-                            rules.add_rule(rule, "workspace")
+                            rules.add_rule(rule)
                         for extra in implied_path_rules(
                                 permission.get("targets") or [], "judge",
                                 permission.get("decision_id", ""), strict=True):
-                            rules.add_rule(extra, "workspace")
+                            rules.add_rule(extra)
                         append_permission_audit(getattr(runner, "session_dir", None),
                                                 "rule_persisted", {
                             "decision_id": permission.get("decision_id", ""),

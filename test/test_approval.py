@@ -147,12 +147,12 @@ class TestRuleMatching:
 
     def test_crud_roundtrip(self, tmp_path):
         r = _rules(tmp_path, [])
-        saved = r.add_rule(_rule(), "workspace")
+        saved = r.add_rule(_rule())
         assert saved is not None
         assert r.evaluate_command("bash", "git status --short")[0] == "allow"
-        assert r.update_rule(saved["id"], {"enabled": False}, "workspace")
+        assert r.update_rule(saved["id"], {"enabled": False})
         assert r.evaluate_command("bash", "git status --short")[0] is None
-        assert r.delete_rule(saved["id"], "workspace")
+        assert r.delete_rule(saved["id"])
 
 
 class TestReadonlyWhitelist:

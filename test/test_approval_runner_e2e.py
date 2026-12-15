@@ -60,12 +60,9 @@ class TestRunnerEndToEnd:
 
         from core.permission_settings import PermissionConfig
 
-        monkeypatch.setattr(
-            "core.session.session_runner.get_permission_config",
-            lambda _cfg: PermissionConfig.from_dict({
-                "approval": {"timeout_seconds": timeout_seconds, "auto_resume": "web"}
-            }),
-        )
+        runner.permission_cfg = PermissionConfig.from_dict({
+            "approval": {"timeout_seconds": timeout_seconds, "auto_resume": "web"}
+        })
         permission = {
             "decision_id": permission_decision_id("rm -rf /tmp/e2e"),
             "command": "rm -rf /tmp/e2e",

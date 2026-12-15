@@ -122,6 +122,7 @@ def prepare_environment() -> None:
             migrate_cli_channel_to_web,
             migrate_legacy_file_urls,
             migrate_mcp_servers_to_workspace,
+            migrate_permissions_to_workspaces,
             migrate_placeholder_meta,
             migrate_provider_interface_type,
             migrate_session_meta_completed,
@@ -150,6 +151,9 @@ def prepare_environment() -> None:
                  lambda: migrate_legacy_file_urls(WORKSPACES_JSON, get_workspace_data_dir)),
                 ("mcp_servers_workspace",
                  lambda: migrate_mcp_servers_to_workspace(
+                     GLOBAL_CONFIG_PATH, WORKSPACES_JSON, get_workspace_data_dir)),
+                ("permissions_workspace_scope",
+                 lambda: migrate_permissions_to_workspaces(
                      GLOBAL_CONFIG_PATH, WORKSPACES_JSON, get_workspace_data_dir)),
             ],
             DATA_DIR,

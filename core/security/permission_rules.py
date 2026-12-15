@@ -4,8 +4,8 @@
 ``decision``：``allow``（白名单）/ ``deny``（黑名单）/ ``ask``（灰名单）。
 同一动作命中多条规则时按 **deny > ask > allow** 取最严。
 
-规则分两层：全局层 ``data/cili/approval_rules.json`` 与工作区层
-``<workspace>/.cili/approval_rules.json``；匹配时工作区层优先。
+规则只存工作区层：``<workspace>/.cili/approval_rules.json``（目录存在时解析为
+``config/approval_rules/``）。全局层已移除，旧全局规则在启动迁移时合并进各工作区。
 
 设计文档：workspace/default/permission-settings-plan-2026-10-26.md。
 """
@@ -972,26 +972,22 @@ def _path_lock(path: Path | None) -> threading.RLock:
 
 
 class PermissionRules:
-    """统一规则存储与匹配（全局层 + 工作区层）。"""
+    """统一规则存储与匹配（工作区单层）。"""
 
     def __init__(
         self,
         workspace_path: str | Path | None = None,
-        global_path: str | Path | None = None,
         *,
         workspace_root: str = "",
         hot_reload: bool = True,
     ) -> None:
         self._workspace_path = self._resolve_path(workspace_path)
-        self._global_path = self._resolve_path(global_path)
         self._workspace_root = workspace_root
         self._hot = hot_reload
         self._lock = threading.RLock()
         self._workspace_rules: list[dict] = []
-        self._global_rules: list[dict] = []
         self._workspace_constraints: list[dict] = []
-        self._global_constraints: list[dict] = []
-        self._sigs: dict[str, tuple | None] = {"workspace": None, "global": None}
+        self._sigs: tuple | None = None
         self._last_hit_flush = 0.0
         self.load()
 
@@ -1007,9 +1003,6 @@ class PermissionRules:
             return p
         candidate = p.parent / "config" / p.stem
         return candidate if candidate.is_dir() else p
-
-    def _paths(self) -> dict[str, Path | None]:
-        return {"workspace": self._workspace_path, "global": self._global_path}
 
     @staticmethod
     def _sig(path: Path | None) -> tuple | None:
@@ -1029,24 +1022,20 @@ class PermissionRules:
     def _ensure_loaded(self) -> None:
         if not self._hot:
             return
-        sigs = {scope: self._sig(path) for scope, path in self._paths().items()}
-        if sigs != self._sigs:
+        if self._sig(self._workspace_path) != self._sigs:
             self.load()
 
     def load(self) -> None:
         with self._lock:
-            for scope, path in self._paths().items():
-                if scope == "workspace":
-                    self._workspace_rules, self._workspace_constraints = self._load_one(path, scope)
-                else:
-                    self._global_rules, self._global_constraints = self._load_one(path, scope)
-            self._sigs = {scope: self._sig(path) for scope, path in self._paths().items()}
+            self._workspace_rules, self._workspace_constraints = self._load_one(
+                self._workspace_path, "workspace"
+            )
+            self._sigs = self._sig(self._workspace_path)
             logger.info(
-                f"[permission-rules] 已加载 workspace={len(self._workspace_rules)} "
-                f"global={len(self._global_rules)}"
+                f"[permission-rules] 已加载 workspace={len(self._workspace_rules)}"
             )
 
-    def _load_one(self, path: Path | None, scope: str) -> tuple[list[dict], list[dict]]:
+    def _load_one(self, path: Path | None, scope: str = "workspace") -> tuple[list[dict], list[dict]]:
         if path is None:
             return [], []
         if path.is_dir():
@@ -1099,7 +1088,7 @@ class PermissionRules:
             ]
         return rules, constraints
 
-    def _validate_rule(self, raw: dict, scope: str) -> dict | None:
+    def _validate_rule(self, raw: dict, scope: str = "workspace") -> dict | None:
         if not isinstance(raw, dict):
             return None
         decision = str(raw.get("decision", "allow"))
@@ -1146,30 +1135,18 @@ class PermissionRules:
 
     # ── 查询 / CRUD ────────────────────────────────────────────────
 
-    def all_rules(self, scope: str | None = None) -> list[dict]:
+    def all_rules(self) -> list[dict]:
         with self._lock:
             self._ensure_loaded()
-            if scope == "workspace":
-                source = self._workspace_rules
-            elif scope == "global":
-                source = self._global_rules
-            else:
-                source = self._workspace_rules + self._global_rules
-            return [dict(r) for r in source]
+            return [dict(r) for r in self._workspace_rules]
 
-    def _rules_for(self, scope: str) -> list[dict]:
-        return self._workspace_rules if scope == "workspace" else self._global_rules
-
-    def _path_for(self, scope: str) -> Path | None:
-        return self._workspace_path if scope == "workspace" else self._global_path
-
-    def add_rule(self, rule: dict, scope: str = "workspace") -> dict | None:
-        validated = self._validate_rule(rule, scope)
+    def add_rule(self, rule: dict) -> dict | None:
+        validated = self._validate_rule(rule)
         if validated is None:
             return None
         with self._lock:
             self._ensure_loaded()
-            target = self._rules_for(scope)
+            target = self._workspace_rules
             key = (
                 validated.get("tool", "*"), validated["kind"], validated["decision"],
                 validated["match"]["type"], str(validated["match"]["value"]).lower(),
@@ -1183,53 +1160,56 @@ class PermissionRules:
                     self._bump(existing)
                     return dict(existing)
             target.append(validated)
-            self.save(scope)
+            self.save()
             return dict(validated)
 
-    def update_rule(self, rule_id: str, updates: dict, scope: str) -> dict | None:
+    def update_rule(self, rule_id: str, updates: dict) -> dict | None:
         with self._lock:
             self._ensure_loaded()
-            target = self._rules_for(scope)
+            target = self._workspace_rules
             for idx, existing in enumerate(target):
                 if existing.get("id") != rule_id:
                     continue
                 if existing.get("source") == "builtin":
                     return None
                 merged = {**existing, **updates}
-                validated = self._validate_rule(merged, scope)
+                validated = self._validate_rule(merged)
                 if validated is None:
                     return None
                 validated["id"] = rule_id
                 target[idx] = validated
-                self.save(scope)
+                self.save()
                 return dict(validated)
             return None
 
-    def delete_rule(self, rule_id: str, scope: str) -> bool:
+    def delete_rule(self, rule_id: str) -> bool:
         with self._lock:
             self._ensure_loaded()
-            target = self._rules_for(scope)
+            target = self._workspace_rules
             for idx, existing in enumerate(target):
                 if existing.get("id") == rule_id:
                     if existing.get("source") == "builtin":
                         return False
                     target.pop(idx)
-                    self.save(scope)
+                    self.save()
                     return True
             return False
 
-    def revoke_judge_rules(self, scope: str) -> int:
+    def revoke_judge_rules(self) -> int:
+        """清除 AI 自动添加的规则（含 source=judge 与 granted_by=judge 的记住规则）。"""
+        def _is_judge_rule(rule: dict) -> bool:
+            return rule.get("source") == "judge" or (
+                rule.get("source") == "granted" and rule.get("granted_by") == "judge"
+            )
+
         with self._lock:
             self._ensure_loaded()
-            target = self._rules_for(scope)
-            kept = [r for r in target if r.get("source") != "judge"]
+            target = self._workspace_rules
+            kept = [r for r in target if not _is_judge_rule(r)]
             removed = len(target) - len(kept)
             if removed:
-                if scope == "workspace":
-                    self._workspace_rules = kept
-                else:
-                    self._global_rules = kept
-                self.save(scope)
+                self._workspace_rules = kept
+                self.save()
             return removed
 
     @staticmethod
@@ -1238,23 +1218,23 @@ class PermissionRules:
         safe = re.sub(r"[^A-Za-z0-9_.-]+", "_", raw).strip("._") or new_rule_id()
         return f"{safe}.json"
 
-    def _write_rule_file(self, scope: str, rule: dict) -> None:
-        path = self._path_for(scope)
+    def _write_rule_file(self, rule: dict) -> None:
+        path = self._workspace_path
         if path is None or not path.is_dir():
-            self.save(scope)
+            self.save()
             return
         with _path_lock(path):
             path.mkdir(parents=True, exist_ok=True)
             atomic_write_json(path / self._file_name(rule), {"version": RULES_VERSION, "rule": rule})
-            self._sigs[scope] = self._sig(path)
+            self._sigs = self._sig(path)
 
-    def save(self, scope: str) -> None:
-        path = self._path_for(scope)
+    def save(self) -> None:
+        path = self._workspace_path
         if path is None:
             return
         with _path_lock(path):
-            rules = self._workspace_rules if scope == "workspace" else self._global_rules
-            constraints = self._workspace_constraints if scope == "workspace" else self._global_constraints
+            rules = self._workspace_rules
+            constraints = self._workspace_constraints
             try:
                 path.parent.mkdir(parents=True, exist_ok=True)
                 if path.is_dir():
@@ -1275,23 +1255,22 @@ class PermissionRules:
                 else:
                     data = {"version": RULES_VERSION, "rules": rules, "constraints": constraints}
                     atomic_write_json(path, data)
-                self._sigs[scope] = self._sig(path)
+                self._sigs = self._sig(path)
             except OSError as e:
-                logger.warning(f"[permission-rules] 写盘失败（{scope}）：{e}")
+                logger.warning(f"[permission-rules] 写盘失败（workspace）：{e}")
 
     # ── 匹配 ──────────────────────────────────────────────────────
 
     def _candidates(self, kind: str, tool: str, decision: str) -> list[dict]:
         result: list[dict] = []
-        for source in (self._workspace_rules, self._global_rules):
-            for rule in source:
-                if not rule.get("enabled", True):
-                    continue
-                if rule.get("kind") != kind or rule.get("decision") != decision:
-                    continue
-                if rule.get("tool", "*") not in ("*", tool):
-                    continue
-                result.append(rule)
+        for rule in self._workspace_rules:
+            if not rule.get("enabled", True):
+                continue
+            if rule.get("kind") != kind or rule.get("decision") != decision:
+                continue
+            if rule.get("tool", "*") not in ("*", tool):
+                continue
+            result.append(rule)
         return result
 
     def _bump(self, rule: dict) -> None:
@@ -1300,8 +1279,7 @@ class PermissionRules:
         now = time.monotonic()
         if now - self._last_hit_flush >= 5.0:
             self._last_hit_flush = now
-            scope = rule.get("scope", "workspace")
-            self._write_rule_file(scope, rule)
+            self._write_rule_file(rule)
 
     @staticmethod
     def _match_segment(rule: dict, segment: str, tokens: list[str]) -> bool:
@@ -1413,14 +1391,14 @@ class PermissionRules:
         self._ensure_loaded()
         merged: dict[str, dict] = {c["id"]: dict(c) for c in DEFAULT_CONSTRAINTS}
         with self._lock:
-            for c in self._workspace_constraints + self._global_constraints:
+            for c in self._workspace_constraints:
                 merged[c["id"]] = {"severity": c.get("severity", "warn"), **c}
         return list(merged.values())
 
     def granted_displays(self, limit: int = 20) -> list[str]:
         self._ensure_loaded()
         with self._lock:
-            rules = self._workspace_rules + self._global_rules
+            rules = self._workspace_rules
             return [
                 r.get("display", "") for r in rules
                 if r.get("enabled", True) and r.get("decision") == "allow"

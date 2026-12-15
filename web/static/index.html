@@ -414,7 +414,6 @@
                 <button class="settings-tab active" data-tab="models">模型列表</button>
                 <button class="settings-tab" data-tab="agents">Agents</button>
                 <button class="settings-tab" data-tab="system">系统参数</button>
-                <button class="settings-tab" data-tab="permissions">权限</button>
                 <button class="settings-tab" data-tab="qq">QQ 接入端</button>
                 <button class="settings-tab" data-tab="wechat">微信接入端</button>
                 <button class="settings-tab" data-tab="email">邮件接入端</button>
@@ -664,263 +663,6 @@
                     </div>
                 </div>
 
-                <!-- Permissions Tab -->
-                <div class="tab-content" id="tab-permissions">
-                    <div class="settings-pane">
-                        <div class="pane-desc"><strong>权限</strong> — 控制命令、工作区外读写、浏览器导航与只读白名单。配置独立于系统参数，写入 setting.json 顶层 permissions。</div>
-
-                        <div class="settings-card">
-                            <div class="settings-card-head"><span class="title">通用</span></div>
-                            <div class="setting-row">
-                                <label for="permission-enabled">启用权限系统</label>
-                                <div class="control">
-                                    <div class="inline"><input type="checkbox" id="permission-enabled"><span class="hint">关闭后跳过用户规则与默认策略；青少年约束与执行层不变式仍然生效。</span></div>
-                                </div>
-                            </div>
-                            <div class="setting-row">
-                                <label for="permission-default-mode">默认策略</label>
-                                <div class="control">
-                                    <select id="permission-default-mode">
-                                        <option value="allow">默认允许（未命中规则直接执行）</option>
-                                        <option value="ai">AI 识别（lite 判定）</option>
-                                        <option value="ask">人工询问</option>
-                                    </select>
-                                    <div class="hint">作用于未命中允许规则、且不在工作区/临时目录安全区的命令与代码；静态扫描有命中项时仍会转 AI 识别。</div>
-                                </div>
-                            </div>
-                        </div>
-
-                    <div class="settings-card">
-                        <div class="settings-card-head"><span class="title">外部访问</span><span class="sub">工作区与系统临时目录之外</span></div>
-                        <div class="settings-grid">
-                            <div class="setting-row">
-                                <label for="permission-outside-read">读取</label>
-                                <div class="control">
-                                    <select id="permission-outside-read">
-                                        <option value="allow">允许</option>
-                                        <option value="ai">AI 识别（仅路径元数据）</option>
-                                        <option value="ask">询问</option>
-                                        <option value="deny">禁止</option>
-                                    </select>
-                                </div>
-                            </div>
-                            <div class="setting-row">
-                                <label for="permission-outside-write">写入</label>
-                                <div class="control">
-                                    <select id="permission-outside-write">
-                                        <option value="allow">允许</option>
-                                        <option value="ai">AI 识别</option>
-                                        <option value="ask">询问</option>
-                                        <option value="deny">禁止</option>
-                                    </select>
-                                </div>
-                            </div>
-                            <div class="setting-row">
-                                <label for="permission-outside-delete">删除</label>
-                                <div class="control">
-                                    <select id="permission-outside-delete">
-                                        <option value="allow">允许</option>
-                                        <option value="ai">AI 识别</option>
-                                        <option value="ask">询问</option>
-                                        <option value="deny">禁止</option>
-                                    </select>
-                                </div>
-                            </div>
-                            <div class="setting-row">
-                                <label for="permission-outside-navigate">非公网导航</label>
-                                <div class="control">
-                                    <select id="permission-outside-navigate">
-                                        <option value="allow">允许</option>
-                                        <option value="ai">AI 识别</option>
-                                        <option value="ask">询问</option>
-                                        <option value="deny">禁止</option>
-                                    </select>
-                                </div>
-                            </div>
-                        </div>
-                        <div class="setting-row">
-                            <label for="permission-additional-dirs">额外授权目录</label>
-                            <div class="control">
-                                <textarea id="permission-additional-dirs" rows="2" placeholder="每行一个绝对路径，如 D:\projects\shared" style="width:320px"></textarea>
-                                <div class="hint">这些目录与工作区同权：读写删都按安全区直接放行。每行一个路径。</div>
-                            </div>
-                        </div>
-                    </div>
-
-                    <div class="settings-card">
-                        <div class="settings-card-head"><span class="title">只读白名单</span></div>
-                        <div class="setting-row">
-                            <label for="permission-readonly-bypass">免判定</label>
-                            <div class="control">
-                                <div class="inline"><input type="checkbox" id="permission-readonly-bypass"><span class="hint">纯只读命令（ls/cat/git status 等）不进入判定流程。</span></div>
-                                <div id="permission-readonly-groups" class="hint"></div>
-                            </div>
-                        </div>
-                    </div>
-
-                    <div class="settings-card">
-                        <div class="settings-card-head"><span class="title">规则管理</span><span class="sub">白名单 / 黑名单 / 灰名单</span></div>
-                        <div class="setting-row">
-                            <label for="permission-scope">作用域</label>
-                            <div class="control">
-                                <select id="permission-scope" style="width:160px">
-                                    <option value="global">全局</option>
-                                </select>
-                            </div>
-                        </div>
-                        <div class="setting-row">
-                            <label for="permission-decision-filter">视图</label>
-                            <div class="control">
-                                <div class="inline">
-                                    <select id="permission-decision-filter" style="width:200px">
-                                        <option value="all">全部</option>
-                                        <option value="allow">白名单（允许）</option>
-                                        <option value="deny">黑名单（拒绝）</option>
-                                        <option value="ask">灰名单（询问）</option>
-                                    </select>
-                                    <button id="permission-revoke-ai-btn" class="btn-secondary" type="button">回收 AI 规则</button>
-                                </div>
-                                <span id="permission-status" class="settings-status"></span>
-                            </div>
-                        </div>
-                        <div id="permission-rules-list"></div>
-                    </div>
-
-                    <div class="settings-card">
-                        <div class="settings-card-head"><span class="title">添加规则</span></div>
-                        <div class="settings-grid">
-                            <div class="setting-row">
-                                <label for="permission-rule-decision">裁决</label>
-                                <div class="control">
-                                    <select id="permission-rule-decision">
-                                        <option value="allow">白名单（允许）</option>
-                                        <option value="deny">黑名单（拒绝）</option>
-                                        <option value="ask">灰名单（询问）</option>
-                                    </select>
-                                </div>
-                            </div>
-                            <div class="setting-row">
-                                <label for="permission-rule-tool">工具</label>
-                                <div class="control">
-                                    <input type="text" id="permission-rule-tool" value="*" placeholder="* / bash / read / write" style="width:220px">
-                                </div>
-                            </div>
-                            <div class="setting-row">
-                                <label for="permission-rule-kind">类型</label>
-                                <div class="control">
-                                    <select id="permission-rule-kind">
-                                        <option value="command">命令</option>
-                                        <option value="path:read">读取路径</option>
-                                        <option value="path:write">写入路径</option>
-                                        <option value="path:delete">删除路径</option>
-                                        <option value="browser:navigate">浏览器导航</option>
-                                    </select>
-                                </div>
-                            </div>
-                            <div class="setting-row">
-                                <label for="permission-rule-match-type">匹配方式</label>
-                                <div class="control">
-                                    <select id="permission-rule-match-type">
-                                        <option value="exact">精确匹配</option>
-                                        <option value="prefix">前缀匹配</option>
-                                        <option value="argv_glob">argv 通配</option>
-                                        <option value="glob">路径 glob（* 不跨目录，** 跨目录）</option>
-                                    </select>
-                                </div>
-                            </div>
-                            <div class="setting-row">
-                                <label for="permission-rule-value">匹配值</label>
-                                <div class="control">
-                                    <input type="text" id="permission-rule-value" placeholder="例如 rm -rf /" style="width:220px">
-                                </div>
-                            </div>
-                            <div class="setting-row">
-                                <label for="permission-rule-note">备注</label>
-                                <div class="control">
-                                    <input type="text" id="permission-rule-note" placeholder="可选" style="width:220px">
-                                </div>
-                            </div>
-                        </div>
-                        <div class="settings-actions">
-                            <button id="permission-add-rule-btn" class="btn-primary" type="button">添加规则</button>
-                        </div>
-                    </div>
-
-                    <div class="settings-card">
-                        <details class="p-adv">
-                            <summary>高级判定器设置</summary>
-                            <div class="settings-grid" style="margin-top: 12px">
-                                <div class="setting-row">
-                                    <label for="permission-judge-enabled">启用 AI 判定</label>
-                                    <div class="control"><div class="inline"><input type="checkbox" id="permission-judge-enabled"></div></div>
-                                </div>
-                                <div class="setting-row">
-                                    <label for="permission-judge-timeout">判定超时（秒）</label>
-                                    <div class="control"><input type="number" id="permission-judge-timeout" min="5" max="300"></div>
-                                </div>
-                                <div class="setting-row">
-                                    <label for="permission-judge-on-error">失败策略</label>
-                                    <div class="control">
-                                        <select id="permission-judge-on-error">
-                                            <option value="ask">询问</option>
-                                            <option value="deny">拒绝</option>
-                                        </select>
-                                    </div>
-                                </div>
-                                <div class="setting-row">
-                                    <label for="permission-judge-persist">AI 放行自动落盘</label>
-                                    <div class="control"><div class="inline"><input type="checkbox" id="permission-judge-persist"></div></div>
-                                </div>
-                                <div class="setting-row">
-                                    <label for="permission-judge-intent">判定器读取最近用户消息</label>
-                                    <div class="control"><div class="inline"><input type="checkbox" id="permission-judge-intent"></div></div>
-                                </div>
-                                <div class="setting-row">
-                                    <label for="permission-judge-model">判定模型</label>
-                                    <div class="control"><input type="text" id="permission-judge-model" placeholder="留空使用 lite 角色"></div>
-                                </div>
-                                <div class="setting-row">
-                                    <label for="permission-judge-cache">判定缓存</label>
-                                    <div class="control">
-                                        <select id="permission-judge-cache">
-                                            <option value="session">会话</option>
-                                            <option value="none">关闭</option>
-                                        </select>
-                                    </div>
-                                </div>
-                                <div class="setting-row">
-                                    <label for="permission-judge-failures">连错降级次数</label>
-                                    <div class="control"><input type="number" id="permission-judge-failures" min="1" max="10"></div>
-                                </div>
-                            </div>
-                        </details>
-                    </div>
-
-                    <div class="settings-card">
-                        <details class="p-adv">
-                            <summary>审批卡设置</summary>
-                            <div class="settings-grid" style="margin-top: 12px">
-                                <div class="setting-row">
-                                    <label for="permission-approval-timeout">审批超时（秒）</label>
-                                    <div class="control"><input type="number" id="permission-approval-timeout" min="0" max="86400" placeholder="300"></div>
-                                </div>
-                                <div class="setting-row">
-                                    <label for="permission-approval-auto-resume">超时自动恢复</label>
-                                    <div class="control">
-                                        <select id="permission-approval-auto-resume">
-                                            <option value="web">仅 Web</option>
-                                            <option value="all">全部可推送接口（当前仅 Web）</option>
-                                            <option value="none">不自动恢复</option>
-                                        </select>
-                                    </div>
-                                </div>
-                            </div>
-                            <div class="hint" style="margin-top: 10px; font-size: var(--ms-fs-label); color: var(--ms-muted);">0 表示不自动过期；超时后默认拒绝执行，Web 端自动恢复循环，IM 端等下次消息带走。</div>
-                        </details>
-                    </div>
-                    </div>
-                </div>
-
                 <!-- QQ 接入端 Tab -->
                 <div class="tab-content" id="tab-qq">
                     <div class="settings-pane">
@@ -1148,6 +890,7 @@
                 <button class="settings-tab" data-tab="ws-textbooks" onclick="switchWorkspaceSettingsTab('ws-textbooks')">教材下载</button>
                 <button class="settings-tab" data-tab="ws-mcp" onclick="switchWorkspaceSettingsTab('ws-mcp')">MCP 服务器</button>
                 <button class="settings-tab" data-tab="ws-sensitive" onclick="switchWorkspaceSettingsTab('ws-sensitive')">敏感词</button>
+                <button class="settings-tab" data-tab="ws-permission" onclick="switchWorkspaceSettingsTab('ws-permission')">权限</button>
             </div>
             <div class="modal-body">
                 <!-- 基本设置 Tab -->
@@ -1434,6 +1177,140 @@
                                 </div>
                             </div>
                             <div id="sensitive-rules-status" class="settings-status"></div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- 权限 Tab（工作区） -->
+                <div class="tab-content" id="tab-ws-permission">
+                    <div class="settings-pane">
+                        <div class="pane-desc"><strong>权限</strong> — 本工作区的权限策略与规则，保存后立即生效（配置在 <code>.cili/config/permission.json</code>，规则在 <code>.cili/config/approval_rules/</code>）。</div>
+
+                        <div class="settings-card">
+                            <div class="settings-card-head">
+                                <span class="title">本工作区的权限策略</span>
+                                <span class="chip chip-ask" id="perm-custom-badge" hidden>自定义</span>
+                            </div>
+                            <div id="perm-preset-list" class="perm-preset-list"></div>
+                            <div id="perm-status" class="settings-status"></div>
+                        </div>
+
+                        <div class="settings-card">
+                            <details id="perm-dirs-details">
+                                <summary>可访问的其他目录（与工作区同权）</summary>
+                                <div style="margin-top: 10px;">
+                                    <textarea id="perm-additional-dirs" rows="2" placeholder="每行一个绝对路径，如 D:\projects\shared" style="width:320px"></textarea>
+                                    <div class="hint">这些目录里的读写删直接放行；已知敏感路径仍然会询问。每行一个路径。</div>
+                                    <div class="settings-actions">
+                                        <button id="perm-save-dirs-btn" class="btn-secondary" type="button">保存目录</button>
+                                    </div>
+                                </div>
+                            </details>
+                        </div>
+
+                        <div class="settings-card">
+                            <div class="settings-card-head">
+                                <span class="title">本工作区的规则</span>
+                                <span class="spacer"></span>
+                                <button id="perm-revoke-ai-btn" class="btn-secondary" type="button">清除 AI 自动添加的规则</button>
+                            </div>
+                            <div class="setting-row">
+                                <label for="perm-decision-filter">视图</label>
+                                <div class="control">
+                                    <select id="perm-decision-filter" style="width:180px">
+                                        <option value="all">全部</option>
+                                        <option value="allow">允许</option>
+                                        <option value="deny">禁止</option>
+                                        <option value="ask">询问</option>
+                                    </select>
+                                </div>
+                            </div>
+                            <div id="perm-rules-list"></div>
+                        </div>
+
+                        <div class="settings-card">
+                            <div class="settings-card-head"><span class="title">添加规则</span></div>
+                            <div class="settings-grid">
+                                <div class="setting-row">
+                                    <label for="perm-rule-target">对象</label>
+                                    <div class="control">
+                                        <select id="perm-rule-target">
+                                            <option value="command">运行命令</option>
+                                            <option value="path:read">读取路径</option>
+                                            <option value="path:write">写入路径</option>
+                                            <option value="path:delete">删除路径</option>
+                                            <option value="url">打开网址</option>
+                                        </select>
+                                    </div>
+                                </div>
+                                <div class="setting-row">
+                                    <label for="perm-rule-decision">处理</label>
+                                    <div class="control">
+                                        <select id="perm-rule-decision">
+                                            <option value="allow">允许</option>
+                                            <option value="deny">禁止</option>
+                                            <option value="ask">询问</option>
+                                        </select>
+                                    </div>
+                                </div>
+                                <div class="setting-row">
+                                    <label for="perm-rule-value">内容</label>
+                                    <div class="control">
+                                        <input type="text" id="perm-rule-value" placeholder="例如 npm test 或 D:\shared\out" style="width:260px">
+                                    </div>
+                                </div>
+                                <div class="setting-row">
+                                    <label for="perm-rule-prefix">匹配</label>
+                                    <div class="control">
+                                        <div class="inline"><label><input type="checkbox" id="perm-rule-prefix"> 以此开头（不勾选为完全相同）</label></div>
+                                    </div>
+                                </div>
+                                <div class="setting-row">
+                                    <label for="perm-rule-note">备注</label>
+                                    <div class="control">
+                                        <input type="text" id="perm-rule-note" placeholder="可选" style="width:220px">
+                                    </div>
+                                </div>
+                            </div>
+                            <div class="settings-actions">
+                                <button id="perm-add-rule-btn" class="btn-primary" type="button">添加规则</button>
+                            </div>
+                        </div>
+
+                        <div class="settings-card">
+                            <details id="perm-advanced-details" class="p-adv">
+                                <summary>高级设置</summary>
+                                <div class="settings-grid" style="margin-top: 12px">
+                                    <div class="setting-row">
+                                        <label for="perm-outside-read">工作区外读取</label>
+                                        <div class="control"><select id="perm-outside-read"><option value="allow">允许</option><option value="ai">AI 判断</option><option value="ask">询问</option><option value="deny">禁止</option></select></div>
+                                    </div>
+                                    <div class="setting-row">
+                                        <label for="perm-outside-write">工作区外写入</label>
+                                        <div class="control"><select id="perm-outside-write"><option value="allow">允许</option><option value="ai">AI 判断</option><option value="ask">询问</option><option value="deny">禁止</option></select></div>
+                                    </div>
+                                    <div class="setting-row">
+                                        <label for="perm-outside-delete">工作区外删除</label>
+                                        <div class="control"><select id="perm-outside-delete"><option value="allow">允许</option><option value="ai">AI 判断</option><option value="ask">询问</option><option value="deny">禁止</option></select></div>
+                                    </div>
+                                    <div class="setting-row">
+                                        <label for="perm-outside-navigate">非常规网页导航</label>
+                                        <div class="control"><select id="perm-outside-navigate"><option value="allow">允许</option><option value="ai">AI 判断</option><option value="ask">询问</option><option value="deny">禁止</option></select></div>
+                                    </div>
+                                    <div class="setting-row">
+                                        <label for="perm-readonly-bypass">只读命令直接放行</label>
+                                        <div class="control"><div class="inline"><input type="checkbox" id="perm-readonly-bypass"></div></div>
+                                    </div>
+                                    <div class="setting-row">
+                                        <label for="perm-judge-enabled">由 AI 先判断</label>
+                                        <div class="control"><div class="inline"><input type="checkbox" id="perm-judge-enabled"></div></div>
+                                    </div>
+                                </div>
+                                <div class="settings-actions">
+                                    <button id="perm-save-advanced-btn" class="btn-secondary" type="button">保存高级设置</button>
+                                </div>
+                                <div class="hint" style="margin-top:8px">改动任一高级项会保存为「自定义」策略；与三个预设不同时页面顶部显示「自定义」。</div>
+                            </details>
                         </div>
                     </div>
                 </div>

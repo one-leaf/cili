@@ -40,7 +40,7 @@ def test_loads_directory_and_prefers_it_over_legacy_file(tmp_path):
 
     rules = PermissionRules(legacy)
 
-    ids = {r["id"] for r in rules.all_rules("workspace")}
+    ids = {r["id"] for r in rules.all_rules()}
     assert ids == {"r-new"}
     assert rules._workspace_constraints == [{"id": "c", "text": "x"}]
 
@@ -51,9 +51,9 @@ def test_add_and_delete_write_one_file(tmp_path):
     rules_dir.mkdir(parents=True)
     rules = PermissionRules(legacy)
 
-    added = rules.add_rule(_rule("r-a"), "workspace")
+    added = rules.add_rule(_rule("r-a"))
     assert added and (rules_dir / "r-a.json").is_file()
-    assert rules.delete_rule("r-a", "workspace") is True
+    assert rules.delete_rule("r-a") is True
     assert not (rules_dir / "r-a.json").exists()
 
 
@@ -62,11 +62,11 @@ def test_bump_only_touches_hit_rule_file(tmp_path):
     rules_dir = tmp_path / ".cili" / "config" / "approval_rules"
     rules_dir.mkdir(parents=True)
     rules = PermissionRules(legacy)
-    rules.add_rule(_rule("r-a"), "workspace")
-    rules.add_rule(_rule("r-b", "git log"), "workspace")
+    rules.add_rule(_rule("r-a"))
+    rules.add_rule(_rule("r-b", "git log"))
     rules._last_hit_flush = 0
 
-    rules._bump(rules.all_rules("workspace")[0])
+    rules._bump(rules.all_rules()[0])
 
     assert (rules_dir / "r-a.json").is_file()
     assert (rules_dir / "r-b.json").is_file()

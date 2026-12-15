@@ -5,6 +5,55 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass, field
 
+# ── 工作区权限预设 ─────────────────────────────────────────────────────
+# 预设只描述「策略字段」；additional_directories 与运行时参数（judge 其余字段、
+# approval、rules_hot_reload）不随预设走。界面与 API 只暴露命名预设，
+# custom 由高级字段改出时保存完整 policy（与预设同结构）。
+PRESET_NAMES = ("off", "standard", "strict")
+
+PRESETS: dict[str, dict] = {
+    "off": {
+        "enabled": False,
+        "default_mode": "ai",
+        "outside": {"read": "allow", "write": "ask", "delete": "ask", "navigate": "allow"},
+        "readonly_bypass": True,
+        "judge_enabled": True,
+    },
+    "standard": {
+        "enabled": True,
+        "default_mode": "ai",
+        "outside": {"read": "allow", "write": "ask", "delete": "ask", "navigate": "allow"},
+        "readonly_bypass": True,
+        "judge_enabled": True,
+    },
+    "strict": {
+        "enabled": True,
+        "default_mode": "ask",
+        "outside": {"read": "ask", "write": "ask", "delete": "ask", "navigate": "ask"},
+        "readonly_bypass": True,
+        "judge_enabled": False,
+    },
+}
+
+# 预设的界面说明（任务语言，不出现 allow/ai/ask 等引擎枚举词）
+PRESET_META: tuple[dict, ...] = (
+    {
+        "name": "off",
+        "label": "关闭权限",
+        "description": "不询问、不拦截（青少年模式与内置硬性保护仍生效）",
+    },
+    {
+        "name": "standard",
+        "label": "标准（推荐）",
+        "description": "工作区内的读写直接执行；工作区外写入/删除、未知命令由 AI 先判断，拿不准再问你",
+    },
+    {
+        "name": "strict",
+        "label": "严格",
+        "description": "未知命令、工作区外的读写删改、非常规网页访问都先询问你；只读查看仍然直接放行",
+    },
+)
+
 
 def _as_bool(value, default: bool) -> bool:
     """宽松布尔解析：字符串 "false"/"0"/"no"/"off" 视为 False。"""
@@ -168,7 +217,7 @@ class PermissionConfig:
     readonly_bypass: bool = True
     outside: OutsideConfig = field(default_factory=OutsideConfig)
     rules_hot_reload: bool = True
-    global_rules_path: str = ""  # 空 = data/cili/approval_rules.json
+    default_preset: str = "standard"  # 新建/无 permission.json 工作区的默认预设
     additional_directories: list[str] = field(default_factory=list)
     judge: JudgeConfig = field(default_factory=JudgeConfig)
     approval: ApprovalConfig = field(default_factory=ApprovalConfig)
@@ -179,7 +228,9 @@ class PermissionConfig:
         mode = str(data.get("default_mode", "ai"))
         if mode not in ("allow", "ai", "ask"):
             mode = "ai"
-        rules_path = data.get("global_rules_path")
+        default_preset = str(data.get("default_preset") or "standard")
+        if default_preset not in PRESET_NAMES:
+            default_preset = "standard"
         dirs = data.get("additional_directories")
         if isinstance(dirs, str):
             dirs = [dirs]
@@ -191,7 +242,7 @@ class PermissionConfig:
             readonly_bypass=_as_bool(data.get("readonly_bypass"), True),
             outside=OutsideConfig.from_dict(data.get("outside") or {}),
             rules_hot_reload=_as_bool(data.get("rules_hot_reload"), True),
-            global_rules_path="" if rules_path is None else str(rules_path),
+            default_preset=default_preset,
             additional_directories=[
                 os.path.expanduser(str(d).strip()) for d in dirs if str(d).strip()
             ],
@@ -206,7 +257,7 @@ class PermissionConfig:
             "readonly_bypass": self.readonly_bypass,
             "outside": self.outside.to_dict(),
             "rules_hot_reload": self.rules_hot_reload,
-            "global_rules_path": self.global_rules_path,
+            "default_preset": self.default_preset,
             "additional_directories": list(self.additional_directories),
             "judge": self.judge.to_dict(),
             "approval": self.approval.to_dict(),

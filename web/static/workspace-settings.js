@@ -27,7 +27,7 @@ async function openWorkspaceSettings() {
     if (systemBadge) systemBadge.hidden = !isSystem;
 
     // System 工作区不适用项目提示词 / 版本管理 / 教材下载 / MCP / 敏感词
-    const systemHiddenTabs = ['ws-migration', 'ws-instructions', 'ws-git', 'ws-textbooks', 'ws-mcp', 'ws-sensitive'];
+    const systemHiddenTabs = ['ws-migration', 'ws-instructions', 'ws-git', 'ws-textbooks', 'ws-mcp', 'ws-sensitive', 'ws-permission'];
     document.querySelectorAll('#workspace-settings-modal .settings-tab').forEach(tabBtn => {
         if (systemHiddenTabs.includes(tabBtn.dataset.tab)) {
             tabBtn.style.display = isSystem ? 'none' : '';
@@ -188,6 +188,11 @@ function switchWorkspaceSettingsTab(tabName) {
         if (window.McpSettings) {
             window.McpSettings.init(currentWorkspace?.uuid || '');
         }
+    } else if (tabName === 'ws-permission') {
+        // 权限 tab：面板内即时保存，隐藏底部保存/删除
+        footerSaveBtn.style.display = 'none';
+        deleteBtn.style.display = 'none';
+        loadWorkspacePermissions();
     } else if (tabName === 'ws-sensitive') {
         // 敏感词 tab：显示保存规则按钮（靠右），隐藏删除按钮
         footerSaveBtn.textContent = '保存规则';

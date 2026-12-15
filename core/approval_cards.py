@@ -459,7 +459,7 @@ def _apply_permission_side_effects(
             if built.rule:
                 added: list[dict] = []
                 for rule in built.rules:
-                    saved = rules.add_rule(rule, "workspace")
+                    saved = rules.add_rule(rule)
                     if saved:
                         added.append(saved)
                 if added:
@@ -467,7 +467,7 @@ def _apply_permission_side_effects(
                     rule_id = str(added[0].get("id") or "")
                     for extra in implied_path_rules(permission.get("targets") or [],
                                                     "user", did):
-                        rules.add_rule(extra, "workspace")
+                        rules.add_rule(extra)
                     for saved in added:
                         append_permission_audit(getattr(session, "session_dir", None),
                                                 "rule_persisted", {

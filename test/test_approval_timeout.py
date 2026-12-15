@@ -416,12 +416,9 @@ class TestPermissionCard:
     def test_card_carries_pending_payload(self, runner, monkeypatch):
         from core.permission_settings import PermissionConfig
 
-        monkeypatch.setattr(
-            "core.session.session_runner.get_permission_config",
-            lambda _cfg: PermissionConfig.from_dict({
-                "approval": {"timeout_seconds": 120, "auto_resume": "web"}
-            }),
-        )
+        runner.permission_cfg = PermissionConfig.from_dict({
+            "approval": {"timeout_seconds": 120, "auto_resume": "web"}
+        })
         runner.set_turn_interface("web")
         runner._handle_permission_required({
             "decision_id": "d123",

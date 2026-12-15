@@ -29,6 +29,11 @@ def workspace_config_dir(workspace_uuid: str) -> Path:
     return get_workspace_data_dir(workspace_uuid) / "config"
 
 
+def workspace_permission_file(workspace_uuid: str) -> Path:
+    """工作区权限策略文件：{workspace}/.cili/config/permission.json。"""
+    return workspace_config_dir(workspace_uuid) / "permission.json"
+
+
 def workspace_tmp_dir(workspace_uuid: str) -> Path:
     return get_workspace_data_dir(workspace_uuid) / "tmp"
 
