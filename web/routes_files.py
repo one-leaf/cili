@@ -414,11 +414,12 @@ def search_files(workspace_uuid: str, q: str = "", limit: int = 200):
 
 # ----- File Preview (只读文本预览) -----
 @router.get("/api/file-preview")
-def preview_file(workspace_uuid: str, response: Response, path: str = "") -> dict:
+def preview_file(workspace_uuid: str, response: Response, path: str = "", if_mtime_ns: str = "") -> dict:
     """Read a workspace text file for the read-only preview pane.
 
     独立路径（而非 /api/files/preview）避开 /api/files/{file_path:path} 的
     注册顺序陷阱；只读、限长、二进制不解码。
+    if_mtime_ns 与当前 mtime_ns 一致时只返回 unchanged，不读文件内容（自动刷新用）。
     """
     workspace_dir = require_workspace_root(workspace_uuid)
 
@@ -436,6 +437,15 @@ def preview_file(workspace_uuid: str, response: Response, path: str = "") -> dic
 
     try:
         stat = file_path.stat()
+        if if_mtime_ns and str(stat.st_mtime_ns) == if_mtime_ns:
+            response.headers["Cache-Control"] = "no-store"
+            return {
+                "unchanged": True,
+                "path": file_path.relative_to(workspace_root).as_posix(),
+                "size": stat.st_size,
+                "mtime": stat.st_mtime,
+                "mtime_ns": str(stat.st_mtime_ns),
+            }
         with open(file_path, "rb") as f:
             data = f.read(_PREVIEW_MAX_BYTES + 1)
     except PermissionError:

@@ -1,5 +1,7 @@
 """Tests for /api/file-preview — 只读文本预览端点。"""
 
+import os
+
 import pytest
 from fastapi import Response
 
@@ -21,12 +23,13 @@ class _Base:
         })
         return ws_dir
 
-    def _call(self, path, ws_uuid=None):
+    def _call(self, path, ws_uuid=None, if_mtime_ns=""):
         from web.routes_files import preview_file
         return preview_file(
             workspace_uuid=ws_uuid or self.WS_UUID,
             response=Response(),
             path=path,
+            if_mtime_ns=if_mtime_ns,
         )
 
 
@@ -125,6 +128,23 @@ class TestPreviewEndpoint(_Base):
         with pytest.raises(HTTPException) as exc:
             self._call("")
         assert exc.value.status_code == 400
+
+    def test_if_mtime_ns_unchanged_skips_content(self, tmp_path, monkeypatch):
+        ws_dir = self._prepare(tmp_path, monkeypatch)
+        file_path = ws_dir / "a.md"
+        file_path.write_text("# 标题", encoding="utf-8")
+        mtime_ns = str(file_path.stat().st_mtime_ns)
+
+        unchanged = self._call("a.md", if_mtime_ns=mtime_ns)
+        assert unchanged["unchanged"] is True
+        assert "content" not in unchanged
+
+        # 文件改动后 mtime_ns 不同，返回完整内容
+        old = file_path.stat().st_mtime_ns
+        os.utime(file_path, ns=(old + 1_000_000, old + 1_000_000))
+        changed = self._call("a.md", if_mtime_ns=mtime_ns)
+        assert changed.get("unchanged") is None
+        assert changed["content"] == "# 标题"
 
     def test_unknown_workspace(self, tmp_path, monkeypatch):
         self._prepare(tmp_path, monkeypatch)

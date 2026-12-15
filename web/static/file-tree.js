@@ -176,8 +176,9 @@ const FileTree = (() => {
         return version ? `${base}?v=${encodeURIComponent(version)}` : base;
     }
 
-    function previewUrl(path) {
-        return `/api/file-preview?${wsQuery()}&path=${encodeURIComponent(normalizePath(path))}`;
+    function previewUrl(path, ifMtimeNs) {
+        const base = `/api/file-preview?${wsQuery()}&path=${encodeURIComponent(normalizePath(path))}`;
+        return ifMtimeNs ? `${base}&if_mtime_ns=${encodeURIComponent(ifMtimeNs)}` : base;
     }
 
     // ---------- 持久化 ----------
@@ -1286,16 +1287,20 @@ const FileTree = (() => {
         el.body.appendChild(box);
     }
 
-    async function loadTextPreview(path) {
+    async function loadTextPreview(path, opts = {}) {
         const token = ++state.preview.requestToken;
-        clearPreviewBody();
-        const loading = document.createElement('div');
-        loading.className = 'preview-empty';
-        loading.textContent = '加载中…';
-        el.body.appendChild(loading);
+        const auto = !!opts.auto;
+        // 自动刷新时保留旧内容，等确认文件确实变了再重渲染，避免每次工具调用都闪一下「加载中」
+        if (!auto) {
+            clearPreviewBody();
+            const loading = document.createElement('div');
+            loading.className = 'preview-empty';
+            loading.textContent = '加载中…';
+            el.body.appendChild(loading);
+        }
 
         try {
-            const res = await fetch(previewUrl(path));
+            const res = await fetch(previewUrl(path, auto ? state.preview.mtimeNs : ''));
             if (!res.ok) {
                 let detail = `HTTP ${res.status}`;
                 try {
@@ -1306,6 +1311,7 @@ const FileTree = (() => {
             }
             const data = await res.json();
             if (token !== state.preview.requestToken || state.preview.path !== path) return;
+            if (data.unchanged) return;
             state.preview.mtime = data.mtime;
             state.preview.mtimeNs = data.mtime_ns ?? null;
             state.preview.size = data.size ?? null;
@@ -1765,7 +1771,7 @@ const FileTree = (() => {
             state.preview.mtime = Date.now();
             renderPreviewBody();
         } else {
-            loadTextPreview(state.preview.path);
+            loadTextPreview(state.preview.path, { auto: !!opts.auto });
         }
     }
 
