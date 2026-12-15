@@ -90,6 +90,24 @@ class TestBuildUserInput:
         out = _build_attachment_messages([{"path": "a.py"}, {"path": "a.py"}])
         assert len(out) == 1
 
+    def test_skill_attachment_is_separate_message(self):
+        from web.routes_chat import _build_attachment_messages
+        out = _build_attachment_messages([
+            {"skill": "academic-writing", "name": "论文写作", "source": "skill"},
+            {"skill": "academic-writing", "name": "论文写作", "source": "skill"},
+        ])
+        assert len(out) == 1
+        msg = out[0]
+        assert msg["role"] == "user"
+        assert msg["_meta"]["separate"] is True
+        assert msg["_meta"]["attachment"]["skill"] == "academic-writing"
+        assert msg["_meta"]["attachment"]["name"] == "论文写作"
+        block = msg["content"][0]
+        assert block["_meta"]["attachment"] == {"skill": "academic-writing", "name": "论文写作"}
+        assert "academic-writing" in block["text"]
+        assert "论文写作" in block["text"]
+        assert "skill tool" in block["text"]
+
     def test_user_input_keeps_images_and_mentions(self):
         from web.routes_chat import _build_user_input
         out = _build_user_input(

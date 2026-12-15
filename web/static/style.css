@@ -737,75 +737,6 @@ body {
     color: var(--error-color);
 }
 
-/* File browser styles */
-.file-browser-path {
-    padding: 8px 12px;
-    background: var(--bg-color);
-    border-radius: 4px;
-    margin-bottom: 12px;
-    font-size: 13px;
-    color: var(--text-secondary);
-    word-break: break-all;
-}
-
-/* 文件浏览弹窗（插入文件名）与设置窗口同尺寸 */
-.file-browser-modal-content {
-    width: 50vw;
-    max-width: 90vw;
-    height: 80vh;
-}
-
-.file-browser-modal-content .modal-body {
-    display: flex;
-    flex-direction: column;
-    padding: 16px 24px;
-}
-
-.file-browser-list {
-    border: 1px solid var(--border-color);
-    border-radius: 4px;
-    flex: 1;
-    max-height: none;
-    overflow-y: auto;
-    font-size: 13px;
-}
-
-.file-browser-item {
-    padding: 8px 12px;
-    cursor: pointer;
-    border-bottom: 1px solid var(--border-color);
-    transition: background 0.15s;
-}
-
-.file-browser-item:last-child {
-    border-bottom: none;
-}
-
-.file-browser-item:hover {
-    background: var(--hover-bg);
-}
-
-.file-browser-parent {
-    background: var(--bg-color);
-    font-weight: 500;
-}
-
-.file-browser-parent:hover {
-    background: var(--hover-bg);
-}
-
-.file-browser-empty,
-.file-browser-loading,
-.file-browser-error {
-    padding: 12px;
-    text-align: center;
-    color: var(--text-secondary);
-}
-
-.file-browser-error {
-    color: var(--error-color);
-}
-
 .form-hint {
     display: block;
     margin-top: 4px;
@@ -2626,14 +2557,160 @@ html:not([data-theme="dark"]) .message.thinking {
     background: var(--bg-color);
 }
 
-/* 推荐输入按钮：输入框左下角（独立于右下角工具条） */
-#suggest-btn {
+/* 添加按钮：输入框左下角（独立于右下角工具条） */
+#insert-file-btn {
     position: absolute;
     left: 8px;
     bottom: 8px;
     width: 24px;
     height: 24px;
     z-index: 2;
+}
+
+/* 添加菜单（+ 按钮弹出）：添加文件（工作区文件树）/ 添加技能 */
+.attach-menu {
+    position: absolute;
+    left: 8px;
+    bottom: 36px;
+    z-index: 60;
+    width: 280px;
+    max-width: calc(100% - 16px);
+    background: var(--surface-raised);
+    border: 1px solid var(--border-card);
+    border-radius: 8px;
+    color: var(--text-color);
+    font-size: 12px;
+}
+
+.attach-menu[hidden],
+.attach-menu-view[hidden],
+.attach-menu-children[hidden] {
+    display: none;
+}
+
+.attach-menu-item {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    width: 100%;
+    padding: 6px 10px;
+    border: none;
+    background: transparent;
+    color: var(--text-color);
+    font-size: 12px;
+    font-family: inherit;
+    text-align: left;
+    cursor: pointer;
+}
+
+.attach-menu-item:hover {
+    background: var(--hover-bg);
+}
+
+.attach-menu-item[style*="--depth"] {
+    padding-left: calc(10px + var(--depth, 0) * 14px);
+}
+
+.attach-menu-chevron {
+    margin-left: auto;
+    color: var(--text-light);
+}
+
+.attach-menu-head {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding: 6px;
+    border-bottom: 1px solid var(--border-color);
+}
+
+.attach-menu-back {
+    flex: 0 0 auto;
+    width: 22px;
+    height: 22px;
+    border: none;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--text-light);
+    font-size: 15px;
+    line-height: 1;
+    cursor: pointer;
+}
+
+.attach-menu-back:hover {
+    background: var(--hover-bg);
+    color: var(--primary-color);
+}
+
+.attach-menu-search {
+    flex: 1;
+    min-width: 0;
+    height: 24px;
+    padding: 0 6px;
+    border: 1px solid var(--border-color);
+    border-radius: 4px;
+    background: var(--surface-inset);
+    color: var(--text-color);
+    font-size: 12px;
+    font-family: inherit;
+    outline: none;
+}
+
+.attach-menu-search:focus {
+    border-color: var(--primary-color);
+}
+
+.attach-menu-list {
+    max-height: 260px;
+    overflow-y: auto;
+    padding: 4px 0;
+}
+
+.attach-item-name {
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.attach-item-path {
+    flex: 0 1 auto;
+    min-width: 0;
+    margin-left: auto;
+    color: var(--text-light);
+    font-size: 11px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.attach-dir-arrow {
+    flex: 0 0 16px;
+    width: 16px;
+    height: 16px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--text-light);
+}
+
+.attach-dir-arrow svg {
+    transition: transform 0.12s ease;
+}
+
+.attach-menu-dir.open .attach-dir-arrow svg {
+    transform: rotate(90deg);
+}
+
+.attach-menu-empty,
+.attach-menu-error {
+    padding: 8px 10px;
+    color: var(--text-light);
+}
+
+.attach-menu-error {
+    color: var(--error-color);
 }
 
 #suggest-btn:disabled {

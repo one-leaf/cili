@@ -102,7 +102,7 @@ def merge_queued_turns(items: list[QueuedTurn]) -> tuple[Any, dict, list[dict]]:
     - 纯文本：各条 ``content`` 按 FIFO 以空行连接成一个字符串。
     - 含图片：按条目前后顺序拼 content blocks（文本块 + 图片块）；
       纯图片项不产生空文本块。
-    - 附件消息按入队顺序保留，跨条目按 ``path`` 去重。
+    - 附件消息按入队顺序保留，跨条目按 ``path`` / 技能 id 去重。
     """
     texts = [it.content for it in items if it.content]
     has_images = any(it.has_images for it in items)
@@ -146,14 +146,17 @@ def merge_queued_turns(items: list[QueuedTurn]) -> tuple[Any, dict, list[dict]]:
         "merged_count": len(items),
     }
     extra_messages: list[dict] = []
-    seen_paths: set[str] = set()
+    seen_keys: set[str] = set()
     for it in items:
         for msg in it.extra_messages or []:
-            path = str(((msg.get("_meta") or {}).get("attachment") or {}).get("path") or "")
-            if path:
-                if path in seen_paths:
+            att = (msg.get("_meta") or {}).get("attachment") or {}
+            path = str(att.get("path") or "")
+            skill = str(att.get("skill") or "")
+            key = path or (f"skill:{skill}" if skill else "")
+            if key:
+                if key in seen_keys:
                     continue
-                seen_paths.add(path)
+                seen_keys.add(key)
             extra_messages.append(msg)
     return user_input, meta, extra_messages
 

@@ -155,8 +155,12 @@ function renderComposerAttachments() {
     }
     pendingAttachments.forEach((att, idx) => {
         if (ctx && att.path === ctx.path) return;
-        // 粘贴文本用「粘贴的内容 · 4.9 KB · 128 行」，普通附件用 @文件名
-        items.push({ kind: 'file', idx, label: att.label || `@${att.name}`, title: att.path });
+        // 粘贴文本用「粘贴的内容 · 4.9 KB · 128 行」，普通附件用 @文件名，技能用「技能：中文名」
+        items.push({
+            kind: 'file', idx,
+            label: att.label || `@${att.name}`,
+            title: att.path || att.skill || '',
+        });
     });
 
     const wrap = area.parentElement;
@@ -384,6 +388,12 @@ function _renderUserAttachmentChips(container, attachments) {
     attachments.forEach(att => {
         const chip = document.createElement('span');
         chip.className = 'user-attachment';
+        if (att.skill) {
+            chip.textContent = `技能：${att.name || att.skill}`;
+            chip.title = att.skill;
+            row.appendChild(chip);
+            return;
+        }
         const path = att.path || '';
         const sel = att.selection;
         let label = `@${path}`;
@@ -494,7 +504,7 @@ function renderMessages(messages) {
                 if (injectedBlocks.has(blockIdx)) return;
                 if (block.kind === 'text' && block._meta && block._meta.attachment) {
                     const att = block._meta.attachment;
-                    if (att && typeof att === 'object' && att.path) attachmentParts.push(att);
+                    if (att && typeof att === 'object' && (att.path || att.skill)) attachmentParts.push(att);
                     return;
                 }
                 if (block.kind === 'text' && block._meta && (block._meta.editor_context || block._meta.file_mention)) return;
@@ -793,7 +803,7 @@ function prependMessages(messages) {
                 if (injectedBlocks.has(blockIdx)) return;
                 if (block.kind === 'text' && block._meta && block._meta.attachment) {
                     const att = block._meta.attachment;
-                    if (att && typeof att === 'object' && att.path) attachmentParts.push(att);
+                    if (att && typeof att === 'object' && (att.path || att.skill)) attachmentParts.push(att);
                     return;
                 }
                 if (block.kind === 'text' && block._meta && (block._meta.editor_context || block._meta.file_mention)) return;
@@ -1289,6 +1299,10 @@ async function sendMessage() {
         attachmentPaths.add(editorContext.path);
     }
     for (const att of pendingAttachments) {
+        if (att.skill) {
+            attachments.push({ skill: att.skill, name: att.name, source: 'skill' });
+            continue;
+        }
         if (attachmentPaths.has(att.path)) continue;
         attachmentPaths.add(att.path);
         attachments.push({
