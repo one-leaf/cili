@@ -1031,6 +1031,27 @@ class TestEnhancedActions:
         assert result.output == "navigated"
         service._run_in_worker.assert_called_once()
 
+    def test_navigate_failure_restores_session_tab_and_active(self):
+        """offline 等导航失败回收新建 tab 后，会话当前 tab 与 active 回到调用前的页。"""
+        service = self._service()
+        prev, other, blank = MagicMock(), MagicMock(), MagicMock()
+        for p in (prev, other, blank):
+            p.is_closed.return_value = False
+        blank.goto.side_effect = RuntimeError("net::ERR_INTERNET_DISCONNECTED")
+        service._page_pool = {1: (prev, 10.0), 2: (blank, 0.0), 3: (other, 50.0)}
+        service._free_tab_indices = [2]
+        service._remember_session_tab(1)
+        service._ensure_connected = MagicMock(return_value=None)
+        service._ensure_listeners = MagicMock()
+        service._run_in_worker = lambda func, timeout=None: func()
+
+        result = service.navigate("https://example.com")
+
+        assert result.error
+        assert 2 not in service._page_pool
+        assert service._session_tab() == 1
+        assert service._active_tab_index == 1
+
     def test_navigate_approved_still_blocks_hard_deny(self):
         """回归：用户批准不得连带绕过 scheme 白名单与云元数据端点。
 

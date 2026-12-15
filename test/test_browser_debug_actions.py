@@ -360,17 +360,20 @@ class TestApiRouteEmulate:
         _run(service, "route", page, action="offline", offline=True)
         page.context.set_offline.assert_called_once_with(True)
 
-    def test_route_mock_notes_glob_anchor_without_trailing_star(self):
-        """pattern 不含尾部通配时提示 glob 锚定整串：query 串不会被覆盖。"""
+    def test_route_pattern_covers_query_without_trailing_star(self):
+        """pattern 不以 * 收尾且不含 ? 时自动补 *：带 query 的 URL 也能命中。"""
         service = _service()
         page = MagicMock()
-        result = _run(service, "route", page, action="mock",
-                      pattern="**/mock2.json", status=200, body="{}")
-        assert "anchored to the full URL" in result.output
+        _run(service, "route", page, action="mock",
+             pattern="**/mock2.json", status=200, body="{}")
+        assert page.route.call_args.args[0] == "**/mock2.json*"
 
-        result_star = _run(service, "route", page, action="mock",
-                           pattern="**/mock2.json*", status=200, body="{}")
-        assert "anchored" not in result_star.output
+        _run(service, "route", page, action="unroute", pattern="**/mock2.json")
+        assert page.unroute.call_args.args[0] == "**/mock2.json*"
+
+        _run(service, "route", page, action="mock",
+             pattern="**/mock2.json?zz=1", status=200, body="{}")
+        assert page.route.call_args.args[0] == "**/mock2.json?zz=1"
 
     def test_route_delay_continues(self):
         service = _service()

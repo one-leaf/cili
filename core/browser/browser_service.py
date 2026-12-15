@@ -257,19 +257,16 @@ def _url_matches(url: str, pattern: str) -> bool:
         return pattern.lower() in url.lower()
 
 
-def _glob_anchor_note(pattern: str) -> str:
-    """pattern 收尾无通配时提示 glob 锚定整串，含 ? 的 URL 不会被覆盖。
+def _route_pattern(pattern: str) -> str:
+    """路由 glob 归一化：未以 ``*`` 收尾且不含 ``?`` 时补 ``*``。
 
-    Playwright 的 URL glob 转成正则后带 ``$``；``**/x.json`` 不匹配
-    ``x.json?query=1``，而回执原本完全一样，调用方无从区分。
+    Playwright 的 URL glob 锚定整串，``**/x.json`` 不匹配 ``x.json?query=1``；
+    路由语义是命中该路径的请求，查询串不应让匹配落空。
     """
     p = (pattern or "").strip()
     if not p or p.endswith("*") or "?" in p:
-        return ""
-    return (
-        "\nNote: Playwright globs are anchored to the full URL, so a query string "
-        "(?key=value) is not covered by this pattern; use `*` at the end to include it."
-    )
+        return p
+    return p + "*"
 
 
 def _status_matches(status: int, expr: str) -> bool:
@@ -2651,6 +2648,19 @@ class BrowserService:
             logger.debug(f"[BrowserService] Recycled {len(tabs_to_close)} idle tab(s), "
                         f"{len(self._page_pool)} in pool")
 
+    def _restore_failed_navigate_tab(self, prev_tab: int | None,
+                                     prev_active: int | None,
+                                     failed_tab: int) -> None:
+        """新建 tab 导航失败并被回收后，把会话当前 tab 与全局 active 指回调用前的页。"""
+        sess = self._read_session()
+        key = self._current_session_key()
+        if prev_tab is not None and self._get_page(prev_tab) is not None:
+            sess.session_tabs[key] = prev_tab
+        elif sess.session_tabs.get(key) == failed_tab:
+            sess.session_tabs.pop(key, None)
+        if prev_active is not None and self._get_page(prev_active) is not None:
+            self._tabs.active = prev_active
+
     def _close_page_internal(self, tab_index: int, page) -> None:
         """关闭单个 page 并从池中移除（index 归还给空闲列表复用）。"""
         self._tabs.release(tab_index)
@@ -2960,6 +2970,8 @@ class BrowserService:
                 origin = _url_origin(url)
                 if origin:
                     self._approved_origins.add(origin)
+            prev_tab = self._session_tab()
+            prev_active = self._tabs.active
             # 创建新 tab、复用本会话 tab 或使用指定 tab
             if tab_index is not None:
                 actual_tab_index = self._ensure_page(tab_index)
@@ -2974,12 +2986,14 @@ class BrowserService:
                 return _do_navigate(page, actual_tab_index)
             except Exception:
                 # 本次新建的 tab 导航失败时关掉并从池中移除，避免留下
-                # about:blank 墓碑并被设为活跃 tab。
+                # about:blank 墓碑并被设为活跃 tab；同时把本会话当前 tab
+                # 与全局 active 恢复回调用前，避免后续动作静默落到空白页。
                 if tab_index is None and not reuse_tab:
                     try:
                         self._close_page_internal(actual_tab_index, page)
                     except Exception:  # noqa: BLE001
                         pass
+                    self._restore_failed_navigate_tab(prev_tab, prev_active, actual_tab_index)
                 raise
 
         blocked = self._recovery_block_result("navigate")
@@ -4005,8 +4019,9 @@ class BrowserService:
                 return ToolResult(f"Offline mode: {bool(offline)}")
             if not pattern:
                 return ToolResult("Error: pattern is required", error=True)
+            route_pattern = _route_pattern(pattern)
             if action == "unroute":
-                page.unroute(pattern)
+                page.unroute(route_pattern)
                 return ToolResult(f"Route removed: {pattern}")
             actual_tab = self._find_tab_index(page) or 0
             req_buf = self._request_buffers.get(actual_tab)
@@ -4015,15 +4030,14 @@ class BrowserService:
                     _log_route(req_buf, route.request, "mock",
                                status=status, headers=headers, body=body)
                     route.fulfill(status=status, body=body, headers=headers or {})
-                page.route(pattern, _mock)
-                note = _glob_anchor_note(pattern)
-                return ToolResult(f"Route mocked: {pattern} -> {status}" + note)
+                page.route(route_pattern, _mock)
+                return ToolResult(f"Route mocked: {pattern} -> {status}")
             if action == "abort":
                 def _abort(route):
                     _log_route(req_buf, route.request, "abort")
                     route.abort()
-                page.route(pattern, _abort)
-                return ToolResult(f"Route aborted: {pattern}" + _glob_anchor_note(pattern))
+                page.route(route_pattern, _abort)
+                return ToolResult(f"Route aborted: {pattern}")
             if action == "delay":
                 def _delayed(route):
                     # 不能用 time.sleep：route 回调跑在 Playwright 调度线程上，
@@ -4038,9 +4052,8 @@ class BrowserService:
                         route.continue_()
                     except Exception:  # noqa: BLE001
                         pass
-                page.route(pattern, _delayed)
-                return ToolResult(f"Route delayed {delay_ms}ms: {pattern}"
-                                  + _glob_anchor_note(pattern))
+                page.route(route_pattern, _delayed)
+                return ToolResult(f"Route delayed {delay_ms}ms: {pattern}")
             return ToolResult(f"Error: unknown route action '{action}'", error=True)
 
         return self._execute_operation("route", _do_route, tab_index=tab_index)
