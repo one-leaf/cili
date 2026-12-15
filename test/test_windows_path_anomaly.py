@@ -76,6 +76,24 @@ class TestPolicyIntegration:
                             resolved=str(tmp_path / "a.txt"))
         assert policy.status(target) == "allow"
 
+    def test_disabled_permission_system_allows_ads(self, tmp_path):
+        """权限系统关闭时异常路径不再前置询问（与 path_verdict 的关闭语义一致）。"""
+        from core.permission_settings import PermissionConfig
+        from core.security.permission_policy import PermissionResolver
+
+        store = PermissionStore()
+        resolver = PermissionResolver(
+            PermissionConfig(enabled=False), None, store,
+            workspace_root=str(tmp_path), cwd=str(tmp_path),
+        )
+        policy = PathPolicy(
+            workspace_root=str(tmp_path), permission_policy=resolver,
+            permission_store=store,
+        )
+        target = PathTarget(OP_WRITE, str(tmp_path / "a.txt:hidden"), "write",
+                            resolved=str(tmp_path / "a.txt"))
+        assert policy.status(target) == "allow"
+
     def test_no_channel_fails_closed(self, tmp_path):
         policy = self._policy(tmp_path, store=None)
         target = PathTarget(OP_WRITE, str(tmp_path / "a.txt:hidden"), "write",

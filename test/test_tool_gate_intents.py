@@ -185,6 +185,13 @@ def test_script_intent_targets_only_skips_findings(tmp_path):
     assert gate.script_intent("eval('1+1')", tool_name="python", targets_only=True) is None
 
 
+def test_script_intent_disabled_skips_ask_default_mode(tmp_path):
+    """权限系统关闭时，即使默认策略是 ask 也不出卡。"""
+    gate = _gate(tmp_path, cfg={"enabled": False, "default_mode": "ask"},
+                 store=_FakeStore())
+    assert gate.script_intent("x = 1", tool_name="python") is None
+
+
 def test_url_intent_public_allows(tmp_path):
     from core.tools.base import Tool
     class _T(Tool):
@@ -243,6 +250,14 @@ def test_approval_intent_session_approved(tmp_path):
     class _T(Tool):
         name = "mail"
     gate = _T(cwd=str(tmp_path), permission_store=_FakeStore({"d1"}))._gate()
+    assert gate.approval_intent(
+        command="x", decision_id="d1", kind="command", reason="r",
+    ) is None
+
+
+def test_approval_intent_disabled_allows(tmp_path):
+    """权限系统关闭时，邮件/MCP 这类独立审批也不出卡。"""
+    gate = _gate(tmp_path, cfg={"enabled": False}, store=_FakeStore())
     assert gate.approval_intent(
         command="x", decision_id="d1", kind="command", reason="r",
     ) is None

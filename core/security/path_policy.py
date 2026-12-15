@@ -145,6 +145,8 @@ class PathPolicy:
         只检查用户可读的原文；原文含 shell 变量（``$env:TEMP\\x``）时改看已解析
         路径，避免把 ``$env:TEMP`` 里的冒号误判成备用数据流。
         """
+        if not self.permission_policy.config.enabled:
+            return None
         from core.security.path_targets_win import suspicious_path_reason
 
         raw = target.raw or ""

@@ -317,7 +317,8 @@ class ToolGate:
             if targets:
                 return self.path(targets)
             # 无证据/无越界目标：ai 不白等一次 LLM；ask 按权限设置出卡；allow 执行
-            if self.policy().config.default_mode == "ask":
+            cfg = self.policy().config
+            if cfg.enabled and cfg.default_mode == "ask":
                 approval = self._script_approval(
                     code, did, targets, evidence, mode="ask", reason="默认策略：人工询问",
                 )
@@ -391,6 +392,8 @@ class ToolGate:
         ``scope_key`` 非空时，用户选「一直允许」会放行该键（本会话内整类动作），
         而不是尝试落盘规则（MCP 等没有规则类型）。
         """
+        if not self.policy().config.enabled:
+            return None
         store = self.store
         if store is not None and store.is_approved(decision_id):
             return None
