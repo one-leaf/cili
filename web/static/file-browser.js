@@ -138,7 +138,9 @@ function openFileBrowser() {
         return;
     }
     _attachMenuEl.hidden = false;
-    _showAttachView('root');
+    _collapseAttachSections();
+    _attachOpenView = '';
+    _attachMenuEl.querySelectorAll('.attach-menu-search').forEach(i => { i.value = ''; });
 }
 
 function _closeAttachMenu() {
@@ -153,46 +155,31 @@ function _buildAttachMenu() {
     el.className = 'attach-menu';
     el.hidden = true;
     el.innerHTML = `
-        <div class="attach-menu-view" data-view="root">
-            <button type="button" class="attach-menu-item" data-open="files">
-                <span>添加文件</span><span class="attach-menu-chevron">›</span>
-            </button>
-            <button type="button" class="attach-menu-item" data-open="skills">
-                <span>添加技能</span><span class="attach-menu-chevron">›</span>
-            </button>
-        </div>
-        <div class="attach-menu-view" data-view="files" hidden>
-            <div class="attach-menu-head">
-                <button type="button" class="attach-menu-back" title="返回" aria-label="返回">‹</button>
+        <button type="button" class="attach-menu-item" data-open="files">
+            <span>添加文件</span><span class="attach-menu-chevron">›</span>
+        </button>
+        <button type="button" class="attach-menu-item" data-open="skills">
+            <span>添加技能</span><span class="attach-menu-chevron">›</span>
+        </button>
+        <div class="attach-submenu" hidden>
+            <div class="attach-menu-sub" data-sub="files" hidden>
                 <input type="text" class="attach-menu-search" data-search="files"
                        placeholder="搜索工作区文件" autocomplete="off">
+                <div class="attach-menu-list" id="attach-files-list"></div>
             </div>
-            <div class="attach-menu-list" id="attach-files-list"></div>
-        </div>
-        <div class="attach-menu-view" data-view="skills" hidden>
-            <div class="attach-menu-head">
-                <button type="button" class="attach-menu-back" title="返回" aria-label="返回">‹</button>
+            <div class="attach-menu-sub" data-sub="skills" hidden>
                 <input type="text" class="attach-menu-search" data-search="skills"
                        placeholder="搜索技能" autocomplete="off">
+                <div class="attach-menu-list" id="attach-skills-list"></div>
             </div>
-            <div class="attach-menu-list" id="attach-skills-list"></div>
         </div>
     `;
     wrap.appendChild(el);
     _attachMenuEl = el;
 
     el.addEventListener('click', (e) => {
-        if (e.target.closest('#insert-file-btn')) return;
         const openBtn = e.target.closest('[data-open]');
-        if (openBtn) {
-            _showAttachView(openBtn.dataset.open);
-            return;
-        }
-        if (e.target.closest('.attach-menu-back')) {
-            _showAttachView('root');
-            return;
-        }
-        if (e.target.closest('.attach-menu-item')) return;
+        if (openBtn) _toggleAttachSection(openBtn.dataset.open);
     });
 
     el.querySelectorAll('.attach-menu-search').forEach(input => {
@@ -221,12 +208,36 @@ function _buildAttachMenu() {
     });
 }
 
-function _showAttachView(view) {
+// 主菜单常驻；点击主项在右侧二级菜单中打开对应内容（同时只开一项）
+let _attachOpenView = '';
+
+function _collapseAttachSections() {
     if (!_attachMenuEl) return;
-    _attachMenuEl.querySelectorAll('.attach-menu-view').forEach(v => {
-        v.hidden = v.dataset.view !== view;
+    const submenu = _attachMenuEl.querySelector('.attach-submenu');
+    if (submenu) submenu.hidden = true;
+    _attachMenuEl.querySelectorAll('.attach-menu-sub').forEach(s => { s.hidden = true; });
+    _attachMenuEl.querySelectorAll('.attach-menu-item[data-open]').forEach(b => {
+        b.classList.remove('active');
     });
-    const search = _attachMenuEl.querySelector(`.attach-menu-search[data-search="${view}"]`);
+}
+
+function _toggleAttachSection(view) {
+    if (!_attachMenuEl) return;
+    const isOpen = _attachOpenView === view;
+    _collapseAttachSections();
+    if (isOpen) {
+        _attachOpenView = '';
+        return;
+    }
+    _attachOpenView = view;
+    const submenu = _attachMenuEl.querySelector('.attach-submenu');
+    const sub = _attachMenuEl.querySelector(`.attach-menu-sub[data-sub="${view}"]`);
+    const btn = _attachMenuEl.querySelector(`.attach-menu-item[data-open="${view}"]`);
+    if (!submenu || !sub) return;
+    submenu.hidden = false;
+    sub.hidden = false;
+    if (btn) btn.classList.add('active');
+    const search = sub.querySelector('.attach-menu-search');
     if (search) {
         search.value = '';
         search.focus();
