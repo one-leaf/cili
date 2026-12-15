@@ -81,11 +81,14 @@ class _Collector:
         self.path_names = path_names
         self.pathlib_mods = pathlib_mods
         self.targets: list[PathTarget] = []
-        self.symtab: dict[str, object] = {}
-        self.prefix_symtab: dict[str, str | None] = {}
-        self.path_vars: set[str] = set()
+        # 节点 → 所属作用域；查找变量值时从当前作用域沿 parent 上溯
+        self.owner: dict[int, _Scope] = {}
+        self.module: _Scope = _Scope(None)
+        self.current_scope: _Scope | None = None
         self.target_index = 0
         self.code_hash = hashlib.sha256(code.encode("utf-8")).hexdigest()[:16]
+        # 当前扫描位置：取该行及之前最近一次赋值，避免"后赋值覆盖前赋值"
+        self.current_line = 0
 
     # ── 表达式解析 ──────────────────────────────────────────────
 
@@ -96,7 +99,7 @@ class _Collector:
         if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)):
             return str(node.value)
         if isinstance(node, ast.Name):
-            return self.symtab.get(node.id, _DYN)
+            return self.name_value(node.id)
         if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
             left = self.resolve(node.left)
             right = self.resolve(node.right)
@@ -108,6 +111,41 @@ class _Collector:
             if joined is not None:
                 return joined
         return _DYN
+
+    def _lookup(self, name: str):
+        """沿作用域链找名字的绑定：返回 (found_scope, entries) 或 (None, None)。
+
+        参数视作动态绑定（调用方未知）。名字在某个作用域里被赋值过，就按该
+        作用域的绑定额定（Python 语义），不再向上找同名常量。
+        """
+        scope = self.current_scope or self.module
+        while scope is not None:
+            if name in scope.params:
+                return scope, None
+            entries = scope.assignments.get(name)
+            if entries:
+                return scope, entries
+            scope = scope.parent
+        return None, None
+
+    def _binding(self, name: str):
+        """名字在当前行之前最近一次绑定 → (resolved, prefix, is_path)。"""
+        found, entries = self._lookup(name)
+        if found is None or entries is None:
+            return _DYN, None, False
+        resolved, prefix, is_path = _DYN, None, False
+        for line, value, pref, path_like in entries:
+            if line > self.current_line:
+                break
+            resolved, prefix, is_path = value, pref, path_like
+        return resolved, prefix, is_path
+
+    def name_value(self, name: str):
+        """从符号表取"当前行之前最近一次赋值"的值；未绑定 → _DYN。"""
+        return self._binding(name)[0]
+
+    def name_prefix(self, name: str) -> str | None:
+        return self._binding(name)[1]
 
     def _join_args(self, node: ast.Call):
         """Path(a, b) / pl.Path(a) / os.path.join(a, b) 的多参拼接。"""
@@ -161,7 +199,7 @@ class _Collector:
             return self._normalize_prefix(literal)
 
         if isinstance(node, ast.Name):
-            return self.prefix_symtab.get(node.id)
+            return self.name_prefix(node.id)
 
         if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
             left = self.resolve(node.left)
@@ -204,31 +242,42 @@ class _Collector:
     # ── Pass 2：符号表 ──────────────────────────────────────────
 
     def collect_symbols(self, tree) -> None:
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Assign):
-                if node.value is None:
-                    continue
-                resolved = self.resolve(node.value)
-                for tgt in node.targets:
-                    if isinstance(tgt, ast.Name):
-                        self.symtab[tgt.id] = resolved
-                        self.prefix_symtab[tgt.id] = (
-                            self.resolve_prefix(node.value) if resolved is _DYN else None
-                        )
-                        if self.is_path_expr(node.value):
-                            self.path_vars.add(tgt.id)
-            elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
-                if node.value is not None:
-                    resolved = self.resolve(node.value)
-                    self.symtab[node.target.id] = resolved
-                    self.prefix_symtab[node.target.id] = (
-                        self.resolve_prefix(node.value) if resolved is _DYN else None
-                    )
-                    if self.is_path_expr(node.value):
-                        self.path_vars.add(node.target.id)
+        """建立按作用域分层的符号表。
+
+        每个赋值记录到它真正所属的命名空间（模块 / 函数 / lambda / 推导式 /
+        类体），名字在局部作用域里被绑定时就按局部绑定解析，不再套用模块级
+        同名常量；模块级别处的名字不受任何函数内部同名变量影响。
+        """
+        owner: dict[int, _Scope] = {}
+        assigns: list[ast.AST] = []
+        builder = _ScopeBuilder(owner, assigns)
+        builder.visit(tree)
+        self.owner = owner
+        self.module = builder.module
+        for node in sorted(assigns, key=lambda n: (n.lineno, n.col_offset)):
+            self.current_line = node.lineno
+            self.current_scope = owner.get(id(node), self.module)
+            if isinstance(node, ast.Assign) and node.value is not None:
+                self._record(node.value, node.targets, node.lineno)
+            elif isinstance(node, ast.AnnAssign) and node.value is not None:
+                self._record(node.value, [node.target], node.lineno)
             elif isinstance(node, ast.AugAssign) and isinstance(node.target, ast.Name):
-                self.symtab[node.target.id] = _DYN  # 拼接改写后不可静态解析
-                self.prefix_symtab[node.target.id] = None
+                # 拼接改写后不可静态解析
+                scope = self.current_scope
+                scope.assignments.setdefault(node.target.id, []).append(
+                    (node.lineno, _DYN, None, False))
+        self.current_scope = None
+
+    def _record(self, value: ast.AST, targets: list, line: int) -> None:
+        resolved = self.resolve(value)
+        prefix = self.resolve_prefix(value) if resolved is _DYN else None
+        is_path = self.is_path_expr(value)
+        scope = self.current_scope or self.module
+        for tgt in targets:
+            names = _target_names(tgt)
+            for name in names:
+                scope.assignments.setdefault(name, []).append(
+                    (line, resolved, prefix, is_path))
 
     # ── Pass 3：调用扫描 ────────────────────────────────────────
 
@@ -308,9 +357,16 @@ class _Collector:
         return self.resolve(node)
 
     def scan_calls(self, tree) -> None:
-        for node in ast.walk(tree):
-            if not isinstance(node, ast.Call):
-                continue
+        # 按源码顺序扫描：先按行号排好，扫描每个调用前把 current_line 推进到
+        # 该行，符号表才会返回"此刻"的值（而不是文件末尾最后一次赋值）。
+        calls = sorted(
+            (n for n in ast.walk(tree) if isinstance(n, ast.Call)),
+            key=lambda n: (getattr(n, "lineno", 0), getattr(n, "col_offset", 0)),
+        )
+        for node in calls:
+            self.current_line = getattr(node, "lineno", 0)
+            # 调用所属命名空间：变量解析要从这里沿作用域链上溯
+            self.current_scope = self.owner.get(id(node), self.module)
             func = node.func
 
             # 内置 open(path, mode)
@@ -366,9 +422,9 @@ class _Collector:
                     self.emit(OP_WRITE, "Path.open", obj, base)
                 continue
 
-            # p.write_text(...)（p 是前面赋值的 Path 变量）
-            if isinstance(obj, ast.Name) and obj.id in self.path_vars:
-                base = self.symtab.get(obj.id, _DYN)
+            # p.write_text(...)（p 是前面赋值为 Path 的变量，可能在函数内）
+            if isinstance(obj, ast.Name) and self._binding(obj.id)[2]:
+                base = self.name_value(obj.id)
                 if attr in _PATH_DELETE_ATTRS:
                     self.emit(OP_DELETE, "Path." + attr, obj, base)
                 elif attr in _PATH_WRITE_ATTRS:
@@ -379,6 +435,152 @@ class _Collector:
                         self.emit(OP_WRITE, "Path." + attr, node.args[0], self.resolve(node.args[0]))
                 elif attr == "open" and self._is_write_mode(self._mode(node)):
                     self.emit(OP_WRITE, "Path.open", obj, base)
+
+
+class _Scope:
+    """一个命名空间（模块 / 函数 / lambda / 推导式 / 类体）。
+
+    查找名字时沿 ``parent`` 逐层上溯：函数内的参数与局部赋值只会遮蔽
+    该函数内部，不影响模块级别处的同名常量。
+    """
+
+    __slots__ = ("parent", "assignments", "params")
+
+    def __init__(self, parent: "_Scope | None") -> None:
+        self.parent = parent
+        self.assignments: dict[str, list[tuple[int, object, str | None, bool]]] = {}
+        self.params: set[str] = set()
+
+
+class _ScopeBuilder(ast.NodeVisitor):
+    """建作用域树，并记录每个节点归属的作用域（``owner[id(node)]``）。"""
+
+    def __init__(self, owner: dict[int, _Scope], assigns: list[ast.AST]) -> None:
+        self.module = _Scope(None)
+        self.owner = owner
+        self.assigns = assigns
+        self._scope = self.module
+        self._in_class = 0
+
+    def visit(self, node):
+        self.owner[id(node)] = self._scope
+        return super().visit(node)
+
+    # ── 作用域边界 ──────────────────────────────────────────────
+
+    def _visit_defaults(self, args: ast.arguments) -> None:
+        """默认值与注解在外层作用域求值。"""
+        for node in list(args.defaults) + [d for d in args.kw_defaults if d is not None]:
+            self.visit(node)
+        for arg in list(args.posonlyargs) + list(args.args) + list(args.kwonlyargs):
+            if arg.annotation is not None:
+                self.visit(arg.annotation)
+
+    def _collect_params(self, args: ast.arguments, scope: _Scope) -> None:
+        for arg in list(args.posonlyargs) + list(args.args) + list(args.kwonlyargs):
+            scope.params.add(arg.arg)
+        for arg in (args.vararg, args.kwarg):
+            if arg is not None:
+                scope.params.add(arg.arg)
+
+    def _enter_function(self, node) -> None:
+        for decorator in getattr(node, "decorator_list", []):
+            self.visit(decorator)
+        for arg in getattr(node, "type_params", []):
+            self.visit(arg)
+        self._visit_defaults(node.args)
+        outer = self._scope
+        # 方法里的名字不走类体命名空间（Python 直接跳到类外的外层作用域）
+        parent = outer.parent if self._in_class and outer.parent is not None else outer
+        scope = _Scope(parent)
+        self._collect_params(node.args, scope)
+        self._scope = scope
+        if isinstance(node, ast.Lambda):
+            self.visit(node.body)
+        else:
+            for stmt in node.body:
+                self.visit(stmt)
+        self._scope = outer
+
+    def visit_FunctionDef(self, node) -> None:  # noqa: N802 —— ast 约定
+        self._enter_function(node)
+
+    visit_AsyncFunctionDef = visit_FunctionDef
+
+    def visit_Lambda(self, node) -> None:  # noqa: N802
+        self._enter_function(node)
+
+    def visit_ClassDef(self, node) -> None:  # noqa: N802
+        for base in node.bases:
+            self.visit(base)
+        for keyword in node.keywords:
+            self.visit(keyword.value)
+        for decorator in node.decorator_list:
+            self.visit(decorator)
+        outer = self._scope
+        self._scope = _Scope(outer)
+        self._in_class += 1
+        for stmt in node.body:
+            self.visit(stmt)
+        self._in_class -= 1
+        self._scope = outer
+
+    def _note_comprehension(self, node) -> None:
+        """推导式有自己的作用域：循环变量当作未知值（同函数参数）。"""
+        # 最外层可迭代表达式在外层作用域求值
+        self.visit(node.generators[0].iter)
+        outer = self._scope
+        scope = _Scope(outer)
+        for index, gen in enumerate(node.generators):
+            for name in _target_names(gen.target):
+                scope.params.add(name)
+            if index:
+                self._scope = scope
+                self.visit(gen.iter)
+        self._scope = scope
+        for gen in node.generators:
+            if gen.ifs:
+                for cond in gen.ifs:
+                    self.visit(cond)
+        if isinstance(node, ast.DictComp):
+            self.visit(node.key)
+            self.visit(node.value)
+        else:
+            self.visit(node.elt)
+        self._scope = outer
+
+    visit_ListComp = _note_comprehension
+    visit_SetComp = _note_comprehension
+    visit_DictComp = _note_comprehension
+    visit_GeneratorExp = _note_comprehension
+
+    # ── 赋值 ────────────────────────────────────────────────────
+
+    def _note_assign(self, node) -> None:
+        self.assigns.append(node)
+        # 右侧可能含 lambda / 推导式：必须继续下降，否则它们的参数收集不到
+        self.generic_visit(node)
+
+    visit_Assign = _note_assign
+    visit_AnnAssign = _note_assign
+    visit_AugAssign = _note_assign
+
+
+def _target_names(target: ast.AST) -> list[str]:
+    """赋值/推导式目标里的名字（含元组/解包）。"""
+    if isinstance(target, ast.Name):
+        return [target.id]
+    if isinstance(target, (ast.Tuple, ast.List)):
+        return [n for elt in target.elts for n in _target_names(elt)]
+    if isinstance(target, ast.Starred):
+        return _target_names(target.value)
+    return []
+
+
+def _assign_names(node: ast.AST) -> list[str]:
+    """赋值语句被赋值的变量名（含元组/解包目标）。"""
+    targets = node.targets if isinstance(node, ast.Assign) else [getattr(node, "target", None)]
+    return [name for t in targets for name in _target_names(t)]
 
 
 def collect_python_targets(code: str, cwd: str) -> list[PathTarget]:

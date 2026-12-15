@@ -198,6 +198,12 @@ class PathPolicy:
 
         if target.dynamic_kind == "opaque":
             reason = f"{target.op_name or action}目标无法静态解析（变量/通配符）"
+            if target.raw:
+                where = f"{target.op_name}()" if target.op_name else "表达式"
+                where += f" 传入 {target.raw}"
+                if target.source:
+                    where += f"（脚本 {target.source}）"
+                reason += f"：{where}"
         elif target.dynamic_kind == "prefixed":
             reason = f"{target.op_name or action}目标为动态路径，前缀 {target.static_prefix} 已确认"
         else:
@@ -219,6 +225,7 @@ class PathPolicy:
             "dynamic_kind": target.dynamic_kind,
             "static_prefix": target.static_prefix,
             "source": target.source,
+            "cwd": self.cwd,
             "target_index": target.target_index,
             "suggested_rule": target.suggested_rule,
             "kind": kind,

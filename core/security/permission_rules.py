@@ -20,7 +20,7 @@ import re
 import secrets
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -88,6 +88,21 @@ _READONLY_SIMPLE_HEADS = frozenset({
     "type", "printenv", "id", "tree", "rg", "grep", "diff", "comm", "sort",
     "uniq", "cut", "seq", "echo", "printf", "true", "false", "realpath",
     "dirname", "basename", "cygpath", "readlink", "groups", "tty",
+    "find", "jq", "sed",
+})
+
+# shell 控制关键字段本身不产生动作（`for` 的循环变量表、收尾标记）。
+# `for f in *` 只是循环头，不是命令，可以判中性。
+_SHELL_CONTROL_WORDS = frozenset({
+    "for", "fi", "done", "esac", "}", "[", "]", "test", ":",
+})
+
+# 控制头后面直接跟命令的（`do cmd` / `then cmd` / `{ cmd` / `! cmd`，以及
+# `if 条件` / `while 条件` / `until 条件` / `case 值`）：去掉控制头按普通段判定。
+# 条件/循环体本身也是命令，`if rm -rf /` 里的 rm 必须照样挡住——目标提取器
+# 只看段首词，不会替这些带头的段收集目标，所以这里不能直接放行。
+_SHELL_CONTROL_PREFIXES = frozenset({
+    "do", "then", "else", "{", "!", "if", "elif", "while", "until", "case",
 })
 
 _READONLY_GIT_SUBCOMMANDS = frozenset({
@@ -420,8 +435,43 @@ _READONLY_OPTION_DENY: dict[str, frozenset[str]] = {
     "tree": frozenset({"-o", "--output"}),
 }
 
+# 单横线长选项按整 token 精确匹配：find 的 `-iname` 里也含 `i`，
+# 不能走下面的短选项簇逻辑，否则常见只读用例会被误杀。
+_READONLY_EXACT_DENY: dict[str, frozenset[str]] = {
+    "find": frozenset({
+        "-delete", "-exec", "-execdir", "-ok", "-okdir",
+        "-fprint", "-fprint0", "-fprintf", "-fls",
+    }),
+}
 
-def _has_denied_readonly_option(head: str, tokens: list[str]) -> bool:
+def _sed_script_danger(script: str) -> bool:
+    """sed 脚本正文里是否有写文件（`w`/`W`）或执行命令（`e`、`s///e`）。
+
+    按 sed 语法解析（``command_lexer.sed_script_effects``），`s/w/e/` 这类
+    替换文本不会被误判成写。
+    """
+    from core.security.command_lexer import sed_script_effects
+
+    files, executes = sed_script_effects(script)
+    return bool(files) or executes
+
+
+def _has_denied_readonly_option(head: str, tokens: list[str],
+                                args: list[str] | None = None) -> bool:
+    exact = _READONLY_EXACT_DENY.get(head)
+    if exact:
+        return any(tok.lower() in exact for tok in tokens[1:])
+    if head == "sed":
+        # sed 的短选项里只有 i 是写（原地编辑），含 i 的短选项簇同样是写。
+        for tok in tokens[1:]:
+            low = tok.lower()
+            if low == "--in-place" or low.startswith("--in-place="):
+                return True
+            if low.startswith("-") and not low.startswith("--") and "i" in low[1:]:
+                return True
+        # 脚本正文里的 w/W/e 同样是写/执行（`sed -n '/x/w out' f`）。
+        # 脚本串必须按词法切出来的 token 取，`seg.split()` 会把引号里的空格切碎。
+        return any(_sed_script_danger(script) for script in (args or []))
     denied = _READONLY_OPTION_DENY.get(head)
     if not denied:
         return False
@@ -500,7 +550,18 @@ def _readonly_segment(tool: str, seg: str) -> bool:
     if _has_write_redirect(seg):
         return False
     head = _head_token(tokens[0])
-    if _has_denied_readonly_option(head, tokens):
+    if head in _SHELL_CONTROL_WORDS:
+        return True
+    if head in _SHELL_CONTROL_PREFIXES:
+        return len(tokens) == 1 or _readonly_segment(tool, " ".join(tokens[1:]))
+    if head == "sed":
+        # 引号里的脚本正文要按词法取原文，`seg.split()` 已把它切碎
+        from core.security.command_lexer import _lex, sed_script_args
+
+        args = sed_script_args(_lex(seg, tool if tool == "pwsh" else "bash")[1:])
+    else:
+        args = None
+    if _has_denied_readonly_option(head, tokens, args):
         return False
     if head in _READONLY_NAV_HEADS:
         return True
@@ -623,10 +684,70 @@ class RuleBuildResult:
 
     不再用 ``None`` 同时表示“被黑名单拒绝”和“动态路径无法推导”，
     调用方必须显式处理 session-only 的情况。
+
+    多段命令按段落规则：``rule`` 是第一条（调用方用于展示 rule_id），
+    ``extra`` 是其余段。``evaluate_command`` 要求每一段都被覆盖，所以
+    多段命令必须整组落盘才对「记住」有意义。
     """
 
     rule: dict | None
     reason: str = ""
+    extra: list[dict] = field(default_factory=list)
+
+    @property
+    def rules(self) -> list[dict]:
+        return ([self.rule] if self.rule else []) + list(self.extra)
+
+
+def _segment_match(segment: str) -> dict | None:
+    """单段命令 → 规则 match；返回 ``None`` 表示该段不该落盘。
+
+    - 变量赋值段（``NAME=value``）与 shell 控制段（``for`` / ``do`` …）跳过：
+      以前者开头落 prefix 等于放行「该变量下的任意命令」，后者本身不产生动作；
+    - 入口黑名单（python/cmd/pwsh…）与破坏性动词只给 exact，交给调用方按
+      整段原文匹配；
+    - 其余取前两个 token 作 prefix（第二个 token 以 ``-`` 开头时退回 exact）。
+    """
+    text = canonical_text(segment)
+    if not text:
+        return None
+    tokens = text.split()
+    head = _head_token(tokens[0])
+    if head in _SHELL_CONTROL_WORDS:
+        return None
+    # bash 赋值 `NAME=value` 与 pwsh 赋值 `$var = value`
+    if "=" in tokens[0] and not tokens[0].startswith("-"):
+        return None
+    if tokens[0].startswith("$") and len(tokens) > 1 and tokens[1] == "=":
+        return None
+
+    def _exact() -> dict:
+        return {"type": "exact", "value": text}
+
+    # 控制头开头的段（`if rm …` / `then rm …`）：前两个 token 是 `if rm`，
+    # 落前缀等于放行该控制头下的任意命令，只能整段 exact。
+    if head in _SHELL_CONTROL_PREFIXES:
+        return _exact()
+    # 写/执行行为藏在选项里的命令（find -delete、sed -i、rg --pre、sort -o…）
+    # 不能落前缀：前缀会连带放行同头的危险选项，只给 exact。
+    option_driven = (
+        head in _READONLY_EXACT_DENY
+        or head in _READONLY_OPTION_DENY
+        or head == "sed"
+    )
+    if (
+        option_driven
+        or head in BANNED_PREFIX_HEADS
+        or head in DESTRUCTIVE_HEADS
+        or head.startswith("mkfs")
+        or len(tokens) < 2
+        or tokens[1].startswith("-")
+        # 第二个 token 是控制字（`if [ -f x ]` 的 `[`、`if test x`）时，
+        # 前缀同样没有区分度，退回 exact。
+        or _head_token(tokens[1]) in _SHELL_CONTROL_WORDS
+    ):
+        return _exact()
+    return {"type": "prefix", "value": canonical_text(" ".join(tokens[:2]))}
 
 
 def build_granted_rule(
@@ -666,19 +787,47 @@ def build_granted_rule(
         if not match:
             if strict:
                 return RuleBuildResult(None, "判定建议缺少可安全落盘的规则")
-            tokens = action.split()
-            if len(tokens) >= 2 and not tokens[1].startswith("-"):
-                match = {"type": "prefix", "value": canonical_text(" ".join(tokens[:2]))}
+            mode = "pwsh" if tool == "pwsh" else "bash"
+            whole = canonical_text(action)
+            segments = [s for s in _split_command(action, mode) if canonical_text(s)]
+            # `evaluate_command` 只对 exact 规则放行含命令替换的命令（逐段 allow
+            # 在替换存在时直接放弃）；能静态确认的段落才值得落盘。
+            if _has_substitution(action):
+                matches = [{"seg": whole, "match": {"type": "exact", "value": whole}}]
             else:
-                match = {"type": "exact", "value": canonical_text(action)}
-        if match["type"] in ("prefix", "argv_glob") and decision in ("allow", "ask"):
-            head = _norm_head(match["value"])
-            if head in BANNED_PREFIX_HEADS:
-                logger.info(f"[permission-rules] 拒绝落盘入口前缀规则：{head!r}（{action[:60]}）")
-                return RuleBuildResult(None, "入口前缀命中黑名单")
-            if head in DESTRUCTIVE_HEADS or head.startswith("mkfs"):
-                match = {"type": "exact", "value": canonical_text(action)}
-        if strict and not _command_match_covers_action(match, action):
+                matches = [
+                    {"seg": canonical_text(s), "match": _segment_match(s)}
+                    for s in segments
+                ]
+                matches = [item for item in matches if item["match"] is not None]
+                skipped = len(segments) - len(matches)
+                if not matches:
+                    # 全部是变量赋值 / 控制段：没有可落盘的稳定前缀，只能 exact，
+                    # 否则等于放行该变量下的任意命令。
+                    matches = [{"seg": whole, "match": {"type": "exact", "value": whole}}]
+                elif skipped:
+                    # 有段落被跳过 → 规则覆盖不了整条命令，改为整条 exact：
+                    # 让「记住」至少对同一条原文生效，而不是假装泛化。
+                    matches = [{"seg": whole, "match": {"type": "exact", "value": whole}}]
+            for item in matches:
+                m = item["match"]
+                if m["type"] == "prefix" and decision in ("allow", "ask"):
+                    head = _norm_head(m["value"])
+                    if head in DESTRUCTIVE_HEADS or head.startswith("mkfs"):
+                        item["match"] = {"type": "exact", "value": item["seg"]}
+        else:
+            matches = [{"seg": canonical_text(action), "match": match}]
+            m = matches[0]["match"]
+            if m["type"] in ("prefix", "argv_glob") and decision in ("allow", "ask"):
+                head = _norm_head(m["value"])
+                if head in BANNED_PREFIX_HEADS:
+                    logger.info(f"[permission-rules] 拒绝落盘入口前缀规则：{head!r}（{action[:60]}）")
+                    return RuleBuildResult(None, "入口前缀命中黑名单")
+                if head in DESTRUCTIVE_HEADS or head.startswith("mkfs"):
+                    matches[0]["match"] = {"type": "exact", "value": matches[0]["seg"]}
+        if strict and not all(
+            _command_match_covers_action(item["match"], action) for item in matches
+        ):
             return RuleBuildResult(None, "判定建议与当前动作不匹配")
 
     elif kind in ("path:read", "path:write", "path:delete"):
@@ -688,7 +837,8 @@ def build_granted_rule(
             value = os.path.normpath(svalue.strip())
             if not os.path.isabs(value):
                 return RuleBuildResult(None, "路径规则前缀不是绝对路径")
-            if strict and _is_root_or_home(value):
+            if _is_root_or_home(value):
+                # 盘根 / home 级 allow 等于全盘放行，无论谁生成的一律拒绝
                 return RuleBuildResult(None, "路径规则粒度过宽")
             if strict and os.path.isabs(action.strip()):
                 if not _path_prefix_covers(value, os.path.normpath(action.strip())):
@@ -701,6 +851,8 @@ def build_granted_rule(
             if not os.path.isabs(target):
                 return RuleBuildResult(None, "动态路径缺少可持久化前缀")
             parent = os.path.dirname(target) or target
+            if _is_root_or_home(parent):
+                return RuleBuildResult(None, "路径规则粒度过宽")
             match = {"type": "prefix", "value": parent}
 
     elif kind == "browser:navigate":
@@ -725,32 +877,43 @@ def build_granted_rule(
                 return RuleBuildResult(None, "URL 规则缺少 host")
             match = {"type": "prefix", "value": host}
 
-    value_for_display = match["value"]
-    if isinstance(value_for_display, list):
-        value_for_display = " ".join(value_for_display)
     type_label = {
         "exact": "精确匹配", "prefix": "以 {v} 开头",
         "argv_glob": "匹配模式 {v}", "glob": "路径模式 {v}",
     }
-    display = (suggested or {}).get("display") or type_label[match["type"]].format(v=value_for_display)
 
-    rule = {
-        "id": new_rule_id(),
-        "enabled": True,
-        "decision": decision,
-        "source": "granted",
-        "granted_by": granted_by if granted_by in ("judge", "user") else "user",
-        "tool": tool,
-        "kind": kind,
-        "match": match,
-        "note": (summary or "")[:200],
-        "display": str(display)[:200],
-        "granted_from": {"decision_id": decision_id, "summary": (summary or "")[:200]},
-        "created_at": now_str(),
-        "hits": 0,
-        "last_used_at": "",
-    }
-    return RuleBuildResult(rule)
+    if kind != "command":
+        matches = [{"seg": canonical_text(action), "match": match}]
+
+    def _one(item: dict, suffix: str = "") -> dict:
+        m = item["match"]
+        value_for_display = m["value"]
+        if isinstance(value_for_display, list):
+            value_for_display = " ".join(value_for_display)
+        display = (suggested or {}).get("display") if not suffix else None
+        display = display or type_label[m["type"]].format(v=value_for_display)
+        return {
+            "id": new_rule_id(),
+            "enabled": True,
+            "decision": decision,
+            "source": "granted",
+            "granted_by": granted_by if granted_by in ("judge", "user") else "user",
+            "tool": tool,
+            "kind": kind,
+            "match": m,
+            "note": (summary or "")[:200],
+            "display": str(display)[:200] + suffix,
+            "granted_from": {"decision_id": decision_id, "summary": (summary or "")[:200]},
+            "created_at": now_str(),
+            "hits": 0,
+            "last_used_at": "",
+        }
+
+    built = [
+        _one(item, f"（命令第 {i + 1} 段）" if len(matches) > 1 else "")
+        for i, item in enumerate(matches)
+    ]
+    return RuleBuildResult(built[0], extra=built[1:])
 
 
 def implied_path_rules(targets: list[dict], granted_by: str, decision_id: str,

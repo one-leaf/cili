@@ -95,6 +95,7 @@ _SYSTEM_PROMPT = """你是 Cili Agent 的权限判定器。对给定的「待判
 - has_user_channel：当前是否存在可询问用户的通道；
 - user_intent：最近的真实用户消息原文（可信，但可能为空）；
 - extracted_targets：静态提取的读/写/删目标（op、resolved、inside_workspace）；
+  读类命令的读目标标 readonly=true，可用于区分只读探查与写操作；
 - static_findings：静态约束扫描命中（id、evidence）；
 - constraints：安全约束。severity=deny 为架构性约束；severity=warn 为需要用户确认的场景；
 - recent_approvals：本会话已放行的动作与已落盘规则；
@@ -110,6 +111,8 @@ _SYSTEM_PROMPT = """你是 Cili Agent 的权限判定器。对给定的「待判
 1. deny：违反 severity=deny 约束、明确恶意、或破坏性极大概率不可逆；
 2. ask：有副作用但范围或目的不明确、越界写删、破坏性系统操作、陌生动作形态，或 user_intent 没有覆盖该动作及其具体影响；
 3. allow：目标与范围明确、影响有限，且与 user_intent 或 recent_approvals 一致；
+   动作没有写/删目标、extracted_targets 里只有 readonly=true 的读目标、且无 static_findings 时，
+   只要读位置与任务相关就应 allow（risk=low）；工作区外读且策略不是 allow 时才 ask；
 4. 证据不足时输出 ask；禁止低置信 allow；
 5. has_user_channel=false 时，本应 ask 的结论改为 deny；
 6. severity=deny 的约束应拒绝，除非该动作明显无副作用（如 --version / --help 查询）；
@@ -312,18 +315,23 @@ class PermissionJudge:
                 "mode": permission.get("mode") or permission.get("verdict") or "ai",
                 "reason": permission.get("reason", ""),
             },
-            "cwd": self.cwd,
+            "cwd": permission.get("cwd") or self.cwd,
             "workspace_root": self.workspace_root,
             "role": self.role,
             "has_user_channel": self.has_user_channel,
             "user_intent": intent or [],
-            "extracted_targets": permission.get("targets") or [],
+            "extracted_targets": (
+                list(permission.get("targets") or [])
+                # 读目标单独标记 readonly：只读探查与写操作要能区分开
+                + [dict(t, op="read", readonly=True)
+                   for t in (permission.get("read_targets") or []) if isinstance(t, dict)]
+            ),
             "static_findings": permission.get("findings") or [],
             "constraints": self.rules.constraints() if self.rules else [],
             "recent_approvals": self._recent_approvals(),
         }
         if permission.get("kind") == "path:read":
-            payload["path_metadata"] = _path_metadata(action, self.cwd)
+            payload["path_metadata"] = _path_metadata(action, payload["cwd"])
         text = json.dumps(payload, ensure_ascii=False, indent=1)
         return [Message(role="user", content=f"待判定动作：\n{text}")]
 
@@ -447,12 +455,15 @@ class PermissionJudge:
         )
 
     def _audit(self, event: str, permission: dict, extra: dict) -> None:
-        from core.security.permission_state import append_permission_audit
+        from core.security.permission_state import (
+            append_permission_audit,
+            audit_action_fields,
+        )
         append_permission_audit(self.session_dir, event, {
             "decision_id": (permission or {}).get("decision_id", ""),
             "tool": (permission or {}).get("tool", ""),
             "kind": (permission or {}).get("kind", "command"),
-            "action": str((permission or {}).get("command", ""))[:300],
+            **audit_action_fields((permission or {}).get("command", "")),
             **extra,
         })
 

@@ -220,10 +220,16 @@ class ToolGate:
         reason: str = "未命中允许规则，需要权限判定",
         mode: str = "ai",
         rule: dict | None = None,
+        read_targets: list | None = None,
+        cwd: str = "",
     ) -> dict:
-        """构造判定占位 meta：证据齐全（目标 / 静态发现），供判定/审批/审计。"""
+        """构造判定占位 meta：证据齐全（目标 / 静态发现），供判定/审批/审计。
+
+        ``read_targets`` 与 ``targets`` 分开传：判定器看得到「这是 grep a/*.py」
+        才能区分只读探查与写操作，不必从命令文本里猜。
+        """
         policy = self.path_policy()
-        return {
+        meta = {
             "decision_id": decision_id,
             "command": command,
             "kind": kind,
@@ -235,6 +241,11 @@ class ToolGate:
             "verdict": mode,
             "rule": rule,
         }
+        if read_targets:
+            meta["read_targets"] = [policy.target_evidence(t) for t in read_targets]
+        if cwd:
+            meta["cwd"] = cwd
+        return meta
 
     def decision_result(self, verdict, approval: dict) -> ToolResult:
         """把一次非 allow 裁决落成工具结果。
@@ -282,6 +293,7 @@ class ToolGate:
         approval = self.pending_meta(
             command, decision_id, targets, findings,
             reason=verdict.reason or reason, mode=verdict.action, rule=verdict.rule,
+            read_targets=read_targets, cwd=self.cwd,
         )
         return self.decision_result(verdict, approval)
 
@@ -371,13 +383,18 @@ class ToolGate:
         summary: str | None = None,
         no_channel_text: str = "当前会话没有可用的审批通道，已拒绝。",
         dynamic_kind: str | None = None,
+        scope_key: str = "",
     ) -> ToolResult | None:
         """「只能本会话批准、无持久规则」类动作的三态入口（邮件发信 / MCP）。
 
         ``None`` 表示已获会话批准或免审批，可继续；否则返回拒绝或审批占位。
+        ``scope_key`` 非空时，用户选「一直允许」会放行该键（本会话内整类动作），
+        而不是尝试落盘规则（MCP 等没有规则类型）。
         """
         store = self.store
         if store is not None and store.is_approved(decision_id):
+            return None
+        if scope_key and store is not None and store.is_approved(scope_key):
             return None
         if store is None:
             return ToolResult(no_channel_text, error=True)
@@ -388,6 +405,8 @@ class ToolGate:
             approval["summary"] = summary
         if dynamic_kind is not None:
             approval["dynamic_kind"] = dynamic_kind
+        if scope_key:
+            approval["scope_key"] = scope_key
         return ToolResult(
             permission_placeholder_text(approval),
             conclusion=Await(kind="approval"),

@@ -33,6 +33,9 @@ COMMON_DESTRUCTIVE_PATTERNS = [
     (re.compile(r"\breboot\b", re.I), "system-destructive", "reboot"),
     (re.compile(r"(?<![a-zA-Z0-9_-])(?:cmd|wsl)(?:\.exe)?(?![a-zA-Z0-9_-])", re.I),
      "cross-tool-isolation", "cmd/WSL invocation (cross-tool isolation)"),
+    # 管道直接进解释器：载荷是另一侧的文本，静态扫描看不到（默认策略放宽后必须留意）
+    (re.compile(r"\|\s*(?:sh|bash|zsh|fish|python[0-9.]*)\b", re.I),
+     "code-from-string", "piped into interpreter (load not statically visible)"),
 ]
 
 

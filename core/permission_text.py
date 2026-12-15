@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import hashlib
+import re
 from typing import Any
 
 from core.approval_labels import APPROVE_LABEL, REJECT_LABEL, REMEMBER_LABEL
@@ -63,6 +64,36 @@ def _mono(text: str) -> str:
     return f"`{text}`" if "\\" in text else text
 
 
+_SECRET_RE = re.compile(
+    r"((?:PASSWORD|PASSWD|PASS|TOKEN|SECRET|API[_\-]?KEY|ACCESS[_\-]?KEY)\s*=\s*)(\S+)",
+    re.IGNORECASE,
+)
+
+
+def mask_secrets(text: str) -> str:
+    """命令里的口令/令牌值替换成 ``***``（卡片只用于展示，不改审计原文）。"""
+    return _SECRET_RE.sub(lambda m: m.group(1) + "***", str(text or ""))
+
+
+_SEGMENT_SPLIT_RE = re.compile(r"&&|\|\||;|\n")
+
+
+def _command_brief(command: str, *, limit: int = 60, max_segments: int = 3) -> str:
+    """多段命令的分段摘要：每段前 ``limit`` 字符，最多 ``max_segments`` 段。
+
+    只用于卡片展示，按常见分隔符粗切即可——这里不引入词法器（本模块的
+    约定是不依赖 ``core.security``，避免 ``tool_gate`` 成环）。
+    """
+    parts = [mask_secrets(" ".join(s.split())[:limit]) for s in _SEGMENT_SPLIT_RE.split(command)]
+    parts = [p for p in parts if p]
+    if not parts:
+        return ""
+    brief = "；".join(parts[:max_segments])
+    if len(parts) > max_segments:
+        brief += "；…"
+    return brief
+
+
 def build_permission_question(permission: dict[str, Any]) -> str:
     """构造权限确认卡文案（含含义/风险/理由/动态路径说明）。"""
     kind = permission.get("kind", "command")
@@ -78,8 +109,9 @@ def build_permission_question(permission: dict[str, Any]) -> str:
             return display
         return f"{default} {display}".strip()
 
+    shown = mask_secrets(display)
     if kind == "browser:navigate":
-        head = f"检测到非公网地址导航，需要您批准后才能执行：\n\n地址：`{display}`\n"
+        head = f"检测到非公网地址导航，需要您批准后才能执行：\n\n地址：`{shown}`\n"
     elif kind == "path:read":
         head = f"检测到工作区外文件读取，需要您批准后才能执行：\n\n操作：{_mono(_path_verb('读取'))}\n"
     elif kind == "path:delete":
@@ -87,31 +119,45 @@ def build_permission_question(permission: dict[str, Any]) -> str:
     elif kind.startswith("path:"):
         head = f"检测到工作区外文件操作，需要您批准后才能执行：\n\n操作：{_mono(_path_verb('写入'))}\n"
     else:
-        head = f"检测到需要确认的操作，需要您批准后才能执行：\n\n操作：`{display}`\n"
+        head = f"检测到需要确认的操作，需要您批准后才能执行：\n\n操作：`{shown}`\n"
 
+    cwd = str(permission.get("cwd") or "").strip()
+    if kind.startswith("path:") and cwd and not display.startswith(("读取 ", "写入 ", "删除 ")):
+        # 脚本里的动态写/删：先说清相对路径的基准目录，用户才判断得动
+        head += f"当前目录：{_mono(cwd)}\n"
     if source:
         head += f"位置：{_mono(source)}\n"
     if summary:
-        head += f"含义：{_mono(summary)}\n"
+        head += f"含义：{_mono(mask_secrets(summary))}\n"
     if risk:
         head += f"风险：{_risk_label(risk)}\n"
     if reason:
-        head += f"判定理由：{_mono(reason)}\n"
+        head += f"判定理由：{_mono(mask_secrets(reason))}\n"
     head += f"判定编号：{permission['decision_id']}\n"
 
     target_label = _target_label(kind)
     if dynamic_kind == "opaque":
+        if permission.get("scope_key"):
+            # MCP 这类无规则类型的动作：记住 = 本会话放行整类操作
+            return (
+                f"{head}\n"
+                f"「{APPROVE_LABEL}」仅本次会话放行；「{REMEMBER_LABEL}」本会话内放行该类"
+                f"{target_label}（含其它参数），不写入持久规则。"
+                f"「{REJECT_LABEL}」仅拦截本次执行。"
+            )
         return (
             f"{head}\n"
             f"「{APPROVE_LABEL}」仅本次会话放行；运行时路径无法生成持久规则。"
             f"「{REJECT_LABEL}」仅拦截本次执行。"
         )
 
-    persist_desc = f"（{_mono(display)}）" if display else ""
+    brief = _command_brief(permission.get("command") or display)
+    persist_desc = f"（{_mono(brief)}）" if brief else ""
     return (
         f"{head}\n"
-        f"「{APPROVE_LABEL}」仅本次会话放行；「{REMEMBER_LABEL}」会写入此工作区{persist_desc}，"
-        f"重启后仍自动放行同类{target_label}（包括委派给子代理）；「{REJECT_LABEL}」仅拦截本次执行。"
+        f"「{APPROVE_LABEL}」仅本次会话放行；「{REMEMBER_LABEL}」会写入此工作区的规则{persist_desc}，"
+        f"下次自动放行同类{target_label}（含委派给子代理；多段命令按段记录）；"
+        f"「{REJECT_LABEL}」仅拦截本次执行。"
     )
 
 
@@ -124,9 +170,9 @@ def permission_placeholder_text(permission: dict[str, Any]) -> str:
     hint = "该路径在运行时确定，无法生成持久规则；仅可请求本次会话批准。" if dynamic_kind == "opaque" else ""
     return (
         f"Error: 该{target_label}未命中允许规则，已被拦截，等待权限判定（自动判定或用户确认）。\n"
-        f"{target_label}：`{target}`\n"
+        f"{target_label}：`{mask_secrets(target)}`\n"
         f"判定编号：{permission.get('decision_id', '')}\n"
-        f"拦截原因：{permission.get('reason', '')}\n\n"
+        f"拦截原因：{mask_secrets(permission.get('reason', ''))}\n\n"
         f"{hint}请勿原样重发；等待判定结果或用户决定。\n"
         f"如果你是子代理（worker/lite）：无法等待用户确认，请换用非拦截方式，或向父代理报告此操作。"
     )

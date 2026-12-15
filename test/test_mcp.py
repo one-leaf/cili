@@ -150,6 +150,29 @@ class TestMCPApprovalGate:
             result = wrapper.execute(path="x")
             assert result.error and "审批通道" in result.output, name
 
+    def test_scope_key_allows_whole_tool_for_session(self):
+        """「一直允许」对 MCP = 本会话放行整个工具，不再按 payload 逐一审批。"""
+        from core.tools.mcp import MCPToolWrapper
+        from core.tools.permission import PermissionStore
+        store = PermissionStore()
+        wrapper = MCPToolWrapper(
+            _FakeMCPProvider(), "ws", "srv", "delete_issue",
+            "", {}, tool_timeout=5, permission_store=store,
+        )
+        first = wrapper.execute(issue="1")
+        # 审批占位不是错误结果（conclusion=Await），以 meta 判定
+        assert first.conclusion is not None
+        approval = first.meta["permission_required"]
+        assert approval["scope_key"] == wrapper._session_id()
+        store.approve(approval["scope_key"], "delete_issue", kind="mcp")
+        second = wrapper.execute(issue="2")
+        assert second.conclusion is None and not second.error
+        other = MCPToolWrapper(
+            _FakeMCPProvider(), "ws", "srv", "create_issue",
+            "", {}, tool_timeout=5, permission_store=store,
+        )
+        assert other.execute(title="x").conclusion is not None
+
     def test_missing_required_rejected_before_approval(self):
         from core.tools.mcp import MCPToolWrapper
         wrapper = MCPToolWrapper(

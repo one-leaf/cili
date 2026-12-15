@@ -22,7 +22,7 @@ import re
 import tempfile
 
 from core.fs_utils import is_path_within
-from core.security.command_lexer import _lex, _split_segments, _Tok
+from core.security.command_lexer import _lex, _split_segments, _Tok, sed_script_parts
 from core.security.path_target import OP_DELETE, OP_READ, OP_WRITE, PathTarget
 
 # ─── bash 命令操作表 ─────────────────────────────────────────────
@@ -117,6 +117,46 @@ _LITERAL_HEADS = frozenset({
     "echo", "printf", "date", "pwd", "whoami", "hostname", "uname",
     "true", "false", "seq", "write-output", "write-host",
 })
+
+# 控制头：`if rm -rf x` / `do rm x` 的段首是控制关键字，真正的命令在后面。
+# 收集目标前把控制头剥掉，否则这类段永远收不到写/删目标，默认放行时等于
+# 绕过路径门。`for f in *` 的循环变量表不是命令，整体跳过（体内另有段）。
+_SHELL_LEAD_WORDS = frozenset({
+    "do", "then", "else", "{", "!", "if", "elif", "while", "until",
+})
+
+
+def _strip_lead_words(tokens: list[_Tok]) -> list[_Tok]:
+    """剥掉段首的 shell 控制关键字，返回真正命令起始的 token 列表。
+
+    - `do` / `then` / `else` / `{` / `!` / `if` / `elif` / `while` / `until` 直接剥；
+    - `case 值 in 模式)` 整段跳过（值与模式都不产生动作），命令在 `)` 之后；
+    - 分支段以模式 `a)` / `*)` 开头时同样剥到 `)` 为止。
+    """
+    start = 0
+    seeking_pattern = False
+    while start < len(tokens) and tokens[start].kind == "word":
+        text = tokens[start].text.lower()
+        if seeking_pattern:
+            start += 1
+            if text == "in" or text.endswith(")"):
+                seeking_pattern = False
+            continue
+        if text in _SHELL_LEAD_WORDS:
+            start += 1
+            continue
+        if text == "case":
+            seeking_pattern = True
+            start += 1
+            continue
+        if text.endswith(")"):
+            # case 分支模式 `a)` / `*)` / `?x)`，本身不产生动作
+            start += 1
+            break
+        break
+    if seeking_pattern:
+        return []
+    return tokens[start:]
 
 
 def _has_parent_component(text: str) -> bool:
@@ -329,10 +369,66 @@ def _bash_operands(tokens: list[_Tok]) -> tuple[list[_Tok], list[_Tok]]:
     return positionals, extras
 
 
+# 写行为藏在选项/脚本正文里的命令 → 怎么从 token 里取出写目标。
+# 只读白名单放行时这些命令不带写目标，越界写就会被默认策略直接放过。
+_OPTION_WRITE_HEADS = frozenset({"sed", "find"})
+def _sed_w_files(script: str) -> list[str]:
+    """sed 脚本里 ``w``/``W`` 命令写入的文件名（按 sed 语法解析）。"""
+    from core.security.command_lexer import sed_script_effects
+
+    return sed_script_effects(script)[0]
+
+
+def _option_write_targets(cmd: str, tokens: list[_Tok], cur: str, cwd_unknown: bool,
+                          mode: str) -> list[PathTarget]:
+    """`sed -i` / `sed w file` / `find -fprint*` 的写目标。
+
+    这些命令的写行为不在操作数里，``_BASH_OPS`` 的通用规则看不见；白名单
+    把它们当只读时，路径门就必须自己把它们挑出来。
+    """
+    if cmd not in _OPTION_WRITE_HEADS:
+        return []
+    out: list[PathTarget] = []
+    if cmd == "find":
+        for i, tok in enumerate(tokens):
+            if tok.kind != "word":
+                continue
+            low = tok.text.lower()
+            if low in ("-fprint", "-fprint0", "-fprintf", "-fls") and i + 1 < len(tokens):
+                out.append(_make_target(OP_WRITE, tokens[i + 1], cmd, cur, cwd_unknown, mode))
+        return out
+    # sed：原地编辑的文件是操作数；脚本里的 `w file` 是另一个写目标
+    in_place = any(
+        tok.kind == "word" and tok.text.startswith("-")
+        and (tok.text.lower().startswith("--in-place")
+             or ("i" in tok.text[1:] and not tok.text.startswith("--")))
+        for tok in tokens
+    )
+    scripts, script_idx, file_idx = sed_script_parts(tokens)
+    for script in scripts:
+        for name in _sed_w_files(script):
+            out.append(_make_target(
+                OP_WRITE, _Tok("word", name.strip("'\""), False),
+                cmd, cur, cwd_unknown, mode))
+    if in_place:
+        # 脚本正文与 -f 脚本文件之外的非选项操作数是待改写的文件
+        positionals = [
+            tok for k, tok in enumerate(tokens)
+            if k not in script_idx and k not in file_idx and tok.kind == "word"
+            and not tok.text.startswith("-")
+        ]
+        for tok in positionals:
+            out.append(_make_target(OP_WRITE, tok, cmd, cur, cwd_unknown, mode))
+    return out
+
+
 def _bash_targets(cmd: str, tokens: list[_Tok], cur: str, cwd_unknown: bool,
                   mode: str = "bash") -> list[PathTarget]:
-    spec = _BASH_OPS.get(cmd)
     targets: list[PathTarget] = []
+    hidden = _option_write_targets(cmd, tokens, cur, cwd_unknown, mode)
+    if hidden:
+        targets.extend(hidden)
+    spec = _BASH_OPS.get(cmd)
     if spec:
         kind, how = spec
         positionals, extras = _bash_operands(tokens)
@@ -491,13 +587,25 @@ def collect_shell_targets(command: str, mode: str, cwd: str, initial_dir: str) -
         if cmd in _CD_RESTORE:
             cwd_unknown = True
             continue
+        if cmd == "for":
+            # `for f in *` 只是循环变量表，不产生动作；循环体在 `do` 段里
+            continue
+        lead = _strip_lead_words(tokens)
+        if not lead or lead[0].kind != "word":
+            continue
+        with_redirect = tokens[1:]
+        if len(lead) != len(tokens):
+            # 控制头之后的命令：目标与重定向都按剥离后的 token 解析
+            tokens = lead
+            cmd = tokens[0].text.lower()
+            with_redirect = tokens[1:]
         if mode == "bash":
-            targets.extend(_bash_targets(cmd, tokens[1:], cur, cwd_unknown, mode))
+            targets.extend(_bash_targets(cmd, with_redirect, cur, cwd_unknown, mode))
         else:
             # pwsh 内置别名（rm/del/cp/mv/...）先归一到 cmdlet，否则删/写目标漏检
             cmd = _PWSH_ALIASES.get(cmd, cmd)
-            targets.extend(_pwsh_targets(cmd, tokens[1:], cur, cwd_unknown, mode))
-        targets.extend(_redirect_targets(tokens[1:], cmd, cur, cwd_unknown, mode))
+            targets.extend(_pwsh_targets(cmd, with_redirect, cur, cwd_unknown, mode))
+        targets.extend(_redirect_targets(with_redirect, cmd, cur, cwd_unknown, mode))
     return targets
 
 
@@ -641,11 +749,18 @@ def collect_shell_read_targets(command: str, mode: str, cwd: str,
         if cmd in _CD_RESTORE:
             cwd_unknown = True
             continue
+        if cmd == "for":
+            continue
+        lead = _strip_lead_words(tokens)
+        if not lead or lead[0].kind != "word":
+            continue
+        args = lead[1:]
+        cmd = lead[0].text.lower()
         if cmd in _LITERAL_HEADS:
             continue
         if mode == "bash":
-            targets.extend(_bash_read_targets(cmd, tokens[1:], cur, cwd_unknown, mode))
+            targets.extend(_bash_read_targets(cmd, args, cur, cwd_unknown, mode))
         else:
             cmd = _PWSH_ALIASES.get(cmd, cmd)
-            targets.extend(_pwsh_read_targets(cmd, tokens[1:], cur, cwd_unknown, mode))
+            targets.extend(_pwsh_read_targets(cmd, args, cur, cwd_unknown, mode))
     return targets

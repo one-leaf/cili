@@ -18,7 +18,7 @@ import time
 from typing import Any, Iterable
 
 from core.security.permission_rules import build_granted_rule, implied_path_rules
-from core.security.permission_state import append_permission_audit
+from core.security.permission_state import append_permission_audit, audit_action_fields
 from core.time_utils import now_str
 
 logger = logging.getLogger(__name__)
@@ -410,7 +410,7 @@ def _audit_decision(session, permission: dict, decision: str, *, persisted: bool
         "decision_id": permission.get("decision_id", ""),
         "tool": permission.get("tool", ""),
         "kind": permission.get("kind", "command"),
-        "action": str(permission.get("command", ""))[:300],
+        **audit_action_fields(permission.get("command", "")),
         "dynamic_kind": permission.get("dynamic_kind", ""),
         "static_prefix": permission.get("static_prefix") or "",
         "decision": decision_map.get(decision, "reject"),
@@ -425,6 +425,7 @@ def _apply_permission_side_effects(
     decision: str,
     permission_store=None,
     permission_rules=None,
+    session=None,
 ) -> tuple[bool, str, str]:
     """按决策更新会话批准/规则。返回 (persisted, rule_id, reason)。"""
     store = permission_store
@@ -437,6 +438,14 @@ def _apply_permission_side_effects(
         persisted = False
         rule_id = ""
         reason = ""
+        scope_key = str(permission.get("scope_key") or "")
+        if scope_key:
+            # 没有规则类型的动作（MCP 写工具）：记住 = 本会话放行整类动作，
+            # 本次调用本身也一并批准（重执行时不再命中 payload 哈希）。
+            if store is not None:
+                store.approve(scope_key, command, kind=kind)
+                store.approve(did, command, kind=kind)
+            return True, "", "本会话放行整类动作"
         if rules is not None:
             built = build_granted_rule(
                 kind=kind, tool=permission.get("tool", "*"), action=command,
@@ -448,14 +457,29 @@ def _apply_permission_side_effects(
             if kind == "mcp" and not built.rule:
                 reason = "MCP 操作不支持持久规则，已按会话放行"
             if built.rule:
-                added = rules.add_rule(built.rule, "workspace")
+                added: list[dict] = []
+                for rule in built.rules:
+                    saved = rules.add_rule(rule, "workspace")
+                    if saved:
+                        added.append(saved)
                 if added:
                     persisted = True
-                    rule_id = str(added.get("id") or "")
+                    rule_id = str(added[0].get("id") or "")
                     for extra in implied_path_rules(permission.get("targets") or [],
                                                     "user", did):
                         rules.add_rule(extra, "workspace")
-                    logger.info(f"[permission] 用户批准并记住（落盘规则）：{command[:80]}")
+                    for saved in added:
+                        append_permission_audit(getattr(session, "session_dir", None),
+                                                "rule_persisted", {
+                            "decision_id": did,
+                            "rule_id": saved.get("id", ""),
+                            "match": saved.get("match", {}),
+                            "source": "user",
+                        })
+                    logger.info(
+                        f"[permission] 用户批准并记住（落盘 {len(added)} 条规则）："
+                        f"{command[:80]}"
+                    )
             if not persisted:
                 logger.info(
                     f"[permission] 未生成持久规则（{reason or '规则未落盘'}），"
@@ -553,13 +577,13 @@ def apply_answer(
                 "decision_id": permission.get("decision_id", ""),
                 "tool": permission.get("tool", ""),
                 "kind": permission.get("kind", "command"),
-                "action": str(permission.get("command", ""))[:300],
+                **audit_action_fields(permission.get("command", "")),
             })
             _clear_pending_if_match(permission_store, permission.get("decision_id", ""))
             return "expired"
 
         persisted, rule_id, reason = _apply_permission_side_effects(
-            permission, decision, permission_store, permission_rules)
+            permission, decision, permission_store, permission_rules, session=session)
         _audit_decision(session, permission, decision, persisted=persisted,
                         rule_id=rule_id, reason=reason)
         _clear_pending_if_match(permission_store, permission.get("decision_id", ""))
@@ -569,9 +593,12 @@ def apply_answer(
                                extra_meta={"permission_outcome": "approved"})
             return "answered"
         if decision == DECISION_REMEMBER:
-            remember_text = REMEMBER_TEXT if persisted else (
-                APPROVE_TEXT + "\n\n（系统提示：该操作无法生成持久规则，仅本次会话放行。）"
-            )
+            if persisted and permission.get("scope_key"):
+                remember_text = "用户已允许本会话内该类操作（含其它参数），未写入持久规则。可以继续执行。"
+            elif persisted:
+                remember_text = REMEMBER_TEXT
+            else:
+                remember_text = APPROVE_TEXT + "\n\n（系统提示：该操作无法生成持久规则，仅本次会话放行。）"
             settle_placeholder(session, tool_use_id, remember_text, outcome="remembered",
                                extra_meta={"permission_outcome": "remembered"})
             return "answered"
@@ -643,7 +670,7 @@ def settle_expired_approvals(
                 "decision_id": (permission or {}).get("decision_id", ""),
                 "tool": (permission or {}).get("tool", ""),
                 "kind": (permission or {}).get("kind", "command"),
-                "action": str((permission or {}).get("command", ""))[:300],
+                **audit_action_fields((permission or {}).get("command", "")),
             })
         _clear_pending_if_match(
             permission_store, (permission or {}).get("decision_id", ""))

@@ -68,6 +68,48 @@ class TestExtractBash:
         assert len(targets) == 1
         assert targets[0].dynamic is True
 
+    def test_write_inside_control_words(self, tmp_path):
+        """控制头之后的命令也要收目标：`if rm …` / `case … a) rm …`。
+
+        漏收会让写/删目标整条缺失，默认策略放宽时直接落到 allow。
+        """
+        ws = str(tmp_path)
+        for command in (
+            "if rm -rf out/x; then echo ok; fi",
+            "while rm -rf out/x; do echo done; done",
+            "until rm -rf out/x; do echo; done",
+            "elif rm -rf out/x; then echo; fi",
+            "case y in a) rm -rf out/x;; esac",
+            "for f in *; do rm -rf out/x; done",
+            "{ rm -rf out/x; }",
+            "! rm -rf out/x",
+        ):
+            targets = self._t(command, ws)
+            deletes = [t for t in targets if t.op == "delete"]
+            assert deletes, command
+            assert deletes[0].resolved == os.path.realpath(
+                os.path.join(ws, "out", "x")), command
+
+    def test_sed_and_find_hidden_write_targets(self, tmp_path):
+        """写行为藏在选项/脚本里的命令：路径门必须看到写目标。"""
+        ws = str(tmp_path)
+        outside = os.path.join(str(tmp_path.parent), "outside")
+        cases = {
+            f"sed -i 's/a/b/' {outside}/x.txt": os.path.join(outside, "x.txt"),
+            f"sed -n '/x/w {outside}/log.txt' in.txt": os.path.join(outside, "log.txt"),
+            f"sed -n '/start/,/end/w {outside}/range.txt' in.txt": os.path.join(outside, "range.txt"),
+            f"sed -n '/x/{{w {outside}/group.txt}}' in.txt": os.path.join(outside, "group.txt"),
+            f"find . -fprint0 {outside}/list.bin": os.path.join(outside, "list.bin"),
+            f"find . -fls {outside}/meta.txt": os.path.join(outside, "meta.txt"),
+        }
+        for command, expected in cases.items():
+            writes = [t for t in self._t(command, ws) if t.op == "write"]
+            assert writes, command
+            assert writes[0].resolved == os.path.realpath(expected), command
+        # 纯读形态仍然无写目标
+        for command in ("sed -n 1,40p a.py", "sed 's/a/b/' in.txt", "find . -name '*.py'"):
+            assert self._t(command, ws) == [], command
+
     def test_cd_outside_then_relative(self, tmp_path):
         ws = str(tmp_path)
         outside = os.path.realpath(os.path.join(str(tmp_path.parent), "out"))

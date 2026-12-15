@@ -203,6 +203,48 @@ class TestReadonlyWhitelist:
         assert not is_readonly_command("bash", "tree -o out .")
         assert is_readonly_command("bash", "sort a.txt")
 
+    def test_shell_control_segments_are_neutral(self):
+        """循环/条件的控制段中性，循环体仍逐段判定。"""
+        assert is_readonly_command("bash", "for f in a/*; do echo $f; done")
+        assert is_readonly_command("bash", "cd x && for d in */; do ls \"$d\"; done")
+        assert is_readonly_command(
+            "bash",
+            'cd data && ls .cili/cron; for f in .cili/cron/*.json; do echo "$f"; done 2>/dev/null',
+        )
+        # 循环体里的写/删不能被控制段带过
+        assert not is_readonly_command("bash", 'for f in *; do rm "$f"; done')
+        assert not is_readonly_command("bash", "do rm x")
+        assert not is_readonly_command("bash", "then rm -rf y")
+        # 条件/循环体本身也是命令：`if rm …` 的 rm 不是「控制段」
+        assert not is_readonly_command("bash", "if rm -rf data; then echo ok; fi")
+        assert not is_readonly_command("bash", "while rm -rf x; do echo; done")
+        assert not is_readonly_command("bash", "until rm -rf x; do echo; done")
+        assert not is_readonly_command("bash", "elif rm -rf x; then echo; fi")
+        assert not is_readonly_command("bash", "case x in a) rm -rf y;; esac")
+
+    def test_readonly_new_heads_and_their_write_options(self):
+        """find/jq/sed 读模式算只读；写选项必须挡住。"""
+        assert is_readonly_command("bash", 'find . -maxdepth 2 -iname "*cron*"')
+        assert is_readonly_command("bash", "find . -name '*.py'")
+        assert is_readonly_command("bash", "jq . x.json")
+        assert is_readonly_command("bash", "sed -n 1,40p a.py")
+        assert not is_readonly_command("bash", "find . -delete")
+        assert not is_readonly_command("bash", "find . -exec rm {} +")
+        assert not is_readonly_command("bash", "find . -fprint out.txt")
+        assert not is_readonly_command("bash", "find . -fprint0 out.bin")
+        assert not is_readonly_command("bash", "sed -i 's/a/b/' x")
+        assert not is_readonly_command("bash", "sed -i.bak 's/a/b/' x")
+        assert not is_readonly_command("bash", "sed --in-place=.bak x")
+        assert not is_readonly_command("bash", 'for f in *; do sed -i s/a/b/ "$f"; done')
+        assert not is_readonly_command("bash", "jq . x.json > out.json")
+        # 写/执行藏在 sed 脚本正文里
+        assert not is_readonly_command("bash", "sed -n '/x/w out.txt' a.txt")
+        assert not is_readonly_command("bash", "sed '1e cat /etc/passwd' f")
+        assert not is_readonly_command("bash", "sed -n '/x/{w out.txt}' a.txt")
+        # 替换文本里的 w/e 不是命令，不能误杀
+        assert is_readonly_command("bash", "sed 's/hello/world/' f")
+        assert is_readonly_command("bash", "sed -e 's/w/e/' f")
+
     def test_heredoc_body_detection(self):
         # 引号定界符：体是字面量，不看命令替换
         assert is_readonly_command("bash", "cat <<'EOF'\n$(rm -rf /)\nEOF")
@@ -387,6 +429,25 @@ class TestTexts:
         })
         assert "工作区外文件读取" in q and "C:\\secret.txt" in q
 
+    def test_question_masks_secrets_and_does_not_promise(self):
+        """记住说明只给分段摘要 + 掩码，不再承诺「重启后仍自动放行」。"""
+        q = build_permission_question({
+            "decision_id": "d1",
+            "command": 'cd x && ls -la && PTS_DB_PASSWORD=123456 psql -h db',
+            "kind": "command", "reason": "默认策略",
+        })
+        assert "123456" not in q
+        assert "PASSWORD=***" in q
+        assert "重启后仍自动放行" not in q
+
+    def test_question_opaque_with_cwd(self):
+        q = build_permission_question({
+            "decision_id": "d2", "command": "写入运行时确定的路径（ROOT；无法静态解析）",
+            "kind": "path:write", "dynamic_kind": "opaque",
+            "cwd": "E:\\AI\\cili\\workspaces\\default", "source": "line 12",
+        })
+        assert "当前目录" in q and "E:\\AI\\cili\\workspaces\\default" in q
+
     def test_placeholder_and_denied(self):
         assert "判定编号" in permission_placeholder_text(
             {"decision_id": "d1", "command": "x", "kind": "command"})
@@ -405,12 +466,11 @@ class TestRuleGeneration:
                                   granted_by="user")
         assert rule.rule["match"] == {"type": "prefix", "value": "git commit"}
 
-    def test_banned_prefix_rejected_for_allow(self):
+    def test_banned_prefix_degrades_to_exact(self):
+        """入口黑名单不给前缀泛化，但同一条原文可以 exact 记住。"""
         result = build_granted_rule(kind="command", tool="bash", action="python x.py",
-                                    suggested={"type": "prefix", "value": "python x.py"},
                                     granted_by="user")
-        assert result.rule is None
-        assert result.reason
+        assert result.rule["match"] == {"type": "exact", "value": "python x.py"}
 
     def test_deny_allows_banned_prefix(self):
         rule = build_granted_rule(kind="command", tool="bash", action="python x.py",
@@ -433,12 +493,70 @@ class TestRuleGeneration:
                                       action="http://127.0.0.1:8000/x", granted_by="user")
         assert "127.0.0.1:8000" in url_rule.rule["match"]["value"]
 
+    def test_root_or_home_path_rule_rejected(self):
+        """盘根 / home 级路径 allow 等于全盘放行，记住与隐含派生都不能落盘。"""
+        for action in ("E:\\a.txt", "C:\\Users\\wangp\\x.txt"):
+            result = build_granted_rule(
+                kind="path:write", tool="*", action=action, granted_by="user")
+            assert result.rule is None
+            assert result.reason
+        assert implied_path_rules(
+            [{"op": "write", "resolved": "E:\\a.txt", "inside_workspace": False}],
+            "user", "d1") == []
+
     def test_implied_path_rules(self):
         rules = implied_path_rules(
             [{"op": "write", "raw": "E:\\out\\x", "resolved": "E:\\out\\x",
               "inside_workspace": False, "decision_id": "t1"}],
             "judge", "d1")
         assert rules and rules[0]["decision"] == "allow"
+
+    def test_multi_segment_persists_one_rule_per_segment(self):
+        """「记住」按段落规则，整条命令才会被 allow 覆盖。"""
+        built = build_granted_rule(
+            kind="command", tool="bash", action="cd x && du -sh y", granted_by="user")
+        assert [r["match"] for r in built.rules] == [
+            {"type": "prefix", "value": "cd x"},
+            {"type": "exact", "value": "du -sh y"},
+        ]
+
+    def test_env_assignment_segment_not_generalized(self):
+        """VAR=value 前缀会放行该变量下的任意命令，只能整条 exact。"""
+        built = build_granted_rule(
+            kind="command", tool="bash", action="FOO=1 python -m pytest -q",
+            granted_by="user")
+        assert [r["match"] for r in built.rules] == [
+            {"type": "exact", "value": "FOO=1 python -m pytest -q"},
+        ]
+
+    def test_option_driven_head_stays_exact(self):
+        """find/sed 的写行为在选项里，不能落前缀。"""
+        built = build_granted_rule(
+            kind="command", tool="bash", action="cd x && sed -n 1,40p a.py",
+            granted_by="user")
+        assert built.rules[1]["match"] == {"type": "exact", "value": "sed -n 1,40p a.py"}
+
+    def test_control_prefixed_segment_never_prefix(self):
+        """`if rm …` 的前两个 token 是 `if rm`：落前缀等于放行该头下任意命令。"""
+        for action in (
+            "if rm -rf y",
+            "then rm -rf y",
+            "do rm -rf y",
+            "{ rm -rf y }",
+            "if [ -f x ]; then cat x; fi",
+        ):
+            built = build_granted_rule(
+                kind="command", tool="bash", action=action, granted_by="user")
+            assert [r["match"] for r in built.rules] == [
+                {"type": "exact", "value": action}], action
+
+    def test_substitution_multi_segment_persists_exact(self):
+        """含命令替换时只有 exact 能覆盖，逐段做规则会被 evaluate 放弃。"""
+        assert [r["match"] for r in build_granted_rule(
+            kind="command", tool="bash", action="cd x && echo $(date)",
+            granted_by="user").rules] == [
+            {"type": "exact", "value": "cd x && echo $(date)"},
+        ]
 
 
 class TestLegacyApprovalFile:

@@ -36,7 +36,7 @@ from core.prompt.prompt_builder import (
     build_static_prompt,
 )
 from core.role_config import load_role
-from core.security.permission_state import append_permission_audit
+from core.security.permission_state import append_permission_audit, audit_action_fields
 from core.security.runtime import build_permission_stack, build_permission_store_rules
 from core.session_runner_runtime import hooks_bridge
 from core.session_runner_runtime.loop import Loop, LoopPolicy
@@ -1232,7 +1232,7 @@ class SessionRunner(BaseSessionRunner):
         append_permission_audit(self.session.session_dir, "asked", {
             "source": "system", "decision_id": permission.get("decision_id", ""),
             "tool": permission.get("tool", ""), "kind": permission.get("kind", "command"),
-            "action": str(permission.get("command", ""))[:300],
+            **audit_action_fields(permission.get("command", "")),
             "deadline_ts": pending_payload.get("deadline_ts", 0),
         })
 
@@ -1241,10 +1241,14 @@ class SessionRunner(BaseSessionRunner):
             {"label": APPROVE_LABEL, "description": "批准后本会话内执行相同操作（含委派给子代理）不再询问。"},
         ]
         # 运行时路径无法生成可靠前缀，不能提供“一直允许”，否则会假报成功。
-        if permission.get("dynamic_kind") != "opaque":
+        if permission.get("dynamic_kind") != "opaque" or permission.get("scope_key"):
             options.append({
                 "label": REMEMBER_LABEL,
-                "description": "批准并写入此工作区（按展示的规则粒度），重启后仍自动放行同类操作。",
+                "description": (
+                    "本会话内放行该类操作（含其它参数），不写入持久规则。"
+                    if permission.get("scope_key") else
+                    "批准并写入此工作区（按展示的规则粒度），重启后仍自动放行同类操作。"
+                ),
             })
         options.append({"label": REJECT_LABEL, "description": "拒绝执行该操作，Agent 可以换个方式继续。"})
         options.append({"label": ABORT_LABEL, "description": "终止当前任务，本次回合结束，不再自动继续。"})
@@ -1260,7 +1264,10 @@ class SessionRunner(BaseSessionRunner):
                         "approve": APPROVE_LABEL,
                         "always": REMEMBER_LABEL,
                         # opaque 动作无法生成持久规则：前端据此隐藏「一直允许」
-                        "remember": permission.get("dynamic_kind") != "opaque",
+                        "remember": permission.get("dynamic_kind") != "opaque"
+                        or bool(permission.get("scope_key")),
+                        # 有 scope_key 但无规则类型：卡片说明「本会话放行整类动作」
+                        "sessionOnly": bool(permission.get("scope_key")),
                         "reject": REJECT_LABEL,
                         "abort": ABORT_LABEL,
                         # 展示元数据（前端倒计时用）；模型可见但无副作用

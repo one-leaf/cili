@@ -281,9 +281,12 @@ function renderApprovalCard(container, input, toolUseId) {
     const actions = document.createElement('div');
     actions.className = 'approval-actions';
 
+    const sessionOnly = intent.sessionOnly === true;
     const options = [
         {decision: 'approve', label: intent.approve || '允许本次会话', desc: '本会话内相同操作不再询问', cls: 'btn-primary'},
-        {decision: 'remember', label: intent.always || '一直允许（此类操作）', desc: '写入工作区规则，重启后仍生效', cls: 'btn-secondary'},
+        {decision: 'remember', label: intent.always || '一直允许（此类操作）',
+         desc: sessionOnly ? '本会话内放行该类操作（不写入持久规则）' : '写入工作区规则，重启后仍生效',
+         cls: 'btn-secondary'},
         {decision: 'deny', label: intent.reject || '拒绝', desc: '仅拦截本次，Agent 可换方案', cls: 'btn-secondary'},
         {decision: 'abort', label: intent.abort || '终止任务', desc: '结束当前任务，不再自动继续', cls: 'btn-danger'},
     ].filter(opt => opt.decision !== 'remember' || intent.remember !== false);

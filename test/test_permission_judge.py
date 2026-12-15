@@ -184,6 +184,30 @@ class TestJudgeContext:
         ]
         assert recent_user_texts(messages) == ["旧请求", "新请求"]
 
+    def test_read_targets_marked_readonly(self):
+        """读目标透传给判定器：只读探查与写操作要能区分。"""
+        judge = _judge()
+        payload = _payload(judge, _permission(
+            command="grep -rn x tests/*.py",
+            targets=[],
+            read_targets=[{"raw": "tests/*.py", "resolved": "", "inside_workspace": True}],
+        ))
+        read = [t for t in payload["extracted_targets"] if t.get("readonly")]
+        assert read and read[0]["op"] == "read"
+        assert read[0]["raw"] == "tests/*.py"
+
+    def test_write_targets_not_marked_readonly(self):
+        judge = _judge()
+        payload = _payload(judge, _permission(
+            targets=[{"raw": "a.txt", "resolved": "E:\\ws\\a.txt", "inside_workspace": True}],
+        ))
+        assert not any(t.get("readonly") for t in payload["extracted_targets"])
+
+    def test_cwd_from_permission_overrides(self):
+        judge = _judge()
+        payload = _payload(judge, _permission(cwd="E:\\ws\\sub"))
+        assert payload["cwd"] == "E:\\ws\\sub"
+
     def test_path_metadata_fields(self, tmp_path):
         target = tmp_path / ".ssh" / "id_rsa"
         meta = _path_metadata(str(target), str(tmp_path))

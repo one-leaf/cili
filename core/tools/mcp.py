@@ -103,8 +103,17 @@ class MCPToolWrapper(Tool):
         )
         self.parameters = parameters or {"type": "object", "properties": {}}
 
+    def _session_id(self) -> str:
+        """本会话内放行整个 MCP 工具的批准键（不含 payload）。"""
+        return permission_decision_id(f"mcp-tool:{self.name}")
+
     def _approval_gate(self, kwargs: dict[str, Any]) -> ToolResult | None:
-        """写/执行类 MCP 工具必须经过审批；只读工具沿用原有直通路径。"""
+        """写/执行类 MCP 工具必须经过审批；只读工具沿用原有直通路径。
+
+        MCP 没有可落盘的规则类型，只支持两级会话批准：
+        - 本次调用（payload 哈希）：默认粒度；
+        - 本会话放行整个工具（``_session_id``）：用户显式选择后才生效。
+        """
         if not _is_write_like(self._tool_name):
             return None
         payload = json.dumps(kwargs, sort_keys=True, ensure_ascii=False, default=str)
@@ -122,6 +131,7 @@ class MCPToolWrapper(Tool):
                 "当前会话没有可用的审批通道，已拒绝"
             ),
             dynamic_kind="opaque",
+            scope_key=self._session_id(),
         )
 
     def _missing_required(self, kwargs: dict[str, Any]) -> list[str]:

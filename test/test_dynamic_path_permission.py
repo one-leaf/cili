@@ -125,13 +125,14 @@ def test_command_approval_covers_opaque_shell_targets(tmp_path):
     assert policy.command_verdict(
         "bash", command, targets, decision_id=did).action == "allow"
 
-    # 落盘 exact 规则同样覆盖
+    # 落盘规则同样覆盖：多段命令按段落规则，必须整组落盘
     built = build_granted_rule(
         kind="command", tool="bash", action=command, granted_by="user")
     assert built.rule is not None
     assert built.rule["match"]["type"] == "exact"
     rules = PermissionRules(tmp_path / "permission_rules.json")
-    rules.add_rule(built.rule, "workspace")
+    for rule in built.rules:
+        rules.add_rule(rule, "workspace")
     policy2 = PermissionResolver(
         PermissionConfig(), rules, PermissionStore(),
         workspace_root=str(tmp_path), cwd=str(tmp_path),

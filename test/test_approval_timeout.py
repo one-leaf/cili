@@ -186,6 +186,22 @@ class TestApplyAnswer:
         assert apply_answer(session, "call_approval_001", decision=DECISION_APPROVE,
                             permission_store=store) == "not_found"
 
+    def test_remember_with_scope_key_approves_session_scope(self, tmp_path):
+        """MCP 无规则类型：记住 = 本会话放行整类动作，不落盘规则。"""
+        session, store, permission = self._setup(tmp_path)
+        permission = dict(permission, kind="mcp", scope_key="scope-mcp-1",
+                          dynamic_kind="opaque")
+        store.set_pending(permission)
+        block = session.messages[1]["content"][0]
+        block["_meta"][APPROVAL_META_KEY].update(
+            {"kind": "mcp", "scope_key": "scope-mcp-1", "dynamic_kind": "opaque"})
+        outcome = apply_answer(session, "call_approval_001", decision=DECISION_REMEMBER,
+                               permission_store=store)
+        assert outcome == "answered"
+        assert store.is_approved("scope-mcp-1")
+        assert store.is_approved(permission["decision_id"])
+        assert "本会话内" in session.messages[1]["content"][0]["content"]
+
     def test_structured_question_answers(self, tmp_path):
         messages = [
             {"role": "assistant", "content": [{

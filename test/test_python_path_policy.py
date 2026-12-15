@@ -107,6 +107,84 @@ class TestCollectPythonTargets:
     def test_syntax_error_empty(self, tmp_path):
         assert self._t("def broken(:", str(tmp_path)) == []
 
+    def test_reassignment_uses_value_at_call_site(self, tmp_path):
+        """符号表按行回放：调用点之后的重赋值不能影响该调用的解析。
+
+        回归：`ast.walk` 广度优先取最后一次赋值，会把前一处写入工作区外的
+        调用误解析成后一处的安全路径（卡片显示"工作区内"却直接执行）。
+        """
+        ws = str(tmp_path)
+        code = (
+            'ROOT = "outside"\n'
+            'open(os.path.join(ROOT, "a.txt"), "w")\n'
+            'ROOT = "inside"\n'
+        )
+        targets = self._t(code, ws)
+        assert targets[0].resolved == os.path.realpath(os.path.join(ws, "outside", "a.txt"))
+
+    def test_local_scope_shadows_module_constant(self, tmp_path):
+        """局部作用域里的绑定按局部值解析，模块常量不会穿透进来。
+
+        参数/推导式变量的值不可知 → 动态；函数内的字面量赋值按该字面量解析
+        （`def f(): ROOT = "outside"` 写的就是 outside，与模块级 ROOT 无关）。
+        """
+        ws = str(tmp_path)
+        dynamic_cases = (
+            'ROOT = "inside"\n'
+            'def f(ROOT):\n'
+            '    open(os.path.join(ROOT, "a.txt"), "w")\n',
+            # lambda 参数与推导式变量同样遮蔽
+            'ROOT = "inside"\n'
+            'f = lambda ROOT: open(os.path.join(ROOT, "a.txt"), "w")\n',
+            'ROOT = "inside"\n'
+            'x = [open(os.path.join(ROOT, "a.txt"), "w") for ROOT in ["outside"]]\n',
+            # 方法里的名字不走类体命名空间，类属性 ROOT 不可见 → 动态
+            'class C:\n'
+            '    ROOT = "outside"\n'
+            '    def m(self):\n'
+            '        open(os.path.join(ROOT, "a.txt"), "w")\n',
+        )
+        for code in dynamic_cases:
+            targets = self._t(code, ws)
+            assert len(targets) == 1
+            assert targets[0].dynamic is True
+            assert targets[0].resolved is None, code
+
+        for code, expected in (
+            # 函数内局部赋值：按局部值解析，不套模块级 "inside"
+            ('ROOT = "inside"\n'
+             'def f():\n'
+             '    ROOT = "outside"\n'
+             '    open(os.path.join(ROOT, "a.txt"), "w")\n', "outside"),
+            # 函数定义了参数，但模块级别处的调用仍用模块常量
+            ('ROOT = "inside"\n'
+             'def f(ROOT):\n'
+             '    return ROOT\n'
+             'open(os.path.join(ROOT, "a.txt"), "w")\n', "inside"),
+        ):
+            targets = self._t(code, ws)
+            assert len(targets) == 1
+            assert targets[0].resolved == os.path.realpath(
+                os.path.join(ws, expected, "a.txt")), code
+
+    def test_function_local_path_var_is_collected(self, tmp_path):
+        """函数内赋值的 Path 变量同样要收目标（以前只看模块级 path_vars）。"""
+        ws = str(tmp_path)
+        code = (
+            'from pathlib import Path\n'
+            'def save():\n'
+            '    p = Path("out/x.txt")\n'
+            '    p.write_text("hi")\n'
+            'def drop():\n'
+            '    q = Path("out/y.txt")\n'
+            '    q.unlink()\n'
+        )
+        targets = self._t(code, ws)
+        assert [(t.op, t.resolved) for t in targets] == [
+            ("write", os.path.realpath(os.path.join(ws, "out", "x.txt"))),
+            ("delete", os.path.realpath(os.path.join(ws, "out", "y.txt"))),
+        ]
+
 
 # ─── 集成：PythonTool.execute 路径门 ─────────────────────────────
 

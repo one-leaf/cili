@@ -24,7 +24,7 @@ from core.kernel.turn_context import as_turn_context
 from core.permission_settings import PermissionConfig, get_permission_config
 from core.security.permission_judge import JudgeDecision
 from core.security.permission_rules import build_granted_rule, implied_path_rules
-from core.security.permission_state import append_permission_audit
+from core.security.permission_state import append_permission_audit, audit_action_fields
 from core.session.session import get_turn_user_intent, recent_user_texts
 from core.session_runner_runtime import hooks_bridge, prompts
 from core.session_runner_runtime.tool_batch import execute_tool_calls
@@ -724,7 +724,7 @@ class Loop:
                     "decision_id": permission.get("decision_id", ""),
                     "tool": permission.get("tool", ""),
                     "kind": permission.get("kind", "command"),
-                    "action": str(permission.get("command", ""))[:300],
+                    **audit_action_fields(permission.get("command", "")),
                     "rule": (permission.get("rule") or {}).get("id", ""),
                 })
                 continue
@@ -790,7 +790,8 @@ class Loop:
                         summary=decision.summary, decision_id=permission.get("decision_id", ""),
                         strict=True)
                     if built.rule:
-                        rules.add_rule(built.rule, "workspace")
+                        for rule in built.rules:
+                            rules.add_rule(rule, "workspace")
                         for extra in implied_path_rules(
                                 permission.get("targets") or [], "judge",
                                 permission.get("decision_id", ""), strict=True):

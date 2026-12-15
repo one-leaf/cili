@@ -15,6 +15,23 @@ from core.time_utils import now_str
 logger = logging.getLogger(__name__)
 
 
+_ACTION_HEAD = 300
+_ACTION_TAIL = 120
+
+
+def audit_action_fields(command: Any) -> dict[str, Any]:
+    """审计里的动作字段：控体积但保留结尾（重定向/管道常在末尾）。
+
+    截断到 300 字符会丢「2>/dev/null」「| head」这类结尾信息，复原时看不到
+    真正的写法；尾部单独存一份，长度另存，避免再次按长度猜截断。
+    """
+    text = str(command or "")
+    fields: dict[str, Any] = {"action": text[:_ACTION_HEAD], "action_len": len(text)}
+    if len(text) > _ACTION_HEAD:
+        fields["action_tail"] = text[-_ACTION_TAIL:]
+    return fields
+
+
 def append_permission_audit(session_dir, event: str, data: dict[str, Any]) -> None:
     """审计事件追加到 ``{session_dir}/approval_audit.jsonl``；失败静默。"""
     try:

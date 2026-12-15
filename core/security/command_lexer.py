@@ -325,3 +325,170 @@ def _lex(segment: str, mode: str) -> list[_Tok]:
     if in_word:
         tokens.append(_Tok("word", "".join(buf), dynamic))
     return tokens
+
+
+
+# ── sed 脚本正文解析 ────────────────────────────────────────────────
+# sed 的写/执行行为藏在脚本正文里（`w file` / `e cmd`），但按普通正则扫描会
+# 命中 `s/w/e/`、`s/hello/world/` 这类替换文本。这里按 sed 自己的语法走一遍：
+# 地址、`s` 命令的分隔符与标志位、`{…}` 组都要跳过，只把真正处于「命令位置」
+# 的 `w` / `W` / `e` 挑出来。
+
+# sed 地址：行号（`1`、`1,40`、`1~2`）、`$`、正则（`/re/`）。地址可成对出现
+# （`/a/,/b/`、`0,/re/`），所以这里只匹配单个地址，由调用方循环叠加。
+_SED_ADDRESS_RE = re.compile(r"\d+(?:[~,]\d+)?|\$|/(?:\\.|[^/\\])*/")
+
+
+def sed_script_effects(script: str) -> tuple[list[str], bool]:
+    """解析 sed 脚本正文 → (``w``/``W`` 写入的文件名列表, 是否有 ``e`` 执行)。
+
+    按 sed 语法走：地址（`1,40`、`/re/`、`$`）与 `{…}` 组跳过，`s`/`y` 命
+    令按分隔符吃掉替换文本与标志位，只有真正处于命令位置的记号才算。
+    因此 `s/w/e/`、`s/hello/world/` 不会误报。
+    """
+    files: list[str] = []
+    executes = False
+    i, n = 0, len(script)
+    while i < n:
+        c = script[i]
+        if c in " \t\n;{}":
+            i += 1
+            continue
+        # 地址：可叠加（`0,/re/`、`/a/,/b/`、`1,40`、`$`）；逗号连接两个地址。
+        # `!` 取反同样不影响后续命令。
+        while i < n:
+            m = _SED_ADDRESS_RE.match(script, i)
+            if not m:
+                break
+            i = m.end()
+            if i < n and script[i] == "!":
+                i += 1
+            while i < n and script[i] in " \t":
+                i += 1
+            if i < n and script[i] == ",":
+                i += 1
+                while i < n and script[i] in " \t":
+                    i += 1
+                continue
+            break
+        if i >= n:
+            break
+        cmd = script[i]
+        if cmd in "{}":
+            # 分组括号：本身不是命令，脚步继续往后走（组内命令逐条解析）
+            i += 1
+            continue
+        if cmd in "sSyY":
+            # 替换命令：任意分隔符，成对出现两次，之后是标志位（e/w/W 有副作用）
+            if i + 1 >= n:
+                break
+            delim = script[i + 1]
+            i += 2
+            for _ in range(2):
+                while i < n:
+                    if script[i] == "\\":
+                        i += 2
+                        continue
+                    if script[i] == delim:
+                        i += 1
+                        break
+                    i += 1
+            while i < n and script[i] not in ";\n{}":
+                flag = script[i]
+                if flag in "wW":
+                    # s///w file：标志位后直接跟文件名
+                    i += 1
+                    while i < n and script[i] in " \t":
+                        i += 1
+                    start = i
+                    while i < n and script[i] not in " \t\n;}":
+                        i += 1
+                    if start < i:
+                        files.append(script[start:i])
+                    continue
+                if flag == "e":
+                    executes = True
+                i += 1
+            continue
+        if cmd in "ewW":
+            i += 1
+            while i < n and script[i] in " \t":
+                i += 1
+            if i < n and script[i] == ">":
+                # `w>>file`：重定向写法，吃掉 > 与可选的第二个 >
+                i += 1
+                if i < n and script[i] == ">":
+                    i += 1
+                while i < n and script[i] in " \t":
+                    i += 1
+            start = i
+            while i < n and script[i] not in " \t\n;}":
+                i += 1
+            if cmd in "wW":
+                if start < i:
+                    files.append(script[start:i])
+            else:
+                executes = True
+            continue
+        # 其它命令（p/d/q/n/…）：跳到下一个分隔符
+        i += 1
+        while i < n and script[i] not in ";\n{}":
+            i += 1
+    return files, executes
+
+
+def sed_script_parts(tokens: list[_Tok]) -> tuple[list[str], set[int], set[int]]:
+    """从 sed 的 token 列表里取出脚本正文与它们的位置。
+
+    返回 ``(script_texts, script_indices, file_indices)``：前两者是 ``-e``/
+    ``--expression`` 的值或首个操作数（脚本正文）；``file_indices`` 是
+    ``-f``/``--file`` 指向的脚本文件（内容静态不可见）。三者都用于后续
+    「哪些 token 不是待处理文件」的判定。
+    """
+    scripts: list[str] = []
+    script_idx: set[int] = set()
+    file_idx: set[int] = set()
+    i, n = 0, len(tokens)
+    while i < n:
+        tok = tokens[i]
+        if tok.kind != "word":
+            i += 1
+            continue
+        text = tok.text
+        low = text.lower()
+        if low in ("-e", "--expression") and i + 1 < n:
+            scripts.append(tokens[i + 1].text)
+            script_idx.add(i + 1)
+            i += 2
+            continue
+        if low.startswith("--expression="):
+            scripts.append(text.split("=", 1)[1])
+            script_idx.add(i)
+            i += 1
+            continue
+        if low == "-f" and i + 1 < n:
+            file_idx.add(i + 1)
+            i += 2
+            continue
+        if low.startswith("--file="):
+            file_idx.add(i)
+            i += 1
+            continue
+        if low == "--file" and i + 1 < n:
+            file_idx.add(i + 1)
+            i += 2
+            continue
+        if text.startswith("-") and text != "-":
+            i += 1
+            continue
+        # 没有 -e/--expression、也没用 -f 指向脚本文件时，首个操作数才是脚本正文
+        if not script_idx and not file_idx:
+            scripts.append(text)
+            script_idx.add(i)
+        break
+    return scripts, script_idx, file_idx
+
+
+def sed_script_args(tokens: list[_Tok]) -> list[str]:
+    """sed 脚本正文列表（``sed_script_parts`` 的简化版）。"""
+    return sed_script_parts(tokens)[0]
