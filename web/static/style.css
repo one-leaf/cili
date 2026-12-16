@@ -7985,6 +7985,10 @@ details.p-headers-panel .p-headers {
 .perm-preset-title { font-size: var(--ms-fs-body); font-weight: 600; white-space: nowrap; }
 .perm-preset-desc { color: var(--ms-muted); font-size: var(--ms-fs-label); }
 
+/* 仅勾选框的行：标签去掉给输入框预留的上边距，与勾选框垂直居中 */
+.ms-scope .setting-row.perm-check-row { align-items: center; }
+.ms-scope .setting-row.perm-check-row > label { padding-top: 0; }
+
 /* 权限规则表：固定列宽，长命令在规则列内折行，避免撑破卡片 */
 .perm-rules-table { table-layout: fixed; }
 .perm-rules-table th, .perm-rules-table td { vertical-align: top; }
@@ -7995,3 +7999,8 @@ details.p-headers-panel .p-headers {
 .perm-rules-table td:nth-child(2) { overflow-wrap: anywhere; }
 .perm-rules-table td:nth-child(5) { white-space: nowrap; }
 .perm-rules-table td:nth-child(5) .btn-ghost { padding: 0 8px; }
+
+.perm-builtin-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.perm-builtin-list li { display: flex; align-items: center; gap: 10px; font-size: var(--ms-fs-label); color: var(--text-color); }
+.perm-builtin-list .chip { flex-shrink: 0; }
+.perm-builtin-text { overflow-wrap: anywhere; }

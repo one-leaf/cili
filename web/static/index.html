@@ -1196,19 +1196,6 @@
                         </div>
 
                         <div class="settings-card">
-                            <details id="perm-dirs-details">
-                                <summary>可访问的其他目录（与工作区同权）</summary>
-                                <div style="margin-top: 10px;">
-                                    <textarea id="perm-additional-dirs" rows="2" placeholder="每行一个绝对路径，如 D:\projects\shared" style="width:320px"></textarea>
-                                    <div class="hint">这些目录里的读写删直接放行；已知敏感路径仍然会询问。每行一个路径。</div>
-                                    <div class="settings-actions">
-                                        <button id="perm-save-dirs-btn" class="btn-secondary" type="button">保存目录</button>
-                                    </div>
-                                </div>
-                            </details>
-                        </div>
-
-                        <div class="settings-card">
                             <div class="settings-card-head">
                                 <span class="title">本工作区的规则</span>
                                 <span class="spacer"></span>
@@ -1229,52 +1216,27 @@
                         </div>
 
                         <div class="settings-card">
-                            <div class="settings-card-head"><span class="title">添加规则</span></div>
-                            <div class="settings-grid">
-                                <div class="setting-row">
-                                    <label for="perm-rule-target">对象</label>
-                                    <div class="control">
-                                        <select id="perm-rule-target">
-                                            <option value="command">运行命令</option>
-                                            <option value="path:read">读取路径</option>
-                                            <option value="path:write">写入路径</option>
-                                            <option value="path:delete">删除路径</option>
-                                            <option value="url">打开网址</option>
-                                        </select>
-                                    </div>
-                                </div>
-                                <div class="setting-row">
-                                    <label for="perm-rule-decision">处理</label>
-                                    <div class="control">
-                                        <select id="perm-rule-decision">
-                                            <option value="allow">允许</option>
-                                            <option value="deny">禁止</option>
-                                            <option value="ask">询问</option>
-                                        </select>
-                                    </div>
-                                </div>
-                                <div class="setting-row">
-                                    <label for="perm-rule-value">内容</label>
-                                    <div class="control">
-                                        <input type="text" id="perm-rule-value" placeholder="例如 npm test 或 D:\shared\out" style="width:260px">
-                                    </div>
-                                </div>
-                                <div class="setting-row">
-                                    <label for="perm-rule-prefix">匹配</label>
-                                    <div class="control">
-                                        <div class="inline"><label><input type="checkbox" id="perm-rule-prefix"> 以此开头（不勾选为完全相同）</label></div>
-                                    </div>
-                                </div>
-                                <div class="setting-row">
-                                    <label for="perm-rule-note">备注</label>
-                                    <div class="control">
-                                        <input type="text" id="perm-rule-note" placeholder="可选" style="width:220px">
-                                    </div>
-                                </div>
+                            <div class="settings-card-head">
+                                <span class="title">内置保护规则</span>
+                                <span class="sub">只读，始终生效，不可停用或删除</span>
                             </div>
-                            <div class="settings-actions">
-                                <button id="perm-add-rule-btn" class="btn-primary" type="button">添加规则</button>
-                            </div>
+                            <div id="perm-builtin-rules"></div>
+                        </div>
+
+                        <div class="settings-card">
+                            <details id="perm-dirs-details" class="p-adv">
+                                <summary>可访问的其他目录（与工作区同权）</summary>
+                                <div class="setting-row" style="margin-top: 12px;">
+                                    <label for="perm-additional-dirs">目录列表</label>
+                                    <div class="control">
+                                        <textarea id="perm-additional-dirs" rows="2" placeholder="每行一个绝对路径，如 D:\projects\shared"></textarea>
+                                        <div class="hint">这些目录里的读写删直接放行；已知敏感路径仍然会询问。每行一个路径。</div>
+                                    </div>
+                                </div>
+                                <div class="settings-actions">
+                                    <button id="perm-save-dirs-btn" class="btn-secondary" type="button">保存目录</button>
+                                </div>
+                            </details>
                         </div>
 
                         <div class="settings-card">
@@ -1297,11 +1259,11 @@
                                         <label for="perm-outside-navigate">非常规网页导航</label>
                                         <div class="control"><select id="perm-outside-navigate"><option value="allow">允许</option><option value="ai">AI 判断</option><option value="ask">询问</option><option value="deny">禁止</option></select></div>
                                     </div>
-                                    <div class="setting-row">
+                                    <div class="setting-row perm-check-row">
                                         <label for="perm-readonly-bypass">只读命令直接放行</label>
                                         <div class="control"><div class="inline"><input type="checkbox" id="perm-readonly-bypass"></div></div>
                                     </div>
-                                    <div class="setting-row">
+                                    <div class="setting-row perm-check-row">
                                         <label for="perm-judge-enabled">由 AI 先判断</label>
                                         <div class="control"><div class="inline"><input type="checkbox" id="perm-judge-enabled"></div></div>
                                     </div>

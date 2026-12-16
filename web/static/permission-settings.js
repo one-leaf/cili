@@ -70,6 +70,7 @@ async function loadWorkspacePermissions() {
         renderPermAdvanced();
         fillPermDirs();
         renderPermRules();
+        renderPermBuiltin();
         setPermStatus('');
     } catch (e) {
         setPermStatus('加载失败: ' + e.message, true);
@@ -211,7 +212,6 @@ function renderPermRules() {
     const root = document.getElementById('perm-rules-list');
     if (!root) return;
     const rules = permState.rules || [];
-    const builtin = permState.builtinRules || [];
     let html = '';
     if (!rules.length) {
         html += '<div class="form-hint">暂无规则</div>';
@@ -244,10 +244,6 @@ function renderPermRules() {
             <tbody>${rows}</tbody>
         </table>`;
     }
-    if (builtin.length) {
-        const items = builtin.map(r => `<li>${escapeHtml(r.note || r.display || (r.match && r.match.value) || '')}</li>`).join('');
-        html += `<details style="margin-top:10px;"><summary class="hint">内置保护规则（只读）</summary><ul class="hint">${items}</ul></details>`;
-    }
     root.innerHTML = html;
     root.querySelectorAll('[data-perm-toggle]').forEach(btn => {
         btn.addEventListener('click', () => togglePermRule(btn.dataset.permToggle, btn.dataset.enabled === '1'));
@@ -255,6 +251,20 @@ function renderPermRules() {
     root.querySelectorAll('[data-perm-delete]').forEach(btn => {
         btn.addEventListener('click', () => deletePermRule(btn.dataset.permDelete));
     });
+}
+
+function renderPermBuiltin() {
+    const root = document.getElementById('perm-builtin-rules');
+    if (!root) return;
+    const builtin = permState.builtinRules || [];
+    if (!builtin.length) {
+        root.innerHTML = '<div class="form-hint">暂无内置规则</div>';
+        return;
+    }
+    root.innerHTML = `<ul class="perm-builtin-list">${builtin.map(r => `<li>
+        <span class="chip chip-deny">禁止</span>
+        <span class="perm-builtin-text">${escapeHtml(r.note || r.display || (r.match && r.match.value) || '')}</span>
+    </li>`).join('')}</ul>`;
 }
 
 async function togglePermRule(ruleId, enabled) {
@@ -286,38 +296,6 @@ async function deletePermRule(ruleId) {
     }
 }
 
-async function createPermRule() {
-    const value = (document.getElementById('perm-rule-value')?.value || '').trim();
-    if (!value) {
-        setPermStatus('✗ 请先填写规则内容', true);
-        return;
-    }
-    const body = {
-        decision: document.getElementById('perm-rule-decision')?.value || 'allow',
-        target: document.getElementById('perm-rule-target')?.value || 'command',
-        value,
-        prefix: !!document.getElementById('perm-rule-prefix')?.checked,
-        note: (document.getElementById('perm-rule-note')?.value || '').trim(),
-    };
-    try {
-        const resp = await fetch(`${permApiBase()}/rules`, {
-            method: 'POST',
-            headers: {'Content-Type': 'application/json'},
-            body: JSON.stringify(body),
-        });
-        const data = await resp.json().catch(() => ({}));
-        if (!resp.ok) throw new Error(data.detail || '添加失败');
-        const valEl = document.getElementById('perm-rule-value');
-        const noteEl = document.getElementById('perm-rule-note');
-        if (valEl) valEl.value = '';
-        if (noteEl) noteEl.value = '';
-        await loadWorkspacePermissions();
-        setPermStatus('✓ 规则已添加');
-    } catch (e) {
-        setPermStatus('✗ ' + e.message, true);
-    }
-}
-
 async function clearPermRules() {
     if (!confirm('清除当前工作区的所有规则？手动添加和记住的规则也会一起清掉，内置保护规则不受影响。')) return;
     try {
@@ -337,7 +315,6 @@ async function clearPermRules() {
             const el = document.getElementById(id);
             if (el) el.addEventListener('click', fn);
         };
-        bind('perm-add-rule-btn', createPermRule);
         bind('perm-clear-rules-btn', clearPermRules);
         bind('perm-save-dirs-btn', savePermDirs);
         bind('perm-save-advanced-btn', savePermAdvanced);

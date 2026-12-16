@@ -117,19 +117,16 @@ class TestWorkspacePermissionApi:
 
 
 class TestWorkspaceRuleApi:
-    def test_simple_command_rule_crud(self, tmp_path, monkeypatch):
+    def test_rule_toggle_and_delete(self, tmp_path, monkeypatch):
         uuid, _dir, wsd = _ws(tmp_path, "rules")
         reloads = _runtime(monkeypatch)
-        body = rp.RuleCreateRequest(decision="allow", target="command",
-                                    value="npm test", prefix=True, note="测试")
-        created = asyncio.run(rp.create_permission_rule(
-            uuid, _request(), body, ws_dir=wsd))
-        assert created["success"] is True
-        rule = created["rule"]
-        assert rule["kind"] == "command" and rule["tool"] == "*"
-        assert rule["match"] == {"type": "prefix", "value": "npm test"}
-        rule_id = rule["id"]
-        assert reloads == [1]
+        store = rp._rules_store(uuid)
+        added = store.add_rule({
+            "id": "r-1", "decision": "allow", "source": "user", "tool": "*",
+            "kind": "command", "match": {"type": "prefix", "value": "npm test"},
+        })
+        assert added is not None
+        rule_id = added["id"]
 
         listed = asyncio.run(rp.list_permission_rules(uuid, "all", ws_dir=wsd))
         assert any(r["id"] == rule_id for r in listed["rules"])
@@ -138,62 +135,12 @@ class TestWorkspaceRuleApi:
         updated = asyncio.run(rp.update_permission_rule(
             uuid, rule_id, _request(), rp.RuleUpdateRequest(enabled=False), ws_dir=wsd))
         assert updated["rule"]["enabled"] is False
+        assert reloads == [1]
 
         deleted = asyncio.run(rp.delete_permission_rule(uuid, rule_id, _request(), ws_dir=wsd))
         assert deleted["success"] is True
         remaining = asyncio.run(rp.list_permission_rules(uuid, "all", ws_dir=wsd))
         assert all(r["id"] != rule_id for r in remaining["rules"])
-
-    def test_simple_path_rule_resolves_relative_and_wildcards(self, tmp_path, monkeypatch):
-        uuid, directory, wsd = _ws(tmp_path, "paths")
-        _runtime(monkeypatch)
-        body = rp.RuleCreateRequest(decision="allow", target="path:write", value="out/tmp.txt")
-        created = asyncio.run(rp.create_permission_rule(uuid, _request(), body, ws_dir=wsd))
-        rule = created["rule"]
-        assert rule["kind"] == "path:write"
-        assert rule["match"]["type"] == "exact"
-        assert rule["match"]["value"] == str(directory / "out" / "tmp.txt")
-
-        glob_body = rp.RuleCreateRequest(
-            decision="allow", target="path:delete", value=str(directory / "build" / "*"))
-        created = asyncio.run(rp.create_permission_rule(uuid, _request(), glob_body, ws_dir=wsd))
-        assert created["rule"]["match"]["type"] == "glob"
-
-    def test_simple_url_rule(self, tmp_path, monkeypatch):
-        uuid, _dir, wsd = _ws(tmp_path, "url")
-        _runtime(monkeypatch)
-        body = rp.RuleCreateRequest(decision="allow", target="url", value="http://localhost:3000/")
-        created = asyncio.run(rp.create_permission_rule(uuid, _request(), body, ws_dir=wsd))
-        rule = created["rule"]
-        assert rule["kind"] == "browser:navigate" and rule["tool"] == "browser"
-        assert rule["match"]["type"] == "prefix"
-
-    def test_explicit_match_rule_accepted(self, tmp_path, monkeypatch):
-        uuid, _dir, wsd = _ws(tmp_path, "explicit")
-        _runtime(monkeypatch)
-        body = rp.RuleCreateRequest(
-            decision="deny", tool="bash", kind="command",
-            match={"type": "prefix", "value": "rm -rf /"}, note="测试黑名单",
-        )
-        created = asyncio.run(rp.create_permission_rule(uuid, _request(), body, ws_dir=wsd))
-        assert created["rule"]["decision"] == "deny"
-
-    def test_invalid_rule_rejected(self, tmp_path, monkeypatch):
-        uuid, _dir, wsd = _ws(tmp_path, "invalid")
-        _runtime(monkeypatch)
-        with pytest.raises(HTTPException) as exc:
-            asyncio.run(rp.create_permission_rule(
-                uuid, _request(),
-                rp.RuleCreateRequest(decision="maybe", target="command", value="x"),
-                ws_dir=wsd,
-            ))
-        assert exc.value.status_code == 400
-        with pytest.raises(HTTPException) as exc:
-            asyncio.run(rp.create_permission_rule(
-                uuid, _request(), rp.RuleCreateRequest(decision="allow", target="whatever"),
-                ws_dir=wsd,
-            ))
-        assert exc.value.status_code == 400
 
     def test_decision_filter_and_clear_all(self, tmp_path, monkeypatch):
         uuid, _dir, wsd = _ws(tmp_path, "filter")
@@ -203,13 +150,19 @@ class TestWorkspaceRuleApi:
             "id": "r-ai", "decision": "allow", "source": "judge", "tool": "*",
             "kind": "command", "match": {"type": "exact", "value": "git status"},
         })
-        allow = rp.RuleCreateRequest(decision="allow", target="command", value="pytest")
-        deny = rp.RuleCreateRequest(decision="deny", target="command", value="format C:")
-        asyncio.run(rp.create_permission_rule(uuid, _request(), allow, ws_dir=wsd))
-        asyncio.run(rp.create_permission_rule(uuid, _request(), deny, ws_dir=wsd))
+        assert store.add_rule({
+            "id": "r-allow", "decision": "allow", "source": "user", "tool": "*",
+            "kind": "command", "match": {"type": "exact", "value": "pytest"},
+        })
+        assert store.add_rule({
+            "id": "r-deny", "decision": "deny", "source": "user", "tool": "*",
+            "kind": "command", "match": {"type": "exact", "value": "format C:"},
+        })
         only_deny = asyncio.run(rp.list_permission_rules(uuid, "deny", ws_dir=wsd))
         assert only_deny["rules"] and all(r["decision"] == "deny" for r in only_deny["rules"])
         assert only_deny["builtin_rules"]
+        only_allow = asyncio.run(rp.list_permission_rules(uuid, "allow", ws_dir=wsd))
+        assert only_allow["builtin_rules"]
         cleared = asyncio.run(rp.clear_permission_rules(uuid, _request(), ws_dir=wsd))
         assert cleared["removed"] == 3
         remaining = asyncio.run(rp.list_permission_rules(uuid, "all", ws_dir=wsd))
@@ -221,9 +174,8 @@ class TestWorkspaceRuleApi:
             asyncio.run(rp.list_permission_rules("system", "all", ws_dir=tmp_path))
         assert exc.value.status_code == 400
         with pytest.raises(HTTPException) as exc:
-            asyncio.run(rp.create_permission_rule(
-                "system", _request(),
-                rp.RuleCreateRequest(decision="allow", target="command", value="ls"),
-                ws_dir=tmp_path,
-            ))
+            asyncio.run(rp.delete_permission_rule("system", "r-1", _request(), ws_dir=tmp_path))
+        assert exc.value.status_code == 400
+        with pytest.raises(HTTPException) as exc:
+            asyncio.run(rp.clear_permission_rules("system", _request(), ws_dir=tmp_path))
         assert exc.value.status_code == 400

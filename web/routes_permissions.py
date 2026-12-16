@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import os
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -20,14 +19,13 @@ from pydantic import BaseModel
 
 from core.config import load_global_config
 from core.permission_settings import PRESET_META, PRESETS, PermissionConfig
-from core.security.permission_rules import PermissionRules, new_rule_id
+from core.security.permission_rules import PermissionRules
 from core.security.workspace_permission import (
     describe_workspace_permission,
     load_workspace_doc,
     normalize_policy,
     save_workspace_doc,
 )
-from core.time_utils import now_str
 from core.ws.workspaces import get_workspace_cwd, get_workspace_data_dir
 from web.deps import (
     reload_all_runners,
@@ -40,34 +38,11 @@ router = APIRouter()
 
 _SYSTEM_UUID = "system"
 
-# 简化表单对象 → (tool, kind, 默认匹配方式)
-_SIMPLE_TARGETS: dict[str, tuple[str, str, str]] = {
-    "command": ("*", "command", "exact"),
-    "path:read": ("*", "path:read", "exact"),
-    "path:write": ("*", "path:write", "exact"),
-    "path:delete": ("*", "path:delete", "exact"),
-    "url": ("browser", "browser:navigate", "prefix"),
-}
-
 
 class PermissionSaveRequest(BaseModel):
     preset: str
     policy: dict | None = None
     additional_directories: list[str] | None = None
-
-
-class RuleCreateRequest(BaseModel):
-    decision: str = "allow"
-    note: str = ""
-    enabled: bool = True
-    # 简化表单：target/value（prefix 勾选或路径含通配符时自动推导匹配方式）
-    target: str | None = None
-    value: str | None = None
-    prefix: bool = False
-    # 显式字段（高级 / 兼容）
-    tool: str | None = None
-    kind: str | None = None
-    match: dict | None = None
 
 
 class RuleUpdateRequest(BaseModel):
@@ -97,45 +72,6 @@ def _rules_store(workspace_uuid: str) -> PermissionRules:
         workspace_root=get_workspace_cwd(workspace_uuid),
         hot_reload=False,
     )
-
-
-def _resolve_rule_request(body: RuleCreateRequest, workspace_uuid: str) -> dict:
-    """简化字段或显式字段 → 完整规则字典。"""
-    if body.match is not None or body.kind is not None:
-        if body.match is None:
-            raise HTTPException(status_code=400, detail="缺少规则匹配内容（match）")
-        kind = body.kind or "command"
-        return {
-            "decision": body.decision,
-            "tool": body.tool or ("browser" if kind == "browser:navigate" else "*"),
-            "kind": kind,
-            "match": body.match,
-            "note": body.note,
-            "enabled": bool(body.enabled),
-        }
-
-    target = (body.target or "").strip()
-    value = (body.value or "").strip()
-    if target not in _SIMPLE_TARGETS or not value:
-        raise HTTPException(status_code=400, detail="缺少规则内容（target / value）")
-    tool, kind, default_match_type = _SIMPLE_TARGETS[target]
-    if kind.startswith("path:"):
-        # 相对路径按工作区根目录解析为绝对路径（规则校验要求绝对路径）
-        if not os.path.isabs(value):
-            value = os.path.normpath(os.path.join(get_workspace_cwd(workspace_uuid), value))
-        match_type = "glob" if "*" in value else ("prefix" if body.prefix else "exact")
-    elif kind == "command":
-        match_type = "prefix" if body.prefix else "exact"
-    else:
-        match_type = default_match_type
-    return {
-        "decision": body.decision,
-        "tool": tool,
-        "kind": kind,
-        "match": {"type": match_type, "value": value},
-        "note": body.note,
-        "enabled": bool(body.enabled),
-    }
 
 
 @router.get("/api/workspaces/{workspace_uuid}/permission")
@@ -201,40 +137,8 @@ async def list_permission_rules(
     return {
         "workspace": workspace_uuid,
         "rules": rules,
-        "builtin_rules": PermissionRules.builtin_rules() if decision in ("all", "deny") else [],
+        "builtin_rules": PermissionRules.builtin_rules(),
     }
-
-
-@router.post("/api/workspaces/{workspace_uuid}/permission/rules",
-             dependencies=[Depends(teen_guard("config_update"))])
-async def create_permission_rule(
-    workspace_uuid: str,
-    request: Request,
-    body: RuleCreateRequest | None = None,
-    ws_dir: Path = Depends(require_workspace_data_dir),
-):
-    _reject_system(workspace_uuid)
-    if body is None:
-        raise HTTPException(status_code=400, detail="缺少规则内容")
-    payload = _resolve_rule_request(body, workspace_uuid)
-    rule = {
-        "id": new_rule_id(),
-        "enabled": payload["enabled"],
-        "decision": payload["decision"],
-        "source": "user",
-        "tool": payload["tool"],
-        "kind": payload["kind"],
-        "match": payload["match"],
-        "note": payload["note"],
-        "created_at": now_str(),
-        "hits": 0,
-        "last_used_at": "",
-    }
-    saved = _rules_store(workspace_uuid).add_rule(rule)
-    if saved is None:
-        raise HTTPException(status_code=400, detail="规则不合法（检查 decision/kind/match）")
-    await asyncio.to_thread(reload_all_runners)
-    return {"success": True, "rule": saved}
 
 
 @router.patch("/api/workspaces/{workspace_uuid}/permission/rules/{rule_id}",
