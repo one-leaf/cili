@@ -10,6 +10,7 @@ from unittest.mock import MagicMock, patch
 
 from core.session.session_runner import SessionRunner
 from core.session_runner_runtime.loop import LoopTurnState, PhaseMachine
+from test.support import make_text_response as _make_text_response, make_tool_result as _make_tool_result
 from core.security.untrusted import TRUSTED_COMMAND_HEADER, split_inbox_messages
 
 
@@ -98,17 +99,6 @@ def _make_tool_call_response(call_id="toolu_1", name="bash"):
     return resp
 
 
-def _make_text_response(text):
-    resp = MagicMock()
-    resp.get_tool_calls.return_value = []
-    resp.get_text.return_value = text
-    resp.content_as_dicts.return_value = [{"type": "text", "text": text}]
-    resp.model = "mock-model"  # LLMResponse.model 进入 usage 分桶与消息 _meta，须可序列化
-    return resp
-
-
-def _make_tool_result():
-    return {"type": "tool_result", "tool_use_id": "toolu_1", "content": "ok"}
 
 
 # ─── PhaseMachine 纯逻辑单测（无需真实 agent）───────────────────────────

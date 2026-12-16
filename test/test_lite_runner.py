@@ -9,6 +9,7 @@ import time
 from unittest.mock import MagicMock, patch
 
 from core.session.session_runner import SessionRunner
+from test.support import make_text_response as _make_text_response, make_tool_result as _make_tool_result
 
 
 def _make_mock_config(max_iterations=200):
@@ -42,16 +43,6 @@ def _make_tool_call_response(call_id="toolu_1", name="read"):
     return resp
 
 
-def _make_text_response(text):
-    resp = MagicMock()
-    resp.get_tool_calls.return_value = []
-    resp.get_text.return_value = text
-    resp.content_as_dicts.return_value = [{"type": "text", "text": text}]
-    return resp
-
-
-def _make_tool_result():
-    return {"type": "tool_result", "tool_use_id": "toolu_1", "content": "ok"}
 
 
 class TestLiteConstruction:

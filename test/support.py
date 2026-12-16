@@ -243,3 +243,29 @@ def patch_llm_transport(monkeypatch, steps: list[dict[str, Any]]) -> "ScriptedTr
 
     monkeypatch.setattr(LLMClient, "__init__", _patched)
     return transport
+
+
+def make_text_response(text: str = "完成", *, model: str = "mock-model"):
+    """构造纯文本（无 tool_calls）的 LLM 响应 mock。"""
+    from unittest.mock import MagicMock
+
+    resp = MagicMock()
+    resp.get_tool_calls.return_value = []
+    resp.get_text.return_value = text
+    resp.content_as_dicts.return_value = [{"type": "text", "text": text}]
+    resp.model = model
+    return resp
+
+
+def make_tool_result(tool_use_id: str = "toolu_1", content: str = "ok", **extra):
+    """构造最小 tool_result 消息块。"""
+    block = {"type": "tool_result", "tool_use_id": tool_use_id, "content": content}
+    block.update(extra)
+    return block
+
+
+def make_llm_response(text: str = "完成"):
+    """构造真实 LLMResponse（走完整 run_round/压缩路径时用）。"""
+    from core.llm import LLMResponse, TextBlock
+
+    return LLMResponse(content=[TextBlock(text=text)], model="mock-model")
