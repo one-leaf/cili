@@ -7984,3 +7984,14 @@ details.p-headers-panel .p-headers {
 .perm-preset-item input { margin: 0; }
 .perm-preset-title { font-size: var(--ms-fs-body); font-weight: 600; white-space: nowrap; }
 .perm-preset-desc { color: var(--ms-muted); font-size: var(--ms-fs-label); }
+
+/* 权限规则表：固定列宽，长命令在规则列内折行，避免撑破卡片 */
+.perm-rules-table { table-layout: fixed; }
+.perm-rules-table th, .perm-rules-table td { vertical-align: top; }
+.perm-rules-table .perm-col-decision { width: 60px; }
+.perm-rules-table .perm-col-source { width: 80px; }
+.perm-rules-table .perm-col-hits { width: 56px; }
+.perm-rules-table .perm-col-ops { width: 96px; }
+.perm-rules-table td:nth-child(2) { overflow-wrap: anywhere; }
+.perm-rules-table td:nth-child(5) { white-space: nowrap; }
+.perm-rules-table td:nth-child(5) .btn-ghost { padding: 0 8px; }

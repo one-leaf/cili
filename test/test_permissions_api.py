@@ -195,7 +195,7 @@ class TestWorkspaceRuleApi:
             ))
         assert exc.value.status_code == 400
 
-    def test_decision_filter_and_revoke_ai(self, tmp_path, monkeypatch):
+    def test_decision_filter_and_clear_all(self, tmp_path, monkeypatch):
         uuid, _dir, wsd = _ws(tmp_path, "filter")
         _runtime(monkeypatch)
         store = rp._rules_store(uuid)
@@ -210,8 +210,10 @@ class TestWorkspaceRuleApi:
         only_deny = asyncio.run(rp.list_permission_rules(uuid, "deny", ws_dir=wsd))
         assert only_deny["rules"] and all(r["decision"] == "deny" for r in only_deny["rules"])
         assert only_deny["builtin_rules"]
-        revoked = asyncio.run(rp.revoke_ai_rules(uuid, _request(), ws_dir=wsd))
-        assert revoked["removed"] == 1
+        cleared = asyncio.run(rp.clear_permission_rules(uuid, _request(), ws_dir=wsd))
+        assert cleared["removed"] == 3
+        remaining = asyncio.run(rp.list_permission_rules(uuid, "all", ws_dir=wsd))
+        assert remaining["rules"] == []
 
     def test_system_workspace_rules_rejected(self, tmp_path, monkeypatch):
         _runtime(monkeypatch)

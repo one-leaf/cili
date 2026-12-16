@@ -272,14 +272,14 @@ async def delete_permission_rule(
     return {"success": True}
 
 
-@router.post("/api/workspaces/{workspace_uuid}/permission/rules/revoke-ai",
+@router.post("/api/workspaces/{workspace_uuid}/permission/rules/clear",
              dependencies=[Depends(teen_guard("config_update"))])
-async def revoke_ai_rules(
+async def clear_permission_rules(
     workspace_uuid: str,
     request: Request,
     ws_dir: Path = Depends(require_workspace_data_dir),
 ):
     _reject_system(workspace_uuid)
-    removed = _rules_store(workspace_uuid).revoke_judge_rules()
+    removed = _rules_store(workspace_uuid).clear_rules()
     await asyncio.to_thread(reload_all_runners)
     return {"success": True, "removed": removed}

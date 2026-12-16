@@ -1195,20 +1195,13 @@ class PermissionRules:
                     return True
             return False
 
-    def revoke_judge_rules(self) -> int:
-        """清除 AI 自动添加的规则（含 source=judge 与 granted_by=judge 的记住规则）。"""
-        def _is_judge_rule(rule: dict) -> bool:
-            return rule.get("source") == "judge" or (
-                rule.get("source") == "granted" and rule.get("granted_by") == "judge"
-            )
-
+    def clear_rules(self) -> int:
+        """清除工作区全部规则（手动添加、记住的、AI 添加的都清）。"""
         with self._lock:
             self._ensure_loaded()
-            target = self._workspace_rules
-            kept = [r for r in target if not _is_judge_rule(r)]
-            removed = len(target) - len(kept)
+            removed = len(self._workspace_rules)
             if removed:
-                self._workspace_rules = kept
+                self._workspace_rules = []
                 self.save()
             return removed
 

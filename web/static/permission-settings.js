@@ -232,7 +232,14 @@ function renderPermRules() {
                 </td>
             </tr>`;
         }).join('');
-        html += `<table class="settings-table" style="margin-top:8px;">
+        html += `<table class="settings-table perm-rules-table" style="margin-top:8px;">
+            <colgroup>
+                <col class="perm-col-decision">
+                <col>
+                <col class="perm-col-source">
+                <col class="perm-col-hits">
+                <col class="perm-col-ops">
+            </colgroup>
             <thead><tr><th>处理</th><th>规则</th><th>来源</th><th>命中</th><th>操作</th></tr></thead>
             <tbody>${rows}</tbody>
         </table>`;
@@ -311,10 +318,10 @@ async function createPermRule() {
     }
 }
 
-async function revokeAiPermRules() {
-    if (!confirm('清除当前工作区里 AI 自动添加的规则？')) return;
+async function clearPermRules() {
+    if (!confirm('清除当前工作区的所有规则？手动添加和记住的规则也会一起清掉，内置保护规则不受影响。')) return;
     try {
-        const resp = await fetch(`${permApiBase()}/rules/revoke-ai`, {method: 'POST'});
+        const resp = await fetch(`${permApiBase()}/rules/clear`, {method: 'POST'});
         const data = await resp.json().catch(() => ({}));
         if (!resp.ok) throw new Error(data.detail || '清除失败');
         await loadWorkspacePermissions();
@@ -331,7 +338,7 @@ async function revokeAiPermRules() {
             if (el) el.addEventListener('click', fn);
         };
         bind('perm-add-rule-btn', createPermRule);
-        bind('perm-revoke-ai-btn', revokeAiPermRules);
+        bind('perm-clear-rules-btn', clearPermRules);
         bind('perm-save-dirs-btn', savePermDirs);
         bind('perm-save-advanced-btn', savePermAdvanced);
         const filter = document.getElementById('perm-decision-filter');
