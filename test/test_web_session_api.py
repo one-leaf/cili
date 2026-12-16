@@ -574,7 +574,7 @@ class TestListSessionsMetaOnly:
         """meta.json 含 preview/message_count → 纯 meta 读，不触发 jsonl 扫描。"""
         import asyncio
 
-        from web import routes_workspace as web_api
+        from web import routes_session_admin as web_api
 
         self._make_new_session(tmp_path)
         calls = []
@@ -592,7 +592,7 @@ class TestListSessionsMetaOnly:
         """旧格式（仅 index.json）直读显示，不生成 meta.json/messages.jsonl。"""
         import asyncio
 
-        from web import routes_workspace as web_api
+        from web import routes_session_admin as web_api
 
         sdir = tmp_path / "sessions" / "s2"
         sdir.mkdir(parents=True)
@@ -626,7 +626,7 @@ class TestListSessionsMetaOnly:
         import asyncio
 
         from core.session.session import MESSAGES_FILE
-        from web import routes_workspace as web_api
+        from web import routes_session_admin as web_api
 
         sdir = self._make_new_session(tmp_path)
         meta = json.loads((sdir / "meta.json").read_text(encoding="utf-8"))

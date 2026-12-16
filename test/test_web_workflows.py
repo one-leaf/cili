@@ -167,7 +167,7 @@ def test_empty_draft_cannot_run():
 
 def test_step_execution_fallback_slices_step_prompt():
     from core.session.session import SessionStore
-    from web.routes_workspace import _step_session_execution
+    from web.session_history import _step_session_execution
     sessions_dir = get_workspace_data_dir(WS) / "sessions"
     sessions_dir.mkdir(parents=True, exist_ok=True)
     step = SessionStore.create_new_session(

@@ -637,7 +637,7 @@ class TestWorkerRecovery:
             return "late"
 
         with patch.object(service, "_kill_chrome_internal") as kill, \
-             patch.object(mod, "_RECOVERY_WORKER_GRACE_S", 0.1):
+             patch("core.browser.browser_runtime._RECOVERY_WORKER_GRACE_S", 0.1):
             with pytest.raises(TimeoutError):
                 service._run_in_worker(stuck, timeout=0.2)
 
@@ -696,8 +696,14 @@ class TestWorkerRecovery:
 
         worker = WorkerExecutor(name="t", task_timeout=5, on_timeout=None)
         gate = _threading.Event()
-        _threading.Thread(target=worker.submit, args=(gate.wait, 10),
-                          daemon=True).start()
+        started = _threading.Event()
+
+        def first():
+            started.set()
+            return gate.wait(10)
+
+        _threading.Thread(target=worker.submit, args=(first,), daemon=True).start()
+        assert started.wait(5)
         errors: list = []
 
         def queued():
@@ -972,7 +978,7 @@ class TestSessionIsolation:
 
         # 恢复会杀 Chrome（打断卡死调用的唯一手段）；这里 patch 掉，避免
         # 真实进程探测（PowerShell 反查 profile 要数秒）拖过等待窗口。
-        with patch.object(mod, "_RECOVERY_WORKER_GRACE_S", 0.1), \
+        with patch("core.browser.browser_runtime._RECOVERY_WORKER_GRACE_S", 0.1), \
                 patch.object(service, "_kill_chrome_internal", return_value=False):
             with pytest.raises(TimeoutError):
                 service._run_in_worker(stuck, timeout=0.2, session_key="session-a")

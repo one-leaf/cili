@@ -250,7 +250,7 @@ class TestSaveInstructionsFilenameGuard:
     def _call(self, filename, ws_dir):
         import asyncio
 
-        from web.routes_workspace import SaveInstructionsRequest, save_instructions
+        from web.routes_workspace_settings import SaveInstructionsRequest, save_instructions
         return asyncio.run(save_instructions(
             "wstraverse",
             SaveInstructionsRequest(filename=filename, content="x"),
@@ -392,7 +392,7 @@ class TestSessionDeleteNoGhost:
 
         from core.config import get_workspace_data_dir
         from core.session.session_registry import registry
-        from web.routes_workspace import delete_session
+        from web.routes_session_admin import delete_session
 
         ws_dir = get_workspace_data_dir("test-workspace")
         sessions_dir = ws_dir / "sessions"
@@ -412,7 +412,7 @@ class TestSessionDeleteNoGhost:
 
         from core.config import get_workspace_data_dir
         from core.session.session_registry import registry
-        from web.routes_workspace import BatchSessionRequest, batch_session_operation
+        from web.routes_session_admin import BatchSessionRequest, batch_session_operation
 
         ws_dir = get_workspace_data_dir("test-workspace")
         sessions_dir = ws_dir / "sessions"
@@ -453,7 +453,7 @@ class TestSessionExportImport:
 
         from core.config import get_workspace_data_dir
         from core.session.session import SessionStore
-        from web.routes_workspace import export_session, import_session
+        from web.routes_session_admin import export_session, import_session
 
         ws_dir = get_workspace_data_dir("test-workspace")
         sessions_dir = ws_dir / "sessions"
@@ -482,7 +482,7 @@ class TestSessionExportImport:
         from fastapi import HTTPException
 
         from core.config import get_workspace_data_dir
-        from web.routes_workspace import import_session
+        from web.routes_session_admin import import_session
 
         ws_dir = get_workspace_data_dir("test-workspace")
         with pytest.raises(HTTPException) as exc_info:
@@ -500,7 +500,7 @@ class TestGetSessionTodos:
         import asyncio
 
         from core import todo_store as todo_mod
-        from web import routes_workspace
+        from web import routes_session_admin as routes_workspace
 
         (tmp_path / "sessions" / "abc12345").mkdir(parents=True)
         (tmp_path / "sessions" / "abc12345" / "index.json").write_text("{}", encoding="utf-8")
@@ -523,7 +523,7 @@ class TestGetSessionTodos:
         import asyncio
 
         from core import todo_store as todo_mod
-        from web import routes_workspace
+        from web import routes_session_admin as routes_workspace
 
         (tmp_path / "sessions" / "abc12345").mkdir(parents=True)
         (tmp_path / "sessions" / "abc12345" / "index.json").write_text("{}", encoding="utf-8")
@@ -545,7 +545,7 @@ class TestGetSessionTodos:
         import asyncio
         from types import SimpleNamespace
 
-        from web import routes_workspace
+        from web import routes_session_admin as routes_workspace
 
         (tmp_path / "sessions" / "abc12345").mkdir(parents=True)
         (tmp_path / "sessions" / "abc12345" / "index.json").write_text("{}", encoding="utf-8")
@@ -583,7 +583,7 @@ class TestSessionActivityFields:
     def test_list_sessions_includes_activity(self, tmp_path, monkeypatch):
         import asyncio
 
-        from web import routes_workspace
+        from web import routes_session_admin as routes_workspace
 
         # 用独立 tmp_path：写进共享 test-workspace 会污染其他测试的会话目录
         ws_dir = tmp_path / ".cili"
@@ -605,7 +605,7 @@ class TestSessionActivityFields:
     def test_activity_endpoint_returns_map(self, tmp_path, monkeypatch):
         import asyncio
 
-        from web import routes_workspace
+        from web import routes_session_admin as routes_workspace
 
         ws_dir = tmp_path / ".cili"
         ws_dir.mkdir(parents=True)
@@ -629,7 +629,7 @@ class TestRenameMarksUserSource:
 
         from core.session.session import SessionStore
         from core.session.session_registry import HostedSession, registry
-        from web.routes_workspace import RenameSessionRequest, rename_session
+        from web.routes_session_admin import RenameSessionRequest, rename_session
 
         ws_dir = tmp_path / ".cili"
         sessions_dir = ws_dir / "sessions"
@@ -660,7 +660,7 @@ class TestRenameMarksUserSource:
         import json
 
         from core.session.session import META_FILE, SessionStore
-        from web.routes_workspace import RenameSessionRequest, rename_session
+        from web.routes_session_admin import RenameSessionRequest, rename_session
 
         ws_dir = tmp_path / ".cili"
         sessions_dir = ws_dir / "sessions"
@@ -698,10 +698,7 @@ class TestRebuildInstructionsEndpoint:
     def _call(self, ws_dir, **kwargs):
         import asyncio
 
-        from web.routes_workspace import (
-            RebuildInstructionsRequest,
-            rebuild_instructions,
-        )
+        from web.routes_workspace_settings import RebuildInstructionsRequest, rebuild_instructions
         return asyncio.run(rebuild_instructions(
             "wsrebuild", RebuildInstructionsRequest(**kwargs), ws_dir=ws_dir,
         ))

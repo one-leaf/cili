@@ -245,23 +245,7 @@ class SessionRunner(BaseSessionRunner):
             # 使 exec 日志里的 usage 始终是整个 AgentRun 的累计值
             self.context.merge_usage(self._usage_base)
 
-        # 会话级模型覆盖优先（用户从输入框切换的模型）；未覆盖时用角色默认模型。
-        # parent_model_ref：父 runner 的当前模型引用（agent 工具委派），与
-        # 会话元数据覆盖同通道应用；解析失败时同样回退角色默认模型
-        saved_ref = self._session_model_ref() or parent_model_ref
-        self.model_ref = self._role_model_ref(config)
-        if saved_ref:
-            try:
-                self.model = config.resolve_model(saved_ref)
-                self.model_ref = saved_ref
-            except Exception as e:
-                logger.warning(
-                    f"[SessionRunner:{role}] 会话模型 {saved_ref!r} 不可用，"
-                    f"回退角色模型: {e}"
-                )
-                self.model = config.model_for_role(role)
-        else:
-            self.model = config.model_for_role(role)
+        self._apply_initial_model(config, parent_model_ref)
 
         # 钩子总线：装配期注册提供者并冻结，分发期无锁。
         # P1 起内联关注点逐个搬进 core/runtime/providers，由这里统一装配。
@@ -281,6 +265,46 @@ class SessionRunner(BaseSessionRunner):
         # Create LLM client（角色模型；输出上限来自模型配置的 max_output_tokens）
         self.client = self._build_client(self.model)
 
+        self._init_mode_runtime(
+            config, permission_store, permission_rules, max_consecutive_failures
+        )
+        self._init_permission_stack(config, init_session_dir)
+
+        self._streaming = self.role_cfg.streaming
+        self._rebuild_tools()
+        # prompt section 缓存：context 块等动态内容 session 内只算一次
+        self._prompt_section_cache: dict[str, str] = {}
+        # autonomous 用缓存的 system prompt（interactive 每轮在 run 入口重建，
+        # 构造时构建只会白扫一次 skills/memory）
+        self._system_prompt = self._build_system_prompt() if self._mode == "autonomous" else []
+
+    # ─── mode 专属初始化 ────────────────────────────────────────────
+
+    def _apply_initial_model(self, config: Config, parent_model_ref: str | None) -> None:
+        """确定初始模型：会话级模型覆盖优先，未覆盖时用角色默认模型。
+
+        parent_model_ref：父 runner 的当前模型引用（agent 工具委派），与
+        会话元数据覆盖同通道应用；解析失败时同样回退角色默认模型。
+        """
+        role = self.role
+        saved_ref = self._session_model_ref() or parent_model_ref
+        self.model_ref = self._role_model_ref(config)
+        if saved_ref:
+            try:
+                self.model = config.resolve_model(saved_ref)
+                self.model_ref = saved_ref
+            except Exception as e:
+                logger.warning(
+                    f"[SessionRunner:{role}] 会话模型 {saved_ref!r} 不可用，"
+                    f"回退角色模型: {e}"
+                )
+                self.model = config.model_for_role(role)
+        else:
+            self.model = config.model_for_role(role)
+
+    def _init_mode_runtime(self, config: Config, permission_store,
+                           permission_rules, max_consecutive_failures) -> None:
+        """按 mode 装配权限存储/规则、sink 与 autonomous 预算状态。"""
         if self._mode == "interactive":
             # 权限三件套：会话级存储 + 统一规则引擎（当前工作区规则）+ 裁决器。
             # 根/子代理共享 store 与 rules 实例（子代理经 agent_tool 透传）。
@@ -313,8 +337,10 @@ class SessionRunner(BaseSessionRunner):
             self._wrapup_triggered = False
             self._started_at: datetime | None = None
 
-        # 统一裁决器与 lite 判定器：interactive 与 autonomous 都具备判定能力；
-        # 有无「询问用户」通道由 role_cfg.approval 决定（master=True，worker/lite=False）。
+    def _init_permission_stack(self, config: Config, init_session_dir) -> None:
+        """统一裁决器与 lite 判定器：interactive 与 autonomous 都具备判定能力；
+        有无「询问用户」通道由 role_cfg.approval 决定（master=True，worker/lite=False）。
+        """
         _stack = build_permission_stack(
             config,
             workspace_uuid=self.workspace_uuid,
@@ -328,16 +354,6 @@ class SessionRunner(BaseSessionRunner):
         self.permission_policy = _stack.resolver
         self.permission_judge = _stack.judge
         self.permission_cfg = _stack.config
-
-        self._streaming = self.role_cfg.streaming
-        self._rebuild_tools()
-        # prompt section 缓存：context 块等动态内容 session 内只算一次
-        self._prompt_section_cache: dict[str, str] = {}
-        # autonomous 用缓存的 system prompt（interactive 每轮在 run 入口重建，
-        # 构造时构建只会白扫一次 skills/memory）
-        self._system_prompt = self._build_system_prompt() if self._mode == "autonomous" else []
-
-    # ─── mode 专属初始化 ────────────────────────────────────────────
 
     def _init_interactive(self, workspace_uuid: str,
                           initial_session: SessionStore | None = None) -> None:

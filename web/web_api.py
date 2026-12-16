@@ -38,6 +38,7 @@ from web.routes_org import router as org_router
 from web.routes_permissions import router as permissions_router
 from web.routes_qq import router as qq_router
 from web.routes_session_about import router as session_about_router
+from web.routes_session_admin import router as session_admin_router
 from web.routes_skills import router as skills_router
 from web.routes_suggest import router as suggest_router
 from web.routes_teen import router as teen_router
@@ -46,6 +47,8 @@ from web.routes_update import router as update_router
 from web.routes_wechat import router as wechat_router
 from web.routes_workflows import router as workflows_router
 from web.routes_workspace import router as workspace_router
+from web.routes_workspace_git import router as workspace_git_router
+from web.routes_workspace_settings import router as workspace_settings_router
 from web.routes_workspace_wizard import router as workspace_wizard_router
 
 logger = logging.getLogger(__name__)
@@ -217,6 +220,9 @@ async def health_check():
 
 # ----- Routes（按资源域挂载；files 域含 catch-all 路径，放在 config/memory 之后避免吞前缀） -----
 app.include_router(workspace_router)
+app.include_router(workspace_git_router)
+app.include_router(session_admin_router)
+app.include_router(workspace_settings_router)
 app.include_router(workspace_wizard_router)
 app.include_router(chat_router)
 app.include_router(session_about_router)

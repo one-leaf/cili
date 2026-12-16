@@ -33,7 +33,7 @@ def ws(tmp_path, monkeypatch):
 
 class TestWebCreate:
     def test_create_marks_channel(self, tmp_path):
-        from web.routes_workspace import CreateSessionRequest, create_session
+        from web.routes_session_admin import CreateSessionRequest, create_session
 
         resp = asyncio.run(create_session(
             "ws", CreateSessionRequest(name="网页会话", channel="web"),
@@ -45,7 +45,7 @@ class TestWebCreate:
     def test_rejects_remote_channel(self, tmp_path):
         from fastapi import HTTPException
 
-        from web.routes_workspace import CreateSessionRequest, create_session
+        from web.routes_session_admin import CreateSessionRequest, create_session
 
         with pytest.raises(HTTPException):
             asyncio.run(create_session(
@@ -56,7 +56,7 @@ class TestWebCreate:
     def test_rejects_removed_cli_channel(self, tmp_path):
         from fastapi import HTTPException
 
-        from web.routes_workspace import CreateSessionRequest, create_session
+        from web.routes_session_admin import CreateSessionRequest, create_session
 
         with pytest.raises(HTTPException):
             asyncio.run(create_session(

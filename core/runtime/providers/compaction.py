@@ -72,6 +72,163 @@ SUMMARY_INSTRUCTION_TEMPLATE = """请总结以上旧区间的内容（摘要只�
 ## 下一步
 （接下来应做的具体动作，按顺序列出）"""
 
+def _resolve_compact_split(
+    runner, executor, valid_messages: list[dict], split_idx: int | None,
+    keep_user_messages: int, keep_tokens: int | None,
+) -> int:
+    """确定并规范切分点（保持连续 user 合并边界对齐）。"""
+    if split_idx is None:
+        if keep_user_messages <= 0:
+            split_idx = len(valid_messages)
+        else:
+            # 显式 keep_tokens=0 表示「不按 token 预算」，退回 keep_user_messages
+            # 切分；只有未传（None）时才用模型上下文比例推导预算。
+            budget = executor._compact_keep_tokens() if keep_tokens is None else keep_tokens
+            split_idx = 0
+            if budget > 0:
+                split_idx = runner.find_split_by_token_budget(valid_messages, budget)
+            if split_idx <= 0:
+                split_idx = runner.find_split_by_user_messages(
+                    valid_messages, keep_user_messages
+                )
+            if split_idx <= 0:
+                # 找不到真实 user：按全量摘要处理，不再抛 Not enough messages
+                split_idx = len(valid_messages)
+    split_idx = max(0, min(int(split_idx), len(valid_messages)))
+    # 连续 user 消息在 wire 上会合并；切在合并边界前会让摘要前缀与主请求不一致
+    while (
+        0 < split_idx < len(valid_messages)
+        and valid_messages[split_idx - 1].get("role") == "user"
+        and valid_messages[split_idx].get("role") == "user"
+    ):
+        split_idx += 1
+    return split_idx
+
+
+def _extract_compact_prefix(runner, valid_messages: list[dict]):
+    """提取首条 user 的 baseline / 项目指令前缀，返回 (prefix_blocks, user_layer, injected)。"""
+    prefix_blocks: list[dict] = []
+    overlay_blocks = runner.overlay_blocks
+    first = valid_messages[0] if valid_messages else {}
+    first_meta = first.get("_meta") or {}
+    first_content = first.get("content")
+    injected = first_meta.get("injected_blocks") or []
+    user_layer = first_meta.get("user_layer_blocks") or []
+    if overlay_blocks is not None:
+        prefix_blocks = [copy.deepcopy(block) for block in overlay_blocks]
+        user_layer = list(runner.overlay_user_layer)
+        injected = []
+    elif first.get("role") == "user" and isinstance(first_content, list):
+        prefix_blocks = [
+            copy.deepcopy(first_content[i])
+            for i in injected
+            if isinstance(i, int) and not isinstance(i, bool)
+            and 0 <= i < len(first_content)
+        ]
+    user_layer = [
+        i for i in user_layer
+        if isinstance(i, int) and not isinstance(i, bool) and 0 <= i < len(prefix_blocks)
+    ]
+    return prefix_blocks, user_layer, injected
+
+
+def _prepare_old_messages(
+    valid_messages: list[dict], split_idx: int, injected: list
+) -> list[dict]:
+    """深拷贝待摘要旧区间，并去掉首条消息里的注入前缀块。"""
+    old_messages = copy.deepcopy(valid_messages[:split_idx])
+    if old_messages and isinstance(old_messages[0].get("content"), list) and injected:
+        content = old_messages[0]["content"]
+        for i in sorted(
+            (i for i in injected if isinstance(i, int) and 0 <= i < len(content)),
+            reverse=True,
+        ):
+            del content[i]
+        if not content:
+            old_messages.pop(0)
+    return old_messages
+
+
+def _invalidate_compact_range(
+    runner, all_messages: list[dict], valid_messages: list[dict], split_idx: int
+) -> int:
+    """把切分点之前的消息标为 valid=False（pinned 消息永久保留），返回失效条数。"""
+    # Mark messages before split as invalid (using _meta.valid).
+    # 用游标在 all_messages 中按有效视图索引对齐后标记（跳过谓词共用）；
+    # pinned 消息永不标记失效（任务/检查提示等核心锚点）。
+    pinned_positions = {
+        pos for pos, msg in enumerate(valid_messages[:split_idx])
+        if msg.get("_meta", {}).get("pinned")
+    }
+    invalidated_count = max(0, split_idx - len(pinned_positions))
+    cursor = 0
+    for msg in all_messages:
+        if cursor >= split_idx:
+            break
+        if not runner.is_message_in_context(msg):
+            continue
+        if cursor not in pinned_positions:
+            if "_meta" not in msg:
+                msg["_meta"] = {}
+            msg["_meta"]["valid"] = False
+        cursor += 1
+    return invalidated_count
+
+
+def _insert_summary_message(
+    runner, prefix_blocks: list[dict], user_layer: list, summary: str
+) -> dict:
+    """把摘要作为 user 角色上下文置顶插入，返回摘要消息。"""
+    # 摘要作为 user 角色上下文置顶（不伪造 assistant，避免 thinking 块回传 400）：
+    # baseline / 项目指令前缀保留在最前，摘要文本是最后一个 block。
+    summary_index = len(prefix_blocks)
+    summary_blocks = prefix_blocks + [
+        {"type": "text", "text": "[Previous conversation summary]\n\n" + summary},
+    ]
+    runner.insert_message(
+        0, "user", summary_blocks,
+        meta={
+            "summary": True,
+            "persist_history": True,
+            "injected_blocks": list(range(len(prefix_blocks))),
+            "user_layer_blocks": user_layer,
+            "real_input_block": summary_index,
+            "summary_block": summary_index,
+        },
+    )
+    return runner.messages[0]
+
+
+def _attach_compaction_meta(
+    summary_msg: dict, session, valid_messages: list[dict], split_idx: int,
+    total_tokens: int, new_tokens: int, invalidated_count: int,
+    reason: str, keep_user_messages: int,
+) -> None:
+    """写入摘要消息的 compaction 元数据与会话时间戳。"""
+    compaction_meta = {
+        "layer": 2,
+        "before_tokens": total_tokens,
+        "after_tokens": new_tokens,
+        "invalidated": invalidated_count,
+        "reason": reason or "threshold",
+        "keep_user_messages": keep_user_messages,
+        "first_invalid_seq": (valid_messages[0].get("_meta") or {}).get("seq"),
+        "kept_from_seq": (
+            (valid_messages[split_idx].get("_meta") or {}).get("seq")
+            if split_idx < len(valid_messages) else None
+        ),
+    }
+    try:
+        if isinstance(summary_msg, dict) and (summary_msg.get("_meta") or {}).get("summary"):
+            summary_msg.setdefault("_meta", {})["compaction"] = compaction_meta
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("[上下文] 记录完整压缩元数据失败: %s", exc)
+
+    # 报告据此判断 last_server_usage 是否早于压缩（stale）
+    if session is not None:
+        session.metadata["last_compact_at"] = now_str()
+
+
 def perform_full_compact(
     runner,
     executor,
@@ -103,72 +260,23 @@ def perform_full_compact(
     # 用请求视图（overlay 多一条虚拟环境 / turn 投影少几条）会让下标错位，
     # 误标最后一条真实 user 或漏标 tool_result 的配对 tool_use。
     valid_messages = runner.get_valid_messages(strip_meta=False)
-    if split_idx is None:
-        if keep_user_messages <= 0:
-            split_idx = len(valid_messages)
-        else:
-            # 显式 keep_tokens=0 表示「不按 token 预算」，退回 keep_user_messages
-            # 切分；只有未传（None）时才用模型上下文比例推导预算。
-            budget = executor._compact_keep_tokens() if keep_tokens is None else keep_tokens
-            split_idx = 0
-            if budget > 0:
-                split_idx = runner.find_split_by_token_budget(valid_messages, budget)
-            if split_idx <= 0:
-                split_idx = runner.find_split_by_user_messages(
-                    valid_messages, keep_user_messages
-                )
-            if split_idx <= 0:
-                # 找不到真实 user：按全量摘要处理，不再抛 Not enough messages
-                split_idx = len(valid_messages)
-    split_idx = max(0, min(int(split_idx), len(valid_messages)))
-    # 连续 user 消息在 wire 上会合并；切在合并边界前会让摘要前缀与主请求不一致
-    while (
-        0 < split_idx < len(valid_messages)
-        and valid_messages[split_idx - 1].get("role") == "user"
-        and valid_messages[split_idx].get("role") == "user"
-    ):
-        split_idx += 1
+    split_idx = _resolve_compact_split(
+        runner, executor, valid_messages, split_idx,
+        keep_user_messages, keep_tokens,
+    )
     if split_idx <= 0:
         return total_tokens, total_tokens
 
     # 首条 user 的 baseline / 项目指令前缀：重建时保留，不参与摘要。
     # 旧会话 baseline 不在消息里（只读 overlay），直接取 overlay 块。
-    prefix_blocks: list[dict] = []
-    overlay_blocks = runner.overlay_blocks
-    first = valid_messages[0] if valid_messages else {}
-    first_meta = first.get("_meta") or {}
-    first_content = first.get("content")
-    injected = first_meta.get("injected_blocks") or []
-    user_layer = first_meta.get("user_layer_blocks") or []
-    if overlay_blocks is not None:
-        prefix_blocks = [copy.deepcopy(block) for block in overlay_blocks]
-        user_layer = list(runner.overlay_user_layer)
-        injected = []
-    elif first.get("role") == "user" and isinstance(first_content, list):
-        prefix_blocks = [
-            copy.deepcopy(first_content[i])
-            for i in injected
-            if isinstance(i, int) and not isinstance(i, bool)
-            and 0 <= i < len(first_content)
-        ]
-    user_layer = [
-        i for i in user_layer
-        if isinstance(i, int) and not isinstance(i, bool) and 0 <= i < len(prefix_blocks)
-    ]
+    prefix_blocks, user_layer, injected = _extract_compact_prefix(
+        runner, valid_messages
+    )
 
     # Summarize old messages FIRST — only invalidate them after the summary
     # succeeds. Invalidating before summarizing would permanently hide the
     # old history if the summary LLM call fails.
-    old_messages = copy.deepcopy(valid_messages[:split_idx])
-    if old_messages and isinstance(old_messages[0].get("content"), list) and injected:
-        content = old_messages[0]["content"]
-        for i in sorted(
-            (i for i in injected if isinstance(i, int) and 0 <= i < len(content)),
-            reverse=True,
-        ):
-            del content[i]
-        if not content:
-            old_messages.pop(0)
+    old_messages = _prepare_old_messages(valid_messages, split_idx, injected)
     if not old_messages:
         # Nothing to summarize
         return total_tokens, total_tokens
@@ -214,44 +322,12 @@ def perform_full_compact(
             if preview:
                 session.metadata["initial_preview"] = preview
 
-    # Mark messages before split as invalid (using _meta.valid).
-    # 用游标在 all_messages 中按有效视图索引对齐后标记（跳过谓词共用）；
-    # pinned 消息永不标记失效（任务/检查提示等核心锚点）。
-    pinned_positions = {
-        pos for pos, msg in enumerate(valid_messages[:split_idx])
-        if msg.get("_meta", {}).get("pinned")
-    }
-    invalidated_count = max(0, split_idx - len(pinned_positions))
-    cursor = 0
-    for msg in all_messages:
-        if cursor >= split_idx:
-            break
-        if not runner.is_message_in_context(msg):
-            continue
-        if cursor not in pinned_positions:
-            if "_meta" not in msg:
-                msg["_meta"] = {}
-            msg["_meta"]["valid"] = False
-        cursor += 1
-
-    # 摘要作为 user 角色上下文置顶（不伪造 assistant，避免 thinking 块回传 400）：
-    # baseline / 项目指令前缀保留在最前，摘要文本是最后一个 block。
-    summary_index = len(prefix_blocks)
-    summary_blocks = prefix_blocks + [
-        {"type": "text", "text": "[Previous conversation summary]\n\n" + summary},
-    ]
-    runner.insert_message(
-        0, "user", summary_blocks,
-        meta={
-            "summary": True,
-            "persist_history": True,
-            "injected_blocks": list(range(len(prefix_blocks))),
-            "user_layer_blocks": user_layer,
-            "real_input_block": summary_index,
-            "summary_block": summary_index,
-        },
+    invalidated_count = _invalidate_compact_range(
+        runner, all_messages, valid_messages, split_idx
     )
-    summary_msg = runner.messages[0]
+    summary_msg = _insert_summary_message(
+        runner, prefix_blocks, user_layer, summary
+    )
 
     from core.prompt import dynamic_context
     dynamic_context.refresh_after_compact(runner.host)
@@ -263,28 +339,10 @@ def perform_full_compact(
         runner.count_messages_tokens(executor.build_projected_messages())
         + executor._prompt_overhead_tokens()
     )
-    compaction_meta = {
-        "layer": 2,
-        "before_tokens": total_tokens,
-        "after_tokens": new_tokens,
-        "invalidated": invalidated_count,
-        "reason": reason or "threshold",
-        "keep_user_messages": keep_user_messages,
-        "first_invalid_seq": (valid_messages[0].get("_meta") or {}).get("seq"),
-        "kept_from_seq": (
-            (valid_messages[split_idx].get("_meta") or {}).get("seq")
-            if split_idx < len(valid_messages) else None
-        ),
-    }
-    try:
-        if isinstance(summary_msg, dict) and (summary_msg.get("_meta") or {}).get("summary"):
-            summary_msg.setdefault("_meta", {})["compaction"] = compaction_meta
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("[上下文] 记录完整压缩元数据失败: %s", exc)
-
-    # 报告据此判断 last_server_usage 是否早于压缩（stale）
-    if session is not None:
-        session.metadata["last_compact_at"] = now_str()
+    _attach_compaction_meta(
+        summary_msg, session, valid_messages, split_idx,
+        total_tokens, new_tokens, invalidated_count, reason, keep_user_messages,
+    )
 
     logger.info(f"[Full Compact] 完成: {total_tokens:,} → {new_tokens:,} tokens")
     return total_tokens, new_tokens

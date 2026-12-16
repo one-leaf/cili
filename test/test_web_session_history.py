@@ -6,10 +6,7 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 
-from web.routes_workspace import (
-    _multimodal_result_text,
-    _resolve_tool_results_for_session,
-)
+from web.session_history import _multimodal_result_text, _resolve_tool_results_for_session
 
 SID = "sess-hyd"
 TOOL_USE_ID = "call_hyd_1"
@@ -100,7 +97,7 @@ def test_live_runner_view_filters_and_sanitizes():
     """运行中会话直接读内存：过滤合成消息、图片引用化、块级 _meta 保留、深拷贝。"""
     from types import SimpleNamespace
 
-    from web.routes_workspace import _ui_history_from_runner
+    from web.session_history import _ui_history_from_runner
 
     source = [
         {"role": "user", "content": "你好", "_meta": {"id": "m1"}},
@@ -206,7 +203,7 @@ def test_get_session_disk_view_has_no_inline_base64(tmp_path, monkeypatch):
     """磁盘历史与 runner 历史同口径：接口响应里不出现 base64 图片。"""
     import asyncio
 
-    from web import routes_workspace
+    from web import routes_session_admin as routes_workspace
 
     (tmp_path / "sessions" / "abc12345").mkdir(parents=True)
     (tmp_path / "sessions" / "abc12345" / "index.json").write_text("{}", encoding="utf-8")

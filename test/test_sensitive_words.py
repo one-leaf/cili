@@ -256,7 +256,7 @@ def test_client_without_rules_passes_through(tmp_path):
 # ─── 路由端点 ────────────────────────────────────────────────────
 
 def test_api_get_put(tmp_path):
-    from web import routes_workspace
+    from web import routes_workspace_settings as routes_workspace
 
     request = routes_workspace.SensitiveWordsRequest(
         enabled=True,

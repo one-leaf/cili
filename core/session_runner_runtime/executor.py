@@ -472,6 +472,29 @@ class TurnExecutor:
         并发安全工具在其 execute 中不读写 output_file/on_output，故不设实例属性；
         非流式工具的输出落盘统一走显式路径，避免并行时实例属性互覆。
         """
+        output_filename, output_dir = self._prepare_tool_output(name, tool, tool_use_id)
+        result, elapsed, output_filename = self._invoke_tool(
+            name, tool, input_data, tool_use_id, output_filename
+        )
+
+        # 空输出兜底：任何工具返回空内容时（竞态、空结果、无输出），统一补非空
+        # 哨兵，避免实时流显示空白、会话重载被 hydration 误标为"[工具输出文件路径缺失]"
+        if not result.output:
+            # 注意：不要在此处局部 import TextBlock —— 局部导入会把它变成整个
+            # 函数的局部名，模块级导入被遮蔽；result.output 非空时该分支不执行，
+            # 后面的限量/去重分支再引用 TextBlock 就抛 UnboundLocalError。
+            result.blocks.append(TextBlock(text="(no output)"))
+
+        image_refs = self._finalize_tool_result(
+            name, result, tool_use_id, output_dir, elapsed
+        )
+        return self._build_tool_result_dict(
+            name, tool, result, tool_use_id, output_dir,
+            output_filename, elapsed, image_refs,
+        )
+
+    def _prepare_tool_output(self, name: str, tool: Tool, tool_use_id: str):
+        """准备输出文件与流式回调，返回 (output_filename, output_dir)。"""
         # Setup output file path
         # 净化 tool_use_id：不合法（含路径分隔符/`..` 等）则回退随机文件名，
         # 防止恶意 ID 造成路径穿越；消息体里的 tool_use_id 保持原样以匹配 API。
@@ -499,7 +522,13 @@ class TurnExecutor:
                     )
                 else:
                     tool.on_output = None
+        return output_filename, output_dir
 
+    def _invoke_tool(
+        self, name: str, tool: Tool, input_data: dict,
+        tool_use_id: str, output_filename: str,
+    ):
+        """通知开始并执行工具，返回 (result, elapsed, output_filename)。"""
         # Notify callback
         self.runner.sink.on_tool_call(name, input_data, tool_use_id)
 
@@ -530,17 +559,13 @@ class TurnExecutor:
                 output_filename = os.path.basename(tool.output_file) if tool.output_file else output_filename
             tool.output_file = None
             tool.on_output = None
+        return result, time.perf_counter() - start_time, output_filename
 
-        # 空输出兜底：任何工具返回空内容时（竞态、空结果、无输出），统一补非空
-        # 哨兵，避免实时流显示空白、会话重载被 hydration 误标为"[工具输出文件路径缺失]"
-        if not result.output:
-            # 注意：不要在此处局部 import TextBlock —— 局部导入会把它变成整个
-            # 函数的局部名，模块级导入被遮蔽；result.output 非空时该分支不执行，
-            # 后面的限量/去重分支再引用 TextBlock 就抛 UnboundLocalError。
-            result.blocks.append(TextBlock(text="(no output)"))
-
-        elapsed = time.perf_counter() - start_time
-
+    def _finalize_tool_result(
+        self, name: str, result: ToolResult, tool_use_id: str,
+        output_dir, elapsed: float,
+    ):
+        """日志、补发 tool_result 与图片处理；返回 image_refs。"""
         # Log result
         status = "失败" if result.error else "完成"
         logger.debug(f"[工具结果] {name} {status} ({elapsed:.2f}s)")
@@ -557,14 +582,19 @@ class TurnExecutor:
         if not permission_placeholder:
             self.emit_tool_result(name, result.output, result.error, tool_use_id)
 
+        # 图片归一化 / 重读去重 / 单批上限 / sidecar（委托 tool_result_images 提供者）
+        return tool_result_images.process_result_images(
+            self.runner, result, output_dir=output_dir, tool_use_id=tool_use_id,
+        )
+
+    def _build_tool_result_dict(
+        self, name: str, tool: Tool, result: ToolResult, tool_use_id: str,
+        output_dir, output_filename: str, elapsed: float, image_refs,
+    ) -> dict:
+        """保存必需的外部输出并组装结果 dict（含 meta 与清理）。"""
         # Build _meta with internal fields
         file_size = len(result.output.encode('utf-8', errors='replace'))
         truncated = file_size > _LARGE_OUTPUT_THRESHOLD
-
-        # 图片归一化 / 重读去重 / 单批上限 / sidecar（委托 tool_result_images 提供者）
-        image_refs = tool_result_images.process_result_images(
-            self.runner, result, output_dir=output_dir, tool_use_id=tool_use_id,
-        )
 
         is_multimodal = any(isinstance(block, ImageBlock) for block in result.blocks)
 
