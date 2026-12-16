@@ -27,7 +27,7 @@ import logging
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Callable, Literal
 
-from core.approval_cards import (
+from core.approval.approval_cards import (
     apply_answer,
     build_other_answer,
     classify_pending,
@@ -179,7 +179,7 @@ def execute_turn(
     runner = prepared.runner
     import time as _time
 
-    from core.teen_mode import get_teen_mode
+    from core.teen.teen_mode import get_teen_mode
 
     _turn_started = _time.monotonic()
     try:

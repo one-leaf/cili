@@ -21,12 +21,13 @@ import logging
 from typing import Any
 
 from core.attachment_context import attachment_messages
-from core.image_pipeline import (
+
+from .image_pipeline import (
     DEFAULT_MAX_BYTES,
     ensure_user_image_meta,
     read_image_base64,
 )
-from core.media_fetch import InboundMedia
+from .media_fetch import InboundMedia
 
 logger = logging.getLogger(__name__)
 

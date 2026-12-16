@@ -54,7 +54,7 @@ def _is_stale(permission: dict) -> bool:
 def _teen_allows_turn() -> bool:
     """青少年模式时段/时长限制：被拒时只结算，不自动恢复。"""
     try:
-        from core.teen_mode import get_teen_mode
+        from core.teen.teen_mode import get_teen_mode
         get_teen_mode().check_send_allowed()
         return True
     except Exception:  # noqa: BLE001 —— 任何限制/异常都按不允许恢复处理
@@ -111,7 +111,7 @@ class ApprovalWatchdog:
         try:
             from core.session.session_registry import registry as default_registry
             registry = registry_obj or default_registry
-            from core.approval_cards import (
+            from .approval_cards import (
                 find_pending_approval,
                 is_expired,
                 settle_expired_approvals,

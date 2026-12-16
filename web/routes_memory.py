@@ -13,7 +13,7 @@ from core.memory.memory_journal import Journal
 from core.memory.memory_pipeline import run_consolidation
 from core.memory.memory_service import memory_enabled
 from core.memory.memory_store import MemoryStore
-from core.teen_mode import deny_message, get_teen_mode
+from core.teen.teen_mode import deny_message, get_teen_mode
 from core.ws.workspaces import (
     get_workspace_data_dir,
     get_workspace_meta,

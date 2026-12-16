@@ -20,7 +20,7 @@ from core import skills_catalog
 from core.app_context import app_context
 from core.config import load_config
 from core.paths import project_root
-from core.teen_mode import TeenLockedOut, TeenModeDenied, get_teen_mode
+from core.teen.teen_mode import TeenLockedOut, TeenModeDenied, get_teen_mode
 from web.access_control import check_access_control as _check_access_control
 from web.access_control import install_access_control
 from web.deps import WEB_DIR, csrf_protect, registry

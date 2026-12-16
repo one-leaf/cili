@@ -7,7 +7,7 @@ autonomous 不消费、sink.on_user_message 载荷。
 from types import SimpleNamespace
 
 from core.output_sink import OutputSink
-from core.text_extract import real_user_text
+from core.media.text_extract import real_user_text
 from core.turn.turn_queue import QueuedTurn, turn_queue
 
 

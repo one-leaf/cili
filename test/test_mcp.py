@@ -21,7 +21,7 @@ project_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, project_dir)
 
 from core.config import MCPConfig
-from core.mcp_client import (
+from core.mcp.mcp_client import (
     MCPProvider,
     _sanitize_mcp_tool_name,
     stop_mcp_provider,
@@ -279,7 +279,7 @@ def test_agent_injection_deferred(tmp_path, echo_server_url, monkeypatch):
         cfg = make_dgx_config()
         echo_cfg = make_echo_config(echo_server_url)
         # MCP 配置按工作区读取；这里绕过文件存储，直接给 runner 工作区一份配置
-        import core.mcp_store as mcp_store
+        import core.mcp.mcp_store as mcp_store
         monkeypatch.setattr(
             mcp_store, "load_mcp_servers",
             lambda workspace_uuid: {"echo": echo_cfg} if workspace_uuid == current_uuid else {},

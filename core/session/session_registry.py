@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING, Any, Callable
 
 from core.attachment import Attachment
 from core.config import load_config
-from core.teen_mode import get_teen_mode
+from core.teen.teen_mode import get_teen_mode
 
 from .session import SessionStore, session_key, split_session_key
 from .session_format import INDEX_FILE

@@ -11,8 +11,8 @@ import re
 from pathlib import Path
 from typing import Any
 
-from core.text_extract import message_text, real_user_text
-from core.untrusted import UNTRUSTED_DATA_BEGIN, UNTRUSTED_DATA_END
+from core.media.text_extract import message_text, real_user_text
+from core.security.untrusted import UNTRUSTED_DATA_BEGIN, UNTRUSTED_DATA_END
 
 from .session import MESSAGES_FILE, message_from_line, read_jsonl, read_meta
 

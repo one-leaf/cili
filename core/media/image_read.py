@@ -39,7 +39,7 @@ def image_bytes_to_result(file_path: str, raw: bytes, media_type: str) -> ToolRe
     原样返回（不重编码）；超限的自动缩放/转码。Pillow 不可用时只能
     按 base64 体积兜底，超限则明确报错（发出去必然 400）。
     """
-    from core.image_pipeline import MAX_INLINE_BASE64_BYTES, normalize_image_bytes
+    from .image_pipeline import MAX_INLINE_BASE64_BYTES, normalize_image_bytes
 
     normalized = normalize_image_bytes(raw, media_type)
     if normalized is not None:

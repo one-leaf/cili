@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 from core.config import upsert_workspace_entry
-from core.permission_settings import PRESETS, PermissionConfig
+from core.approval.permission_settings import PRESETS, PermissionConfig
 from core.security.workspace_permission import (
     describe_workspace_permission,
     detect_preset,

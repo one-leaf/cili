@@ -1,6 +1,6 @@
 """MCP 工具包装：把单个 MCP 工具桥接为 Cili 的同步 Tool。
 
-连接管理在 ``core/mcp_client.py``；本模块只保留 ``MCPToolWrapper``。
+连接管理在 ``core/mcp/mcp_client.py``；本模块只保留 ``MCPToolWrapper``。
 """
 
 from __future__ import annotations
@@ -10,7 +10,7 @@ import json
 import re
 from typing import TYPE_CHECKING, Any
 
-from core.mcp_naming import _sanitize_mcp_tool_name
+from core.mcp.mcp_naming import _sanitize_mcp_tool_name
 from core.tools.base import (
     UNTRUSTED_DATA_BEGIN,
     UNTRUSTED_DATA_END,
@@ -58,7 +58,7 @@ def _is_write_like(name: str) -> bool:
     return True
 
 if TYPE_CHECKING:
-    from core.mcp_client import MCPProvider
+    from core.mcp.mcp_client import MCPProvider
 
 class MCPToolWrapper(Tool):
     """把单个 MCP 工具包装为 Cili 的同步 Tool。

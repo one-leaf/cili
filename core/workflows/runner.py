@@ -24,16 +24,16 @@ from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from core.approval_cards import apply_answer, classify_pending
+from core.approval.approval_cards import apply_answer, classify_pending
 from core.config import load_config
 from core.event_bus import get_event_bus
 from core.fs_utils import keyed_lock
 from core.inbox import MAX_SYSTEM_BODY_CHARS, get_inbox_store
 from core.kernel.turn_context import as_turn_context
+from core.media.text_extract import message_text
 from core.output_sink import OutputSink
 from core.session.session import SessionStore
 from core.session.session_registry import new_runner, registry, session_key
-from core.text_extract import message_text
 from core.time_utils import now_str
 from core.tools.result import ToolResult
 from core.tools.workflow_agent import WorkflowAgentTool

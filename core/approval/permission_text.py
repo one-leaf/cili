@@ -12,7 +12,7 @@ import hashlib
 import re
 from typing import Any
 
-from core.approval_labels import APPROVE_LABEL, REJECT_LABEL, REMEMBER_LABEL
+from .approval_labels import APPROVE_LABEL, REJECT_LABEL, REMEMBER_LABEL
 
 META_KEY = "permission_required"
 

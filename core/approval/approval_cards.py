@@ -34,7 +34,7 @@ def _serialized(fn):
             return fn(*args, **kwargs)
     return wrapper
 
-from core.approval_labels import (  # noqa: E402 —— 常量与流程分离，见模块文档
+from .approval_labels import (  # noqa: E402 —— 常量与流程分离，见模块文档
     ABORT_LABEL,
     APPROVE_LABEL,
     REJECT_LABEL,

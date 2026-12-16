@@ -8,7 +8,7 @@ import pytest
 
 import core.config as config_mod
 from core.config import MCPConfig
-from core.mcp_store import (
+from core.mcp.mcp_store import (
     load_mcp_servers,
     mcp_dir,
     save_mcp_servers,

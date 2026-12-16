@@ -18,6 +18,16 @@ from core.compression import (
 )
 from core.fs_utils import normalize_bash_path
 from core.security.tool_gate import ToolGate
+
+# 提示注入防护（SEC-18）：UNTRUSTED_DATA_BEGIN/END 定义在 core/untrusted.py，
+# 这里 import 后继续作为兼容出口（工具与测试从 core.tools.base 引用）。
+# 显式 `as` 别名标记为有意 re-export，避免被 ruff F401 当作未使用导入清掉。
+from core.security.untrusted import (
+    UNTRUSTED_DATA_BEGIN as UNTRUSTED_DATA_BEGIN,
+)
+from core.security.untrusted import (
+    UNTRUSTED_DATA_END as UNTRUSTED_DATA_END,
+)
 from core.tool_limits import (
     BASH_MAX_OUTPUT_LINES,
     BASH_RESULT_MAX_CHARS,
@@ -26,16 +36,6 @@ from core.tool_limits import (
 from core.tool_output import save_tool_output
 from core.tools.result import (
     ToolResult,  # 兼容出口：新代码请直接从 core.tools.result 导入
-)
-
-# 提示注入防护（SEC-18）：UNTRUSTED_DATA_BEGIN/END 定义在 core/untrusted.py，
-# 这里 import 后继续作为兼容出口（工具与测试从 core.tools.base 引用）。
-# 显式 `as` 别名标记为有意 re-export，避免被 ruff F401 当作未使用导入清掉。
-from core.untrusted import (
-    UNTRUSTED_DATA_BEGIN as UNTRUSTED_DATA_BEGIN,
-)
-from core.untrusted import (
-    UNTRUSTED_DATA_END as UNTRUSTED_DATA_END,
 )
 
 

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import time
 
-from core.approval_cards import (
+from core.approval.approval_cards import (
     APPROVE_TEXT,
     DECISION_APPROVE,
     apply_answer,
@@ -58,7 +58,7 @@ class TestRunnerEndToEnd:
     def _card(runner, monkeypatch, *, timeout_seconds: int = 120) -> dict:
         """用真实 runner 合成审批卡，返回载荷。"""
 
-        from core.permission_settings import PermissionConfig
+        from core.approval.permission_settings import PermissionConfig
 
         runner.permission_cfg = PermissionConfig.from_dict({
             "approval": {"timeout_seconds": timeout_seconds, "auto_resume": "web"}
@@ -171,7 +171,7 @@ class TestRestartRoundTrip:
         return store
 
     def test_payload_survives_restart(self, runner, monkeypatch):
-        from core.approval_cards import _find_tool_result_block
+        from core.approval.approval_cards import _find_tool_result_block
 
         permission = TestRunnerEndToEnd._card(runner, monkeypatch)
         reloaded = self._reload(runner.session)
@@ -212,7 +212,7 @@ class TestRestartRoundTrip:
         settled = settle_expired_approvals(reloaded, permission_store=PermissionStore())
         assert settled == [pending["tool_use_id"]]
         again = self._reload(runner.session)
-        from core.approval_cards import _find_tool_result_block
+        from core.approval.approval_cards import _find_tool_result_block
         assert _find_tool_result_block(again, pending["tool_use_id"])["_meta"]["outcome"] == "expired"
         assert not PermissionStore().is_approved(permission["decision_id"])
 

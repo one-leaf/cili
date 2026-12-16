@@ -3,14 +3,14 @@
 from __future__ import annotations
 
 from core.agent_mailbox import get_agent_mailbox
-from core.tools.base import Tool
-from core.tools.result import ToolResult
-from core.untrusted import (
+from core.security.untrusted import (
     TRUSTED_COMMAND_HEADER,
     UNTRUSTED_DATA_BEGIN,
     UNTRUSTED_DATA_END,
     split_inbox_messages,
 )
+from core.tools.base import Tool
+from core.tools.result import ToolResult
 
 
 class MessageBusTool(Tool):

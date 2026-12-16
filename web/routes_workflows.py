@@ -37,7 +37,7 @@ def _handle_error(exc: Exception) -> HTTPException:
 
 def _teen_guard() -> None:
     """青少年模式守卫：拒绝时写审计与计数（与 routes_cron 口径一致）。"""
-    from core.teen_mode import deny_message, get_teen_mode
+    from core.teen.teen_mode import deny_message, get_teen_mode
 
     tm = get_teen_mode()
     if not tm.is_enabled():

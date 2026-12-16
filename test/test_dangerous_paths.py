@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import pytest
 
-from core.permission_settings import PermissionConfig
+from core.approval.permission_settings import PermissionConfig
 from core.security.dangerous_paths import dangerous_path_reason
 from core.security.permission_policy import PermissionResolver
 from core.security.permission_rules import PermissionRules

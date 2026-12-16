@@ -262,7 +262,7 @@ class PythonTool(ShellMixin, BackgroundMixin, Tool):
     @staticmethod
     def _teen_mode_active() -> bool:
         try:
-            from core.teen_mode import get_teen_mode
+            from core.teen.teen_mode import get_teen_mode
             return get_teen_mode().is_enabled()
         except Exception:
             return False

@@ -31,7 +31,7 @@ def _teen_guard(request: Request) -> None:
 
     先按 policy.cron 判断是否启用限制，再用统一 action 名 cron_modify 写审计。
     """
-    from core.teen_mode import get_teen_mode
+    from core.teen.teen_mode import get_teen_mode
 
     tm = get_teen_mode()
     if not tm.is_enabled():

@@ -337,7 +337,7 @@ class TestWorkspaceMcpRoutes:
         from types import SimpleNamespace
 
         import web.routes_config as routes
-        from core.mcp_store import load_mcp_servers
+        from core.mcp.mcp_store import load_mcp_servers
 
         ws_uuid = self._register(tmp_path)
         reloads = []

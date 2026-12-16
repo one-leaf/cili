@@ -24,7 +24,8 @@ from core.fs_utils import (
     atomic_write_json,
     load_json_or_backup,
 )
-from core.image_pipeline import build_history_view
+from core.media.image_pipeline import build_history_view
+from core.media.text_extract import real_user_text
 from core.paths import sessions_dir_for_data_dir
 from core.session.session import (
     MESSAGES_FILE,
@@ -49,11 +50,10 @@ from core.session.session_owner import (
     owner_fields,
     owner_label,
 )
-from core.teen_mode import (
+from core.teen.teen_mode import (
     deny_message,
     get_teen_mode,
 )
-from core.text_extract import real_user_text
 from core.time_utils import now_str
 from web.deps import (
     _SAFE_ID_RE,

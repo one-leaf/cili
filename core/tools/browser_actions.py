@@ -310,7 +310,7 @@ def _act_upload(tool: BrowserTool, c: _Call) -> ToolResult:
     if not os.path.isabs(path):
         path = os.path.join(tool.cwd, path)
     # 青少年模式：上传是把本地文件送出去的通道，默认禁用（解锁窗口内放行）
-    from core.teen_mode import get_teen_mode
+    from core.teen.teen_mode import get_teen_mode
 
     _tm = get_teen_mode()
     if _tm.is_enabled() and (_tm.policy().get("browser_upload") or "deny") == "deny" \

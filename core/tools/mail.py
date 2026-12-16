@@ -39,10 +39,10 @@ from core.mail.outbound import (
     clean_header_value,
 )
 from core.mail.recipients import recipient_exempt
+from core.security.untrusted import UNTRUSTED_DATA_BEGIN, UNTRUSTED_DATA_END
 from core.tools.base import Tool
 from core.tools.permission import permission_decision_id
 from core.tools.result import ToolResult
-from core.untrusted import UNTRUSTED_DATA_BEGIN, UNTRUSTED_DATA_END
 
 # 单次 list/search 的最大返回条数
 _MAX_LIST_LIMIT = 50

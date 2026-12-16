@@ -144,7 +144,7 @@ def _current_label(chat, session_id: str = "") -> str:
 def _cmd_workspace(ctx: CommandContext, save_state) -> str:
     if ctx.runtime.cfg.workspace_locked:
         return LOCKED_WORKSPACE_REPLY
-    from core.teen_mode import get_teen_mode
+    from core.teen.teen_mode import get_teen_mode
 
     teen = get_teen_mode()
     items = _workspaces()

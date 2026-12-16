@@ -4,7 +4,7 @@ import asyncio
 
 import pytest
 
-from core.teen_mode import TeenModeDenied
+from core.teen.teen_mode import TeenModeDenied
 
 
 def _fake_request():
@@ -132,7 +132,7 @@ class TestAllowedWorkspacesValidation:
     """白名单嵌套校验：跨盘符不误伤（D: vs E: 的 commonpath 会抛 ValueError）。"""
 
     def _patch_index(self, monkeypatch, entries):
-        import core.teen_mode as teen_mode_mod
+        import core.teen.teen_mode as teen_mode_mod
         from web import routes_teen
 
         monkeypatch.setattr(teen_mode_mod, "load_workspaces_index", lambda: entries)

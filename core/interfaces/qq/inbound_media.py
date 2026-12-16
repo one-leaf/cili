@@ -19,7 +19,7 @@ import logging
 import os
 from pathlib import Path
 
-from core.media_fetch import (
+from core.media.media_fetch import (
     InboundMedia,
     classify,
     download_to_uploads,
@@ -96,7 +96,7 @@ async def process_attachments(
             transcript=transcript,
         )
 
-    from core.media_fetch import (
+    from core.media.media_fetch import (
         ATTACHMENT_DOWNLOAD_CONCURRENCY,
         MAX_ATTACHMENTS_PER_MESSAGE,
     )

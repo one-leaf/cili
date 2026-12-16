@@ -78,7 +78,7 @@ class TestPolicyIntegration:
 
     def test_disabled_permission_system_allows_ads(self, tmp_path):
         """权限系统关闭时异常路径不再前置询问（与 path_verdict 的关闭语义一致）。"""
-        from core.permission_settings import PermissionConfig
+        from core.approval.permission_settings import PermissionConfig
         from core.security.permission_policy import PermissionResolver
 
         store = PermissionStore()

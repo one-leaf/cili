@@ -27,7 +27,7 @@ from typing import Callable
 from core.config import load_config
 from core.fs_utils import atomic_write_json, atomic_write_text, keyed_lock
 from core.llm import Message, create_llm_client
-from core.text_extract import message_text
+from core.media.text_extract import message_text
 from core.ws.workspaces import get_workspace_data_dir
 
 from .memory_journal import Journal
@@ -215,8 +215,8 @@ def _extraction_text(msg: dict, limit: int = 4000) -> str:
 
     baseline / 项目指令 / 附件 / 动态注入等合成内容不进入提取，避免记忆自污染。
     """
+    from core.media.text_extract import real_user_text
     from core.session.session import is_real_user_input
-    from core.text_extract import real_user_text
 
     role = msg.get("role", "")
     if role == "user":

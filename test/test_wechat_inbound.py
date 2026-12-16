@@ -388,7 +388,7 @@ class TestMediaHelpers:
 
     def test_download_media_decrypts_and_sniffs(self, tmp_path, monkeypatch):
         """入站图片：下载 → AES-ECB 解密 → 落盘 → 按魔数判类型。"""
-        import core.media_fetch as mf
+        import core.media.media_fetch as mf
         from core.interfaces.wechat.config import WechatConfig
         from core.interfaces.wechat.media import download_media
         from core.interfaces.wechat.protocol import MediaRef, aes_ecb_encrypt
@@ -423,7 +423,7 @@ class TestMediaHelpers:
 
     def test_download_media_requires_key_for_non_image(self, tmp_path, monkeypatch):
         """非图片必须能解密，没 key 就没法用（官方插件同样放弃）。"""
-        import core.media_fetch as mf
+        import core.media.media_fetch as mf
         from core.interfaces.wechat.config import WechatConfig
         from core.interfaces.wechat.media import download_media
         from core.interfaces.wechat.protocol import MediaRef

@@ -33,14 +33,14 @@ class SensitiveWordsRequest(BaseModel):
 @router.get("/api/workspaces/{workspace_uuid}/sensitive-words")
 async def get_sensitive_words(ws_dir: Path = Depends(require_workspace_data_dir)):
     """读取当前工作区的敏感词替换规则（配置文件 .cili/sensitive_words.json）。"""
-    from core.sensitive_words import read_config
+    from core.security.sensitive_words import read_config
     return read_config(ws_dir)
 @router.put("/api/workspaces/{workspace_uuid}/sensitive-words",
             dependencies=[Depends(teen_guard("config_update"))])
 async def save_sensitive_words(request: SensitiveWordsRequest,
                                ws_dir: Path = Depends(require_workspace_data_dir)):
     """保存规则；只影响发给模型的副本，会话与文件保留原文。"""
-    from core.sensitive_words import write_config
+    from core.security.sensitive_words import write_config
     return write_config(ws_dir, request.model_dump())
 _TEMPLATES_DIR = project_root() / "core" / "templates" / "prompts"
 class SaveInstructionsRequest(BaseModel):

@@ -19,9 +19,9 @@ from typing import Any, Callable
 
 from core.cache_state import CacheState
 from core.config import Config
-from core.image_pipeline import ensure_user_image_meta, read_image_budget
 from core.kernel.turn_context import TurnContext
 from core.llm import LLMClient, LLMResponse, Message
+from core.media.image_pipeline import ensure_user_image_meta, read_image_budget
 from core.output_sink import OutputSink
 from core.session_runner_runtime.conversation import ConversationStore
 from core.session_runner_runtime.executor import (

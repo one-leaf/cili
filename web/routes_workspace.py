@@ -14,7 +14,7 @@ from fastapi import (
 from pydantic import BaseModel
 
 from core.paths import sessions_dir_for_data_dir
-from core.teen_mode import get_teen_mode
+from core.teen.teen_mode import get_teen_mode
 from core.time_utils import now_str
 from core.ws.workspace_relocation import (
     MigrationError,

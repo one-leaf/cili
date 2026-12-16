@@ -16,7 +16,7 @@ import logging
 from functools import partial
 from typing import Callable
 
-from core.approval_cards import find_pending_ask_user
+from core.approval.approval_cards import find_pending_ask_user
 from core.event_bus import get_event_bus
 from core.stream_executor import get_stream_executor
 from core.turn.turn_dispatch import PreparedTurn, execute_turn

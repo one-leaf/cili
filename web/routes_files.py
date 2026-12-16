@@ -18,7 +18,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
 from core.fs_utils import is_path_within, safe_upload_filename
-from core.teen_mode import deny_message, get_teen_mode
+from core.teen.teen_mode import deny_message, get_teen_mode
 from core.tools.office2pdf import (
     SUPPORTED_EXTENSIONS as OFFICE_SUPPORTED_EXTENSIONS,
 )

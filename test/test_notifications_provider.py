@@ -11,7 +11,7 @@ import pytest
 from core.agent_mailbox import get_agent_mailbox
 from core.kernel import HookBus
 from core.runtime.providers import notifications
-from core.untrusted import TRUSTED_COMMAND_HEADER, UNTRUSTED_DATA_BEGIN
+from core.security.untrusted import TRUSTED_COMMAND_HEADER, UNTRUSTED_DATA_BEGIN
 
 
 def _runner(sid, master="master-1"):

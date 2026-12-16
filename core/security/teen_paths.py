@@ -56,7 +56,7 @@ def teen_path_verdict(resolved: str | None, op: str) -> str | None:
     """
     if not resolved:
         return None
-    from core.teen_mode import get_teen_mode
+    from core.teen.teen_mode import get_teen_mode
 
     if not get_teen_mode().is_enabled():
         return None

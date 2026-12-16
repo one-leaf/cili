@@ -1,9 +1,9 @@
-"""权限模块的兼容门户：文案与决策 id 已下沉 ``core.permission_text``。
+"""权限模块的兼容门户：文案与决策 id 已下沉 ``core.approval.permission_text``。
 
 ``core.security.tool_gate`` 需要这些文案，而它又要用 ``core.tools.result``
 的 ``ToolResult`` 载体。文案留在这里会让 ``core.tools`` 的包初始化反过来
 拉起 ``tool_gate``，形成导入环——所以纯字符串构造搬到了不依赖 tools/security
-的 ``core.permission_text``；本模块只做重导出，保住既有 import 路径。
+的 ``core.approval.permission_text``；本模块只做重导出，保住既有 import 路径。
 
 ``build_approved_actions_section`` 依赖会话批准存储与落盘规则（安全层），
 留在本模块，仍从 ``core.security`` 取数据。
@@ -11,7 +11,7 @@
 
 from __future__ import annotations
 
-from core.permission_text import (
+from core.approval.permission_text import (
     META_KEY,
     canonicalize_command,
     denied_rule_text,
@@ -46,13 +46,13 @@ __all__ = [
     "user_reject_hint",
 ]
 
-from core.approval_labels import (  # noqa: E402,F401 —— 重导出：审批按钮文案
+from core.approval.approval_labels import (  # noqa: E402,F401 —— 重导出：审批按钮文案
     ABORT_LABEL,
     APPROVE_LABEL,
     REJECT_LABEL,
     REMEMBER_LABEL,
 )
-from core.permission_text import build_permission_question  # noqa: E402,F401
+from core.approval.permission_text import build_permission_question  # noqa: E402,F401
 
 
 def build_approved_actions_section(store: "PermissionStore | None", rules=None) -> str:

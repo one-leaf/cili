@@ -12,10 +12,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from core import paths
+from core.approval.permission_settings import PermissionConfig
 from core.coerce import coerce_int
 from core.config_migrations import migrate_legacy_config
 from core.fs_utils import atomic_write_json
-from core.permission_settings import PermissionConfig
 
 logger = logging.getLogger(__name__)
 

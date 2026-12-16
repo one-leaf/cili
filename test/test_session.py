@@ -326,7 +326,7 @@ class TestRealUserText:
     """real_user_text：messages[0] 只取真实输入，不取注入 block。"""
 
     def test_uses_real_input_block(self):
-        from core.text_extract import real_user_text
+        from core.media.text_extract import real_user_text
         msg = {
             "role": "user",
             "content": [
@@ -339,7 +339,7 @@ class TestRealUserText:
         assert real_user_text(msg) == "帮我重构登录"
 
     def test_falls_back_to_first_non_injected_block(self):
-        from core.text_extract import real_user_text
+        from core.media.text_extract import real_user_text
         msg = {
             "role": "user",
             "content": [
@@ -352,13 +352,13 @@ class TestRealUserText:
         assert real_user_text(msg) == "真实输入"
 
     def test_summary_message_returns_empty(self):
-        from core.text_extract import real_user_text
+        from core.media.text_extract import real_user_text
         msg = {"role": "user", "content": "摘要", "_meta": {"summary": True}}
         assert real_user_text(msg) == ""
 
     def test_join_all_concatenates_text_blocks(self):
         """合并队列等多段正文场景：join_all 拼接全部文本块。"""
-        from core.text_extract import real_user_text
+        from core.media.text_extract import real_user_text
         msg = {
             "role": "user",
             "content": [
@@ -371,7 +371,7 @@ class TestRealUserText:
         assert real_user_text(msg, join_all=True) == "第一段\n@a.py\n第二段"
 
     def test_join_all_skips_injected_blocks(self):
-        from core.text_extract import real_user_text
+        from core.media.text_extract import real_user_text
         msg = {
             "role": "user",
             "content": [

@@ -14,7 +14,7 @@ import time
 from pathlib import Path
 from types import SimpleNamespace
 
-from core.approval_cards import (
+from core.approval.approval_cards import (
     ABORT_TEXT,
     APPROVAL_META_KEY,
     DECISION_ABORT,
@@ -28,12 +28,12 @@ from core.approval_cards import (
     is_expired,
     settle_expired_approvals,
 )
-from core.approval_watchdog import (
+from core.approval.approval_watchdog import (
     _PROCESS_STARTED_AT,
     ApprovalWatchdog,
     _can_auto_resume,
 )
-from core.permission_settings import ApprovalConfig
+from core.approval.permission_settings import ApprovalConfig
 from core.tools.permission import (
     ABORT_LABEL,
     APPROVE_LABEL,
@@ -414,7 +414,7 @@ class TestApprovalConfig:
 
 class TestPermissionCard:
     def test_card_carries_pending_payload(self, runner, monkeypatch):
-        from core.permission_settings import PermissionConfig
+        from core.approval.permission_settings import PermissionConfig
 
         runner.permission_cfg = PermissionConfig.from_dict({
             "approval": {"timeout_seconds": 120, "auto_resume": "web"}
@@ -468,7 +468,7 @@ class TestDeadlineEdges:
 
     def test_legacy_card_without_payload_fails_closed(self, tmp_path):
         """升级前发出、重启后丢载荷的旧卡片：不做批准副作用，按提问卡处理。"""
-        from core.approval_cards import APPROVAL_META_KEY
+        from core.approval.approval_cards import APPROVAL_META_KEY
 
         messages, permission = _approval_messages(deadline_ts=time.time() + 3600)
         meta = messages[1]["content"][0]["_meta"]
@@ -493,7 +493,7 @@ class TestDeadlineEdges:
 class TestWatchdogGuards:
     def test_teen_mode_blocks_auto_resume(self, tmp_path, monkeypatch):
         session, runner, registry, now = _watchdog_case(tmp_path)
-        monkeypatch.setattr("core.approval_watchdog._teen_allows_turn", lambda: False)
+        monkeypatch.setattr("core.approval.approval_watchdog._teen_allows_turn", lambda: False)
         watchdog = ApprovalWatchdog()
         assert watchdog.sweep_once(now=now, registry_obj=registry) == 1
         assert not runner.resumed.wait(0.3), "青少年模式限制期间不应自动恢复"

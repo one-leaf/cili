@@ -14,7 +14,7 @@ import secrets
 from typing import Any
 
 from core.fs_utils import atomic_write_text
-from core.image_pipeline import sanitize_images_for_persistence
+from core.media.image_pipeline import sanitize_images_for_persistence
 from core.time_utils import now_str
 
 MESSAGES_FILE = "messages.jsonl"

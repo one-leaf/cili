@@ -13,7 +13,7 @@ from core.llm.types import (
     ToolCallBlock,
     ToolResultBlock,
 )
-from core.sensitive_words import (
+from core.security.sensitive_words import (
     load_rules,
     read_config,
     redact_messages,

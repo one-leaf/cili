@@ -16,7 +16,7 @@ import logging
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 
-from core.teen_mode import (
+from core.teen.teen_mode import (
     SCOPE_GLOBAL,
     TeenLockedOut,
     TeenModeDenied,
@@ -62,8 +62,8 @@ class TeenPasswordRequest(BaseModel):
 
 
 def _validate_allowed_workspaces(uuids: list) -> list[str]:
-    """白名单校验（实现在 core.teen_mode；非法输入转 400）。"""
-    from core.teen_mode import normalize_allowed_workspaces
+    """白名单校验（实现在 core.teen.teen_mode；非法输入转 400）。"""
+    from core.teen.teen_mode import normalize_allowed_workspaces
 
     try:
         return normalize_allowed_workspaces(uuids)

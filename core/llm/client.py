@@ -192,7 +192,7 @@ class LLMClient:
         """上行副本过敏感词替换；无配置时原样返回（不复制、不遍历）。"""
         if not self.sensitive_dir:
             return messages, system
-        from core.sensitive_words import redact_messages
+        from core.security.sensitive_words import redact_messages
 
         return redact_messages(messages, system, self.sensitive_dir)
 

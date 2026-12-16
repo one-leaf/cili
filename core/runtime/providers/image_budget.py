@@ -18,8 +18,8 @@
 
 from __future__ import annotations
 
-from core.image_pipeline import apply_image_budget as _apply_budget
 from core.kernel.turn_context import as_turn_context
+from core.media.image_pipeline import apply_image_budget as _apply_budget
 
 
 def budget_limits(runner) -> dict[str, int]:

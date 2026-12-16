@@ -4,7 +4,11 @@ from __future__ import annotations
 
 import os
 
-from core.image_read import IMAGE_EXTENSIONS, image_bytes_to_result, read_image_file
+from core.media.image_read import (
+    IMAGE_EXTENSIONS,
+    image_bytes_to_result,
+    read_image_file,
+)
 from core.security.tool_gate import PathFence
 from core.tool_limits import READ_MAX_CHARS_PER_LINE, READ_MAX_OUTPUT_TOKENS
 from core.tools.base import Tool

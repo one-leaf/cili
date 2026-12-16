@@ -8,13 +8,13 @@ from __future__ import annotations
 
 from datetime import datetime
 
+from core.media.text_extract import real_user_text
 from core.session.session import (
     MESSAGES_FILE,
     USER_TEXT_SKIP_META,
     read_jsonl,
     read_meta,
 )
-from core.text_extract import real_user_text
 from core.tools.base import Tool
 from core.tools.result import ToolResult
 from core.ws.workspaces import get_workspace_sessions_dir

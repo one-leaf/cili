@@ -2,8 +2,8 @@
 
 from types import SimpleNamespace
 
-from core.media_fetch import InboundMedia
-from core.multimodal import build_attachment_messages, build_user_input
+from core.media.media_fetch import InboundMedia
+from core.media.multimodal import build_attachment_messages, build_user_input
 
 
 def _runner(supports_image=True):

@@ -13,14 +13,14 @@ from __future__ import annotations
 import hashlib
 from pathlib import Path
 
-from core.image_pipeline import (
+from core.kernel.turn_context import as_turn_context
+from core.llm import TextBlock
+from core.llm.types import ImageBlock
+from core.media.image_pipeline import (
     normalize_image_block,
     read_image_budget,
     write_tool_image_sidecar,
 )
-from core.kernel.turn_context import as_turn_context
-from core.llm import TextBlock
-from core.llm.types import ImageBlock
 
 
 def image_settings(runner) -> dict:

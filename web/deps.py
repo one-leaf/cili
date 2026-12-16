@@ -20,7 +20,7 @@ from core.default_sink import bind_default_sink
 from core.paths import global_config_path, project_root
 from core.session.session_registry import registry
 from core.session.session_runner import SessionRunner
-from core.teen_mode import get_teen_mode
+from core.teen.teen_mode import get_teen_mode
 from core.ws.workspace_migration import ensure_default_workspace
 from core.ws.workspaces import (
     find_workspace_entry,
@@ -159,7 +159,7 @@ def teen_guard(action: str, *, hard: bool = False):
         tm.audit("deny", action=action, source="web",
                  ip=request.client.host if request.client else "")
         tm.record_denied(action)
-        from core.teen_mode import deny_message
+        from core.teen.teen_mode import deny_message
         raise HTTPException(status_code=403, detail=deny_message(action))
     return _dep
 

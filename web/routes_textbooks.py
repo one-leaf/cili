@@ -14,7 +14,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 
-from core.teen_mode import get_teen_mode
+from core.teen.teen_mode import get_teen_mode
 from core.textbooks import (
     OfficialBook,
     TextbookDownloadError,

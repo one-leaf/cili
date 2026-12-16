@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from core.interfaces.common.ask_user import resolve_answer
-from core.multimodal import build_attachment_messages, build_user_input
+from core.media.multimodal import build_attachment_messages, build_user_input
 from core.session.session_registry import registry
 from core.turn.turn_dispatch import execute_turn, prepare_turn
 

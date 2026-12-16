@@ -19,8 +19,8 @@ import os
 import re
 from dataclasses import dataclass
 
+from core.approval.permission_settings import PermissionConfig
 from core.fs_utils import is_path_within, os_temp_root, path_key
-from core.permission_settings import PermissionConfig
 from core.security.command_lexer import shell_parse_ok
 from core.security.permission_rules import (
     PermissionRules,

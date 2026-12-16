@@ -412,7 +412,7 @@ def migrate_mcp_servers_to_workspace(global_config_path: Path,
     if not isinstance(servers, dict) or not servers:
         return False
 
-    from core.mcp_store import MCP_DIRNAME, validate_server_name
+    from core.mcp.mcp_store import MCP_DIRNAME, validate_server_name
 
     # 目标：Default 工作区（索引缺失时按约定兜底到默认父目录）
     default_uuid = ""
@@ -506,7 +506,7 @@ def migrate_permissions_to_workspaces(global_config_path: Path,
     if permissions.get("_migrated_workspace_scope") is True:
         return False
 
-    from core.permission_settings import PermissionConfig
+    from core.approval.permission_settings import PermissionConfig
     from core.security.permission_rules import (
         PermissionRules,
         new_rule_id,

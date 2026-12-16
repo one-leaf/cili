@@ -17,8 +17,8 @@ from types import SimpleNamespace
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 
+from core.approval.permission_settings import PRESET_META, PRESETS, PermissionConfig
 from core.config import load_global_config
-from core.permission_settings import PRESET_META, PRESETS, PermissionConfig
 from core.security.permission_rules import PermissionRules
 from core.security.workspace_permission import (
     describe_workspace_permission,

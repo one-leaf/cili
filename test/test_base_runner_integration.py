@@ -153,7 +153,7 @@ class TestMasterAgentIntegration:
 
         assert len(agent2.messages) == msg_count_1
 
-        from core.text_extract import real_user_text
+        from core.media.text_extract import real_user_text
         assert any("pineapple" in real_user_text(m) for m in agent2.messages)
         agent2.cleanup()
 

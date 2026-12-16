@@ -12,8 +12,8 @@ from core.config import load_config
 from core.cron.model import Job, JobState, RunResult
 from core.cron.runtime import cron_run_active
 from core.cron.sessions import ensure_cron_session
+from core.media.text_extract import message_text
 from core.paths import SYSTEM_WORKSPACE_UUID
-from core.text_extract import message_text
 from core.ws.workspaces import get_workspace_cwd
 
 if TYPE_CHECKING:  # 仅类型标注：SessionRunner 在装配点按需延迟导入

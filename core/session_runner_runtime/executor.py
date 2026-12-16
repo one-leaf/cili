@@ -26,12 +26,6 @@ from core.compression import (
     truncate_middle_with_offset,
     truncate_result,
 )
-from core.image_pipeline import (
-    collect_current_turn_image_keys,
-    collect_image_keys,
-    image_ref_text,
-    project_images_for_request,
-)
 from core.kernel import RequestSpec
 from core.kernel.turn_context import as_turn_context
 from core.llm import (
@@ -43,6 +37,13 @@ from core.llm import (
     classify_llm_error,
 )
 from core.llm.types import ImageBlock
+from core.media.image_pipeline import (
+    collect_current_turn_image_keys,
+    collect_image_keys,
+    image_ref_text,
+    project_images_for_request,
+)
+from core.media.text_extract import real_user_text
 from core.runtime.providers import (
     compaction,
     image_budget,
@@ -51,7 +52,6 @@ from core.runtime.providers import (
 )
 from core.session.session import INTERNAL_META_FIELDS as INTERNAL_META
 from core.session.session import USER_TEXT_SKIP_META, generate_short_id
-from core.text_extract import real_user_text
 from core.time_utils import now_str
 from core.tool_limits import LARGE_OUTPUT_EXTERNALIZE_BYTES
 from core.tools.base import Tool

@@ -352,7 +352,7 @@ class TestPrepareTurn:
 
     def test_answer_to_pending_ask_user_is_resume_mode(self, runner):
         """有占位 ask_user 时，用户输入被当作「其他」回复注入，走 resume。"""
-        from core.approval_cards import find_pending_ask_user
+        from core.approval.approval_cards import find_pending_ask_user
 
         ask_id = "tu_ask_1"
         runner.session.add_message(
@@ -395,7 +395,7 @@ class TestPrepareTurn:
     def test_execute_turn_skips_hooks_while_pending_card(self, runner, monkeypatch):
         """审批/ask_user 暂停不是回合结束：仍有待答卡片时不跑收尾钩子。"""
         from core.turn import turn_dispatch
-        from core.approval_cards import find_pending_ask_user
+        from core.approval.approval_cards import find_pending_ask_user
         from core.turn.turn_dispatch import PreparedTurn
 
         called = []

@@ -4,7 +4,7 @@ from datetime import datetime, timedelta
 
 import pytest
 
-from core.teen_mode import (
+from core.teen.teen_mode import (
     SCOPE_GLOBAL,
     TeenLockedOut,
     TeenModeDenied,
@@ -360,7 +360,7 @@ class TestModuleSingleton:
     """模块级单例与 guard_or_raise。"""
 
     def test_guard_or_raise_uses_singleton(self, teen):
-        from core.teen_mode import get_teen_mode, guard_or_raise, set_teen_mode
+        from core.teen.teen_mode import get_teen_mode, guard_or_raise, set_teen_mode
 
         assert get_teen_mode() is teen
         teen.enable("parent123")
@@ -369,7 +369,7 @@ class TestModuleSingleton:
         set_teen_mode(None)
 
     def test_guard_or_raise_disabled_passes(self, teen):
-        from core.teen_mode import guard_or_raise
+        from core.teen.teen_mode import guard_or_raise
 
         # 必须注入临时单例：直连真实状态文件的话，开发机若开着青少年模式
         # （data/cili/teen_mode.json enabled=true）此测试就会假失败
@@ -380,7 +380,7 @@ class TestTeenReadScope:
     def test_outside_denied_but_cili_core_allowed(self, teen):
         """青少年模式：工作区外拒绝，但 cili 自身代码（core/）始终可读。"""
         from core.config import PROJECT_ROOT
-        from core.teen_mode import teen_read_allowed
+        from core.teen.teen_mode import teen_read_allowed
 
         teen.enable("parent123")
         not_inside = lambda _path: False

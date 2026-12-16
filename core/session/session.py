@@ -36,9 +36,9 @@ from core.fs_utils import (
     keyed_lock,
     load_json_or_backup,
 )
+from core.media.text_extract import real_user_text
 from core.session import session_format
-from core.teen_mode import guard_or_raise
-from core.text_extract import real_user_text
+from core.teen.teen_mode import guard_or_raise
 from core.time_utils import now_str
 
 # exec_id 白名单：只允许字母、数字、下划线、短横线，防止路径穿越
@@ -325,7 +325,7 @@ def delete_session_dir(sessions_dir: Path, session_id: str) -> None:
     重建为空会话）。
 
     Raises:
-        core.teen_mode.TeenModeDenied: 青少年模式开启时
+        core.teen.teen_mode.TeenModeDenied: 青少年模式开启时
     """
     guard_or_raise("session_delete", hard=True, target=session_id)
     session_dir = Path(sessions_dir) / session_id

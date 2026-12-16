@@ -10,7 +10,7 @@ from unittest.mock import MagicMock, patch
 
 from core.session.session_runner import SessionRunner
 from core.session_runner_runtime.loop import LoopTurnState, PhaseMachine
-from core.untrusted import TRUSTED_COMMAND_HEADER, split_inbox_messages
+from core.security.untrusted import TRUSTED_COMMAND_HEADER, split_inbox_messages
 
 
 class TestLoopRepetitionExempt:
@@ -424,7 +424,7 @@ class TestSessionNotificationInjection:
     def test_drain_parent_command_trusted_sibling_command_untrusted(self):
         """装配层验证：父会话 command 走可信头，兄弟会话 command 仍包不可信边界。"""
         from core.agent_mailbox import get_agent_mailbox
-        from core.untrusted import UNTRUSTED_DATA_BEGIN
+        from core.security.untrusted import UNTRUSTED_DATA_BEGIN
 
         worker = _make_agent(role="lite", task="跑任务", exec_id="exec_trust",
                              master_session_id="master-x")

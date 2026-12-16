@@ -10,12 +10,12 @@ from __future__ import annotations
 import logging
 import os
 
+from core.approval.permission_settings import PermissionConfig
 from core.fs_utils import (  # noqa: F401 —— is_path_within 供既有测试导入
     is_path_within,
     normalize_bash_path,
     os_temp_root,
 )
-from core.permission_settings import PermissionConfig
 from core.security.path_target import OP_DELETE, OP_READ, OP_WRITE, PathTarget  # noqa: F401 —— 兼容旧导入
 from core.security.permission_policy import PermissionResolver
 from core.security.teen_paths import teen_path_verdict
@@ -92,7 +92,7 @@ class PathPolicy:
         if target.resolved is not None and teen_path_verdict(target.resolved, target.op) == "deny":
             return "deny"
 
-        from core.teen_mode import get_teen_mode
+        from core.teen.teen_mode import get_teen_mode
 
         tm = get_teen_mode()
         teen_locked = tm.is_enabled() and tm.approval_strict() and not tm.is_unlocked()
@@ -118,7 +118,7 @@ class PathPolicy:
 
     def read_status(self, resolved: str | None, tool: str = "*", raw: str = "") -> str:
         """读取状态：allow / approved / needs_approval / deny。"""
-        from core.teen_mode import teen_read_allowed
+        from core.teen.teen_mode import teen_read_allowed
 
         if resolved is not None and not teen_read_allowed(
             resolved, is_inside=self.is_inside

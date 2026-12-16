@@ -9,8 +9,8 @@ from pathlib import Path
 import httpx
 import pytest
 
-import core.media_fetch as mf
-from core.media_fetch import check_download_url, classify, download_to_uploads
+import core.media.media_fetch as mf
+from core.media.media_fetch import check_download_url, classify, download_to_uploads
 
 
 @pytest.fixture

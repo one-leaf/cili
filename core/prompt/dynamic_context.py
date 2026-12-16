@@ -340,7 +340,7 @@ def prepare_turn_boundary(runner) -> None:
     if not (meta.get("dynamic_context") or meta.get("scope") == "turn"
             or any(meta.get(key) for key in event_keys)):
         return
-    from core.text_extract import message_text
+    from core.media.text_extract import message_text
 
     text = message_text(last.get("content")).strip()
     last.setdefault("_meta", {})["valid"] = False

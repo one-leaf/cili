@@ -107,8 +107,8 @@ _SERVICES: tuple[_LifecycleEntry, ...] = (
     ),
     _LifecycleEntry(
         "审批看门狗",
-        start=_lazy("core.approval_watchdog", "start_approval_watchdog"),
-        stop=_lazy("core.approval_watchdog", "stop_approval_watchdog"),
+        start=_lazy("core.approval.approval_watchdog", "start_approval_watchdog"),
+        stop=_lazy("core.approval.approval_watchdog", "stop_approval_watchdog"),
     ),
     _LifecycleEntry(
         "QQ 接入端",
@@ -137,7 +137,7 @@ _SERVICES: tuple[_LifecycleEntry, ...] = (
 _STOP_ONLY_SERVICES: tuple[_LifecycleEntry, ...] = (
     _LifecycleEntry(
         "MCP provider",
-        stop=_lazy("core.mcp_client", "stop_mcp_provider"),
+        stop=_lazy("core.mcp.mcp_client", "stop_mcp_provider"),
     ),
     _LifecycleEntry(
         "流式线程池",

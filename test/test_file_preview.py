@@ -159,7 +159,7 @@ class TestPreviewEndpoint(_Base):
         (ws_dir / "a.md").write_text("x", encoding="utf-8")
         teen.enable("123456", policy={"allowed_workspaces": []})
 
-        from core.teen_mode import TeenModeDenied
+        from core.teen.teen_mode import TeenModeDenied
 
         with pytest.raises(TeenModeDenied):
             self._call("a.md")

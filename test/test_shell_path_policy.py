@@ -466,7 +466,7 @@ class TestReadTargetPolicy:
     """命令裁决里读目标按 outside.read 生效（此前 shell 读完全不判）。"""
 
     def _policy(self, tmp_path, outside_read="ask"):
-        from core.permission_settings import PermissionConfig
+        from core.approval.permission_settings import PermissionConfig
         from core.security.permission_policy import PermissionResolver
 
         return PermissionResolver(
@@ -519,7 +519,7 @@ class TestReadTargetPolicy:
             '"match":{"type":"exact","value":"cat $HOME/x"}}],"constraints":[]}',
             encoding="utf-8",
         )
-        from core.permission_settings import PermissionConfig
+        from core.approval.permission_settings import PermissionConfig
         from core.security.permission_policy import PermissionResolver
 
         policy = PermissionResolver(

@@ -265,7 +265,7 @@ def start_core_services() -> None:
     # 青少年模式：状态由 TeenModeManager 按需读文件（指纹缓存热重载），
     # 这里只做启动审计——检测「由开启变为关闭/文件丢失」的外部干预路径。
     try:
-        from core.teen_mode import get_teen_mode
+        from core.teen.teen_mode import get_teen_mode
         get_teen_mode().check_startup_state()
     except Exception as e:
         logger.warning(f"Teen mode startup check failed (ignored): {e}")

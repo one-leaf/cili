@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import json
 from core.migrations.steps import migrate_permissions_to_workspaces
-from core.permission_settings import PermissionConfig
+from core.approval.permission_settings import PermissionConfig
 from core.security.permission_rules import PermissionRules
 
 

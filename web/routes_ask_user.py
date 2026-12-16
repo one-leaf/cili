@@ -7,10 +7,10 @@ import logging
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
-from core.approval_cards import apply_answer, classify_pending
+from core.approval.approval_cards import apply_answer, classify_pending
 from core.session.session import session_key
 from core.session.session_owner import is_mine, owner_label
-from core.teen_mode import get_teen_mode
+from core.teen.teen_mode import get_teen_mode
 from core.turn.turn_dispatch import PreparedTurn
 from web.deps import (
     _claim_session_run,

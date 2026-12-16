@@ -27,7 +27,7 @@ import json
 
 import pytest
 
-from core.permission_settings import PermissionConfig
+from core.approval.permission_settings import PermissionConfig
 from core.security.permission_policy import PermissionResolver
 from core.security.permission_rules import PermissionRules
 from core.tools.permission import META_KEY, PermissionStore

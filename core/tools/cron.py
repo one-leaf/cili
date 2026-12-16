@@ -180,7 +180,7 @@ class CronTool(Tool):
                 error=True,
             )
 
-        from core.teen_mode import get_teen_mode
+        from core.teen.teen_mode import get_teen_mode
 
         tm = get_teen_mode()
         if action in ("create", "copy", "update", "delete", "enable", "disable") \

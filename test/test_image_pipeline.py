@@ -9,7 +9,7 @@ pytest.importorskip("PIL")
 
 from PIL import Image
 
-from core.image_pipeline import (
+from core.media.image_pipeline import (
     apply_image_budget,
     ensure_user_image_meta,
     image_ref_text,

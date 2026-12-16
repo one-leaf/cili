@@ -20,11 +20,11 @@ from core.config import (
     save_global_config,
 )
 from core.llm.server_presets import preset_headers, preset_payloads
-from core.mcp_client import get_provider
-from core.mcp_store import load_mcp_servers, save_mcp_servers, validate_server_name
+from core.mcp.mcp_client import get_provider
+from core.mcp.mcp_store import load_mcp_servers, save_mcp_servers, validate_server_name
 from core.paths import global_config_path
 from core.stream_executor import get_stream_executor
-from core.teen_mode import deny_message, get_teen_mode
+from core.teen.teen_mode import deny_message, get_teen_mode
 from web.deps import (
     reload_all_runners,
     require_workspace_data_dir,

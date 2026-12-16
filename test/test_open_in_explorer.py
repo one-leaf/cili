@@ -154,7 +154,7 @@ class TestOpenInExplorer:
         _prepare(tmp_path, monkeypatch)
         teen.enable("123456", policy={"allowed_workspaces": []})
 
-        from core.teen_mode import TeenModeDenied
+        from core.teen.teen_mode import TeenModeDenied
         with pytest.raises(TeenModeDenied):
             _call("")
         assert popen_calls == []

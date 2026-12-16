@@ -769,7 +769,7 @@ class Loop:
 
     def _last_assistant_text(self) -> str:
         """最近一条非空 assistant 纯文本（收尾交接的兜底摘要）。"""
-        from core.text_extract import message_text
+        from core.media.text_extract import message_text
 
         for msg in reversed(self.runner.messages):
             if msg.get("role") != "assistant":

@@ -22,14 +22,19 @@ from pathlib import Path
 from typing import Callable
 
 from core.agent_stats import AgentStats
-from core.approval_cards import ABORT_LABEL, APPROVE_LABEL, REJECT_LABEL, REMEMBER_LABEL
+from core.approval.approval_cards import (
+    ABORT_LABEL,
+    APPROVE_LABEL,
+    REJECT_LABEL,
+    REMEMBER_LABEL,
+)
+from core.approval.permission_settings import get_permission_config
 from core.config import Config
 from core.interface_profile import resolve_profile
 from core.kernel import Abort, Reject
 from core.llm import create_llm_client
 from core.llm import deepseek_capabilities as capabilities
 from core.output_sink import OutputSink, layer_sink
-from core.permission_settings import get_permission_config
 from core.prompt import dynamic_context
 from core.prompt.prompt_builder import (
     USER_LAYER_GENERATORS,
@@ -527,17 +532,17 @@ class SessionRunner(BaseSessionRunner):
         # provider 内部对配置签名做 diff，签名未变化不重连，每次 rebuild 开销很小。
         # 青少年模式：外部 MCP 工具不经过 cili 的路径/审批管道，是绕过旁路，
         # 默认禁用（解锁窗口内可用）。裁剪在重建时做，回合中不重挂。
-        from core.teen_mode import get_teen_mode
+        from core.teen.teen_mode import get_teen_mode
         from core.tools.mcp import MCPToolWrapper
         teen = get_teen_mode()
         teen_mcp_denied = (teen.is_enabled()
                            and (teen.policy().get("mcp_tools") or "deny") == "deny"
                            and not teen.is_unlocked())
         if getattr(self.role_cfg, "mcp", False) and not teen_mcp_denied:
-            from core.mcp_store import load_mcp_servers
+            from core.mcp.mcp_store import load_mcp_servers
             mcp_servers = load_mcp_servers(self.workspace_uuid)
             if mcp_servers:
-                from core.mcp_client import get_provider
+                from core.mcp.mcp_client import get_provider
                 provider = get_provider()
                 provider.ensure_connected(self.workspace_uuid, mcp_servers)
                 wrappers = provider.get_wrappers(self.workspace_uuid)
@@ -1301,7 +1306,7 @@ class SessionRunner(BaseSessionRunner):
         result = self._execute_tool("ask_user", ask_input, ask_id)
         # 审批载荷挂在占位 tool_result 上（_meta 发给 LLM 前会被剥除）：
         # 视觉上仍是 ask_user 卡，语义上可被前端/看门狗识别为审批。
-        from core.approval_cards import APPROVAL_META_KEY
+        from core.approval.approval_cards import APPROVAL_META_KEY
         result.setdefault("_meta", {}).update({
             "kind": "approval",
             APPROVAL_META_KEY: pending_payload,
@@ -1320,7 +1325,7 @@ class SessionRunner(BaseSessionRunner):
         if self._mode != "interactive":
             return 0
         try:
-            from core.approval_cards import settle_expired_approvals
+            from core.approval.approval_cards import settle_expired_approvals
             settled = settle_expired_approvals(
                 self.session, permission_store=self.permission_store)
         except Exception as e:  # noqa: BLE001 —— 结算失败不能阻断回合启动
@@ -1418,7 +1423,7 @@ class SessionRunner(BaseSessionRunner):
         未传时沿用最近一次驱动接口（见 :meth:`_resume_interface`）。
         """
         try:
-            from core.approval_cards import find_pending_ask_user
+            from core.approval.approval_cards import find_pending_ask_user
             if find_pending_ask_user(self.session):
                 logger.info("[SessionRunner] 有待答复卡片，忽略通知恢复")
                 return
@@ -1445,7 +1450,7 @@ class SessionRunner(BaseSessionRunner):
         # 有未答复的 ask_user/审批占位：回合处于「等待外部输入」，通知不能
         # 抢先恢复循环（否则模型会在卡片未答时继续执行）。
         try:
-            from core.approval_cards import find_pending_ask_user
+            from core.approval.approval_cards import find_pending_ask_user
             if find_pending_ask_user(self.session):
                 return
         except Exception:  # noqa: BLE001 —— 检查失败按可恢复处理（与旧行为一致）

@@ -14,13 +14,13 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
 import core.session.session_control as session_control
-from core.approval_cards import find_pending_ask_user
+from core.approval.approval_cards import find_pending_ask_user
 from core.attachment_context import attachment_messages
 from core.compression import count_messages_tokens, count_prompt_overhead
 from core.config import load_config
 from core.editor_context import expand_file_mentions
 from core.event_bus import get_event_bus
-from core.image_pipeline import (
+from core.media.image_pipeline import (
     DEFAULT_MAX_BYTES,
     ensure_user_image_meta,
     normalize_base64_image,
@@ -43,7 +43,7 @@ from core.session_runner_runtime.executor import (
     estimate_request_body_size,
 )
 from core.stream_executor import get_stream_executor
-from core.teen_mode import TeenModeDenied, get_teen_mode
+from core.teen.teen_mode import TeenModeDenied, get_teen_mode
 from core.tool_output import read_tool_output_chunk, resolve_tool_results_for_context
 from core.turn.turn_dispatch import PreparedTurn, prepare_turn
 from core.turn.turn_queue import QueuedTurn, QueueError, merge_queued_turns, turn_queue

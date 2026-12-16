@@ -63,7 +63,7 @@ def test_permission_gate_produces_approval_kind(tmp_path):
     old = {k: os.environ.get(k) for k in ("TMP", "TEMP")}
     os.environ["TMP"] = os.environ["TEMP"] = str(iso)
     try:
-        from core.permission_settings import PermissionConfig
+        from core.approval.permission_settings import PermissionConfig
         from core.security.permission_policy import PermissionResolver
         from core.tools.permission import PermissionStore
         from core.tools.write import WriteTool

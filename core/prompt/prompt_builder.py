@@ -221,7 +221,7 @@ This environment is running in a restricted mode for a minor user.
 
 def _gen_teen_mode(block: dict, runner) -> str:
     """teen_mode 块：模式开启且策略允许时返回约束文本，否则空（不占位）。"""
-    from core.teen_mode import get_teen_mode
+    from core.teen.teen_mode import get_teen_mode
 
     tm = get_teen_mode()
     if not tm.is_enabled() or not tm.policy().get("prompt_block"):

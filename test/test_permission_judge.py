@@ -4,7 +4,7 @@
 import json
 from types import SimpleNamespace
 
-from core.permission_settings import PermissionConfig
+from core.approval.permission_settings import PermissionConfig
 from core.security.permission_judge import (
     JudgeConfigError,
     JudgeDecision,

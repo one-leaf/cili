@@ -11,7 +11,7 @@ from core.tools import mail as mail_mod
 from core.tools.mail import MailTool, accounts_for_workspace, usable_accounts
 from core.tools.permission import META_KEY
 from core.tools.result import Await
-from core.untrusted import UNTRUSTED_DATA_BEGIN
+from core.security.untrusted import UNTRUSTED_DATA_BEGIN
 
 
 def _account(**overrides) -> EmailConfig:

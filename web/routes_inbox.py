@@ -27,7 +27,7 @@ MAX_PAGE_SIZE = 200
 
 def _allowed_workspace_uuids() -> frozenset[str] | None:
     """青少年模式下的可见工作区集合；未开启返回 None（不过滤）。"""
-    from core.teen_mode import get_teen_mode
+    from core.teen.teen_mode import get_teen_mode
 
     teen = get_teen_mode()
     if not teen.is_enabled():

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from core.text_extract import message_text
+from core.media.text_extract import message_text
 
 HANDOFF_TEMPLATE = """请把上面的对话压缩成一份交接文档，供一个新的 Agent 接手继续执行。
 只输出结构化内容，不要附上原始对话或额外解释。用中文输出。

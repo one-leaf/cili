@@ -161,7 +161,7 @@ def tools(test_workspace):
     """
     # 使用测试专用 UUID，避免创建 "default" 目录
     test_uuid = "test-workspace"
-    from core.permission_settings import PermissionConfig
+    from core.approval.permission_settings import PermissionConfig
     from core.security.permission_policy import PermissionResolver
     from core.security.permission_state import PermissionStore
 
@@ -254,7 +254,7 @@ def isolated_teen(tmp_path):
     青少年模式默认读真实 data/cili/teen_mode.json，测试必须隔离（autouse：
     任何用例都不会误碰真实状态）；用后 set_teen_mode(None) 恢复懒加载单例。
     """
-    from core.teen_mode import TeenModeManager, set_teen_mode
+    from core.teen.teen_mode import TeenModeManager, set_teen_mode
 
     manager = TeenModeManager(
         state_path=tmp_path / "teen_mode.json",

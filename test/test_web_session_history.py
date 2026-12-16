@@ -145,7 +145,7 @@ def test_multimodal_result_text_plain_json_passthrough():
 
 def test_build_history_view_strips_inline_base64():
     """老会话 jsonl 里内联的图片 base64 不下发：只留工作区相对路径。"""
-    from core.image_pipeline import build_history_view
+    from core.media.image_pipeline import build_history_view
 
     messages = [
         {"role": "user", "content": [
@@ -178,7 +178,7 @@ def test_build_history_view_strips_inline_base64():
 
 def test_build_history_view_tool_result_images_use_image_refs():
     """tool_result 内嵌图片按 image_refs 顺序拿路径，base64 同样剔除。"""
-    from core.image_pipeline import build_history_view
+    from core.media.image_pipeline import build_history_view
 
     messages = [{"role": "user", "content": [{
         "type": "tool_result", "tool_use_id": "t1",

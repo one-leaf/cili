@@ -15,7 +15,7 @@ import logging
 
 from core.kernel import PRE_STEP_NOTIFICATIONS, HookBus
 from core.kernel.turn_context import as_turn_context
-from core.untrusted import (
+from core.security.untrusted import (
     TRUSTED_COMMAND_HEADER,
     UNTRUSTED_DATA_BEGIN,
     UNTRUSTED_DATA_END,

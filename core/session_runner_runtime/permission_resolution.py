@@ -7,8 +7,8 @@ from __future__ import annotations
 
 import logging
 
+from core.approval.permission_settings import PermissionConfig, get_permission_config
 from core.kernel.turn_context import as_turn_context
-from core.permission_settings import PermissionConfig, get_permission_config
 from core.security.permission_judge import JudgeDecision
 from core.security.permission_rules import build_granted_rule, implied_path_rules
 from core.security.permission_state import append_permission_audit, audit_action_fields
@@ -54,7 +54,7 @@ def resolve_permission_results(runner, results: list[dict], tool_calls: list,
     cfg = getattr(runner, "permission_cfg", None)
     if cfg is None:
         cfg = get_permission_config(runner.config) if getattr(runner, "config", None) is not None else PermissionConfig()
-    from core.teen_mode import get_teen_mode
+    from core.teen.teen_mode import get_teen_mode
 
     teen = get_teen_mode()
     teen_active = teen.is_enabled() and teen.approval_strict()

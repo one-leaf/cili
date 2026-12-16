@@ -11,7 +11,7 @@ from core.compression import (
     truncate_middle,
     truncate_result,
 )
-from core.image_pipeline import ui_image_content
+from core.media.image_pipeline import ui_image_content
 from core.session.session import (
     SessionStore,
     is_ui_history_message,
@@ -23,7 +23,7 @@ _UI_TOOL_RESULT_MAX_CHARS = 20_000
 _UI_TOOL_RESULT_TRUNCATED_TOKENS = 2_000
 def _is_workflow_step_prompt(content) -> bool:
     """工作流步骤的 user 提示词（由 WorkflowRunner 生成）；兼容旧版前缀。"""
-    from core.text_extract import message_text
+    from core.media.text_extract import message_text
     text = message_text(content, strip=False).strip()
     return (text.startswith("# 工作流「") or text.startswith("# 工作流\"")
             or text.startswith("# 任务「") or text.startswith("# 任务\""))

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 
-from core.sensitive_words import load_rules, read_config, write_config
+from core.security.sensitive_words import load_rules, read_config, write_config
 
 
 def _write(path, data):

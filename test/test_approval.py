@@ -13,7 +13,7 @@ import os
 
 import pytest
 
-from core.permission_settings import PermissionConfig
+from core.approval.permission_settings import PermissionConfig
 from core.security.permission_policy import PermissionResolver
 from core.security.permission_rules import (
     PermissionRules,
@@ -258,7 +258,7 @@ class TestReadonlyWhitelist:
 
     def test_decision_text_only_accepts_explicit_labels(self):
         """P2-11：普通指令不能被待答审批卡的「未知文本=拒绝」吞掉。"""
-        from core.approval_cards import is_decision_text
+        from core.approval.approval_cards import is_decision_text
         from core.tools.permission import APPROVE_LABEL, REJECT_LABEL
 
         assert is_decision_text(APPROVE_LABEL)
@@ -270,7 +270,7 @@ class TestReadonlyWhitelist:
         """P2-12：结算旧卡片时只按卡片自身的 decision_id，不施加到更新的 pending。"""
         from types import SimpleNamespace
 
-        from core.approval_cards import apply_answer
+        from core.approval.approval_cards import apply_answer
         from core.tools.permission import PermissionStore
 
         tool_use_id = "call_x"

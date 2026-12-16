@@ -1,0 +1,231 @@
+"""图片块视图与引用文本：键、UI 视图、历史视图、引用化。
+
+从 ``image_pipeline`` 拆出（定位/引用纯逻辑）。
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+_MIME_EXTS = {
+    "image/png": ".png",
+    "image/jpeg": ".jpg",
+    "image/jpg": ".jpg",
+    "image/webp": ".webp",
+    "image/gif": ".gif",
+    "image/bmp": ".bmp",
+    "image/svg+xml": ".svg",
+}
+
+# 服务端硬限制（以 base64 字符串长度计）：单图 ≤5MB。
+MAX_INLINE_BASE64_BYTES = 5 * 1024 * 1024
+# DeepSeek 请求图目标（deepseek-harness）：
+# - 单图编码目标 2 MiB（DEFAULT_REQUEST_IMAGE_MAX_BYTES）
+# - 单请求 ≥15 张图时 provider 单边上限 4096px（REQUEST_IMAGE_MAX_DIMENSION）；
+#   统一按 4096 归一化，保证图片数量变化不改变投影结果。
+DEFAULT_MAX_DIMENSION = 4096
+DEFAULT_MAX_BYTES = 2 * 1024 * 1024  # 2 MiB（原始编码字节）
+DEFAULT_JPEG_QUALITY = 85
+
+
+def read_image_budget(config) -> tuple[int, int, int]:
+    """读取 ``config.images`` 的 ``(max_dimension, target_bytes, jpeg_quality)``。"""
+    images_cfg = getattr(config, "images", None)
+    max_dimension = int(
+        getattr(images_cfg, "max_dimension", DEFAULT_MAX_DIMENSION) or DEFAULT_MAX_DIMENSION
+    )
+    request_target = int(
+        getattr(images_cfg, "request_image_max_bytes", DEFAULT_MAX_BYTES) or DEFAULT_MAX_BYTES
+    )
+    target_bytes = max(1, min(request_target, DEFAULT_MAX_BYTES))
+    jpeg_quality = int(
+        getattr(images_cfg, "jpeg_quality", DEFAULT_JPEG_QUALITY) or DEFAULT_JPEG_QUALITY
+    )
+    return max_dimension, target_bytes, jpeg_quality
+
+
+def _ext_for_mime(mime: str) -> str:
+    return _MIME_EXTS.get((mime or "").split(";", 1)[0].strip().lower(), ".img")
+
+
+def _block_meta(block: dict[str, Any]) -> dict[str, Any]:
+    meta = block.get("_meta")
+    return dict(meta) if isinstance(meta, dict) else {}
+
+
+def _merged_image_meta(
+    block: dict[str, Any],
+    parent_meta: dict[str, Any] | None = None,
+    image_index: int | None = None,
+) -> dict[str, Any]:
+    meta = _block_meta(block)
+    if parent_meta and image_index is not None:
+        refs = parent_meta.get("image_refs") or []
+        if isinstance(refs, list) and image_index < len(refs) and isinstance(refs[image_index], dict):
+            meta = {**meta, **refs[image_index]}
+        # 内嵌图片的回合归属挂在父 tool_result 上（image_refs 条目里没有）。
+        # 不继承会让当前回合刚读的图片被 _should_reference 判成历史图、
+        # 投影成引用文本 —— 模型看不到 read 返回的图。
+        if not meta.get("turn_id") and parent_meta.get("turn_id"):
+            meta["turn_id"] = parent_meta["turn_id"]
+    return meta
+
+
+def image_key(block: dict[str, Any], parent_meta: dict[str, Any] | None = None,
+              image_index: int | None = None) -> str:
+    """稳定图片 key：优先 path，其次 block id。"""
+    meta = _merged_image_meta(block, parent_meta, image_index)
+    return str(meta.get("path") or block.get("id") or "")
+
+
+def image_ref_text(block_or_meta: dict[str, Any], parent_meta: dict[str, Any] | None = None,
+                   image_index: int | None = None) -> str:
+    """生成模型可见的图片引用文本。"""
+    if "type" in block_or_meta or "source" in block_or_meta:
+        meta = _merged_image_meta(block_or_meta, parent_meta, image_index)
+    else:
+        meta = dict(block_or_meta or {})
+    path = str(meta.get("path") or "").strip()
+    media_type = str(meta.get("media_type") or "").strip()
+    width = meta.get("width")
+    height = meta.get("height")
+    if not path:
+        return "[image ref unavailable: historical image has no saved path; ask the user to re-attach if needed]"
+    dims = ""
+    if isinstance(width, int) and isinstance(height, int) and width > 0 and height > 0:
+        dims = f"; {width}x{height}"
+    mt = f"; {media_type}" if media_type else ""
+    return f'[image ref: {path}{mt}{dims}; use read("{path}") to view again]'
+
+
+def _text_ref_block(block: dict[str, Any], parent_meta: dict[str, Any] | None = None,
+                    image_index: int | None = None) -> dict[str, Any]:
+    ref = image_ref_text(block, parent_meta, image_index)
+    return {"type": "text", "id": block.get("id", ""), "text": ref}
+
+
+def _ui_image_block(block: dict[str, Any]) -> dict[str, Any]:
+    """图片块 → UI 视图块：只留路径与类型，base64 不下发。
+
+    ``_meta.path`` 是工作区可相对路径，前端走工作区文件接口按需加载缩略图；
+    老会话图片没有落盘路径时 path 为空，前端只显示占位。
+    """
+    meta = _block_meta(block)
+    source = block.get("source") if isinstance(block.get("source"), dict) else {}
+    path = str(meta.get("path") or "")
+    media_type = str(meta.get("media_type") or source.get("media_type") or "")
+    return {
+        "type": "image",
+        "id": block.get("id", ""),
+        "source": {"type": "path" if path else "missing", "media_type": media_type},
+        "_meta": {"path": path, "media_type": media_type},
+    }
+
+
+def ui_image_content(content: Any) -> Any:
+    """把消息 content 里的内联图片替换为路径视图；其它块原样返回。"""
+    if not isinstance(content, list):
+        return content
+    new_blocks: list[Any] = []
+    changed = False
+    for block in content:
+        if not isinstance(block, dict):
+            new_blocks.append(block)
+            continue
+        if block.get("type") == "image":
+            new_blocks.append(_ui_image_block(block))
+            changed = True
+            continue
+        if block.get("type") == "tool_result" and isinstance(block.get("content"), list):
+            parent_meta = _block_meta(block)
+            nested: list[Any] = []
+            nested_changed = False
+            image_index = 0
+            for sub in block["content"]:
+                if isinstance(sub, dict) and sub.get("type") == "image":
+                    refs = parent_meta.get("image_refs")
+                    ref = refs[image_index] if (
+                        isinstance(refs, list) and image_index < len(refs)
+                        and isinstance(refs[image_index], dict)) else None
+                    image_index += 1
+                    inner = _ui_image_block(sub)
+                    # 工具图路径挂在父 tool_result 的 image_refs 上（按顺序对应）
+                    if not inner["_meta"]["path"] and ref and ref.get("path"):
+                        inner["_meta"]["path"] = str(ref["path"])
+                        inner["source"]["type"] = "path"
+                    nested.append(inner)
+                    nested_changed = True
+                else:
+                    nested.append(sub)
+            if nested_changed:
+                new_blocks.append({**block, "content": nested})
+                changed = True
+                continue
+        new_blocks.append(block)
+    return new_blocks if changed else content
+
+
+def build_history_view(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """UI 历史视图：内联 base64 图片替换为路径视图（磁盘文件保持原样）。
+
+    默认图片策略之前写下的会话把图片 base64 直接内联在 jsonl 里，单个会话能到
+    几十 MB；每次打开会话 / 回合结束重载都要把整段 base64 下发并重解码。
+    这里只改下发给前端的视图，不重写用户数据。
+    """
+    out: list[dict[str, Any]] = []
+    for msg in messages:
+        content = msg.get("content")
+        new_content = ui_image_content(content)
+        out.append(msg if new_content is content else {**msg, "content": new_content})
+    return out
+
+
+def collect_image_keys(
+    messages: list[dict[str, Any]], *, turn_id: str | None = None
+) -> list[str]:
+    """按出现顺序收集仍内联的图片稳定 key（path 优先，其次 block id）。
+
+    ``turn_id`` 非空时只收该回合；``None`` 时收全部（80% 图片降级用）。
+    顶层 image 块与 tool_result 内嵌图片统一计入；空 key 跳过。
+    """
+    keys: list[str] = []
+    for msg in messages:
+        content = msg.get("content")
+        if not isinstance(content, list):
+            continue
+        for block in content:
+            if not isinstance(block, dict):
+                continue
+            if block.get("type") == "image":
+                meta = _block_meta(block)
+                if turn_id is None or str(meta.get("turn_id") or "") == turn_id:
+                    key = image_key(block)
+                    if key:
+                        keys.append(key)
+                continue
+            if block.get("type") != "tool_result":
+                continue
+            parent_meta = _block_meta(block)
+            if turn_id is not None and str(parent_meta.get("turn_id") or "") != turn_id:
+                continue
+            nested = block.get("content")
+            if not isinstance(nested, list):
+                continue
+            image_index = 0
+            for sub in nested:
+                if not isinstance(sub, dict) or sub.get("type") != "image":
+                    continue
+                key = image_key(sub, parent_meta, image_index)
+                if key:
+                    keys.append(key)
+                image_index += 1
+    return keys
+
+
+def collect_current_turn_image_keys(
+    messages: list[dict[str, Any]], current_turn_id: str
+) -> list[str]:
+    """兼容旧名：只收集当前回合仍内联的图片 key。"""
+    if not current_turn_id:
+        return []
+    return collect_image_keys(messages, turn_id=current_turn_id)

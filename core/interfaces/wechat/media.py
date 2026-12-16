@@ -41,7 +41,7 @@ from core.interfaces.wechat.protocol import (
     parse_aes_key,
     pkcs7_padded_size,
 )
-from core.media_fetch import InboundMedia, download_to_uploads
+from core.media.media_fetch import InboundMedia, download_to_uploads
 
 if TYPE_CHECKING:
     from core.interfaces.wechat.client import WechatClient

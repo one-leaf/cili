@@ -14,12 +14,12 @@ import logging
 import os
 from typing import Any
 
-from core.fs_utils import atomic_write_json
-from core.permission_settings import (
+from core.approval.permission_settings import (
     PRESETS,
     PermissionConfig,
     get_permission_config,
 )
+from core.fs_utils import atomic_write_json
 from core.ws.workspace_layout import workspace_permission_file
 
 logger = logging.getLogger(__name__)

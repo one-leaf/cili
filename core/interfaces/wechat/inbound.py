@@ -94,7 +94,7 @@ class InboundHandler:
         entry = find_workspace_entry(chat.workspace_uuid) or {}
         ws_dir = Path(entry.get("directory") or ".")
 
-        from core.media_fetch import (
+        from core.media.media_fetch import (
             ATTACHMENT_DOWNLOAD_CONCURRENCY,
             MAX_ATTACHMENTS_PER_MESSAGE,
         )

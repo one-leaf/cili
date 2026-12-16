@@ -13,10 +13,8 @@ from __future__ import annotations
 
 import os
 
-from core.browser.browser_url_policy import check_navigate_url, hard_deny_reason
-from core.fs_utils import PathDenied, is_path_within, normalize_bash_path
-from core.permission_settings import PermissionConfig
-from core.permission_text import (
+from core.approval.permission_settings import PermissionConfig
+from core.approval.permission_text import (
     META_KEY,
     denied_rule_text,
     no_channel_text,
@@ -24,10 +22,12 @@ from core.permission_text import (
     permission_placeholder_text,
     relative_escape_text,
 )
+from core.browser.browser_url_policy import check_navigate_url, hard_deny_reason
+from core.fs_utils import PathDenied, is_path_within, normalize_bash_path
 from core.security.path_policy import PathPolicy
 from core.security.path_target import OP_DELETE, OP_READ, OP_WRITE, PathTarget
 from core.security.permission_policy import PermissionResolver, PermissionVerdict
-from core.teen_mode import guard_tool_command, guard_tool_read
+from core.teen.teen_mode import guard_tool_command, guard_tool_read
 from core.tools.result import Await, ToolResult
 
 
@@ -415,12 +415,12 @@ class ToolGate:
     # ── 青少年门 ──────────────────────────────────────────────────
 
     def teen_command(self, command: str) -> ToolResult | None:
-        """青少年模式：回退类命令硬拒（实现在 core.teen_mode）。"""
+        """青少年模式：回退类命令硬拒（实现在 core.teen.teen_mode）。"""
         message = guard_tool_command(self.tool, command)
         return ToolResult(message, error=True) if message else None
 
     def teen_read(self, resolved: str) -> ToolResult | None:
-        """青少年模式读侧门（实现在 core.teen_mode）。"""
+        """青少年模式读侧门（实现在 core.teen.teen_mode）。"""
         message = guard_tool_read(
             resolved, is_inside=lambda p: self.path_policy().is_inside(p)
         )
@@ -428,7 +428,7 @@ class ToolGate:
 
     def teen_workflow(self) -> ToolResult | None:
         """青少年模式：工作流增删改与运行需要家长授权（模式关闭时零差异）。"""
-        from core.teen_mode import get_teen_mode
+        from core.teen.teen_mode import get_teen_mode
 
         teen = get_teen_mode()
         if (teen.is_enabled()

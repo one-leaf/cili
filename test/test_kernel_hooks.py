@@ -786,7 +786,7 @@ def test_turn_start_accept_runs_normally(runner):
          patch.object(runner.turn_context, "check_and_compress"):
         runner.run("你好")
 
-    from core.text_extract import message_text
+    from core.media.text_extract import message_text
 
     assert any(
         m["role"] == "user" and message_text(m["content"]) == "你好"

@@ -10,7 +10,7 @@ import os
 
 import pytest
 
-from core.teen_mode import TeenModeDenied
+from core.teen.teen_mode import TeenModeDenied
 
 
 @pytest.fixture
@@ -339,7 +339,7 @@ class TestAuditTrail:
 
     def test_state_file_survives_reinstall(self, teen):
         """重启语义：同一状态文件重新加载后模式仍生效。"""
-        from core.teen_mode import TeenModeManager
+        from core.teen.teen_mode import TeenModeManager
 
         teen.enable("parent123")
         reborn = TeenModeManager(state_path=teen.state_path,

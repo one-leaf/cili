@@ -25,7 +25,7 @@ from core.mail.content import (
 from core.mail.content import (
     unique_path as _unique_path,
 )
-from core.media_fetch import InboundMedia
+from core.media.media_fetch import InboundMedia
 
 logger = logging.getLogger(__name__)
 

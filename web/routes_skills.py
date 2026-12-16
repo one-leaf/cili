@@ -10,7 +10,7 @@ from pydantic import BaseModel
 
 from core import skill_store, skills_catalog
 from core.skill_store import SkillInstallError
-from core.teen_mode import get_teen_mode
+from core.teen.teen_mode import get_teen_mode
 from web.deps import teen_guard, validate_workspace_uuid
 
 router = APIRouter()

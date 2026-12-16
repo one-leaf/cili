@@ -11,12 +11,12 @@ import re
 import time
 from typing import TYPE_CHECKING
 
-from core.tools.result import (
-    ToolResult,
-)
-from core.untrusted import (
+from core.security.untrusted import (
     UNTRUSTED_DATA_BEGIN,
     UNTRUSTED_DATA_END,
+)
+from core.tools.result import (
+    ToolResult,
 )
 
 from .browser_support import (

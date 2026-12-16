@@ -71,7 +71,7 @@ def test_command_verdict_honors_dynamic_target_approval(tmp_path):
     回归：``PermissionResolver._target_verdict`` 曾丢 static_prefix/code_hash/
     target_index，动态目标批过仍反复弹卡。
     """
-    from core.permission_settings import PermissionConfig
+    from core.approval.permission_settings import PermissionConfig
     from core.security.permission_policy import PermissionResolver
 
     store = PermissionStore()
@@ -102,7 +102,7 @@ def test_command_approval_covers_opaque_shell_targets(tmp_path):
     回归：`rm -rf dir/*` 的 opaque 删目标在命令已批准（会话批准或落盘规则）后
     仍把结论提升为 ask，导致用户点「一直允许」后同一命令重复询问。
     """
-    from core.permission_settings import PermissionConfig
+    from core.approval.permission_settings import PermissionConfig
     from core.security.permission_policy import PermissionResolver
     from core.security.shell_targets import collect_shell_targets
     from core.tools.permission import permission_decision_id
