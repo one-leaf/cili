@@ -91,6 +91,15 @@ class TestFixedTabPool:
         assert "a" not in service._read_session().session_tabs
         page.goto.assert_called_with("about:blank", timeout=5000)
 
+    def test_touch_page_activates_tab_in_browser(self):
+        """访问/切换 tab 时把页面切到前台，方便直接观察 LLM 打开的页面。"""
+        service = self._service()
+        service._prefill_pool()
+        service._session_local.key = "a"
+        idx = service._ensure_page(None)
+        page = service._page_pool[idx][0]
+        page.bring_to_front.assert_called_once_with()
+
     def test_touch_removes_tab_from_free_list(self):
         """被使用中的页离开空闲队列：过期回收后显式指定 tab 不会再被 new 分配出去。"""
         from core.browser.browser_tabs import TabPool
@@ -120,6 +129,29 @@ class TestFixedTabPool:
         assert service._ensure_page(1) == 1
         assert 1 not in service._tabs.free
         assert service._open_new_page() != 1
+
+    def test_close_active_tab_migrates_session_pointer_to_recent_tab(self):
+        """关闭会话活跃 tab 后，指针迁到最近使用的存活页，而非空闲空白页。"""
+        service = self._service()
+        service._prefill_pool()
+        service._session_local.key = "s1"
+        first = service._ensure_page(None)
+        second = service._open_new_page()
+        assert second != first
+        # 已借用页视为最近使用；预建空闲页时间戳更新也不能抢走回退位置
+        service._tabs.pages[first] = (service._page_pool[first][0], 10.0)
+        service._tabs.pages[second] = (service._page_pool[second][0], 20.0)
+        for idx, (page, _ts) in list(service._tabs.pages.items()):
+            if idx not in (first, second):
+                service._tabs.pages[idx] = (page, 999.0)
+        service._remember_session_tab(second)
+        page = service._page_pool[second][0]
+
+        service._close_page_internal(second, page)
+
+        assert service._active_tab_index == first
+        assert service._session_tab() == first
+        assert service._ensure_page(None) == first
 
 
 class TestNavigateTabChoice:

@@ -347,9 +347,16 @@ class BrowserPageOpsMixin:
         return split_snapshot(yaml_text), ref_map
 
     def _touch_page(self, tab_index: int, page) -> None:
-        """更新 page 的最后活动时间，设为当前会话的 tab。"""
+        """更新 page 的最后活动时间，设为当前会话的 tab。
+
+        同时把该 tab 切到前台，方便用户直接看到 LLM 正在操作的页面。
+        """
         self._tabs.touch(tab_index, page, time.time())
         self._remember_session_tab(tab_index)
+        try:
+            page.bring_to_front()
+        except Exception:  # noqa: BLE001 —— 前台激活失败不影响操作本身
+            pass
         try:
             sess = self._read_session()
             sess.last_url = page.url or ""
@@ -400,19 +407,46 @@ class BrowserPageOpsMixin:
             sess.session_tabs[key] = prev_tab
         elif sess.session_tabs.get(key) == failed_tab:
             sess.session_tabs.pop(key, None)
-        if prev_active is not None and self._get_page(prev_active) is not None:
-            self._tabs.active = prev_active
+        if prev_active is not None:
+            prev_page = self._get_page(prev_active)
+            if prev_page is not None:
+                self._tabs.active = prev_active
+                try:
+                    prev_page.bring_to_front()
+                except Exception:  # noqa: BLE001
+                    pass
 
     def _close_page_internal(self, tab_index: int, page) -> None:
         """关闭单个 page 并从池中移除（index 归还给空闲列表复用）。"""
+        was_active = self._tabs.active == tab_index
         self._tabs.release(tab_index)
         # 关掉的如果是活跃页，把 active 指回最近使用的存活页；否则下一次
-        # 无 tab_index 的动作会新建 about:blank。
+        # 无 tab_index 的动作会新建 about:blank。优先选已借用的页，避免
+        # 让空闲/预建 about:blank 页（时间戳可能更新）抢走回退位置。
         if self._tabs.active is None and self._tabs.pages:
             self._tabs.active = max(
                 self._tabs.pages,
-                key=lambda idx: self._tabs.pages[idx][1],
+                key=lambda idx: (
+                    idx not in self._tabs.free,
+                    self._tabs.pages[idx][1],
+                ),
             )
+        # 会话 tab 指针不能继续指向已关闭的槽位：关闭活跃 tab 时迁到回退页，
+        # 其它会话/非活跃映射清理掉，避免下一次默认动作借到空白空闲页。
+        fallback = self._tabs.active if was_active else None
+        try:
+            sess = self._read_session()
+        except Exception:
+            sess = None
+        if sess is not None:
+            current_key = self._current_session_key()
+            for key, mapped in list(sess.session_tabs.items()):
+                if mapped != tab_index:
+                    continue
+                if key == current_key and fallback is not None and fallback != tab_index:
+                    sess.session_tabs[key] = fallback
+                else:
+                    sess.session_tabs.pop(key, None)
         self._listener_pages.discard(id(page))
         self._snapshot_refs = {k: v for k, v in self._snapshot_refs.items() if k[0] != tab_index}
         self._snapshot_gen = {k: v for k, v in self._snapshot_gen.items() if k[0] != tab_index}
