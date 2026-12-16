@@ -69,3 +69,19 @@ def test_core_only_composition_root_imports_interfaces():
     }
     bad = _violations(("core.interfaces",), skip=skip)
     assert not bad, "core 仅组合根 app_context 可 import core.interfaces:\n" + "\n".join(bad)
+
+
+def test_llm_package_exports_are_lazy():
+    """只取 core.llm 的类型不应拉起 adapter / client / httpx。"""
+    import subprocess
+    import sys
+
+    code = (
+        "import sys; import core.llm; "
+        "from core.llm import Message; "
+        "bad = [m for m in ('core.llm.anthropic', 'core.llm.openai', "
+        "'core.llm.client', 'httpx') if m in sys.modules]; "
+        "print(bad); sys.exit(1 if bad else 0)"
+    )
+    result = subprocess.run([sys.executable, "-c", code], cwd=ROOT, capture_output=True, text=True)
+    assert result.returncode == 0, result.stdout + result.stderr

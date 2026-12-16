@@ -14,72 +14,55 @@ Usage:
         UsageData, StreamChunk, LLMResponse,
         LLMClient, create_llm_client,
     )
+
+导出符号按需惰性加载（PEP 562）：只取类型（``Message`` 等）不会拉起
+adapter / client / httpx；需要对应符号时才导入它的模块。
 """
 
 from __future__ import annotations
 
-from core.llm.anthropic import AnthropicAdapter
-from core.llm.assembler import BlockAssembler
-from core.llm.client import LLMClient, create_llm_client
-from core.llm.errors import LLMErrorInfo, classify_llm_error, format_llm_error
-from core.llm.openai import OpenAIAdapter
-from core.llm.openai_responses import OpenAIResponsesAdapter
-from core.llm.types import (
-    SERVER_BLOCK_TYPES,
-    ContentBlock,
-    ImageBlock,
-    # Response
-    LLMResponse,
-    # Message and usage
-    Message,
-    ReasoningBlock,
-    # Content block types
-    ServerBlock,
-    # Streaming
-    StreamChunk,
-    TextBlock,
-    ToolCallBlock,
-    ToolResultBlock,
-    UsageData,
-    block_from_dict,
-    # Content block helpers
-    block_to_dict,
-    blocks_from_dicts,
-    blocks_to_dicts,
-)
+_LAZY = {
+    "core.llm.types": (
+        "SERVER_BLOCK_TYPES",
+        "ContentBlock",
+        "ImageBlock",
+        "LLMResponse",
+        "Message",
+        "ReasoningBlock",
+        "ServerBlock",
+        "StreamChunk",
+        "TextBlock",
+        "ToolCallBlock",
+        "ToolResultBlock",
+        "UsageData",
+        "block_from_dict",
+        "block_to_dict",
+        "blocks_from_dicts",
+        "blocks_to_dicts",
+    ),
+    "core.llm.errors": ("LLMErrorInfo", "classify_llm_error", "format_llm_error"),
+    "core.llm.assembler": ("BlockAssembler",),
+    "core.llm.client": ("LLMClient", "create_llm_client"),
+    "core.llm.anthropic": ("AnthropicAdapter",),
+    "core.llm.openai": ("OpenAIAdapter",),
+    "core.llm.openai_responses": ("OpenAIResponsesAdapter",),
+}
 
-__all__ = [
-    # Content block types
-    "TextBlock",
-    "ReasoningBlock",
-    "ImageBlock",
-    "ToolCallBlock",
-    "ToolResultBlock",
-    "ServerBlock",
-    "SERVER_BLOCK_TYPES",
-    "ContentBlock",
-    # Content block helpers
-    "block_to_dict",
-    "block_from_dict",
-    "blocks_to_dicts",
-    "blocks_from_dicts",
-    # Message and usage
-    "Message",
-    "UsageData",
-    # Streaming
-    "StreamChunk",
-    # Response
-    "LLMResponse",
-    # Error formatting / taxonomy
-    "format_llm_error",
-    "classify_llm_error",
-    "LLMErrorInfo",
-    # Assembler
-    "BlockAssembler",
-    # Client
-    "LLMClient",
-    "AnthropicAdapter",
-    "OpenAIAdapter",
-    "OpenAIResponsesAdapter",
-    "create_llm_client",
-]
+_ATTR_TO_MODULE = {name: module for module, names in _LAZY.items() for name in names}
+
+__all__ = sorted(_ATTR_TO_MODULE)
+
+
+def __getattr__(name: str):
+    module = _ATTR_TO_MODULE.get(name)
+    if module is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    from importlib import import_module
+
+    value = getattr(import_module(module), name)
+    globals()[name] = value
+    return value
+
+
+def __dir__() -> list[str]:
+    return sorted(__all__)
