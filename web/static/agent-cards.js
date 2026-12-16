@@ -11,7 +11,7 @@ const AgentCardStore = (() => {
 
     // 卡片状态词表。三个域曾经混在一个 Set 里，任一方加词都不会同步，遂拆分：
     //
-    // - EXEC_TERMINAL：`core/exec_state.py::TERMINAL` 的前端镜像，执行生命周期的终态。
+    // - EXEC_TERMINAL：来自 enums.js（`core/turn/exec_state.py::TERMINAL` 的前端镜像）。
     //   后端 `_finalize` 只写这六个值（`killed` 是进程任务的专属终态，见下）。
     // - `killed`：进程任务被杀，只出现在后台 shell 任务的记录里，不走 ExecStatus。
     // - `deprecated`：旧格式执行日志（无 exec_id），后端 `SessionStore.load_execution`
@@ -19,7 +19,6 @@ const AgentCardStore = (() => {
     //
     // 卡片的运行/终态判定应当用这张表；`interrupted` 是 cron 与工作流的运行状态，
     // 它们不经 AgentCardStore 渲染，故不在此列。
-    const EXEC_TERMINAL = ['completed', 'failed', 'error', 'timeout', 'stopped', 'wrapup'];
     const CARD_TERMINAL = new Set([...EXEC_TERMINAL, 'killed', 'deprecated']);
     const STATUS_ICONS = {
         completed: '✅',

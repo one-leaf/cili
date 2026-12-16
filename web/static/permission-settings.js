@@ -12,7 +12,6 @@ let permState = {
     filter: 'all',
 };
 
-const PERM_DECISION_LABELS = {allow: '允许', deny: '禁止', ask: '询问'};
 
 function permWsUuid() {
     return (typeof currentWorkspace !== 'undefined' && currentWorkspace)
@@ -217,7 +216,7 @@ function renderPermRules() {
         html += '<div class="form-hint">暂无规则</div>';
     } else {
         const rows = rules.map(rule => {
-            const decision = PERM_DECISION_LABELS[rule.decision] || rule.decision;
+            const decision = APPROVAL_DECISION_LABELS[rule.decision] || rule.decision;
             const cls = rule.decision === 'allow' ? 'chip chip-ok'
                 : rule.decision === 'deny' ? 'chip chip-deny' : 'chip chip-ask';
             const enabled = rule.enabled !== false;

@@ -19,23 +19,6 @@
             .replaceAll('"', '&quot;').replaceAll("'", '&#39;');
     }
 
-    async function api(path, options) {
-        const opts = Object.assign({ credentials: 'same-origin' }, options || {});
-        if (opts.body && typeof opts.body !== 'string') {
-            opts.headers = Object.assign({ 'Content-Type': 'application/json' }, opts.headers || {});
-            opts.body = JSON.stringify(opts.body);
-        }
-        const response = await fetch(path, opts);
-        const data = await response.json().catch(() => ({}));
-        if (!response.ok) {
-            let message = data.detail;
-            if (message && typeof message === 'object') {
-                message = message.error || message.message || JSON.stringify(message);
-            }
-            throw new Error(message || `请求失败（${response.status}）`);
-        }
-        return data;
-    }
 
     function fmt(value) {
         return value ? esc(value) : '—';
@@ -125,7 +108,7 @@
         if (state.loading) return;
         state.loading = true;
         try {
-            state.status = await api('/api/org/status');
+            state.status = await apiFetch('/api/org/status');
             render();
         } catch (error) {
             setStatus('读取组织状态失败：' + error.message, true);
@@ -139,7 +122,7 @@
         if (!serverUrl) { setStatus('请填写组织服务器地址', true); return; }
         setStatus('连接中...');
         try {
-            const data = await api('/api/org/discover', {
+            const data = await apiFetch('/api/org/discover', {
                 method: 'POST', body: { server_url: serverUrl },
             });
             const orgs = data.orgs || [];
@@ -188,7 +171,7 @@
         }
         setStatus('发送中...');
         try {
-            const data = await api('/api/org/sms/send', {
+            const data = await apiFetch('/api/org/sms/send', {
                 method: 'POST',
                 body: { server_url: serverUrl, org_id: orgId, phone },
             });
@@ -210,7 +193,7 @@
         }
         setStatus('登录并同步组织配置...');
         try {
-            state.status = await api('/api/org/login', {
+            state.status = await apiFetch('/api/org/login', {
                 method: 'POST',
                 body: {
                     server_url: serverUrl,
@@ -239,7 +222,7 @@
     async function sync() {
         setStatus('同步中...');
         try {
-            state.status = await api('/api/org/sync', { method: 'POST' });
+            state.status = await apiFetch('/api/org/sync', { method: 'POST' });
             render();
             await refreshWorkspaceIndex();
             await refreshModelConfig();
@@ -254,7 +237,7 @@
         if (!confirm('退出组织？将删除组织下发的模型 provider，并恢复加入前的角色配置；共享工作区文件保留。')) return;
         setStatus('退出中...');
         try {
-            state.status = await api('/api/org/logout', { method: 'POST' });
+            state.status = await apiFetch('/api/org/logout', { method: 'POST' });
             render();
             await refreshWorkspaceIndex();
             await refreshModelConfig();

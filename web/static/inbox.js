@@ -62,14 +62,6 @@
         }, 30000);
     }
 
-    async function api(path, options) {
-        const res = await fetch(path, Object.assign({ credentials: 'same-origin' }, options || {}));
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok) {
-            throw new Error(data.detail || `请求失败（${res.status}）`);
-        }
-        return data;
-    }
 
     function updateBadge(count) {
         state.unreadCount = Math.max(0, Number(count) || 0);
@@ -92,7 +84,7 @@
 
     async function refreshCount() {
         try {
-            const data = await api('/api/inbox/count');
+            const data = await apiFetch('/api/inbox/count');
             updateBadge(data.unread_count);
         } catch (e) {
             console.warn('[inbox] 拉取未读数失败', e);
@@ -129,7 +121,7 @@
         const status = state.status;
         const requestId = ++state.listRequestId;
         try {
-            const data = await api(
+            const data = await apiFetch(
                 `/api/inbox?status=${encodeURIComponent(status)}&limit=200`
             );
             // 请求期间用户切了筛选：丢弃旧响应，避免「未读」标签下显示全部
@@ -196,11 +188,11 @@
         state.selectedId = id;
         renderList();
         try {
-            const data = await api(`/api/inbox/${encodeURIComponent(id)}`);
+            const data = await apiFetch(`/api/inbox/${encodeURIComponent(id)}`);
             let item = data.item;
             if (!item.read_at && !item.deleted_at) {
                 try {
-                    const read = await api(`/api/inbox/${encodeURIComponent(id)}/read`, {
+                    const read = await apiFetch(`/api/inbox/${encodeURIComponent(id)}/read`, {
                         method: 'POST',
                     });
                     if (read.item) item = read.item;
@@ -297,7 +289,7 @@
     async function toggleRead(item) {
         const action = item.read_at ? 'unread' : 'read';
         try {
-            const data = await api(`/api/inbox/${encodeURIComponent(item.id)}/${action}`, {
+            const data = await apiFetch(`/api/inbox/${encodeURIComponent(item.id)}/${action}`, {
                 method: 'POST',
             });
             updateBadge(data.unread_count);
@@ -316,7 +308,7 @@
         const path = `/api/inbox/${encodeURIComponent(item.id)}`
             + (permanent ? '?permanent=true' : '');
         try {
-            await api(path, { method: 'DELETE' });
+            await apiFetch(path, { method: 'DELETE' });
             showToast(permanent ? '已彻底删除' : '已移到回收站');
             if (state.selectedId === item.id) {
                 state.selectedId = '';
@@ -330,7 +322,7 @@
 
     async function restoreItem(item) {
         try {
-            await api(`/api/inbox/${encodeURIComponent(item.id)}/restore`, { method: 'POST' });
+            await apiFetch(`/api/inbox/${encodeURIComponent(item.id)}/restore`, { method: 'POST' });
             showToast('已恢复');
             state.selectedId = item.id;
             await Promise.all([refreshCount(), refreshList()]);
@@ -347,7 +339,7 @@
         }
         if (!confirm(`将标记全部工作区的 ${state.unreadCount} 条未读为已读？`)) return;
         try {
-            await api('/api/inbox/read-all', {
+            await apiFetch('/api/inbox/read-all', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: '{}',

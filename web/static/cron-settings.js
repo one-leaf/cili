@@ -16,19 +16,6 @@
     el.className = 'settings-status' + (type ? ' ' + type : '');
   }
 
-  async function api(path, options) {
-    const response = await fetch(path, options);
-    let data = {};
-    try {
-      data = await response.json();
-    } catch (e) {
-      data = {};
-    }
-    if (!response.ok) {
-      throw new Error(data.detail || ('HTTP ' + response.status));
-    }
-    return data;
-  }
 
   function jobKey(item) {
     return (item.workspace_uuid || state.workspaceUuid) + '|' + item.id;
@@ -44,7 +31,7 @@
     const loadingText = '加载中...';
     setStatus(loadingText, 'info');
     try {
-      const data = await api('/api/workspaces/' + encodeURIComponent(state.workspaceUuid) + '/cron/jobs');
+      const data = await apiFetch('/api/workspaces/' + encodeURIComponent(state.workspaceUuid) + '/cron/jobs');
       state.jobs = data.jobs || [];
       render();
       if (byId('cron-status').textContent === loadingText) setStatus('');
@@ -139,19 +126,19 @@
     try {
       if (action === 'toggle') {
         const enable = actionEl.checked;
-        await api(base + (enable ? '/enable' : '/disable'), { method: 'POST' });
+        await apiFetch(base + (enable ? '/enable' : '/disable'), { method: 'POST' });
         setStatus(enable ? '已启用' : '已停用', 'success');
         await load();
       } else if (action === 'run') {
-        await api(base + '/run', { method: 'POST' });
+        await apiFetch(base + '/run', { method: 'POST' });
         setStatus('已触发，稍后刷新查看结果', 'info');
       } else if (action === 'copy') {
-        await api(base + '/copy', { method: 'POST' });
+        await apiFetch(base + '/copy', { method: 'POST' });
         setStatus('已复制到你名下（未启用）', 'success');
         await load();
       } else if (action === 'delete') {
         if (!confirm('确定删除该定时任务？历史运行记录会一并删除。')) return;
-        await api(base, { method: 'DELETE' });
+        await apiFetch(base, { method: 'DELETE' });
         setStatus('已删除', 'success');
         await load();
       } else if (action === 'edit') {
@@ -173,7 +160,7 @@
       return;
     }
     try {
-      const data = await api(base + '/history?limit=20');
+      const data = await apiFetch(base + '/history?limit=20');
       const records = data.history || [];
       if (!records.length) {
         panel.innerHTML = '<div class="cron-empty">暂无运行记录</div>';
@@ -331,7 +318,7 @@
     try {
       if (state.editingKey) {
         const ref = splitKey(state.editingKey);
-        await api(
+        await apiFetch(
           '/api/workspaces/' + encodeURIComponent(ref.workspaceUuid) +
             '/cron/jobs/' + encodeURIComponent(ref.jobId),
           {
@@ -348,7 +335,7 @@
           }
         );
       } else {
-        await api(
+        await apiFetch(
           '/api/workspaces/' + encodeURIComponent(state.workspaceUuid) + '/cron/jobs',
           {
             method: 'POST',

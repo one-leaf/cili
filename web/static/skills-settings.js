@@ -25,26 +25,6 @@
         node.style.color = isError ? 'var(--ms-danger)' : '';
     }
 
-    async function api(url, options) {
-        const response = await fetch(url, options || {});
-        let data = null;
-        try {
-            data = await response.json();
-        } catch (e) {
-            data = null;
-        }
-        if (!response.ok) {
-            const detail = data && data.detail;
-            const message = typeof detail === 'string'
-                ? detail
-                : (detail && detail.message) || ('HTTP ' + response.status);
-            const error = new Error(message);
-            error.status = response.status;
-            error.code = detail && detail.code;
-            throw error;
-        }
-        return data;
-    }
 
     function formatBytes(n) {
         if (!n) return '0 B';
@@ -75,7 +55,7 @@
             return;
         }
         try {
-            const data = await api('/api/skills?workspace=' + encodeURIComponent(uuid));
+            const data = await apiFetch('/api/skills?workspace=' + encodeURIComponent(uuid));
             if (loadedUuid !== uuid) return;
             render(data.skills || []);
             const all = data.skills || [];
@@ -178,7 +158,7 @@
         try {
             let data = detailCache.get(key);
             if (!data) {
-                data = await api(
+                data = await apiFetch(
                     `/api/skills/${encodeURIComponent(skillId)}?workspace=${encodeURIComponent(loadedUuid)}`
                 );
                 if (gen === cacheGen) detailCache.set(key, data);
@@ -204,7 +184,7 @@
         if (!confirm(`删除技能 ${skillId}？删除后立即从工作区移除。`)) return;
         setBusy(true);
         try {
-            await api(
+            await apiFetch(
                 `/api/skills/${encodeURIComponent(skillId)}?workspace=${encodeURIComponent(loadedUuid)}`,
                 { method: 'DELETE' }
             );
@@ -250,7 +230,7 @@
         setStatus('skill-preview-status', '正在下载并解析…');
         el('skill-candidates').innerHTML = '';
         try {
-            const data = await api('/api/skills/preview', {
+            const data = await apiFetch('/api/skills/preview', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ workspace: loadedUuid, address: address }),
@@ -351,7 +331,7 @@
         try {
             let result;
             try {
-                result = await api('/api/skills/install', {
+                result = await apiFetch('/api/skills/install', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify(payload),
@@ -363,7 +343,7 @@
                         return;
                     }
                     payload.overwrite = true;
-                    result = await api('/api/skills/install', {
+                    result = await apiFetch('/api/skills/install', {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify(payload),

@@ -262,6 +262,38 @@ function getAccessToken() {
     } catch (e) { return ''; }
 }
 
+// ── 统一 API 请求 ──
+// JSON 解析 + 错误 detail 提取 + 统一网络错误提示；各页面不再各自实现 fetch 包装。
+async function apiFetch(url, options) {
+    const opts = Object.assign({ credentials: 'same-origin' }, options || {});
+    const isForm = typeof FormData !== 'undefined' && opts.body instanceof FormData;
+    if (opts.body && typeof opts.body !== 'string' && !isForm) {
+        opts.headers = Object.assign({ 'Content-Type': 'application/json' }, opts.headers || {});
+        opts.body = JSON.stringify(opts.body);
+    }
+    let response;
+    try {
+        response = await fetch(url, opts);
+    } catch (e) {
+        throw new Error('网络错误，无法连接服务器');
+    }
+    let data = null;
+    try { data = await response.json(); } catch (e) { data = null; }
+    if (!response.ok) {
+        const detail = data && data.detail;
+        let message = '';
+        if (typeof detail === 'string') message = detail;
+        else if (detail && typeof detail === 'object') message = detail.error || detail.message || JSON.stringify(detail);
+        else if (data && typeof data === 'object') message = data.message || data.error || '';
+        const error = new Error(message || `请求失败（${response.status}）`);
+        error.status = response.status;
+        error.code = detail && detail.code;
+        error.data = data;
+        throw error;
+    }
+    return data === null ? {} : data;
+}
+
 function patchFetchWithToken() {
     const token = getAccessToken();
     if (!token) return;

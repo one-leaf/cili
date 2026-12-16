@@ -38,13 +38,6 @@
         }[c]));
     }
 
-    async function api(path, options) {
-        const response = await fetch(path, options);
-        let data = {};
-        try { data = await response.json(); } catch (e) { data = {}; }
-        if (!response.ok) throw new Error(data.detail || ('HTTP ' + response.status));
-        return data;
-    }
 
     function toast(text) {
         if (typeof showToast === 'function') showToast(text);
@@ -177,7 +170,7 @@
     async function loadWorkflows() {
         if (!state.workspaceUuid) return;
         try {
-            const data = await api(`/api/workspaces/${ws()}/workflows`);
+            const data = await apiFetch(`/api/workspaces/${ws()}/workflows`);
             state.workflows = data.workflows || [];
         } catch (error) {
             console.warn('load workflows failed', error);
@@ -227,7 +220,7 @@
 
     async function setHidden(workflowId, hidden) {
         try {
-            await api(`/api/workspaces/${ws()}/workflows/${workflowId}/hidden`, {
+            await apiFetch(`/api/workspaces/${ws()}/workflows/${workflowId}/hidden`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ hidden }),
@@ -238,7 +231,7 @@
 
     async function exportWorkflow(workflowId) {
         try {
-            const data = await api(`/api/workspaces/${ws()}/workflows/${workflowId}`);
+            const data = await apiFetch(`/api/workspaces/${ws()}/workflows/${workflowId}`);
             const wf = data.workflow || {};
             const portable = {
                 format: 'cili-workflow',
@@ -276,7 +269,7 @@
                     || !Array.isArray(src.steps) || !src.steps.length) {
                 throw new Error('不是有效的工作流文件');
             }
-            const created = await api(`/api/workspaces/${ws()}/workflows`, {
+            const created = await apiFetch(`/api/workspaces/${ws()}/workflows`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
@@ -300,7 +293,7 @@
         const name = item ? workflowName(item) : workflowId;
         if (!confirm(`删除工作流「${name}」？已产生的会话与文件不会被删除。`)) return;
         try {
-            await api(`/api/workspaces/${ws()}/workflows/${workflowId}`, { method: 'DELETE' });
+            await apiFetch(`/api/workspaces/${ws()}/workflows/${workflowId}`, { method: 'DELETE' });
             if (state.currentWorkflowId === workflowId) close();
             loadWorkflows();
         } catch (error) {
@@ -314,7 +307,7 @@
         if (!state.workspaceUuid) return;
         try {
             // 后端先落一个空草稿并绑定面板会话，避免「对话里创建后再刷新/选中」。
-            const data = await api(`/api/workspaces/${ws()}/workflows/panel-sessions`, {
+            const data = await apiFetch(`/api/workspaces/${ws()}/workflows/panel-sessions`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: '{}',
@@ -334,7 +327,7 @@
     async function openWorkflowById(workflowId) {
         if (!state.workspaceUuid) return;
         try {
-            const data = await api(`/api/workspaces/${ws()}/workflows/panel-sessions`, {
+            const data = await apiFetch(`/api/workspaces/${ws()}/workflows/panel-sessions`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ workflow_id: workflowId }),
@@ -362,7 +355,7 @@
     async function open(workflowId) {
         state.currentWorkflowId = workflowId;
         try {
-            const data = await api(`/api/workspaces/${ws()}/workflows/${workflowId}`);
+            const data = await apiFetch(`/api/workspaces/${ws()}/workflows/${workflowId}`);
             state.currentWorkflow = data.workflow;
             state.currentState = data.state;
             showPane();
@@ -456,7 +449,7 @@
 
     async function launchRun(workflowId, inputs) {
         // 编辑与运行共用同一个对话：运行开始时由后端插入一条 user 消息
-        await api(`/api/workspaces/${ws()}/workflows/${workflowId}/run`, {
+        await apiFetch(`/api/workspaces/${ws()}/workflows/${workflowId}/run`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ inputs: inputs || {} }),
@@ -672,7 +665,7 @@
 
     async function stopRunFor(workflowId) {
         try {
-            await api(`/api/workspaces/${ws()}/workflows/${workflowId}/stop`, {
+            await apiFetch(`/api/workspaces/${ws()}/workflows/${workflowId}/stop`, {
                 method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}',
             });
             toast('已请求停止');
@@ -892,7 +885,7 @@
             }
         }
         try {
-            await api(`/api/workspaces/${ws()}/workflows/${workflow.id}`, {
+            await apiFetch(`/api/workspaces/${ws()}/workflows/${workflow.id}`, {
                 method: 'PUT',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ name: workflow.name, description: workflow.description, inputs: workflow.inputs || {}, steps }),
@@ -907,7 +900,7 @@
 
     async function forkWorkflow(workflowId) {
         try {
-            const data = await api(`/api/workspaces/${ws()}/workflows/${workflowId}/fork`, {
+            const data = await apiFetch(`/api/workspaces/${ws()}/workflows/${workflowId}/fork`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: '{}',
@@ -989,7 +982,7 @@
             btn.disabled = true;
             status.textContent = '保存中…';
             try {
-                await api(`/api/workspaces/${ws()}/workflows/${workflow.id}`, {
+                await apiFetch(`/api/workspaces/${ws()}/workflows/${workflow.id}`, {
                     method: 'PUT',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({
@@ -1084,7 +1077,7 @@
             btn.disabled = true;
             status.textContent = '保存中…';
             try {
-                await api(`/api/workspaces/${ws()}/workflows/${workflow.id}`, {
+                await apiFetch(`/api/workspaces/${ws()}/workflows/${workflow.id}`, {
                     method: 'PUT',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ name: workflow.name, description: workflow.description, inputs: workflow.inputs || {}, steps }),
@@ -1128,7 +1121,7 @@
         try {
             await loadWorkflowsQuiet();
             if (state.currentWorkflowId) {
-                const data = await api(`/api/workspaces/${ws()}/workflows/${state.currentWorkflowId}`);
+                const data = await apiFetch(`/api/workspaces/${ws()}/workflows/${state.currentWorkflowId}`);
                 state.currentWorkflow = data.workflow;
                 state.currentState = data.state;
                 renderPanel();
@@ -1141,7 +1134,7 @@
 
     async function loadWorkflowsQuiet() {
         try {
-            const data = await api(`/api/workspaces/${ws()}/workflows`);
+            const data = await apiFetch(`/api/workspaces/${ws()}/workflows`);
             state.workflows = data.workflows || [];
             renderSidebar();
         } catch (e) { /* ignore */ }
@@ -1152,7 +1145,7 @@
         if (!state.currentWorkflowId) {
             // 旧版未绑定会话：历史数据里若曾绑定工作流，补开并选中
             try {
-                const data = await api(`/api/workspaces/${ws()}/workflows/panel-sessions/by-session/${encodeURIComponent(sessionId)}`);
+                const data = await apiFetch(`/api/workspaces/${ws()}/workflows/panel-sessions/by-session/${encodeURIComponent(sessionId)}`);
                 if (data.workflow_id) {
                     await open(data.workflow_id);
                     await loadWorkflows();
@@ -1161,7 +1154,7 @@
             return;
         }
         try {
-            const data = await api(`/api/workspaces/${ws()}/workflows/${state.currentWorkflowId}`);
+            const data = await apiFetch(`/api/workspaces/${ws()}/workflows/${state.currentWorkflowId}`);
             state.currentWorkflow = data.workflow;
             state.currentState = data.state;
             renderPanel();
@@ -1191,10 +1184,10 @@
         if (!panel || String(panel.workflow_id || '') !== String(workflowId || '')) return;
         const sid = currentSession.session_id;
         try {
-            const data = await api(`/api/workspaces/${ws()}/sessions/${encodeURIComponent(sid)}/queue`);
+            const data = await apiFetch(`/api/workspaces/${ws()}/sessions/${encodeURIComponent(sid)}/queue`);
             if (!currentSession || currentSession.session_id !== sid) return;
             if (!(data.items || []).length) return;
-            await api(`/api/workspaces/${ws()}/sessions/${encodeURIComponent(sid)}/queue/resume`, {
+            await apiFetch(`/api/workspaces/${ws()}/sessions/${encodeURIComponent(sid)}/queue/resume`, {
                 method: 'POST',
             });
         } catch (error) { /* 用户下一次发送时也会尝试投递 */ }
