@@ -13,7 +13,8 @@ import os
 import re
 
 from core import skills_catalog
-from core.tools.base import Tool, ToolResult
+from core.tools.base import Tool
+from core.tools.result import ToolResult
 
 
 class SkillTool(Tool):

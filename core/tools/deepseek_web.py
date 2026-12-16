@@ -24,7 +24,8 @@ from urllib.parse import urlparse
 from core.llm import Message, TextBlock, create_llm_client
 from core.llm.deepseek_capabilities import mark_unsupported, tools_visible
 from core.llm.types import ServerBlock
-from core.tools.base import UNTRUSTED_DATA_BEGIN, UNTRUSTED_DATA_END, Tool, ToolResult
+from core.tools.base import UNTRUSTED_DATA_BEGIN, UNTRUSTED_DATA_END, Tool
+from core.tools.result import ToolResult
 
 logger = logging.getLogger(__name__)
 

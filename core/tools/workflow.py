@@ -15,7 +15,8 @@ import os
 from typing import Any
 
 from core.session.session import session_key
-from core.tools.base import Tool, ToolResult
+from core.tools.base import Tool
+from core.tools.result import ToolResult
 from core.workflows.model import (
     WorkflowInputRequiredError,
     WorkflowValidationError,

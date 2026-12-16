@@ -3,7 +3,8 @@
 import re
 
 from core.tool_limits import READ_TOOL_RESULT_MAX_BYTES, READ_TOOL_RESULT_MAX_LIMIT
-from core.tools.base import Tool, ToolResult
+from core.tools.base import Tool
+from core.tools.result import ToolResult
 
 
 class ReadToolResultTool(Tool):

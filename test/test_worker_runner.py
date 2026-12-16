@@ -328,7 +328,7 @@ class TestWorkerEventCallbacks:
 
     def _make_tool(self, name="bash"):
         """构造最小 mock 工具：coerce_input 透传入参，execute 返回固定结果"""
-        from core.tools.base import ToolResult
+        from core.tools.result import ToolResult
         tool = MagicMock()
         tool.name = name
         tool.coerce_input.side_effect = lambda x: x
@@ -407,7 +407,7 @@ class TestWorkerEventCallbacks:
     def test_tool_result_preview_truncated_500(self):
         """大工具输出 preview 截断到 500 字符并标注总量"""
         tool = self._make_tool()
-        from core.tools.base import ToolResult
+        from core.tools.result import ToolResult
         big_output = "x" * 1000
         tool.execute.return_value = ToolResult(big_output, meta={})
         runner = _make_runner(task="test task", tools=[tool])

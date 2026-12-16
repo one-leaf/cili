@@ -9,8 +9,8 @@ from pathlib import Path
 
 import pytest
 
-from core.tools.base import ToolResult
 from core.tools.latex import LatexTool
+from core.tools.result import ToolResult
 
 
 @pytest.fixture

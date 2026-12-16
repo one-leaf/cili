@@ -31,6 +31,9 @@ from core.ws.workspaces import (
 
 logger = logging.getLogger(__name__)
 
+# Web 能力档案与出站交付处理器随 deps 导入注册（幂等）。
+import web.profile  # noqa: E402,F401
+
 # master runner 池下沉至 core（接口无关），Web/QQ 等接入端共享同一份
 _sessions_lock = registry.lock  # 多步操作（workspace 删除/重置、配置重载）持锁
 

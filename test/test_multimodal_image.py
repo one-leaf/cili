@@ -22,7 +22,8 @@ from core.llm.types import (
     ToolResultBlock,
     block_from_dict,
 )
-from core.tools.base import Tool, ToolResult
+from core.tools.base import Tool
+from core.tools.result import ToolResult
 
 # ── DGX 本地 LLM 端点 ──
 from test.support import ScriptedTransport, make_dgx_config, patch_llm_transport

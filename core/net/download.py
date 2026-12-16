@@ -13,6 +13,7 @@
 
 from __future__ import annotations
 
+import os
 from collections.abc import Callable
 from dataclasses import dataclass
 
@@ -42,11 +43,16 @@ def download_stream(
     max_redirects: int = 5,
     allowed_schemes: tuple[str, ...] = ("http", "https"),
     max_bytes: int | None = None,
+    resume: bool = False,
     on_progress: Callable[[int, int | None], None] | None = None,
     on_response: Callable[[httpx.Response], None] | None = None,
     on_content_length: Callable[[int | None], None] | None = None,
 ) -> DownloadResult:
     """把 ``url`` 流式写入 ``dest``；失败抛 ``DownloadError``。
+
+    ``resume=True`` 时若 ``dest`` 已存在且非空，会带 ``Range`` 续传（服务端回
+    200 表示不支持 Range，则覆盖重下）；该模式下 ``on_progress`` 与
+    ``DownloadResult.bytes_written`` 都是文件总字节数（含已下部分）。
 
     回调约定（调用方据此实现进度条 / 大小上限，传输层不猜业务语义）：
 
@@ -61,6 +67,14 @@ def download_stream(
         client = httpx.Client(
             timeout=timeout, follow_redirects=True, max_redirects=max_redirects,
         )
+    offset = 0
+    if resume:
+        try:
+            offset = os.path.getsize(dest)
+        except OSError:
+            offset = 0
+        if offset > 0:
+            headers = {**(headers or {}), "Range": f"bytes={offset}-"}
     try:
         stream_args = {"headers": headers} if headers else {}
         with client.stream("GET", url, **stream_args) as resp:
@@ -81,23 +95,28 @@ def download_stream(
                     total = None
             if on_content_length is not None:
                 on_content_length(total)
-            if max_bytes is not None and total is not None and total > max_bytes:
+            if offset > 0 and getattr(resp, "status_code", None) == 200:
+                offset = 0  # 服务端不支持 Range：从头覆盖下载
+            total_full = total + offset if (total is not None and offset) else total
+            if max_bytes is not None and total_full is not None and total_full > max_bytes:
                 raise DownloadError(f"下载内容超过 {max_bytes // (1024 * 1024)} MB 上限")
 
             written = 0
-            with open(dest, "wb") as f:
+            mode = "ab" if offset > 0 else "wb"
+            with open(dest, mode) as f:
                 for chunk in resp.iter_bytes(BLOCK_SIZE):
                     if not chunk:
                         continue
                     f.write(chunk)
                     written += len(chunk)
-                    if max_bytes is not None and written > max_bytes:
+                    done = offset + written
+                    if max_bytes is not None and done > max_bytes:
                         raise DownloadError(f"下载内容超过 {max_bytes // (1024 * 1024)} MB 上限")
                     if on_progress is not None:
-                        on_progress(written, total)
-            if written == 0:
+                        on_progress(done, total_full)
+            if written == 0 and offset == 0:
                 raise DownloadError("下载内容为空")
-            return DownloadResult(bytes_written=written, total_bytes=total)
+            return DownloadResult(bytes_written=offset + written, total_bytes=total_full)
     except httpx.HTTPStatusError as e:
         raise DownloadError(f"HTTP {e.response.status_code}") from e
     except httpx.HTTPError as e:

@@ -57,7 +57,7 @@ print(f"Python {sys.version_info.major}.{sys.version_info.minor}")
         from pathlib import Path
 
         from core.tools import get_tool_by_name
-        from core.tools.base import ToolResult
+        from core.tools.result import ToolResult
 
         python_tool = get_tool_by_name(tools, "python")
         name = "a$(id).py"

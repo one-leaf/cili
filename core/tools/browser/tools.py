@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from core.tools.base import ToolResult
 from core.tools.browser.base import (
     FRAME,
     TAB,
@@ -10,6 +9,7 @@ from core.tools.browser.base import (
     BrowserActionTool,
     schema,
 )
+from core.tools.result import ToolResult
 
 
 class BrowserNavigateTool(BrowserActionTool):

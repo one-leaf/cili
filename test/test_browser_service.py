@@ -734,7 +734,7 @@ class TestWorkerRecovery:
     def test_recovery_blocks_all_sessions(self):
         """连接与页池是共享的：恢复进行中别的会话也不能排队，直接失败。"""
         from core.browser.browser_service import BrowserService
-        from core.tools.base import ToolResult
+        from core.tools.result import ToolResult
 
         service = BrowserService()
         service._recovering = True

@@ -19,7 +19,7 @@ from typing import Any
 _LAZY = {
     "Config": "core.config",
     "Tool": "core.tools.base",
-    "ToolResult": "core.tools.base",
+    "ToolResult": "core.tools.result",
     "TOOL_REGISTRY": "core.tools.registry",
     "create_tools": "core.tools.registry",
     "get_tool_by_name": "core.tools.registry",

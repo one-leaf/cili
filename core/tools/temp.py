@@ -10,7 +10,8 @@ import shutil
 from pathlib import Path
 from typing import Any
 
-from core.tools.base import Tool, ToolResult
+from core.tools.base import Tool
+from core.tools.result import ToolResult
 
 
 class TempTool(Tool):

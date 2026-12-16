@@ -30,7 +30,10 @@ from typing import Any
 
 import httpx
 
+from core.net.download import download_stream
 from core.paths import project_root
+from core.textbooks.pack_state import STATE
+from core.textbooks.pack_state import state as state  # 兼容旧调用方
 from core.textbooks.pack_store import PACK_DIR, build_catalog_db
 from core.time_utils import now_str
 
@@ -45,7 +48,6 @@ CFG_DEFAULTS: dict[str, Any] = {
     "check_interval_hours": 24,
 }
 _TIMEOUT = httpx.Timeout(60.0, connect=15.0)
-_BLOCK = 256 * 1024
 
 # GitHub 代理前缀：按顺序失败转移，最后回落直连（与 core/updater.py 的镜像列表一致）
 PROXY_PREFIXES = (
@@ -54,13 +56,8 @@ PROXY_PREFIXES = (
     "https://ghproxy.net/",
 )
 
-STATE: dict[str, Any] = {"status": "idle", "progress": 0.0, "message": ""}
 _thread: threading.Thread | None = None
 _lock = threading.Lock()
-
-
-def state() -> dict[str, Any]:
-    return dict(STATE)
 
 
 def _set(status: str, message: str = "", progress: float | None = None) -> None:
@@ -186,6 +183,26 @@ def _reject_html(resp: httpx.Response) -> None:
         raise _SourceUnavailable(f"源返回 HTML 页面（{ctype}）")
 
 
+def _stream_to_part(url: str, part: Path, *, on_progress=None) -> None:
+    """单源流式下载到 ``.part``（Range 续传 + 拒绝 HTML 错误页）。
+
+    传输循环统一在 ``core.net.download.download_stream``；这里只提供数据包策略。
+    """
+    def on_response(resp: httpx.Response) -> None:
+        status = resp.status_code
+        if status not in (200, 206):
+            if status in (404, 410):
+                raise _SourceUnavailable(f"HTTP {status}")
+            raise RuntimeError(f"HTTP {status}")
+        _reject_html(resp)
+
+    with httpx.Client(timeout=_TIMEOUT, follow_redirects=True) as client:
+        download_stream(
+            url, str(part), client=client, resume=True,
+            on_response=on_response, on_progress=on_progress,
+        )
+
+
 def _extract_from_archive(cfg: dict[str, Any], tag: str, name: str,
                           dest: Path, expect_sha: str = "") -> bool:
     """从 release 源码归档（GitHub 自动生成）抽取 textbook/dist/<name>。
@@ -200,21 +217,7 @@ def _extract_from_archive(cfg: dict[str, Any], tag: str, name: str,
     part = archive.with_suffix(".zip.part")
     for attempt, url in enumerate(urls):
         try:
-            offset = part.stat().st_size if part.exists() else 0
-            headers = {"Range": f"bytes={offset}-"} if offset else {}
-            with httpx.Client(timeout=_TIMEOUT, follow_redirects=True) as client:
-                with client.stream("GET", url, headers=headers) as resp:
-                    if resp.status_code == 200 and offset:
-                        offset = 0
-                        part.unlink(missing_ok=True)
-                    elif resp.status_code not in (200, 206):
-                        if resp.status_code in (404, 410):
-                            raise _SourceUnavailable(f"HTTP {resp.status_code}")
-                        raise RuntimeError(f"HTTP {resp.status_code}")
-                    _reject_html(resp)
-                    with open(part, "ab" if resp.status_code == 206 else "wb") as f:
-                        for block in resp.iter_bytes(_BLOCK):
-                            f.write(block)
+            _stream_to_part(url, part)
             part.replace(archive)
             break
         except _SourceUnavailable as e:
@@ -260,31 +263,16 @@ def _download(cfg: dict[str, Any], name: str, dest: Path,
     urls = _urls(cfg, name)
     for attempt, url in enumerate(urls):
         try:
-            offset = part.stat().st_size if part.exists() else 0
-            if expected and offset > expected:
+            if expected and part.exists() and part.stat().st_size > expected:
                 part.unlink(missing_ok=True)
-                offset = 0
-            headers = {"Range": f"bytes={offset}-"} if offset else {}
-            with httpx.Client(timeout=_TIMEOUT, follow_redirects=True) as client:
-                with client.stream("GET", url, headers=headers) as resp:
-                    if resp.status_code == 200 and offset:
-                        offset = 0
-                        part.unlink(missing_ok=True)
-                    elif resp.status_code not in (200, 206):
-                        if resp.status_code in (404, 410):
-                            raise _SourceUnavailable(f"HTTP {resp.status_code}")
-                        raise RuntimeError(f"HTTP {resp.status_code}")
-                    _reject_html(resp)
-                    mode = "ab" if resp.status_code == 206 else "wb"
-                    total = expected or int(resp.headers.get("content-length") or 0)
-                    done = offset
-                    with open(part, mode) as f:
-                        for block in resp.iter_bytes(_BLOCK):
-                            f.write(block)
-                            done += len(block)
-                            if total:
-                                _set("downloading", f"{name} {done * 100 // total}%",
-                                     min(0.99, done / total))
+
+            def on_progress(done: int, total: int | None, _name: str = name) -> None:
+                full_total = expected or total or 0
+                if full_total:
+                    _set("downloading", f"{_name} {done * 100 // full_total}%",
+                         min(0.99, done / full_total))
+
+            _stream_to_part(url, part, on_progress=on_progress)
             if expected and part.stat().st_size != expected:
                 raise RuntimeError(f"大小不符: {part.stat().st_size}/{expected}")
             if expect_sha and _sha256(part) != expect_sha:

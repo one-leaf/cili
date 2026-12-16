@@ -8,6 +8,8 @@
 """
 
 from core.interface_profile import InterfaceProfile, register_profile
+from core.outbox import register_outbox_handler
+from web.delivery import drain_web_files
 
 PROFILE = InterfaceProfile(
     name="web",
@@ -45,3 +47,6 @@ PROFILE = InterfaceProfile(
 )
 
 register_profile(PROFILE)
+
+# 出站文件交付处理器：core.default_sink 在回合末按注册表取用，core 不反向 import web。
+register_outbox_handler("web", drain_web_files)

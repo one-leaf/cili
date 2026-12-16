@@ -9,10 +9,10 @@ from unittest.mock import patch
 
 import pytest
 
-from core.session.base_session_runner import BaseSessionRunner
 from core.compression import count_messages_tokens
+from core.session.base_session_runner import BaseSessionRunner
 from core.session_runner_runtime.executor import TurnExecutor
-from core.tools.base import ToolResult
+from core.tools.result import ToolResult
 
 
 class _FakeTool:

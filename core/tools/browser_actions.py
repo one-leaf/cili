@@ -16,7 +16,8 @@ import re
 from urllib.parse import quote
 
 from core.security.tool_gate import PathFence
-from core.tools.base import Tool, ToolResult
+from core.tools.base import Tool
+from core.tools.result import ToolResult
 
 
 class BrowserTool(Tool):

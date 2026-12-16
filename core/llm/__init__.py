@@ -21,7 +21,7 @@ from __future__ import annotations
 from core.llm.anthropic import AnthropicAdapter
 from core.llm.assembler import BlockAssembler
 from core.llm.client import LLMClient, create_llm_client
-from core.llm.errors import LLMErrorInfo, classify_llm_error
+from core.llm.errors import LLMErrorInfo, classify_llm_error, format_llm_error
 from core.llm.openai import OpenAIAdapter
 from core.llm.openai_responses import OpenAIResponsesAdapter
 from core.llm.types import (
@@ -46,8 +46,6 @@ from core.llm.types import (
     block_to_dict,
     blocks_from_dicts,
     blocks_to_dicts,
-    # Error formatting
-    format_llm_error,
 )
 
 __all__ = [

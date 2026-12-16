@@ -12,7 +12,8 @@ from __future__ import annotations
 from typing import Any
 
 from core.todo_store import read_todos, write_todos
-from core.tools.base import Tool, ToolResult
+from core.tools.base import Tool
+from core.tools.result import ToolResult
 
 # Valid status values
 VALID_STATUSES = {"pending", "in_progress", "completed"}

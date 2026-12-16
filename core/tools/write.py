@@ -8,7 +8,8 @@ from core.fs_utils import UTF8_BOM_CHAR, atomic_write_text, is_powershell_script
 from core.security.tool_gate import FenceRejected, PathFence
 from core.text_sanitize import clean_surrogates
 from core.tool_limits import WRITE_RESULT_MAX_CHARS
-from core.tools.base import Tool, ToolResult
+from core.tools.base import Tool
+from core.tools.result import ToolResult
 
 
 class WriteTool(Tool):

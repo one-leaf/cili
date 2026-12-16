@@ -109,18 +109,6 @@ WIRED_HOOK_POINTS: dict[str, HookSemantics] = {
     "subagent/end": HookSemantics.EMIT,
 }
 
-#: 预留钩子点：契约已定、语义已写进设计文档，但当前没有分发点。
-#: 声明而非删除，是因为它们对应设计文档 §4.2 的明确位置；接上时只需在
-#: 对应位置加一次分发调用，语义表格不用重写。注册到这些点的监听器当下不会触发。
-RESERVED_HOOK_POINTS: dict[str, HookSemantics] = {
-    "agent/request": HookSemantics.WATERFALL,
-    "llm/error": HookSemantics.WATERFALL,
-    "llm/stream": HookSemantics.EMIT,
-    "tools/pre-execute": HookSemantics.SERIAL,
-    "tools/execute": HookSemantics.AROUND,
-    "tools/post-execute": HookSemantics.WATERFALL,
-    "tools/result": HookSemantics.EMIT,
-}
-
-#: 18 个钩子点全集（§4.2 + §十三 生命周期 4 点）。名称与语义绑死，新增必须同步设计文档。
-HOOK_POINTS: dict[str, HookSemantics] = {**WIRED_HOOK_POINTS, **RESERVED_HOOK_POINTS}
+#: 钩子点全集 = 已接线的钩子点。未接线的位置不声明，避免「注册成功但永远不触发」；
+#: 新增钩子点必须先有分发调用（并同步设计文档），再登记到 WIRED_HOOK_POINTS。
+HOOK_POINTS: dict[str, HookSemantics] = dict(WIRED_HOOK_POINTS)

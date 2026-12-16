@@ -54,9 +54,9 @@ from core.session.session import USER_TEXT_SKIP_META, generate_short_id
 from core.text_extract import real_user_text
 from core.time_utils import now_str
 from core.tool_limits import LARGE_OUTPUT_EXTERNALIZE_BYTES
-from core.tools.base import Tool, ToolResult
+from core.tools.base import Tool
 from core.tools.permission import META_KEY as PERMISSION_META_KEY
-from core.tools.result import Await
+from core.tools.result import Await, ToolResult
 from core.turn.handoff import build_handoff_document
 from core.usage import format_usage_summary
 

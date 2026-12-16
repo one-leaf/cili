@@ -15,9 +15,9 @@ from core.tools.base import (
     UNTRUSTED_DATA_BEGIN,
     UNTRUSTED_DATA_END,
     Tool,
-    ToolResult,
 )
 from core.tools.permission import permission_decision_id
+from core.tools.result import ToolResult
 
 # MCP 工具没有统一的能力声明：拆成 token 判断，读类只有在没有破坏性动词时放行。
 _READ_TOKENS = frozenset({

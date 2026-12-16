@@ -15,7 +15,8 @@ from __future__ import annotations
 import json
 from urllib.parse import quote_plus
 
-from core.tools.base import UNTRUSTED_DATA_BEGIN, UNTRUSTED_DATA_END, Tool, ToolResult
+from core.tools.base import UNTRUSTED_DATA_BEGIN, UNTRUSTED_DATA_END, Tool
+from core.tools.result import ToolResult
 
 # 搜索引擎配置
 SEARCH_CONFIGS = {

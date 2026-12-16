@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 
-from core.tools.base import ToolResult
+from core.tools.result import ToolResult
 from core.tools.shell_tool_base import COMMON_DESTRUCTIVE_PATTERNS, ShellToolBase
 
 # PowerShell 静态证据模式（原 ask/deny 黑名单转为判定证据，设计 §3.2.4 / §3.3.2）：

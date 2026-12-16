@@ -22,7 +22,6 @@ from core.security.permission_rules import (
     is_readonly_command,
     is_safe_create_command,
 )
-from core.tools.base import ToolResult
 from core.tools.bash import BashTool
 from core.tools.browser_actions import BrowserTool
 from core.tools.permission import (
@@ -41,7 +40,7 @@ from core.tools.permission import (
     user_reject_hint,
 )
 from core.tools.read import ReadTool
-from core.tools.result import Await
+from core.tools.result import Await, ToolResult
 
 
 def _rule(decision="allow", match_type="prefix", value="git status",

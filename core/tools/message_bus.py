@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 from core.agent_mailbox import get_agent_mailbox
-from core.tools.base import Tool, ToolResult
+from core.tools.base import Tool
+from core.tools.result import ToolResult
 from core.untrusted import (
     TRUSTED_COMMAND_HEADER,
     UNTRUSTED_DATA_BEGIN,

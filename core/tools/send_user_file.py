@@ -31,7 +31,8 @@ from typing import Any
 from core.fs_utils import is_path_within
 from core.outbox import enqueue_files, pending_count
 from core.session.session import session_key
-from core.tools.base import Tool, ToolResult
+from core.tools.base import Tool
+from core.tools.result import ToolResult
 
 logger = logging.getLogger(__name__)
 

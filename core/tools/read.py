@@ -7,7 +7,8 @@ import os
 from core.image_read import IMAGE_EXTENSIONS, image_bytes_to_result, read_image_file
 from core.security.tool_gate import PathFence
 from core.tool_limits import READ_MAX_CHARS_PER_LINE, READ_MAX_OUTPUT_TOKENS
-from core.tools.base import Tool, ToolResult
+from core.tools.base import Tool
+from core.tools.result import ToolResult
 
 
 def _max_output_tokens(default: int) -> int:

@@ -7,7 +7,6 @@
   传入 ``on_deny`` 时改为 ``deny_wins`` 聚合：任一监听器否决即返回，其余继续
   执行也不影响结论（安全类点用）。
   监听器抛异常默认记日志跳过；``fail_closed=True`` 时抛出（安全类钩子用）。
-  注意：当前没有调用点传 ``fail_closed``，安全点 ``tools/pre-execute`` 仍是预留点。
 - ``around``：中间件链，每层拿到 ``call_next`` 可包装执行。
 - ``serial``：顺序调用，异常传播（收口决策不允许被静默吞掉）。
 
@@ -22,11 +21,7 @@ import threading
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
-from core.kernel.contracts import (
-    HOOK_POINTS,
-    RESERVED_HOOK_POINTS,
-    HookSemantics,
-)
+from core.kernel.contracts import HOOK_POINTS, HookSemantics
 
 logger = logging.getLogger(__name__)
 
@@ -61,19 +56,13 @@ class HookBus:
     def on(self, hook: str, listener: Listener, *, priority: int = 50) -> None:
         """注册监听器。``priority`` 小者先执行；同值按注册顺序。
 
-        注册到 ``RESERVED_HOOK_POINTS`` 的点会告警而不是静默接受：这些点当前
-        没有分发调用，监听器永远不触发。拒绝注册会让「先写好监听器、等接线」
-        的用法无法表达，因此选择告警 + 保留（``has()`` 如实反映已注册）。
+        只接受 ``HOOK_POINTS`` 声明过的钩子点（均有运行期分发调用）；未声明的点
+        直接抛 ``HookRegistrationError``，避免「注册成功但永远不触发」。
         """
         if hook not in HOOK_POINTS:
             raise HookRegistrationError(f"未声明的钩子点: {hook}")
         if self._frozen:
             raise HookRegistrationError("HookBus 已冻结，不能再注册监听器")
-        if hook in RESERVED_HOOK_POINTS:
-            logger.warning(
-                "[hook] %s 是预留钩子点，当前没有分发调用：监听器注册成功但不会被触发",
-                hook,
-            )
         with self._lock:
             self._seq += 1
             self._entries.setdefault(hook, []).append(

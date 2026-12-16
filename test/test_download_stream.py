@@ -44,6 +44,7 @@ class _Client:
         self.kwargs = None
 
     def stream(self, method, url, **kwargs):
+        self.stream_kwargs = kwargs
         return self._resp
 
     def close(self):
@@ -131,3 +132,29 @@ def test_on_response_runs_before_body(tmp_path, monkeypatch):
             on_response=lambda resp: called.append(resp.status_code),
         )
     assert called == [403]
+
+
+def test_resume_appends_with_range(tmp_path, monkeypatch):
+    dest = tmp_path / "out.bin"
+    dest.write_bytes(b"abc")
+    resp = _Resp([b"def"], headers={"content-length": "3"}, status=206)
+    client = _patch(monkeypatch, resp)
+    seen = []
+    result = dl.download_stream(
+        "https://example.invalid/x", str(dest), resume=True,
+        on_progress=lambda written, total: seen.append((written, total)),
+    )
+    assert client.stream_kwargs["headers"] == {"Range": "bytes=3-"}
+    assert dest.read_bytes() == b"abcdef"
+    assert seen == [(6, 6)]
+    assert result.bytes_written == 6 and result.total_bytes == 6
+
+
+def test_resume_falls_back_when_server_ignores_range(tmp_path, monkeypatch):
+    dest = tmp_path / "out.bin"
+    dest.write_bytes(b"abc")
+    resp = _Resp([b"xyz"], headers={"content-length": "3"}, status=200)
+    _patch(monkeypatch, resp)
+    result = dl.download_stream("https://example.invalid/x", str(dest), resume=True)
+    assert dest.read_bytes() == b"xyz"
+    assert result.bytes_written == 3 and result.total_bytes == 3

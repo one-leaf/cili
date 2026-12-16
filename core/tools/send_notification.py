@@ -11,7 +11,8 @@ from core.inbox import (
 )
 from core.session.session import is_placeholder_session_name
 from core.tools.background import owner_session_id
-from core.tools.base import Tool, ToolResult
+from core.tools.base import Tool
+from core.tools.result import ToolResult
 
 logger = logging.getLogger(__name__)
 

@@ -16,7 +16,8 @@ from typing import Any
 from core.fs_utils import is_path_within, read_text_fenced
 from core.security.tool_gate import PathFence
 from core.tools.background import BackgroundMixin
-from core.tools.base import Tool, ToolResult
+from core.tools.base import Tool
+from core.tools.result import ToolResult
 from core.tools.shell import _VENV_DIR, ShellMixin
 
 

@@ -19,11 +19,12 @@ from core.security.shell_targets import (
     find_relative_escapes,
 )
 from core.tools.background import BackgroundMixin
-from core.tools.base import Tool, ToolResult
+from core.tools.base import Tool
 from core.tools.permission import (
     permission_decision_id,
     relative_escape_text,
 )
+from core.tools.result import ToolResult
 from core.tools.shell import ShellMixin, _strip_shell_strings
 
 # bash / pwsh 共用的静态证据模式（避免两份表逐渐漂移）

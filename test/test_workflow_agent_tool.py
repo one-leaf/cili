@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from core.tools.base import ToolResult
+from core.tools.result import ToolResult
 from core.tools.workflow_agent import WorkflowAgentTool
 
 

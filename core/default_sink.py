@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING
 
 from core.event_bus import get_event_bus
 from core.kernel.turn_context import as_turn_context
+from core.outbox import get_outbox_handler
 from core.output_sink import OutputSink
 from core.session.base_session_runner import RETRY_CLEAR_SENTINEL
 from core.todo_store import get_todos_from_session
@@ -146,10 +147,15 @@ def bind_default_sink(runner: "SessionRunner", workspace_uuid: str, session_id: 
         try:
             # 未声明接口（后台通知/cron 恢复）也按 Web 卡片兜底：没有入站上下文时
             # 无法走 IM 富媒体上传，落 file_card 至少不会丢失。
-            if (getattr(runner, "_turn_interface", None) in ("web", None)
+            interface = getattr(runner, "_turn_interface", None)
+            if (interface in ("web", None)
                     and not getattr(runner, "_turn_has_custom_sink", False)):
-                from web.delivery import drain_web_files  # Web 卡片渲染属接入端
-                drain_web_files(runner, publish_global=True)
+                handler = get_outbox_handler(interface or "web")
+                if handler is None:
+                    logger.warning(
+                        "[default-sink] 未注册出站文件交付处理器: %s", interface or "web")
+                else:
+                    handler(runner, publish_global=True)
         except Exception:  # noqa: BLE001 —— 交付失败不影响回合收尾
             logger.exception("[default-sink] 出站文件交付失败")
 

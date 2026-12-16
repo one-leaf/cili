@@ -22,7 +22,7 @@ import threading
 import time
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from core.approval_cards import apply_answer, classify_pending
 from core.config import load_config
@@ -32,8 +32,7 @@ from core.inbox import MAX_SYSTEM_BODY_CHARS, get_inbox_store
 from core.kernel.turn_context import as_turn_context
 from core.output_sink import OutputSink
 from core.session.session import SessionStore
-from core.session.session_registry import registry, session_key
-from core.session.session_runner import SessionRunner
+from core.session.session_registry import new_runner, registry, session_key
 from core.text_extract import message_text
 from core.time_utils import now_str
 from core.tools.result import ToolResult
@@ -56,6 +55,9 @@ from core.ws.workspaces import get_workspace_meta
 from core.ws.workspaces import (
     get_workspace_sessions_dir as workspace_sessions_dir,
 )
+
+if TYPE_CHECKING:  # 仅类型标注：构造经 session_registry.new_runner 工厂
+    from core.session.session_runner import SessionRunner
 
 logger = logging.getLogger(__name__)
 
@@ -431,7 +433,7 @@ class WorkflowRunner:
     def _make_supervisor(self, conversation) -> SessionRunner | None:
         try:
             config = load_config()
-            runner = SessionRunner(
+            runner = new_runner(
                 config, role="workflow", cwd=workspace_cwd(self.workspace_uuid),
                 workspace_uuid=self.workspace_uuid, initial_session=conversation,
             )
@@ -527,7 +529,7 @@ class WorkflowRunner:
         error = ""
         try:
             config = load_config()
-            runner = SessionRunner(
+            runner = new_runner(
                 config,
                 role=step_def.executor,
                 cwd=workspace_cwd(self.workspace_uuid),

@@ -115,7 +115,8 @@ def test_tool_image_limit_replaces_excess_without_crashing(tmp_path):
     output 非空时该分支不执行，后面的限量分支引用 TextBlock 抛
     UnboundLocalError；紧随其后的 notes 又赋值只读 property result.output。
     """
-    from core.tools.base import Tool, ToolResult
+    from core.tools.base import Tool
+    from core.tools.result import ToolResult
 
     def _png(color) -> str:
         buf = io.BytesIO()

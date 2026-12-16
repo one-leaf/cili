@@ -7,7 +7,7 @@ import pytest
 
 import core.workflows.runner as runner_mod
 from core.output_sink import OutputSink
-from core.tools.base import ToolResult
+from core.tools.result import ToolResult
 from core.workflows import store
 from core.workflows.model import Workflow, WorkflowState
 from core.workflows.runner import WorkflowRunner
@@ -88,7 +88,7 @@ class FakeRegistry:
 @pytest.fixture(autouse=True)
 def patch_runner(monkeypatch):
     FakeRunner.roles = []
-    monkeypatch.setattr(runner_mod, "SessionRunner", FakeRunner)
+    monkeypatch.setattr(runner_mod, "new_runner", FakeRunner)
     monkeypatch.setattr(runner_mod, "registry", FakeRegistry())
     monkeypatch.setattr(runner_mod, "classify_pending", lambda *a, **k: None)
     # 配置由 FakeRunner 忽略；不打桩会读真实 setting.json（CI 无此文件）

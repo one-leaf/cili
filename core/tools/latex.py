@@ -16,7 +16,8 @@ import tempfile
 
 from core.paths import project_root
 from core.security.tool_gate import PathFence
-from core.tools.base import Tool, ToolResult
+from core.tools.base import Tool
+from core.tools.result import ToolResult
 
 # Tectonic directory under data/deps/
 _TECTONIC_DIR = str(project_root() / "data" / "deps" / "tectonic")

@@ -20,9 +20,6 @@ import json
 from dataclasses import dataclass, field
 from typing import Any
 
-# 显式 re-export：历史入口，大量模块从 core.llm.types 导入 format_llm_error
-from core.llm.errors import format_llm_error as format_llm_error
-
 # ========== Content Block Types ==========
 
 
@@ -630,4 +627,3 @@ class LLMResponse:
 
 # ========== Helper Functions ==========
 
-# format_llm_error 已移至 core/llm/errors.py（统一 taxonomy），此处 re-export 兼容。

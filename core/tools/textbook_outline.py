@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 
 from core.textbooks import pack_store
-from core.tools.base import ToolResult
+from core.tools.result import ToolResult
 from core.tools.textbook_base import TextbookToolBase
 
 _INDEX_LINE = re.compile(r"^- \[chapters/(\d+)\.md\].*? (.*)（(\d+) 字）")

@@ -11,7 +11,7 @@ from pathlib import Path
 
 from core.security.tool_gate import PathFence
 from core.tool_limits import GLOB_RESULT_MAX_CHARS
-from core.tools.base import Tool, ToolResult
+from core.tools.base import Tool
 from core.tools.file_types import TYPE_EXTENSIONS
 from core.tools.git_visible import (
     add_ignored_dir_files,
@@ -19,6 +19,7 @@ from core.tools.git_visible import (
     literal_dir_prefix,
     pattern_dirs,
 )
+from core.tools.result import ToolResult
 
 
 def _expand_braces(pattern: str) -> list[str]:

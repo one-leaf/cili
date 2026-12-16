@@ -8,7 +8,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from core.tools.base import ToolResult
+from core.tools.result import ToolResult
 
 
 def _strict_evaluate_page() -> MagicMock:
@@ -618,7 +618,7 @@ class TestEnhancedActions:
 
     def test_execute_operation_pumps_pending_events(self):
         """每次操作执行前统一泵一次事件队列，读缓冲不会看到空闲期的旧数据。"""
-        from core.tools.base import ToolResult
+        from core.tools.result import ToolResult
         service = self._service()
         page = MagicMock()
         service._ensure_connected = lambda: None
@@ -924,7 +924,7 @@ class TestEnhancedActions:
     def test_attach_page_state_counts_only_new_console(self):
         from collections import deque
 
-        from core.tools.base import ToolResult
+        from core.tools.result import ToolResult
 
         service = self._service()
         page = MagicMock()

@@ -18,7 +18,8 @@ from core.memory.memory_store import (
     MemoryStore,
 )
 from core.time_utils import now_str
-from core.tools.base import UNTRUSTED_DATA_BEGIN, UNTRUSTED_DATA_END, Tool, ToolResult
+from core.tools.base import UNTRUSTED_DATA_BEGIN, UNTRUSTED_DATA_END, Tool
+from core.tools.result import ToolResult
 from core.ws.workspace_layout import memory_session_state_dir
 from core.ws.workspaces import get_workspace_data_dir
 

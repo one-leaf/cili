@@ -256,8 +256,8 @@ class TestFormatAndTransport:
 
     def test_format_via_package_reexport(self):
         from core.llm import format_llm_error as pkg_fmt
-        from core.llm.types import format_llm_error as types_fmt
-        assert pkg_fmt(httpx.ConnectTimeout("t")) == types_fmt(httpx.ConnectTimeout("t"))
+        from core.llm.errors import format_llm_error as errors_fmt
+        assert pkg_fmt(httpx.ConnectTimeout("t")) == errors_fmt(httpx.ConnectTimeout("t"))
 
     def test_should_retry_semantic_429(self):
         from core.llm.transport import HttpTransport

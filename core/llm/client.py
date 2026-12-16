@@ -30,6 +30,7 @@ import httpx
 from core.config import ResolvedModel
 from core.llm.adapter import Adapter
 from core.llm.assembler import BlockAssembler
+from core.llm.errors import format_llm_error
 from core.llm.transport import HttpTransport
 from core.llm.types import (
     LLMResponse,
@@ -37,7 +38,6 @@ from core.llm.types import (
     StreamChunk,
     TextBlock,
     ToolCallBlock,
-    format_llm_error,
 )
 
 logger = logging.getLogger(__name__)

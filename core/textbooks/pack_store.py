@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from core.paths import project_root
+from core.textbooks.pack_state import state as pack_sync_state
 from core.textbooks.smartedu import (
     DETAIL_PAGE,
     OfficialCatalog,
@@ -213,11 +214,7 @@ class PackStore:
         return (self.pack_dir / "chapters.zip").is_file()
 
     def _missing_message(self) -> str:
-        try:
-            from core.textbooks import pack_sync
-            state = pack_sync.state()
-        except Exception:  # noqa: BLE001
-            state = {"status": "idle", "message": ""}
+        state = pack_sync_state()
         status = state.get("status")
         if status in ("checking", "downloading", "installing", "building"):
             return (f"教材数据正在后台同步（{state.get('message') or status}），"

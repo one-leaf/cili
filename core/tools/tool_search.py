@@ -11,7 +11,8 @@ import json
 import re
 from typing import Any
 
-from core.tools.base import Tool, ToolResult
+from core.tools.base import Tool
+from core.tools.result import ToolResult
 
 _CJK_ONLY_RE = re.compile(r"^[一-鿿]+$")
 # 命中这些词时按工具组整组激活（而不是按 max_results 截断）

@@ -6,7 +6,8 @@ import time
 from datetime import datetime
 from datetime import timezone as _dt_timezone
 
-from core.tools.base import Tool, ToolResult
+from core.tools.base import Tool
+from core.tools.result import ToolResult
 
 
 class ClockTool(Tool):

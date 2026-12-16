@@ -25,7 +25,8 @@ from core.office_pdf.cache import (
 )
 from core.paths import to_storage_path
 from core.security.tool_gate import PathFence
-from core.tools.base import Tool, ToolResult
+from core.tools.base import Tool
+from core.tools.result import ToolResult
 from core.ws.workspaces import get_workspace_tools_dir
 
 __all__ = [

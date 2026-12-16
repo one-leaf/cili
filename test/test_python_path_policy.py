@@ -12,10 +12,9 @@ from pathlib import Path
 
 from core.security.path_policy import OP_WRITE, PathPolicy, PathTarget
 from core.security.python_targets import collect_python_targets
-from core.tools.base import ToolResult
 from core.tools.permission import META_KEY, PermissionStore
 from core.tools.python import PythonTool
-from core.tools.result import Await
+from core.tools.result import Await, ToolResult
 
 # ─── 单元：AST 收集 ──────────────────────────────────────────────
 

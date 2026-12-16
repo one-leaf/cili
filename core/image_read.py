@@ -11,8 +11,8 @@ import io
 import os
 from typing import TYPE_CHECKING
 
-if TYPE_CHECKING:  # 仅类型标注：tools.base 会反向导入本模块，避免运行期循环
-    from core.tools.base import ToolResult
+if TYPE_CHECKING:  # 仅类型标注
+    from core.tools.result import ToolResult
 
 IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"}
 MEDIA_TYPES = {
@@ -26,8 +26,8 @@ MEDIA_TYPES = {
 
 
 def _result(*args, **kwargs):
-    """惰性构造 ToolResult，避开 tools.base ↔ image_read 的循环导入。"""
-    from core.tools.base import ToolResult
+    """惰性构造 ToolResult（保持轻量导入）。"""
+    from core.tools.result import ToolResult
 
     return ToolResult(*args, **kwargs)
 

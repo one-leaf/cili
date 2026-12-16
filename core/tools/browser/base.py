@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from core.tools.base import Tool, ToolResult
+from core.tools.base import Tool
+from core.tools.result import ToolResult
 
 TARGET = {
     "type": "string",

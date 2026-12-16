@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from core.textbooks import pack_store
-from core.tools.base import ToolResult
+from core.tools.result import ToolResult
 from core.tools.textbook_base import TextbookToolBase
 
 

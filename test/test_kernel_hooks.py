@@ -10,7 +10,6 @@ import pytest
 
 from core.kernel.contracts import (
     HOOK_POINTS,
-    RESERVED_HOOK_POINTS,
     WIRED_HOOK_POINTS,
     HookSemantics,
 )
@@ -28,26 +27,13 @@ def bus():
 
 
 def test_hook_points_match_design():
-    """18 个钩子点与设计文档 §4.2 + 生命周期 4 点逐项一致。"""
-    assert len(HOOK_POINTS) == 18
-    assert HOOK_POINTS["tools/pre-execute"] is HookSemantics.SERIAL
-    assert HOOK_POINTS["tools/execute"] is HookSemantics.AROUND
+    """钩子点全集 = 已接线集合（未接线的点不声明）。"""
+    assert HOOK_POINTS == WIRED_HOOK_POINTS
+    assert len(HOOK_POINTS) == 11
     assert HOOK_POINTS["turn/stopping"] is HookSemantics.SERIAL
-    assert HOOK_POINTS["llm/stream"] is HookSemantics.EMIT
     assert HOOK_POINTS["turn/start"] is HookSemantics.WATERFALL
     for hook in ("session/start", "session/end", "subagent/start", "subagent/end"):
         assert HOOK_POINTS[hook] is HookSemantics.EMIT
-
-
-def test_hook_points_split_wired_and_reserved():
-    """全集 = 已接线 ∪ 预留，两者不相交；预留集合是有意未接的点。"""
-    assert set(HOOK_POINTS) == set(WIRED_HOOK_POINTS) | set(RESERVED_HOOK_POINTS)
-    assert not (set(WIRED_HOOK_POINTS) & set(RESERVED_HOOK_POINTS))
-    # 语义以全集为准，拆出的子集不得改写语义
-    for name, sem in WIRED_HOOK_POINTS.items():
-        assert HOOK_POINTS[name] is sem
-    for name, sem in RESERVED_HOOK_POINTS.items():
-        assert HOOK_POINTS[name] is sem
 
 
 def test_every_wired_hook_has_a_dispatch_site():
@@ -87,12 +73,10 @@ def test_emit_hook_rejects_waterfall(bus):
         bus.waterfall("turn/end")
 
 
-def test_reserved_point_registration_warns(bus, caplog):
-    """注册到预留点要告警，说明监听器不会触发（§十三 #7）。"""
-    import logging
-    with caplog.at_level(logging.WARNING):
+def test_unwired_hook_point_is_rejected(bus):
+    """未接线的钩子点不在契约里，注册直接报错而不是静默接受。"""
+    with pytest.raises(HookRegistrationError, match="未声明"):
         bus.on("tools/pre-execute", lambda **kw: None)
-    assert any("预留钩子点" in r.message for r in caplog.records)
 
 
 def test_unknown_hook_rejected(bus):
@@ -184,8 +168,7 @@ def test_waterfall_fail_closed_reraises(bus):
     def boom(**kw):
         raise RuntimeError("安全钩子坏了")
 
-    # tools/pre-execute 声明为 serial，用 waterfall 分发会被语义校验拦截；
-    # 这里用一个 waterfall 点（turn/start）验证 fail_closed 本身。
+    # 用一个 waterfall 点（turn/start）验证 fail_closed 本身。
     bus.on("turn/start", boom)
     bus.freeze()
     with pytest.raises(RuntimeError, match="安全钩子坏了"):
@@ -250,7 +233,16 @@ def test_deny_wins_with_no_listeners_returns_default(bus):
 # ─── around ─────────────────────────────────────────────────────────
 
 
-def test_around_wraps_call_in_order(bus):
+@pytest.fixture
+def around_bus(bus, monkeypatch):
+    """around 语义单测用的临时声明点（生产当前没有 around 类型的已接线钩子）。"""
+    from core.kernel import hooks as hooks_mod
+
+    monkeypatch.setitem(hooks_mod.HOOK_POINTS, "test/around", HookSemantics.AROUND)
+    yield bus
+
+
+def test_around_wraps_call_in_order(around_bus):
     """around 是中间件链：先注册的在外层（包装后注册的）。"""
     order = []
 
@@ -266,18 +258,18 @@ def test_around_wraps_call_in_order(bus):
         order.append("inner-out")
         return result
 
-    bus.on("tools/execute", outer, priority=10)
-    bus.on("tools/execute", inner, priority=20)
-    bus.freeze()
+    around_bus.on("test/around", outer, priority=10)
+    around_bus.on("test/around", inner, priority=20)
+    around_bus.freeze()
 
-    result = bus.around("tools/execute", lambda: order.append("execute") or "done")
+    result = around_bus.around("test/around", lambda: order.append("execute") or "done")
     assert result == "done"
     assert order == ["outer-in", "inner-in", "execute", "inner-out", "outer-out"]
 
 
-def test_around_without_listeners_calls_directly(bus):
-    bus.freeze()
-    assert bus.around("tools/execute", lambda: "直接结果") == "直接结果"
+def test_around_without_listeners_calls_directly(around_bus):
+    around_bus.freeze()
+    assert around_bus.around("test/around", lambda: "直接结果") == "直接结果"
 
 
 # ─── serial ─────────────────────────────────────────────────────────

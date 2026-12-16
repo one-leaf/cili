@@ -46,7 +46,8 @@ def set_runner_factory(factory: Callable[..., Any]) -> None:
     _runner_factory = factory
 
 
-def _new_runner(**kwargs) -> "SessionRunner":
+def new_runner(**kwargs) -> "SessionRunner":
+    """按已注册的工厂构造 SessionRunner（不 import 具体类，避免与 workflows 等成环）。"""
     if _runner_factory is None:
         raise RuntimeError("session_registry: runner 工厂未注册（需先 from . import session_runner）")
     return _runner_factory(**kwargs)
@@ -139,7 +140,7 @@ class SessionRegistry:
 
         def _build_runner() -> "SessionRunner":
             config = load_config()
-            built = _new_runner(
+            built = new_runner(
                 config=config, role="master", cwd=workspace_dir, workspace_uuid=workspace_uuid
             )
             requested = built.current_session_id

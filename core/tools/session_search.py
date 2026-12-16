@@ -15,7 +15,8 @@ from core.session.session import (
     read_meta,
 )
 from core.text_extract import real_user_text
-from core.tools.base import Tool, ToolResult
+from core.tools.base import Tool
+from core.tools.result import ToolResult
 from core.ws.workspaces import get_workspace_sessions_dir
 
 

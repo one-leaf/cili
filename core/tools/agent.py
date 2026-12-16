@@ -13,7 +13,8 @@ from core.kernel.turn_context import as_turn_context
 from core.output_sink import OutputSink
 from core.tools.agent_background import AgentBackgroundMixin
 from core.tools.background import BackgroundMixin, owner_session_id
-from core.tools.base import Tool, ToolResult
+from core.tools.base import Tool
+from core.tools.result import ToolResult
 
 logger = logging.getLogger(__name__)
 

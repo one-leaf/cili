@@ -8,7 +8,7 @@ from pathlib import Path
 
 from core.security.tool_gate import PathFence
 from core.tool_limits import BASH_RESULT_MAX_CHARS
-from core.tools.base import Tool, ToolResult
+from core.tools.base import Tool
 from core.tools.file_types import TYPE_EXTENSIONS
 from core.tools.git_visible import (
     add_ignored_dir_files,
@@ -16,6 +16,7 @@ from core.tools.git_visible import (
     is_git_ignored,
     literal_dir_prefix,
 )
+from core.tools.result import ToolResult
 from core.tools.shell import ShellMixin, shell_escape
 
 # 嵌套量词检测（ReDoS 风险模式）

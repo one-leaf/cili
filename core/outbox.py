@@ -22,6 +22,7 @@ import os
 import threading
 import time
 from dataclasses import dataclass, field
+from typing import Any, Callable
 
 logger = logging.getLogger(__name__)
 
@@ -50,6 +51,19 @@ class EnqueueResult:
 
 _lock = threading.Lock()
 _pending: dict[str, list[OutboxFile]] = {}
+
+# 交付处理器注册表：名字（接口名）→ 回调（如 Web 的 drain_web_files）。
+# core 不 import 接入端；接入端在初始化时注册自己的交付实现。
+_OUTBOX_HANDLERS: dict[str, Callable[..., Any]] = {}
+
+
+def register_outbox_handler(name: str, handler: Callable[..., Any]) -> None:
+    """接入端注册出站文件交付处理器（如 ``"web"`` → ``drain_web_files``）。"""
+    _OUTBOX_HANDLERS[name] = handler
+
+
+def get_outbox_handler(name: str) -> Callable[..., Any] | None:
+    return _OUTBOX_HANDLERS.get(name)
 
 
 def enqueue_files(

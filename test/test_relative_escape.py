@@ -4,13 +4,13 @@
 import os
 
 from core.security.shell_targets import find_relative_escapes
-from core.tools.base import ToolResult
 from core.tools.bash import BashTool
 from core.tools.browser_actions import BrowserTool
 from core.tools.edit import EditTool
 from core.tools.glob import GlobTool
 from core.tools.grep import GrepTool
 from core.tools.read import ReadTool
+from core.tools.result import ToolResult
 from core.tools.write import WriteTool
 
 

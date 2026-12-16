@@ -12,7 +12,7 @@ from core.image_pipeline import DEFAULT_MAX_BYTES
 from core.llm import TextBlock
 from core.llm.types import ImageBlock
 from core.runtime.providers import tool_result_images as tool_output
-from core.tools.base import ToolResult
+from core.tools.result import ToolResult
 
 
 def _runner(tmp_path, **images_cfg):

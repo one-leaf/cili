@@ -25,8 +25,7 @@ from core.config import (
 from core.llm.types import LLMResponse, TextBlock, ToolCallBlock
 from core.session.session_runner import SessionRunner
 from core.tools import get_tool_by_name
-from core.tools.base import ToolResult
-from core.tools.result import Await
+from core.tools.result import Await, ToolResult
 
 # ── Fixtures ──
 
