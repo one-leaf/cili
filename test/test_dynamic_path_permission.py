@@ -167,6 +167,26 @@ def test_prefixed_rule_persisted_and_matched(tmp_path):
     )[0] == "allow"
 
 
+def test_standard_preset_dynamic_write_goes_to_judge(tmp_path):
+    """standard 预设下动态/opaque 写目标交 AI 判定，而非直接弹人工审批。"""
+    from core.approval.permission_settings import PRESETS, PermissionConfig
+    from core.security.permission_policy import PermissionResolver
+
+    cfg = PermissionConfig.from_dict({**PRESETS["standard"], "judge": {"enabled": True}})
+    resolver = PermissionResolver(
+        cfg, None, PermissionStore(),
+        workspace_root=str(tmp_path), cwd=str(tmp_path),
+    )
+    target = collect_python_targets(
+        'for path, url in targets:\n    open(path, "w")', str(tmp_path)
+    )[0]
+    verdict = resolver.path_verdict(
+        "path:write", None, static_prefix=target.static_prefix,
+        tool="python", raw=target.raw,
+    )
+    assert verdict.action == "ai"
+
+
 def test_opaque_question_hides_remember_option():
     from core.tools.permission import REMEMBER_LABEL, build_permission_question
     q = build_permission_question({

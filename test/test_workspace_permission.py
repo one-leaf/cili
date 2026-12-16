@@ -133,7 +133,7 @@ def test_runtime_fields_overlay_workspace_policy(tmp_path):
 def test_standard_preset_values():
     standard = PRESETS["standard"]
     assert standard["default_mode"] == "ai"
-    assert standard["outside"] == {"read": "allow", "write": "ask", "delete": "ask", "navigate": "allow"}
+    assert standard["outside"] == {"read": "allow", "write": "ai", "delete": "ai", "navigate": "allow"}
     assert standard["judge_enabled"] is True
     strict = PRESETS["strict"]
     assert strict["default_mode"] == "ask"
@@ -150,7 +150,7 @@ def test_detect_preset_and_doc_from_config():
     legacy = PermissionConfig.from_dict({
         "enabled": True,
         "default_mode": "ai",
-        "outside": {"read": "allow", "write": "ask", "delete": "ask", "navigate": "allow"},
+        "outside": {"read": "allow", "write": "ai", "delete": "ai", "navigate": "allow"},
         "readonly_bypass": True,
         "additional_directories": ["D:\\a"],
     })

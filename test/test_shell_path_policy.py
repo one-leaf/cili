@@ -207,6 +207,11 @@ class TestExtractPwsh:
         assert len(targets) == 1
         assert targets[0].resolved == os.path.realpath(os.path.join(outside, "x.txt"))
 
+    def test_redirect_null_ignored(self, tmp_path):
+        """``> $null`` 是丢弃输出，不是动态写目标。"""
+        assert self._t("chcp 65001 > $null; tracert 223.5.5.5", str(tmp_path)) == []
+        assert self._t("Get-Process 2>$null | Out-Null", str(tmp_path)) == []
+
 
 # ─── 集成：BashTool.execute 路径门 ───────────────────────────────
 

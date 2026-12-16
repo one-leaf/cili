@@ -266,8 +266,10 @@ def _pwsh_temp_env_path(text: str) -> str | None:
     return os.path.realpath(os.path.join(_os_temp_dir(), *parts))
 
 
-def _is_ignored_target(text: str) -> bool:
-    """fd 重定向 / 设备文件不当作写目标。"""
+def _is_ignored_target(text: str, mode: str = "bash") -> bool:
+    """fd 重定向 / 设备文件不当作写目标；pwsh 的 ``$null`` 是丢弃输出。"""
+    if mode == "pwsh" and text.lower() == "$null":
+        return True
     return text in _DEV_NULLISH or text.startswith("&") or text.isdigit()
 
 
@@ -539,7 +541,7 @@ def _redirect_targets(tokens: list[_Tok], cmd: str, cur: str, cwd_unknown: bool,
             for k in range(j + 1, len(tokens)):
                 nxt = tokens[k]
                 if nxt.kind == "word":
-                    if _is_ignored_target(nxt.text):
+                    if _is_ignored_target(nxt.text, mode):
                         break
                     targets.append(_make_target(OP_WRITE, nxt, cmd, cur, cwd_unknown, mode))
                     break

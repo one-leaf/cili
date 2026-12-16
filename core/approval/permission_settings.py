@@ -22,7 +22,7 @@ PRESETS: dict[str, dict] = {
     "standard": {
         "enabled": True,
         "default_mode": "ai",
-        "outside": {"read": "allow", "write": "ask", "delete": "ask", "navigate": "allow"},
+        "outside": {"read": "allow", "write": "ai", "delete": "ai", "navigate": "allow"},
         "readonly_bypass": True,
         "judge_enabled": True,
     },
