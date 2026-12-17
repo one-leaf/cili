@@ -37,7 +37,9 @@ def _service(tmp_path="C:\\proj"):
     service._tab_contexts = {}
     service._extra_contexts = {}
     service._evidence_dir = None
-    service._approved_origins = set()
+    service._file_choosers = {}
+    service._dialog_responses = {}
+    service._console_nav_mark = {}
     service._listener_pages = set()
     service._project_root = str(tmp_path)
     service._free_tab_indices = []
@@ -242,42 +244,29 @@ class TestNetworkCapture:
         assert "world" not in filtered.output
 
 
-class TestRedirectGuard:
-    def test_guard_blocks_private_document_redirect(self):
+class TestListenersRegistration:
+    def test_listeners_include_file_chooser_and_nav_mark(self):
+        """按 MCP 语义不再挂请求路由拦截；新增 filechooser 与 framenavigated 监听。"""
         service = _service()
         page = MagicMock()
-        service._approved_origins = {"http://127.0.0.1:8000"}
+        handlers = {}
+        page.on.side_effect = lambda ev, fn: handlers.setdefault(ev, []).append(fn)
         service._ensure_listeners(page, 1)
-        handler = page.route.call_args.args[1]
+        page.route.assert_not_called()
+        assert "filechooser" in handlers
+        assert "framenavigated" in handlers
 
-        private = MagicMock()
-        private.request.resource_type = "document"
-        private.request.url = "http://169.254.169.254/latest/meta-data/"
-        handler(private)
-        private.abort.assert_called_once_with("blockedbyclient")
-
-        approved = MagicMock()
-        approved.request.resource_type = "document"
-        approved.request.url = "http://127.0.0.1:8000/next"
-        handler(approved)
-        approved.continue_.assert_called_once_with()
-
-        public = MagicMock()
-        public.request.resource_type = "document"
-        public.request.url = "https://example.com/"
-        handler(public)
-        public.continue_.assert_called_once_with()
-
-    def test_guard_ignores_subresources(self):
+    def test_dialog_response_queue_is_consumed(self):
         service = _service()
-        page = MagicMock()
-        service._ensure_listeners(page, 1)
-        handler = page.route.call_args.args[1]
-        req = MagicMock()
-        req.request.resource_type = "image"
-        req.request.url = "http://127.0.0.1:8000/x.png"
-        handler(req)
-        req.continue_.assert_called_once_with()
+        service._dialog_buffers[1] = deque()
+        service._dialog_responses[1] = [{"accept": True, "prompt_text": "ok"}]
+        dlg = MagicMock()
+        dlg.type = "prompt"
+        dlg.message = "Name?"
+        dlg.default_value = ""
+        service._handle_dialog(1, dlg)
+        dlg.accept.assert_called_once_with("ok")
+        assert service._dialog_responses[1] == []
 
 
 class TestSnapshotOptions:
@@ -293,32 +282,27 @@ class TestSnapshotOptions:
         assert target.read_text(encoding="utf-8") == '- button "Go" [ref=e1]'
         page.aria_snapshot.assert_called_once_with(mode="ai", depth=2, boxes=True)
 
+    def test_snapshot_target_scopes_to_element(self):
+        service = _service()
+        page = MagicMock()
+        loc = page.locator.return_value
+        loc.aria_snapshot.return_value = "- button \"Only\" [ref=e5]"
+        service._snapshot_refs[(0, 0)] = {"e1": {"ref": "e1", "role": "main", "name": ""}}
+        service._snapshot_gen[(0, 0)] = 0
+        result = _run(service, "snapshot", page, target="e1")
+        assert not result.error
+        assert "e5" in result.meta["refs"]
+        loc.aria_snapshot.assert_called_once_with(mode="ai", timeout=10000)
+
 
 class TestStorageActions:
-    def test_storage_get_masks_sensitive_keys(self):
+    def test_storage_get_returns_raw_values(self):
         service = _service()
         page = MagicMock()
         page.evaluate.return_value = {"auth_token": "secret", "theme": "dark"}
         result = _run(service, "storage_get", page, kind="local")
         assert "theme = dark" in result.output
-        assert "auth_token = ***" in result.output
-
-    def test_sensitive_key_rules_consistent_across_kinds(self):
-        """同一键名在 localStorage 与 cookie 下应得到相同判定（tt_sess 曾相反）。"""
-        from core.browser.browser_service import _cookie_sensitive, _storage_sensitive
-        for name in ("tt_sess", "tt_session", "tt_csrf", "tt_login"):
-            assert _storage_sensitive(name) is True
-            assert _cookie_sensitive(name, http_only=False) is True
-        assert _storage_sensitive("tt_local") is False
-        assert _cookie_sensitive("theme", http_only=False) is False
-
-    def test_storage_get_does_not_mask_plain_key_names(self):
-        service = _service()
-        page = MagicMock()
-        page.evaluate.return_value = {"fxkey": "visible", "api_key": "secret"}
-        result = _run(service, "storage_get", page, kind="local")
-        assert "fxkey = visible" in result.output
-        assert "api_key = ***" in result.output
+        assert "auth_token = secret" in result.output
 
     def test_storage_set_remove_clear(self):
         service = _service()
@@ -399,15 +383,19 @@ class TestApiRouteEmulate:
         handler(route)
         route.continue_.assert_not_called()
 
-    def test_emulate_viewport_and_color(self):
+    def test_resize_emulate_media_and_offline(self):
         service = _service()
         page = MagicMock()
-        page.viewport_size = {"width": 1024, "height": 768}
-        result = _run(service, "emulate", page, width=800,
-                      color_scheme="dark", offline=True)
-        assert "viewport" in result.output
-        page.set_viewport_size.assert_called_once_with({"width": 800, "height": 768})
-        page.emulate_media.assert_called_once_with(color_scheme="dark")
+        page.viewport_size = {"width": 800, "height": 600}
+        result = _run(service, "resize", page, width=800, height=600)
+        assert "800" in result.output
+        page.set_viewport_size.assert_called_once_with({"width": 800, "height": 600})
+        result = _run(service, "emulate_media", page, color_scheme="dark",
+                      reduced_motion="reduce", media="print")
+        assert "color_scheme=dark" in result.output
+        page.emulate_media.assert_called_once_with(
+            color_scheme="dark", reduced_motion="reduce", media="print")
+        _run(service, "set_offline", page, offline=True)
         page.context.set_offline.assert_called_once_with(True)
 
 

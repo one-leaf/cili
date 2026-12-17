@@ -1,12 +1,12 @@
 """Browser tool - 委托给 BrowserService 进行浏览器操作。
 
-所有 Playwright 和 Chrome 进程管理已迁移到 core/browser_service.py。
+所有 Playwright 和 Chrome 进程管理都在 core/browser/ 下。
 本工具仅负责：
 1. 提供 Tool 接口给 LLM 调用
 2. 将操作委托给全局 BrowserService
 
 动作分发由 ``_ACTIONS`` 表驱动：每个 action 对应一个 handler（参数校验 /
-门禁 / 调用 service）。新增动作只需写 handler 并登记到表里。
+调用 service）。新增动作只需写 handler 并登记到表里。
 """
 
 from __future__ import annotations
@@ -18,7 +18,6 @@ from dataclasses import dataclass
 from typing import Any
 from urllib.parse import quote
 
-from core.security.tool_gate import PathFence
 from core.tools.base import Tool
 from core.tools.result import ToolResult
 
@@ -39,7 +38,7 @@ class _Call:
 
 
 class BrowserTool(Tool):
-    # 内部动作分发器的稳定标识；导航审批规则按此名归档，改名会让旧 allow 规则失效。
+    # 内部动作分发器的稳定标识（会话/日志）。
     name = "browser"
 
     @property
@@ -117,6 +116,13 @@ def _err(msg: str) -> ToolResult:
     return ToolResult(msg, error=True)
 
 
+def _abs(tool: BrowserTool, path: str) -> str:
+    """相对路径按工作区根（tool.cwd）解析，绝对路径直接返回。"""
+    if not os.path.isabs(path):
+        path = os.path.join(tool.cwd, path)
+    return os.path.normpath(path)
+
+
 def _act_navigate(tool: BrowserTool, c: _Call) -> ToolResult:
     kw, url, s = c.kw, c.url, c.service
     if not url:
@@ -138,14 +144,6 @@ def _act_navigate(tool: BrowserTool, c: _Call) -> ToolResult:
         nav_kwargs["wait_until"] = wait_until
     if kw.get("timeout_ms") is not None:
         nav_kwargs["timeout_ms"] = nav_timeout_ms
-    # 硬拒绝项（scheme 白名单、云元数据端点）不提供批准通道：
-    # 批准卡只用于「访问非公网地址」，不能连带解锁 file:// 读取本地文件
-    # 或云元数据端点。SSRF 判定与放行标记都收在 url_intent 里。
-    approved, gate = tool._gate().url_intent(url, tool_name=tool.name)
-    if gate is not None:
-        return gate
-    if approved:
-        return s.navigate(url, tab_index=c.tab_index, approved_non_public=True, **nav_kwargs)
     return s.navigate(url, tab_index=c.tab_index, **nav_kwargs)
 
 
@@ -155,47 +153,57 @@ def _act_snapshot(tool: BrowserTool, c: _Call) -> ToolResult:
     depth = kw.get("depth")
     if depth is not None:
         depth = max(1, min(int(depth), 20))
-    if save_path:
-        path, gate = PathFence(tool._gate()).write_intent(str(save_path), "browser.snapshot")
-        if gate is not None:
-            return gate
-    else:
-        path = None
+    path = _abs(tool, str(save_path)) if save_path else None
     return c.service.snapshot(tab_index=c.tab_index, frame=c.frame, depth=depth,
-                              boxes=bool(kw.get("boxes")), save_path=path)
+                              boxes=bool(kw.get("boxes")), save_path=path,
+                              target=kw.get("target"))
 
 
 def _act_find(tool: BrowserTool, c: _Call) -> ToolResult:
-    pattern = c.kw.get("pattern")
+    kw = c.kw
+    pattern = kw.get("pattern")
     if not pattern:
         return _err("Error: 'pattern' is required for find action")
-    return c.service.find(pattern, tab_index=c.tab_index, frame=c.frame)
+    save_path = kw.get("save_path")
+    path = _abs(tool, str(save_path)) if save_path else None
+    return c.service.find(
+        pattern, tab_index=c.tab_index, frame=c.frame,
+        max_results=kw.get("max_results"), save_path=path,
+        ignore_case=bool(kw.get("ignore_case", True)),
+    )
 
 
 def _act_click(tool: BrowserTool, c: _Call) -> ToolResult:
-    ref = c.kw.get("ref")
+    kw = c.kw
+    ref = kw.get("ref")
     if not ref:
-        return _err("Error: 'ref' is required for click action")
-    button = c.kw.get("button", "left") or "left"
-    return c.service.click(ref, button=button, tab_index=c.tab_index, frame=c.frame)
+        return _err("Error: 'target' is required for click action")
+    button = kw.get("button", "left") or "left"
+    return c.service.click(
+        ref, button=button, tab_index=c.tab_index, frame=c.frame,
+        double_click=bool(kw.get("double_click")),
+        modifiers=kw.get("modifiers"),
+    )
 
 
 def _act_fill(tool: BrowserTool, c: _Call) -> ToolResult:
     ref, text = c.kw.get("ref"), c.kw.get("text")
     if not ref:
-        return _err("Error: 'ref' is required for fill action")
+        return _err("Error: 'target' is required for fill action")
     if text is None:
         return _err("Error: 'text' is required for fill action")
-    return c.service.fill(ref, text, tab_index=c.tab_index, frame=c.frame)
+    return c.service.fill(ref, text, tab_index=c.tab_index, frame=c.frame,
+                          submit=bool(c.kw.get("submit")))
 
 
 def _act_type(tool: BrowserTool, c: _Call) -> ToolResult:
     ref, text = c.kw.get("ref"), c.kw.get("text")
     if not ref:
-        return _err("Error: 'ref' is required for type action")
+        return _err("Error: 'target' is required for type action")
     if text is None:
         return _err("Error: 'text' is required for type action")
-    return c.service.type(ref, text, tab_index=c.tab_index, frame=c.frame)
+    return c.service.type(ref, text, tab_index=c.tab_index, frame=c.frame,
+                          submit=bool(c.kw.get("submit")))
 
 
 def _act_press(tool: BrowserTool, c: _Call) -> ToolResult:
@@ -207,11 +215,16 @@ def _act_press(tool: BrowserTool, c: _Call) -> ToolResult:
 
 def _act_console(tool: BrowserTool, c: _Call) -> ToolResult:
     kw = c.kw
+    save_path = kw.get("save_path")
+    path = _abs(tool, str(save_path)) if save_path else None
     return c.service.console(
         clear=bool(kw.get("clear")),
-        limit=int(kw.get("limit") or 20),
-        console_type=str(kw.get("console_type") or ""),
+        limit=int(kw.get("limit") or 100),
+        level=str(kw.get("level") or "info"),
+        all_messages=bool(kw.get("all_messages")),
         since=kw.get("since"),
+        save_path=path,
+        console_type=str(kw.get("console_type") or ""),
         tab_index=c.tab_index,
     )
 
@@ -277,14 +290,14 @@ def _act_scroll(tool: BrowserTool, c: _Call) -> ToolResult:
 def _act_hover(tool: BrowserTool, c: _Call) -> ToolResult:
     ref = c.kw.get("ref")
     if not ref:
-        return _err("Error: 'ref' is required for hover action")
+        return _err("Error: 'target' is required for hover action")
     return c.service.hover(ref, frame=c.frame, tab_index=c.tab_index)
 
 
 def _act_drag(tool: BrowserTool, c: _Call) -> ToolResult:
     ref, target_ref = c.kw.get("ref"), c.kw.get("target_ref")
     if not ref or not target_ref:
-        return _err("Error: drag requires 'ref' and 'target_ref'")
+        return _err("Error: drag requires 'startTarget' and 'endTarget'")
     return c.service.drag(ref, target_ref, frame=c.frame, tab_index=c.tab_index)
 
 
@@ -292,46 +305,45 @@ def _act_select_option(tool: BrowserTool, c: _Call) -> ToolResult:
     kw = c.kw
     ref = kw.get("ref")
     if not ref:
-        return _err("Error: 'ref' is required for select_option action")
-    value = kw.get("values") if kw.get("values") is not None else kw.get("value")
+        return _err("Error: 'target' is required for select_option action")
+    value = kw.get("values") if kw.get("values") else kw.get("value")
     label = kw.get("label")
     if value is None and label is None:
-        return _err("Error: select_option requires 'value' (or 'values'/'label')")
+        return _err("Error: select_option requires 'values' (or 'value'/'label')")
     return c.service.select_option(ref, value=value, label=label,
                                   frame=c.frame, tab_index=c.tab_index)
 
 
 def _act_upload(tool: BrowserTool, c: _Call) -> ToolResult:
-    ref, path = c.kw.get("ref"), c.kw.get("path")
-    if not ref:
-        return _err("Error: 'ref' is required for upload action")
-    if not path:
-        return _err("Error: 'path' is required for upload action")
-    if not os.path.isabs(path):
-        path = os.path.join(tool.cwd, path)
-    # 青少年模式：上传是把本地文件送出去的通道，默认禁用（解锁窗口内放行）
-    from core.teen.teen_mode import get_teen_mode
+    kw = c.kw
+    ref = kw.get("ref")
+    raw_paths = kw.get("paths")
+    if raw_paths is None:
+        paths: list[str] = []
+    elif isinstance(raw_paths, str):
+        paths = [_abs(tool, raw_paths)]
+    else:
+        paths = [_abs(tool, str(p)) for p in raw_paths]
+    return c.service.upload(ref, paths=paths, frame=c.frame, tab_index=c.tab_index)
 
-    _tm = get_teen_mode()
-    if _tm.is_enabled() and (_tm.policy().get("browser_upload") or "deny") == "deny" \
-            and not _tm.is_unlocked():
-        _tm.audit("deny", action="browser_upload",
-                  target=os.path.basename(path), source="tool")
-        _tm.record_denied("browser_upload")
-        return _err("Error: 青少年模式已开启：浏览器上传需要家长授权。")
-    # P1-23：upload 把本地文件内容交给网页（外传向量），与其他写工具
-    # 一样接入路径审批门：工作区内放行，越界需审批/拒绝
-    path, gate = PathFence(tool._gate(), action="browser.upload").write_intent(
-        path, "browser.upload")
-    if gate:
-        return gate
-    return c.service.upload(ref, path, frame=c.frame, tab_index=c.tab_index)
+
+def _act_drop(tool: BrowserTool, c: _Call) -> ToolResult:
+    kw = c.kw
+    ref = kw.get("ref")
+    if not ref:
+        return _err("Error: 'target' is required for drop action")
+    paths = [_abs(tool, str(p)) for p in (kw.get("paths") or [])]
+    data = kw.get("data")
+    if not paths and not data:
+        return _err("Error: drop requires 'paths' or 'data'")
+    return c.service.drop(ref, paths=paths, data=data, frame=c.frame,
+                          tab_index=c.tab_index)
 
 
 def _act_fill_form(tool: BrowserTool, c: _Call) -> ToolResult:
     fields = c.kw.get("fields")
     if not fields:
-        return _err("Error: 'fields' (list of {ref, value}) is required for fill_form")
+        return _err("Error: 'fields' is required for fill_form")
     return c.service.fill_form(fields, frame=c.frame, tab_index=c.tab_index)
 
 
@@ -363,49 +375,33 @@ def _act_download(tool: BrowserTool, c: _Call) -> ToolResult:
     dl_url = c.url or kw.get("url")
     save_path = kw.get("save_path")
     if not ref and not dl_url:
-        return _err("Error: download requires 'ref' (trigger) or 'url'")
-    # 下载 URL 与 navigate 同一套 SSRF 策略：硬拒绝项没有批准通道，
-    # 非公网地址走审批卡；ref 触发时 URL 未知，由 service 在下载事件
-    # 落地后按「已批准 origin」复核。
-    approved_non_public = False
-    if dl_url:
-        approved_non_public, gate = tool._gate().url_intent(
-            dl_url, tool_name=tool.name, deny_label="下载被拒绝",
-        )
-        if gate is not None:
-            return gate
-    fence = PathFence(tool._gate())
-    # P1-23：download 落盘路径接入审批门。未提供 save_path 时默认写入
-    # 工作区临时目录，避免落到项目根触发越界审批。
+        return _err("Error: download requires 'target' (trigger) or 'url'")
     if save_path:
-        # 原始相对路径交给门禁（``..`` 要在拼接前判定）；解析值按 cwd 拼，
-        # 保持历史口径（``~`` 不展开成家目录）。
-        resolved = save_path if os.path.isabs(save_path) else os.path.join(
-            tool.cwd, save_path)
-        save_path, gate = fence.write_intent(
-            save_path, "browser.download", resolved=resolved)
-    else:
-        default_dir = os.path.join(tool.cwd, "downloads")
-        _, gate = fence.write_intent(
-            default_dir, "browser.download(默认临时目录)",
-        )
-    if gate:
-        return gate
-    if not save_path:
-        try:
-            os.makedirs(default_dir, exist_ok=True)
-        except OSError as e:
-            return _err(f"Error: cannot create download directory: {e}")
-        return c.service.download(ref=ref, url=dl_url, save_path=None,
-                                  save_dir=default_dir, tab_index=c.tab_index,
-                                  approved_non_public=approved_non_public)
-    return c.service.download(ref=ref, url=dl_url, save_path=save_path,
-                              tab_index=c.tab_index,
-                              approved_non_public=approved_non_public)
+        return c.service.download(ref=ref, url=dl_url,
+                                  save_path=_abs(tool, str(save_path)),
+                                  tab_index=c.tab_index)
+    default_dir = os.path.join(tool.cwd, "downloads")
+    try:
+        os.makedirs(default_dir, exist_ok=True)
+    except OSError as e:
+        return _err(f"Error: cannot create download directory: {e}")
+    return c.service.download(ref=ref, url=dl_url, save_path=None,
+                              save_dir=default_dir, tab_index=c.tab_index)
 
 
 def _act_dialogs(tool: BrowserTool, c: _Call) -> ToolResult:
     return c.service.dialogs(clear=bool(c.kw.get("clear")), tab_index=c.tab_index)
+
+
+def _act_handle_dialog(tool: BrowserTool, c: _Call) -> ToolResult:
+    kw = c.kw
+    return c.service.handle_dialog(
+        accept=bool(kw.get("accept")),
+        prompt_text=kw.get("prompt_text"),
+        tab_index=c.tab_index,
+        list_only=bool(kw.get("list_only")),
+        clear=bool(kw.get("clear")),
+    )
 
 
 def _act_remove_cookie(tool: BrowserTool, c: _Call) -> ToolResult:
@@ -463,11 +459,11 @@ def _act_api_request(tool: BrowserTool, c: _Call) -> ToolResult:
     kw = c.kw
     if not c.url:
         return _err("Error: 'url' is required for api_request")
-    _, gate = tool._gate().url_intent(
-        c.url, tool_name=tool.name, deny_label="API request rejected",
-    )
-    if gate is not None:
-        return gate
+    timeout = kw.get("timeout_ms")
+    if timeout is None:
+        timeout = kw.get("timeout")
+    if timeout is None:
+        timeout = 30000
     return c.service.api_request(
         c.url,
         method=str(kw.get("method") or "GET"),
@@ -475,7 +471,7 @@ def _act_api_request(tool: BrowserTool, c: _Call) -> ToolResult:
         params=kw.get("params"),
         json_body=kw.get("json"),
         data=kw.get("data"),
-        timeout=int(kw.get("timeout") or 30000),
+        timeout=int(timeout),
         tab_index=c.tab_index,
     )
 
@@ -494,15 +490,28 @@ def _act_route(tool: BrowserTool, c: _Call) -> ToolResult:
     )
 
 
-def _act_emulate(tool: BrowserTool, c: _Call) -> ToolResult:
+def _act_resize(tool: BrowserTool, c: _Call) -> ToolResult:
     kw = c.kw
-    return c.service.emulate(
-        width=kw.get("width"),
-        height=kw.get("height"),
+    if kw.get("width") is None or kw.get("height") is None:
+        return _err("Error: resize requires 'width' and 'height'")
+    return c.service.resize(int(kw["width"]), int(kw["height"]),
+                            tab_index=c.tab_index)
+
+
+def _act_emulate_media(tool: BrowserTool, c: _Call) -> ToolResult:
+    kw = c.kw
+    return c.service.emulate_media(
         color_scheme=kw.get("color_scheme"),
-        offline=kw.get("offline"),
+        reduced_motion=kw.get("reduced_motion"),
+        forced_colors=kw.get("forced_colors"),
+        contrast=kw.get("contrast"),
+        media=kw.get("media"),
         tab_index=c.tab_index,
     )
+
+
+def _act_set_offline(tool: BrowserTool, c: _Call) -> ToolResult:
+    return c.service.set_offline(bool(c.kw.get("offline")), tab_index=c.tab_index)
 
 
 def _act_evidence_start(tool: BrowserTool, c: _Call) -> ToolResult:
@@ -521,12 +530,7 @@ def _act_verify(tool: BrowserTool, c: _Call) -> ToolResult:
 def _act_context_new(tool: BrowserTool, c: _Call) -> ToolResult:
     state = c.kw.get("storage_state")
     if state:
-        state = str(state)
-        if not os.path.isabs(state):
-            state = os.path.join(tool.cwd, state)
-        _, gate = PathFence(tool._gate(), read=True).read_intent(state)
-        if gate is not None:
-            return gate
+        state = _abs(tool, str(state))
     return c.service.context_new(
         name=str(c.kw.get("name") or ""),
         storage_state=state,
@@ -544,21 +548,18 @@ def _act_context_export(tool: BrowserTool, c: _Call) -> ToolResult:
     path = str(c.kw.get("path") or "")
     if not path:
         return _err("Error: 'path' is required for context export")
-    if not os.path.isabs(path):
-        path = os.path.join(tool.cwd, path)
-    _, gate = PathFence(tool._gate()).write_intent(path, "browser.context.export")
-    if gate is not None:
-        return gate
-    return c.service.context_export_storage(path, tab_index=c.tab_index)
+    return c.service.context_export_storage(_abs(tool, path), tab_index=c.tab_index)
 
 
 def _act_screenshot(tool: BrowserTool, c: _Call) -> ToolResult:
-    fence = PathFence(tool._gate(), action="browser.screenshot")
-    raw = c.screenshot_path or os.path.join(tool.cwd, "screenshot.png")
-    resolved = raw if os.path.isabs(raw) else os.path.join(tool.cwd, raw)
-    path, gate = fence.write_intent(raw, "browser.screenshot", resolved=resolved)
-    if gate:
-        return gate
+    kw = c.kw
+    img_type = str(kw.get("image_type") or "").lower()
+    raw = c.screenshot_path
+    if raw:
+        path = _abs(tool, str(raw))
+    else:
+        ext = {"jpeg": "jpg", "webp": "webp"}.get(img_type, "png")
+        path = os.path.join(tool.cwd, f"screenshot.{ext}")
     # 前端按 workspace 相对路径取图；只拼 basename 会在子目录截图时 404。
     # 路径在工作区外时退回 service 的 basename 行为。
     rel = os.path.relpath(path, tool.cwd).replace(os.sep, "/")
@@ -569,23 +570,53 @@ def _act_screenshot(tool: BrowserTool, c: _Call) -> ToolResult:
             f"/api/workspaces/{tool.workspace_uuid}/files/{rel_q}"
             if tool.workspace_uuid else f"/api/files/{rel_q}"
         )
-    return c.service.screenshot(path, tab_index=c.tab_index, image_url=image_url)
+    return c.service.screenshot(
+        path, tab_index=c.tab_index, image_url=image_url,
+        target=kw.get("target"), frame=c.frame,
+        full_page=bool(kw.get("full_page")),
+        image_type=kw.get("image_type"),
+        scale=str(kw.get("scale") or "css"),
+        omit_background=bool(kw.get("omit_background")),
+    )
 
 
 def _act_save_pdf(tool: BrowserTool, c: _Call) -> ToolResult:
-    fence = PathFence(tool._gate(), action="browser.save_pdf")
     raw = c.pdf_path or os.path.join(tool.cwd, "page.pdf")
-    resolved = raw if os.path.isabs(raw) else os.path.join(tool.cwd, raw)
-    path, gate = fence.write_intent(raw, "browser.save_pdf", resolved=resolved)
-    if gate:
-        return gate
+    path = _abs(tool, str(raw))
     return c.service.save_pdf(path, tab_index=c.tab_index)
 
 
 def _act_execute(tool: BrowserTool, c: _Call) -> ToolResult:
-    if not c.script:
-        return _err("Error: 'script' is required for execute action")
-    return c.service.execute_script(c.script, tab_index=c.tab_index)
+    kw = c.kw
+    script = c.script if c.script is not None else kw.get("script")
+    if script is None or script == "":
+        return _err("Error: 'function' is required for evaluate action")
+    save_path = kw.get("save_path")
+    path = _abs(tool, str(save_path)) if save_path else None
+    return c.service.execute_script(
+        script, tab_index=c.tab_index, target=kw.get("target"),
+        frame=c.frame, fmt=kw.get("fmt"), save_path=path,
+    )
+
+
+def _act_run_code(tool: BrowserTool, c: _Call) -> ToolResult:
+    kw = c.kw
+    code = str(kw.get("code") or "")
+    filename = kw.get("filename")
+    if filename:
+        path = _abs(tool, str(filename))
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                code = f.read()
+        except OSError as e:
+            return _err(f"Error: cannot read code file '{path}': {e}")
+    if not code.strip():
+        return _err("Error: run_code_unsafe requires 'code' or 'filename'")
+    return c.service.run_code(code, tab_index=c.tab_index)
+
+
+def _act_close(tool: BrowserTool, c: _Call) -> ToolResult:
+    return c.service.close_browser()
 
 
 def _act_get_text(tool: BrowserTool, c: _Call) -> ToolResult:
@@ -604,16 +635,42 @@ def _act_get_links(tool: BrowserTool, c: _Call) -> ToolResult:
 
 
 def _act_wait_for(tool: BrowserTool, c: _Call) -> ToolResult:
-    selector = c.kw.get("selector")
-    if not selector:
-        return _err("Error: 'selector' is required for wait_for action")
-    timeout = c.kw.get("timeout", 10000)
-    return c.service.wait_for(selector, timeout, tab_index=c.tab_index)
+    kw = c.kw
+    selector = kw.get("selector")
+    text = kw.get("text")
+    text_gone = kw.get("text_gone")
+    time_s = kw.get("time_s")
+    if not selector and text is None and text_gone is None and time_s is None:
+        return _err("Error: wait_for requires selector, text, textGone, or time")
+    timeout = kw.get("timeout_ms")
+    timeout = 10000 if timeout is None else int(timeout)
+    return c.service.wait_for(selector, timeout, tab_index=c.tab_index,
+                              text=text, text_gone=text_gone, time_s=time_s)
+
+
+def _act_tabs_new(tool: BrowserTool, c: _Call) -> ToolResult:
+    kw = c.kw
+    url = c.url or kw.get("url")
+    isolated = kw.get("isolated_context")
+    isolated_name = str(isolated).strip() if isolated else ""
+    if isolated_name and isolated_name != "default":
+        res = c.service.new_tab(isolated_context=isolated_name)
+        if res.error:
+            return res
+        idx = (res.meta or {}).get("tab_index") if isinstance(res.meta, dict) else None
+        if url:
+            if idx is None:
+                return res
+            return c.service.navigate(url, tab_index=idx)
+        return res
+    if url:
+        return c.service.navigate(url)
+    return c.service.new_tab()
 
 
 def _act_switch_tab(tool: BrowserTool, c: _Call) -> ToolResult:
     if c.tab_index is None:
-        return _err("Error: 'tab_index' is required for switch_tab action")
+        return _err("Error: 'index' is required for tabs action=select")
     return c.service.switch_tab(c.tab_index)
 
 
@@ -642,11 +699,13 @@ _ACTIONS: dict[str, _Handler] = {
     "drag": _act_drag,
     "select_option": _act_select_option,
     "upload": _act_upload,
+    "drop": _act_drop,
     "fill_form": _act_fill_form,
     "extract": _act_extract,
     "extract_table": _act_extract_table,
     "download": _act_download,
     "dialogs": _act_dialogs,
+    "handle_dialog": _act_handle_dialog,
     "get_frames": lambda t, c: c.service.get_frames(tab_index=c.tab_index),
     "get_cookies": lambda t, c: c.service.get_cookies(url=c.url, tab_index=c.tab_index),
     "remove_cookie": _act_remove_cookie,
@@ -658,7 +717,9 @@ _ACTIONS: dict[str, _Handler] = {
     "storage_clear": _act_storage_clear,
     "api_request": _act_api_request,
     "route": _act_route,
-    "emulate": _act_emulate,
+    "resize": _act_resize,
+    "emulate_media": _act_emulate_media,
+    "set_offline": _act_set_offline,
     "evidence_start": _act_evidence_start,
     "evidence_stop": lambda t, c: c.service.evidence_stop(tab_index=c.tab_index),
     "verify": _act_verify,
@@ -669,9 +730,12 @@ _ACTIONS: dict[str, _Handler] = {
     "screenshot": _act_screenshot,
     "save_pdf": _act_save_pdf,
     "execute": _act_execute,
+    "run_code": _act_run_code,
+    "close": _act_close,
     "get_text": _act_get_text,
     "get_links": _act_get_links,
     "wait_for": _act_wait_for,
+    "tabs_new": _act_tabs_new,
     "switch_tab": _act_switch_tab,
     "list_tabs": lambda t, c: c.service.list_tabs(),
     "close_tab": lambda t, c: c.service.close_tab(c.tab_index),

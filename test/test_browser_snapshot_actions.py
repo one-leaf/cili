@@ -197,32 +197,41 @@ class TestBrowserToolDispatch:
         svc = self._service()
         self._execute(svc, action="snapshot", tab_index=2)
         svc.snapshot.assert_called_once_with(tab_index=2, frame=None, depth=None,
-                                             boxes=False, save_path=None)
+                                             boxes=False, save_path=None, target=None)
 
     def test_find(self):
         svc = self._service()
         self._execute(svc, action="find", pattern="Sign in")
-        svc.find.assert_called_once_with("Sign in", tab_index=None, frame=None)
+        svc.find.assert_called_once_with("Sign in", tab_index=None, frame=None,
+                                         max_results=None, save_path=None,
+                                         ignore_case=True)
 
     def test_click(self):
         svc = self._service()
         self._execute(svc, action="click", ref="r4")
-        svc.click.assert_called_once_with("r4", button="left", tab_index=None, frame=None)
+        svc.click.assert_called_once_with("r4", button="left", tab_index=None,
+                                          frame=None, double_click=False,
+                                          modifiers=None)
 
     def test_click_right_button(self):
         svc = self._service()
-        self._execute(svc, action="click", ref="r4", button="right")
-        svc.click.assert_called_once_with("r4", button="right", tab_index=None, frame=None)
+        self._execute(svc, action="click", ref="r4", button="right",
+                      double_click=True, modifiers=["Shift"])
+        svc.click.assert_called_once_with("r4", button="right", tab_index=None,
+                                          frame=None, double_click=True,
+                                          modifiers=["Shift"])
 
     def test_fill(self):
         svc = self._service()
-        self._execute(svc, action="fill", ref="r6", text="hello")
-        svc.fill.assert_called_once_with("r6", "hello", tab_index=None, frame=None)
+        self._execute(svc, action="fill", ref="r6", text="hello", submit=True)
+        svc.fill.assert_called_once_with("r6", "hello", tab_index=None,
+                                         frame=None, submit=True)
 
     def test_type(self):
         svc = self._service()
         self._execute(svc, action="type", ref="r6", text="hi")
-        svc.type.assert_called_once_with("r6", "hi", tab_index=None, frame=None)
+        svc.type.assert_called_once_with("r6", "hi", tab_index=None,
+                                         frame=None, submit=False)
 
     def test_press_with_ref(self):
         svc = self._service()
@@ -247,7 +256,8 @@ class TestBrowserToolDispatch:
         svc = self._service()
         self._execute(svc, action="console", clear=True)
         svc.console.assert_called_once_with(
-            clear=True, limit=20, console_type="", since=None, tab_index=None
+            clear=True, limit=100, level="info", all_messages=False,
+            since=None, save_path=None, console_type="", tab_index=None
         )
         self._execute(svc, action="requests")
         svc.requests.assert_called_once_with(
@@ -267,7 +277,8 @@ class TestBrowserToolDispatch:
         assert self._execute(svc, action="navigate").error
         assert self._execute(svc, action="hover").error
         assert self._execute(svc, action="drag", ref="r1").error
-        assert self._execute(svc, action="upload", ref="r1").error
+        assert self._execute(svc, action="drop", ref="r1").error
+        assert self._execute(svc, action="resize").error
         assert self._execute(svc, action="fill_form").error
         assert self._execute(svc, action="extract").error
         assert self._execute(svc, action="download").error
@@ -278,7 +289,7 @@ class TestBrowserToolDispatch:
 
 
 class TestEnhancedDispatch:
-    """新增动作的分发转发：参数映射 + 缺参校验 + navigate 审批门。"""
+    """新增动作的分发转发：参数映射 + 缺参校验（按 MCP 语义无 URL 审批门）。"""
 
     def _service(self):
         svc = MagicMock()
@@ -313,11 +324,18 @@ class TestEnhancedDispatch:
     def test_upload_resolves_relative_path(self):
         import os
         svc = self._service()
-        self._execute(svc, action="upload", ref="r1", path="a.txt")
-        args = svc.upload.call_args.args
-        assert args[0] == "r1"
-        assert os.path.isabs(args[1]) and args[1].endswith("a.txt")
-        assert svc.upload.call_args.kwargs == {"frame": None, "tab_index": None}
+        self._execute(svc, action="upload", ref="r1", paths=["a.txt"])
+        assert svc.upload.call_args.args[0] == "r1"
+        paths = svc.upload.call_args.kwargs["paths"]
+        assert os.path.isabs(paths[0]) and paths[0].endswith("a.txt")
+        assert svc.upload.call_args.kwargs["frame"] is None
+        assert svc.upload.call_args.kwargs["tab_index"] is None
+
+    def test_upload_without_paths_cancels_file_chooser(self):
+        svc = self._service()
+        self._execute(svc, action="upload")
+        assert svc.upload.call_args.args[0] is None
+        assert svc.upload.call_args.kwargs["paths"] == []
 
     def test_fill_form(self):
         svc = self._service()
@@ -342,34 +360,18 @@ class TestEnhancedDispatch:
         assert svc.download.call_args.kwargs["url"] is None
         assert svc.download.call_args.kwargs["save_path"].endswith("dl.bin")
         assert svc.download.call_args.kwargs["tab_index"] is None
-        assert svc.download.call_args.kwargs["approved_non_public"] is False
 
-    def test_download_private_url_placeholder(self):
-        """非公网下载 URL 与 navigate 一致：走审批而不是硬拒。"""
+    def test_download_private_url_no_gate(self):
+        """按 MCP 语义：内网下载地址直接交给 service，不弹审批卡。"""
         from core.tools.browser_actions import BrowserTool
-        from core.tools.permission import META_KEY, PermissionStore
-        from core.tools.result import Await
+        from core.tools.permission import PermissionStore
         url = "http://127.0.0.1:8885/f.bin"
         svc = self._service()
         with patch("core.browser.browser_service.get_service", return_value=svc):
-            result = BrowserTool(permission_store=PermissionStore()).execute(
-                action="download", url=url)
-        assert result.conclusion == Await(kind="approval")
-        assert not result.error
-        assert result.meta[META_KEY]["kind"] == "browser:navigate"
-        svc.download.assert_not_called()
-
-    def test_download_private_url_approved_bypasses(self):
-        from core.tools.browser_actions import BrowserTool
-        from core.tools.permission import PermissionStore, permission_decision_id
-        url = "http://127.0.0.1:8885/f.bin"
-        store = PermissionStore()
-        store.approve(permission_decision_id(url), url, kind="browser:navigate")
-        svc = self._service()
-        with patch("core.browser.browser_service.get_service", return_value=svc):
-            BrowserTool(permission_store=store).execute(action="download", url=url)
-        assert svc.download.call_args.kwargs["approved_non_public"] is True
+            BrowserTool(permission_store=PermissionStore()).execute(
+                action="download", url=url, save_path="f.bin")
         assert svc.download.call_args.kwargs["url"] == url
+        assert svc.download.call_args.kwargs["save_path"].endswith("f.bin")
 
     def test_dialogs(self):
         svc = self._service()
@@ -394,10 +396,12 @@ class TestEnhancedDispatch:
     def test_frame_passed_to_actions(self):
         svc = self._service()
         self._execute(svc, action="click", ref="r1", frame=2)
-        svc.click.assert_called_once_with("r1", button="left", tab_index=None, frame=2)
+        svc.click.assert_called_once_with(
+            "r1", button="left", tab_index=None, frame=2, double_click=False,
+            modifiers=None)
         self._execute(svc, action="snapshot", frame="1")
         svc.snapshot.assert_called_once_with(tab_index=None, frame=1, depth=None,
-                                             boxes=False, save_path=None)
+                                             boxes=False, save_path=None, target=None)
 
     def test_navigate_public_url_no_gate(self):
         svc = self._service()
@@ -415,105 +419,30 @@ class TestEnhancedDispatch:
             wait_until="domcontentloaded", timeout_ms=20000,
         )
 
-    def test_navigate_private_url_placeholder(self):
-        from core.tools.browser_actions import BrowserTool
-        from core.tools.permission import META_KEY, PermissionStore
-        from core.tools.result import Await
+    def test_navigate_private_url_no_gate(self):
+        """按 MCP 语义：内网/环回 URL 直接导航，不弹审批卡。"""
         svc = self._service()
-        with patch("core.browser.browser_service.get_service", return_value=svc):
-            result = BrowserTool(permission_store=PermissionStore()).execute(
-                action="navigate", url="http://127.0.0.1:8885/tcmp-war/")
-        assert result.conclusion == Await(kind="approval")
-        assert not result.error
-        assert META_KEY in result.meta
-        assert result.meta[META_KEY]["kind"] == "browser:navigate"
-        assert result.meta[META_KEY]["command"] == "http://127.0.0.1:8885/tcmp-war/"
-        svc.navigate.assert_not_called()
+        self._execute(svc, action="navigate", url="http://127.0.0.1:8885/tcmp-war/")
+        svc.navigate.assert_called_once_with("http://127.0.0.1:8885/tcmp-war/",
+                                             tab_index=None)
 
-    def test_navigate_private_url_approved_bypasses(self):
-        from core.tools.browser_actions import BrowserTool
-        from core.tools.permission import PermissionStore, permission_decision_id
-        url = "http://127.0.0.1:8885/tcmp-war/"
-        store = PermissionStore()
-        store.approve(permission_decision_id(url), url, kind="browser:navigate")
+    def test_api_private_url_no_gate(self):
         svc = self._service()
-        with patch("core.browser.browser_service.get_service", return_value=svc):
-            BrowserTool(permission_store=store).execute(action="navigate", url=url)
-        svc.navigate.assert_called_once_with(url, tab_index=None, approved_non_public=True)
-
-    def test_navigate_private_url_no_store_fail_closed(self):
-        """无 permission_store（独立/worker 无共享实例）时 fail-closed 拒绝而非放行。"""
-        svc = self._service()
-        result = self._execute(svc, action="navigate", url="http://192.168.1.5/")
-        assert result.error
-        svc.navigate.assert_not_called()
-
-    def test_api_private_url_requires_approval(self):
-        from core.tools.browser_actions import BrowserTool
-        from core.tools.permission import META_KEY, PermissionStore
-        from core.tools.result import Await
-
-        svc = self._service()
-        with patch("core.browser.browser_service.get_service", return_value=svc):
-            result = BrowserTool(permission_store=PermissionStore()).execute(
-                action="api_request", url="http://127.0.0.1:8885/api")
-        assert result.conclusion == Await(kind="approval")
-        assert META_KEY in result.meta
-        svc.api_request.assert_not_called()
-
-    def test_api_hard_deny_url_rejected(self):
-        from core.tools.browser_actions import BrowserTool
-        from core.tools.permission import PermissionStore
-
-        svc = self._service()
-        with patch("core.browser.browser_service.get_service", return_value=svc):
-            result = BrowserTool(permission_store=PermissionStore()).execute(
-                action="api_request", url="file:///etc/passwd")
-        assert result.error
-        svc.api_request.assert_not_called()
+        self._execute(svc, action="api_request", url="http://127.0.0.1:8885/api")
+        svc.api_request.assert_called_once()
 
     def test_api_public_url_passes(self):
         svc = self._service()
         self._execute(svc, action="api_request", url="https://example.com/api")
         svc.api_request.assert_called_once()
 
-    def test_hard_deny_url_gets_no_approval_card(self):
-        """回归：scheme 白名单与云元数据端点不提供批准通道。
-
-        此前工具层对任何被拦截的 URL 都弹批准卡，批准后 skip_ssrf=True
-        跳过整段校验 —— 批准 file:/// 或元数据端点即可绕过防护。
-        """
-        from core.tools.browser_actions import BrowserTool
-        from core.tools.permission import (
-            META_KEY,
-            PermissionStore,
-            permission_decision_id,
-        )
-
-        svc = self._service()
-        store = PermissionStore()
-        for url in ("file:///etc/passwd", "http://169.254.169.254/latest/meta-data/"):
-            # 即便规则已批准，也应直接硬拒绝、不调用 service
-            store.approve(permission_decision_id(url), url, kind="browser:navigate")
-            with patch("core.browser.browser_service.get_service", return_value=svc):
-                result = BrowserTool(permission_store=store).execute(action="navigate", url=url)
-            assert result.error
-            assert META_KEY not in (result.meta or {})
-        svc.navigate.assert_not_called()
-
     def test_create_tools_wires_permission_store_to_browser(self):
-        """回归：create_tools 必须把共享 permission_store 注入 BrowserTool。
-
-        曾因 registry 中 browser 工厂缺 needs_approval=True，导致工具侧
-        self.permission_store 恒为 None，即使规则已写入 approvals.json，
-        navigate 门也永远返回审批占位（用户批准后反复弹卡）。
-        """
+        """create_tools 仍把共享 permission_store 注入浏览器分发表（其它工具共用）。"""
         from core.role_config import load_role
-        from core.tools.permission import PermissionStore, permission_decision_id
+        from core.tools.permission import PermissionStore
         from core.tools.registry import create_tools
         url = "http://127.0.0.1:8000/"
         store = PermissionStore()
-        store.approve(permission_decision_id(url), url, kind="browser:navigate")
         tools = create_tools(
             load_role("master"),
             cwd=".", workspace_uuid="d1b45267",
@@ -524,5 +453,5 @@ class TestEnhancedDispatch:
         svc = self._service()
         with patch("core.browser.browser_service.get_service", return_value=svc):
             bt.execute(url=url)
-        svc.navigate.assert_called_once_with(url, tab_index=None, approved_non_public=True)
+        svc.navigate.assert_called_once_with(url, tab_index=None)
 

@@ -323,24 +323,6 @@ def _status_matches(status: int, expr: str) -> bool:
         return False
 
 
-# 存储键与 cookie 名共用的敏感词：同一名字在不同 kind 下应得到同一判定
-# （此前 storage 认 "session"、cookie 认 "sess"，tt_sess 在 localStorage 明文、
-# 在 cookie 里却被掩码）。
-_SENSITIVE_NAME_TOKENS = (
-    "token", "auth", "jwt", "session", "sess", "secret", "password",
-    "passwd", "csrf", "xsrf", "sso", "login",
-)
-
-
-def _storage_sensitive(key: str) -> bool:
-    lowered = key.lower()
-    if any(token in lowered for token in _SENSITIVE_NAME_TOKENS):
-        return True
-    # "key" 只在它是完整词（api_key / access-key / key）时才视为凭证；
-    # 否则 fxkey、monkey 之类普通键也会被误掩码。
-    return bool(re.search(r"(^|[_-])(api_?)?key$", lowered))
-
-
 _SENSITIVE_HEADERS = frozenset({
     "authorization", "cookie", "set-cookie", "x-api-key",
     "proxy-authorization", "x-auth-token",
@@ -679,33 +661,6 @@ def ensure_editable(loc, entry: dict, ref: str, action: str) -> None:
     ensure_actionable(entry, ref, _EDITABLE_ROLES, action)
 
 
-def _cookie_sensitive(name: str, http_only: bool) -> bool:
-    """登录态/会话类 cookie：默认隐藏值，避免把可复用凭证交给模型。"""
-    lname = (name or "").strip().lower()
-    if lname in {"_u", "muid", "mspauth", ".msa.auth", "msa"}:
-        return True
-    if http_only:
-        return True
-    if any(token in lname for token in _SENSITIVE_NAME_TOKENS):
-        return True
-    return bool(re.search(
-        r"(api[_-]?key|^__secure-|^__host-|connect\.sid|jsessionid)",
-        lname,
-    ))
-
-
-def _url_origin(url: str) -> str:
-    """返回 http(s) 的 scheme://host:port；非法/非 http(s) 返回空串。"""
-    try:
-        parsed = urlparse(url or "")
-    except Exception:
-        return ""
-    if parsed.scheme not in ("http", "https") or not parsed.hostname:
-        return ""
-    port = parsed.port or (443 if parsed.scheme == "https" else 80)
-    return f"{parsed.scheme}://{parsed.hostname.lower()}:{port}"
-
-
 def _cookie_host(url: str) -> str:
     try:
         return (urlparse(url or "").hostname or "").lower()
@@ -734,7 +689,9 @@ _SESSION_ATTR_MAP = {
     "_tab_contexts": "tab_contexts",
     "_extra_contexts": "extra_contexts",
     "_evidence_dir": "evidence_dir",
-    "_approved_origins": "approved_origins",
+    "_file_choosers": "file_choosers",
+    "_dialog_responses": "dialog_responses",
+    "_console_nav_mark": "console_nav_mark",
 }
 
 

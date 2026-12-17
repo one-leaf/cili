@@ -106,11 +106,11 @@ class TestEnhancedActionsNavigation(BrowserActionsTestBase):
         service = self._service()
         page = MagicMock()
         service._snapshot_refs[(0, 0)] = {"r1": self._ref()}
-        result = self._run(service, "upload", page, ref="r1", path="C:\\f\\a.txt")
+        result = self._run(service, "upload", page, ref="r1", paths=["C:\\f\\a.txt"])
         assert not result.error
         assert "a.txt" in result.output
         page.locator.return_value.set_input_files.assert_called_once_with(
-            "C:\\f\\a.txt", timeout=_ACTION_TIMEOUT_MS
+            ["C:\\f\\a.txt"], timeout=_ACTION_TIMEOUT_MS
         )
 
     def test_upload_to_non_file_input_reports_error(self):
@@ -121,11 +121,11 @@ class TestEnhancedActionsNavigation(BrowserActionsTestBase):
         service._snapshot_refs[(0, 0)] = {"r1": self._ref(role="textbox", ref="e1")}
         locator = page.locator.return_value
         locator.evaluate.return_value = 0
-        result = self._run(service, "upload", page, ref="r1", path="C:\\f\\a.txt")
+        result = self._run(service, "upload", page, ref="r1", paths=["C:\\f\\a.txt"])
         assert result.error
         assert "did not accept the file" in result.output
         locator.set_input_files.assert_called_once_with(
-            "C:\\f\\a.txt", timeout=_ACTION_TIMEOUT_MS
+            ["C:\\f\\a.txt"], timeout=_ACTION_TIMEOUT_MS
         )
 
     def test_upload_label_target_checks_control(self):
@@ -136,11 +136,43 @@ class TestEnhancedActionsNavigation(BrowserActionsTestBase):
         service._snapshot_refs[(0, 0)] = {"r1": self._ref(role="label", ref="e1")}
         locator = page.locator.return_value
         locator.evaluate.return_value = 1
-        result = self._run(service, "upload", page, ref="r1", path="C:\\f\\a.txt")
+        result = self._run(service, "upload", page, ref="r1", paths=["C:\\f\\a.txt"])
         assert not result.error
         js = locator.evaluate.call_args[0][0]
         assert "el.control" in js
         assert locator.evaluate.call_args[1]["timeout"] == _ACTION_TIMEOUT_MS
+
+    def test_upload_uses_pending_file_chooser(self):
+        service = self._service()
+        page = MagicMock()
+        chooser = MagicMock()
+        service._file_choosers[0] = [chooser]
+        result = self._run(service, "upload", page, paths=["C:\\f\\a.txt"])
+        assert not result.error
+        chooser.set_files.assert_called_once_with(["C:\\f\\a.txt"])
+
+    def test_upload_fills_input_from_chooser_cancel(self):
+        service = self._service()
+        page = MagicMock()
+        chooser = MagicMock()
+        service._file_choosers[0] = [chooser]
+        result = self._run(service, "upload", page, paths=[])
+        assert "cancelled" in result.output
+        chooser.set_files.assert_called_once_with([])
+
+    def test_drop_files_and_data(self):
+        from core.browser.browser_service import _ACTION_TIMEOUT_MS
+        service = self._service()
+        page = MagicMock()
+        service._snapshot_refs[(0, 0)] = {"r1": self._ref(role="region", ref="e1")}
+        result = self._run(service, "drop", page, ref="r1",
+                           paths=["C:\\f\\a.txt"], data={"text/plain": "hi"})
+        assert not result.error
+        assert "Dropped 1 file(s) and 1 data item(s)" in result.output
+        page.locator.return_value.drop.assert_called_once_with(
+            {"files": ["C:\\f\\a.txt"], "data": {"text/plain": "hi"}},
+            timeout=_ACTION_TIMEOUT_MS,
+        )
 
     def test_fill_form(self):
         service = self._service()

@@ -2,8 +2,8 @@
 
 Cili 是同步/线程模型，故用 ThreadPoolExecutor 而非 asyncio.gather。
 - partition_tool_batches：连续 concurrency_safe 调用合批，其余各成单批。
-- execute_tool_calls：先批前预激活 deferred 工具（消除并行激活竞态），
-  再逐批执行并保证结果按输入顺序返回。
+- execute_tool_calls：逐批执行并保证结果按输入顺序返回；
+  deferred 工具必须已由 tool_search 激活，未激活调用由 _execute_tool 拒绝。
 """
 
 from __future__ import annotations
@@ -54,7 +54,7 @@ def execute_tool_calls(
     """执行一批 tool_calls，返回按输入顺序排列的 tool_result dict 列表。
 
     - parallel=False（配置关闭）时全顺序执行。
-    - 批前统一预激活本批 deferred 工具名（幂等），避免并行激活改共享状态。
+    - 只执行已激活工具；未加载的 deferred 工具由 _execute_tool 返回错误，不自动激活。
     - 长度 >1 的并发安全批用 ThreadPoolExecutor 并发；结果经 pool.map 保序。
     - on_execute(tc.name) 每工具执行前调用（批级进度回调，非逐工具落盘）。
     """
@@ -62,12 +62,6 @@ def execute_tool_calls(
         return []
 
     ctx = as_turn_context(runner)
-    # 批前预激活 deferred 工具（消除并行激活 tool_schemas 竞态）
-    deferred = [tc.name for tc in tool_calls
-                if tc.name in getattr(runner, "_deferred_names", set())]
-    if deferred:
-        ctx.activate_tools(deferred)
-
     batches = partition_tool_batches(runner.tools, tool_calls)
     if not parallel:
         batches = [[tc] for batch in batches for tc in batch]

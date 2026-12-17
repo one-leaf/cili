@@ -19,36 +19,40 @@ from .browser_support import (
     _NAV_TIMEOUT_MS,
     _TRUNCATE_OUTPUT_CHARS,
     _TYPE_DELAY_MS,
-    _url_origin,
     ensure_editable,
     ensure_selectable,
     logger,
-)
-from .browser_url_policy import (
-    check_navigate_url,
 )
 
 
 class BrowserInteractMixin:
     def click(self, ref: str, button: str = "left", tab_index: int | None = None,
-              frame: int | None = None) -> ToolResult:
-        """点击 snapshot 中指定 ref 的元素（支持右键/中键）。"""
+              frame: int | None = None, double_click: bool = False,
+              modifiers: list[str] | None = None) -> ToolResult:
+        """点击 snapshot 中指定 ref 的元素（支持双击、右键/中键、修饰键）。"""
         def _do_click(page):
             actual_tab = self._find_tab_index(page) or 0
             entry = self._resolve_ref(actual_tab, ref, frame)
             base = self._resolve_frame(page, frame)
             loc = self._locator_for(base, entry)
-            loc.click(button=button, timeout=_ACTION_TIMEOUT_MS)
+            kwargs: dict = {"button": button, "timeout": _ACTION_TIMEOUT_MS}
+            if double_click:
+                kwargs["click_count"] = 2
+            if modifiers:
+                kwargs["modifiers"] = list(modifiers)
+            loc.click(**kwargs)
+            how = "Double-clicked" if double_click else "Clicked"
+            mod = f" with {','.join(modifiers)}" if modifiers else ""
             return ToolResult(
-                f"Clicked [{ref}] ({entry['role']} \"{entry['name']}\") "
-                f"[{button}]",
+                f"{how} [{ref}] ({entry['role']} \"{entry['name']}\") "
+                f"[{button}]{mod}",
                 meta={"tab_index": actual_tab},
             )
 
         return self._execute_operation("click", _do_click, tab_index=tab_index)
 
     def fill(self, ref: str, text: str, tab_index: int | None = None,
-             frame: int | None = None) -> ToolResult:
+             frame: int | None = None, submit: bool = False) -> ToolResult:
         """向 snapshot 中指定 ref 的输入框填入文本（触发一次 input 事件）。"""
         def _do_fill(page):
             actual_tab = self._find_tab_index(page) or 0
@@ -57,15 +61,18 @@ class BrowserInteractMixin:
             loc = self._locator_for(base, entry)
             ensure_editable(loc, entry, ref, "fill")
             loc.fill(text, timeout=_ACTION_TIMEOUT_MS)
+            if submit:
+                loc.press("Enter")
+            suffix = " and pressed Enter" if submit else ""
             return ToolResult(
-                f"Filled [{ref}] ({entry['role']} \"{entry['name']}\") with {len(text)} chars",
+                f"Filled [{ref}] ({entry['role']} \"{entry['name']}\") with {len(text)} chars{suffix}",
                 meta={"tab_index": actual_tab},
             )
 
         return self._execute_operation("fill", _do_fill, tab_index=tab_index)
 
     def type(self, ref: str, text: str, tab_index: int | None = None,
-             frame: int | None = None) -> ToolResult:
+             frame: int | None = None, submit: bool = False) -> ToolResult:
         """向 snapshot 中指定 ref 的元素逐键输入文本（触发按键级事件）。"""
         def _do_type(page):
             actual_tab = self._find_tab_index(page) or 0
@@ -76,8 +83,11 @@ class BrowserInteractMixin:
             # 逐键输入前先清空，保持与 fill 相同的“替换”语义
             loc.fill("", timeout=_ACTION_TIMEOUT_MS)
             loc.press_sequentially(text, delay=_TYPE_DELAY_MS)
+            if submit:
+                loc.press("Enter")
+            suffix = " and pressed Enter" if submit else ""
             return ToolResult(
-                f"Typed {len(text)} chars into [{ref}] ({entry['role']} \"{entry['name']}\")",
+                f"Typed {len(text)} chars into [{ref}] ({entry['role']} \"{entry['name']}\"){suffix}",
                 meta={"tab_index": actual_tab},
             )
 
@@ -197,40 +207,97 @@ class BrowserInteractMixin:
 
         return self._execute_operation("drag", _do_drag, tab_index=tab_index)
 
-    def upload(self, ref: str, path: str, frame: int | None = None,
-               tab_index: int | None = None) -> ToolResult:
-        """向 snapshot 中指定 ref 的文件输入框上传本地文件。"""
+    def upload(self, ref: str | None = None, paths: list[str] | str | None = None,
+               frame: int | None = None, tab_index: int | None = None) -> ToolResult:
+        """向文件输入框上传文件，或响应已打开的 file chooser（paths 省略=取消）。"""
+        if isinstance(paths, str):
+            files = [paths]
+        else:
+            files = list(paths) if paths else []
+
         def _do_upload(page):
+            actual_tab = self._find_tab_index(page) or 0
+            if ref:
+                entry = self._resolve_ref(actual_tab, ref, frame)
+                base = self._resolve_frame(page, frame)
+                loc = self._locator_for(base, entry)
+                loc.set_input_files(files, timeout=_ACTION_TIMEOUT_MS)
+                if not files:
+                    return ToolResult(
+                        f"Cleared files on [{ref}] ({entry['role']} \"{entry['name']}\")",
+                        meta={"tab_index": actual_tab},
+                    )
+                # CDP 的 DOM.setInputFiles 不校验 input 类型：对 input[type=text]
+                # 等非 file 控件静默 no-op，Playwright 却按成功返回。必须回读确认。
+                # 目标可以是 <label>（Playwright 会 retarget 到关联 input），
+                # 所以取 el.control 回落；导航/自动提交导致元素脱离时不阻断。
+                try:
+                    attached = loc.evaluate(
+                        "el => (el.control ?? el).files?.length ?? 0",
+                        timeout=_ACTION_TIMEOUT_MS,
+                    )
+                except Exception:  # noqa: BLE001
+                    attached = None
+                if attached == 0:
+                    return ToolResult(
+                        f"Error: [{ref}] ({entry['role']} \"{entry['name']}\") did not "
+                        "accept the file (no files attached). Target must be an "
+                        "<input type=\"file\"> element.",
+                        error=True,
+                    )
+                return ToolResult(
+                    f"Uploaded {len(files)} file(s) to [{ref}] ({entry['role']} "
+                    f"\"{entry['name']}\"): "
+                    + ", ".join(os.path.normpath(p) for p in files),
+                    meta={"tab_index": actual_tab, "files": files},
+                )
+            choosers = self._file_choosers.get(actual_tab) or []
+            if not choosers:
+                return ToolResult(
+                    "Error: no file chooser is open. Click the upload button first, "
+                    "or pass target to set files on a file input directly.",
+                    error=True,
+                )
+            chooser = choosers.pop()
+            chooser.set_files(files)
+            if not files:
+                return ToolResult("File chooser cancelled (no files selected).",
+                                  meta={"tab_index": actual_tab})
+            return ToolResult(
+                f"Uploaded {len(files)} file(s) to file chooser: "
+                + ", ".join(os.path.normpath(p) for p in files),
+                meta={"tab_index": actual_tab, "files": files},
+            )
+
+        return self._execute_operation("upload", _do_upload, tab_index=tab_index)
+
+    def drop(self, ref: str, paths: list[str] | None = None,
+             data: dict | None = None, frame: int | None = None,
+             tab_index: int | None = None) -> ToolResult:
+        """把文件或 MIME 数据拖放到元素上（模拟从页面外拖入）。"""
+        files = [str(p) for p in (paths or [])]
+        items = {str(k): str(v) for k, v in (data or {}).items()}
+        if not files and not items:
+            return ToolResult("Error: drop requires 'paths' or 'data'", error=True)
+
+        def _do_drop(page):
             actual_tab = self._find_tab_index(page) or 0
             entry = self._resolve_ref(actual_tab, ref, frame)
             base = self._resolve_frame(page, frame)
             loc = self._locator_for(base, entry)
-            loc.set_input_files(path, timeout=_ACTION_TIMEOUT_MS)
-            # CDP 的 DOM.setInputFiles 不校验 input 类型：对 input[type=text]
-            # 等非 file 控件静默 no-op，Playwright 却按成功返回。必须回读确认。
-            # 目标可以是 <label>（Playwright 会 retarget 到关联 input），
-            # 所以取 el.control 回落；导航/自动提交导致元素脱离时不阻断。
-            try:
-                attached = loc.evaluate(
-                    "el => (el.control ?? el).files?.length ?? 0",
-                    timeout=_ACTION_TIMEOUT_MS,
-                )
-            except Exception:  # noqa: BLE001
-                attached = None
-            if attached == 0:
-                return ToolResult(
-                    f"Error: [{ref}] ({entry['role']} \"{entry['name']}\") did not "
-                    "accept the file (no files attached). Target must be an "
-                    "<input type=\"file\"> element.",
-                    error=True,
-                )
+            payload: dict = {}
+            if files:
+                payload["files"] = files
+            if items:
+                payload["data"] = items
+            loc.drop(payload, timeout=_ACTION_TIMEOUT_MS)
             return ToolResult(
-                f"Uploaded file to [{ref}] ({entry['role']} \"{entry['name']}\"): "
-                f"{os.path.normpath(path)}",
+                f"Dropped {len(files)} file(s) and {len(items)} data item(s) "
+                f"onto [{ref}] ({entry['role']} \"{entry['name']}\")",
                 meta={"tab_index": actual_tab},
             )
 
-        return self._execute_operation("upload", _do_upload, tab_index=tab_index)
+        return self._execute_operation("drop", _do_drop, tab_index=tab_index)
 
     def select_option(self, ref: str, value: str | list[str] | None = None,
                       label: str | None = None, frame: int | None = None,
@@ -258,7 +325,11 @@ class BrowserInteractMixin:
 
     def fill_form(self, fields: list[dict], frame: int | None = None,
                   tab_index: int | None = None) -> ToolResult:
-        """批量填充表单：fields=[{ref, value}, ...]，单个 worker 任务内顺序填充。"""
+        """批量填充表单：fields=[{ref, type?, value?, checked?}, ...]。
+
+        兼容旧 ``{ref, value}``；MCP 风格字段 type=textbox/checkbox/radio/
+        combobox/slider，checkbox/radio 用 checked，其余用 value。
+        """
         def _do_fill_form(page):
             actual_tab = self._find_tab_index(page) or 0
             base = self._resolve_frame(page, frame)
@@ -266,26 +337,75 @@ class BrowserInteractMixin:
             planned = []
             # 先全部解析/校验再落笔：后面的字段非法时，前面的字段不会被改掉。
             for field in fields or []:
+                if not isinstance(field, dict):
+                    results.append("  [?:]: skipped (field must be an object)")
+                    continue
                 ref = field.get("ref")
+                ftype = str(field.get("type") or "").lower()
+                has_checked = "checked" in field and field.get("checked") is not None
                 value = field.get("value")
-                if not ref or value is None:
+                if not ref or (value is None and not has_checked):
                     results.append(f"  [{ref}]: skipped (missing ref/value)")
                     continue
                 try:
                     entry = self._resolve_ref(actual_tab, ref, frame)
                     loc = self._locator_for(base, entry)
-                    ensure_editable(loc, entry, ref, "fill_form")
+                    if ftype in ("checkbox", "radio") or (
+                            has_checked and value is None):
+                        if ftype in ("checkbox", "radio"):
+                            if has_checked:
+                                mode = "check"
+                            else:
+                                mode = "check" if value is not None else "skip"
+                        else:
+                            mode = "check"
+                    elif ftype == "combobox":
+                        mode = "combobox"
+                    elif ftype == "slider":
+                        mode = "slider"
+                    else:
+                        ensure_editable(loc, entry, ref, "fill_form")
+                        mode = "fill"
                 except Exception as e:  # noqa: BLE001
                     return ToolResult(
                         f"Fill form aborted before writing: [{ref}] {e}\n"
                         f"Fields filled: none",
                         error=True,
                     )
-                planned.append((ref, value, entry, loc))
+                if mode == "skip":
+                    results.append(f"  [{ref}]: skipped (missing checked/value)")
+                    continue
+                planned.append((ref, value, field.get("checked"), mode, entry, loc))
             filled: list[str] = []
-            for ref, value, entry, loc in planned:
+            for ref, value, checked, mode, entry, loc in planned:
                 try:
-                    loc.fill(str(value), timeout=_ACTION_TIMEOUT_MS)
+                    if mode == "check":
+                        want = bool(checked) if checked is not None else bool(value)
+                        if want:
+                            loc.check(timeout=_ACTION_TIMEOUT_MS)
+                        else:
+                            loc.uncheck(timeout=_ACTION_TIMEOUT_MS)
+                        desc = f"checked={want}"
+                    elif mode == "combobox":
+                        try:
+                            loc.select_option(value=str(value), timeout=_ACTION_TIMEOUT_MS)
+                            desc = f"selected {value!r}"
+                        except Exception:  # noqa: BLE001 —— 非原生 select 退回文本填充
+                            loc.fill(str(value), timeout=_ACTION_TIMEOUT_MS)
+                            desc = f"filled {len(str(value))} chars"
+                    elif mode == "slider":
+                        loc.evaluate(
+                            """(el, v) => {
+                                el.value = String(v);
+                                el.dispatchEvent(new Event('input', {bubbles: true}));
+                                el.dispatchEvent(new Event('change', {bubbles: true}));
+                            }""",
+                            value,
+                        )
+                        desc = f"set slider value {value!r}"
+                    else:
+                        loc.fill(str(value), timeout=_ACTION_TIMEOUT_MS)
+                        desc = f"filled {len(str(value))} chars"
                 except Exception as e:  # noqa: BLE001
                     done = ", ".join(filled) if filled else "none"
                     return ToolResult(
@@ -295,7 +415,7 @@ class BrowserInteractMixin:
                     )
                 filled.append(f"[{ref}]")
                 results.append(
-                    f"  Filled [{ref}] ({entry['role']} \"{entry['name']}\") with {len(str(value))} chars"
+                    f"  [{ref}] ({entry['role']} \"{entry['name']}\") {desc}"
                 )
             return ToolResult(
                 f"Fill form ({len(fields or [])} fields):\n" + "\n".join(results),
@@ -369,8 +489,7 @@ class BrowserInteractMixin:
         return text.splitlines()[0][:300] if text else type(exc).__name__
 
     def download(self, ref: str | None = None, url: str | None = None, save_path: str | None = None,
-                 save_dir: str | None = None, tab_index: int | None = None,
-                 approved_non_public: bool = False) -> ToolResult:
+                 save_dir: str | None = None, tab_index: int | None = None) -> ToolResult:
         """下载文件：点击 ref 触发，或直接导航到下载 URL。
 
         Args:
@@ -379,17 +498,11 @@ class BrowserInteractMixin:
             save_path: 保存路径（绝对路径，由工具层解析）；缺省用 suggested_filename
             save_dir: 未给 save_path 时的保存目录（工具层默认工作区 downloads/）
             tab_index: 指定 tab 编号，None 表示使用活跃 tab
-            approved_non_public: 非公网下载 URL 已获批准（由工具层审批后传入）
         """
         def _do_download(page):
             actual_tab = self._find_tab_index(page) or 0
             if not url and not ref:
                 return ToolResult("Error: download requires 'ref' (trigger) or 'url'", error=True)
-            # 审批通过的 origin 同时放行 document 导航（路由监听）与下载 URL 复核。
-            if url and approved_non_public:
-                origin = _url_origin(url)
-                if origin:
-                    self._approved_origins.add(origin)
             before_url = page.url
             try:
                 with page.expect_download(timeout=_DOWNLOAD_TIMEOUT_MS) as dl_info:
@@ -427,23 +540,6 @@ class BrowserInteractMixin:
                     error=True,
                 )
             download = dl_info.value
-            # 下载 URL 可能由 ref 点击后重定向得到，落盘前再校验一次。
-            download_url = getattr(download, "url", "")
-            if isinstance(download_url, str) and download_url:
-                # ref 触发时点击前不知道下载 URL：只要该 origin 已经由导航审批
-                # 放行（本次直接批准或早先 navigate 批准），就同样允许下载。
-                # 只按 origin 放行：重定向到别的私网 origin 仍需另一份批准，
-                # 不能因为本次请求已被批准就整体豁免非公网检查。
-                origin = _url_origin(download_url)
-                allow = origin in self._approved_origins
-                block = check_navigate_url(download_url, allow_non_public=allow)
-                if block:
-                    return ToolResult(
-                        f"Error: download URL blocked: {block}\n"
-                        "如需下载该地址，先用 browser_navigate 打开它并通过审批"
-                        "（同一 origin 的下载随之放行），或把下载 URL 直接传给 download 走审批。",
-                        error=True,
-                    )
             suggested = download.suggested_filename
             if save_path:
                 abs_path = save_path if os.path.isabs(save_path) else os.path.join(self._project_root, save_path)
@@ -465,6 +561,7 @@ class BrowserInteractMixin:
                     error=True,
                 )
             try:
+                os.makedirs(os.path.dirname(os.path.abspath(abs_path)), exist_ok=True)
                 download.save_as(abs_path)
             except Exception as exc:  # noqa: BLE001 —— 附上下载失败原因，便于定位
                 artifact = ""
@@ -499,6 +596,26 @@ class BrowserInteractMixin:
 
         return self._execute_operation("download", _do_download, tab_index=tab_index,
                                         timeout=_DOWNLOAD_WORKER_TIMEOUT)
+
+    def new_tab(self, isolated_context: str | None = None) -> ToolResult:
+        """新建空白 tab；isolated_context 非空且非 default 时在隔离 context 中新建。"""
+        name = (isolated_context or "").strip()
+        if name and name != "default":
+            return self.context_new_page(name)
+
+        def _do_new():
+            idx = self._open_new_page()
+            page = self._get_page(idx)
+            url = page.url if page is not None else "about:blank"
+            return ToolResult(
+                f"Opened new tab {idx}\nURL: {url}",
+                meta={"tab_index": idx},
+            )
+
+        try:
+            return self._run_in_worker(_do_new)
+        except Exception as e:
+            return ToolResult(f"Browser new_tab failed with worker error: {e}", error=True)
 
     def switch_tab(self, tab_index: int) -> ToolResult:
         """切换到指定 tab 并设为活跃。

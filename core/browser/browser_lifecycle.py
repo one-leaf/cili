@@ -404,7 +404,7 @@ class BrowserLifecycleMixin:
                 f"Reason: {detail or 'unknown'}\n"
                 "Importing playwright works but starting the driver failed; this is "
                 "usually a stuck browser worker thread, not a missing package. "
-                "browser(action=\"reset\", force=true) recreates the workers. "
+                "browser_debug(action=\"reset\", force=true) recreates the workers. "
                 "Only if the reason mentions a missing module, "
                 "try: pip install playwright && playwright install chromium",
                 error=True,
@@ -766,6 +766,11 @@ class BrowserLifecycleMixin:
             buf = buffers.get(tab_index)
             if buf is not None:
                 buf.clear()
+        choosers = self._file_choosers.get(tab_index)
+        if choosers is not None:
+            choosers.clear()
+        self._dialog_responses.pop(tab_index, None)
+        self._console_nav_mark[tab_index] = 0
         self._tab_contexts.pop(tab_index, None)
         try:
             sess = self._read_session()

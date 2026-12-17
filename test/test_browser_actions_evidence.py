@@ -79,11 +79,11 @@ class TestEnhancedActionsEvidence(BrowserActionsTestBase):
         service = self._service()
         page = MagicMock()
         service._snapshot_refs[(0, 0)] = {"r1": self._ref()}
-        result = self._run(service, "upload", page, ref="r1", path="C:/f//a.txt")
+        result = self._run(service, "upload", page, ref="r1", paths=["C:/f//a.txt"])
         assert not result.error
         assert result.output.endswith(": " + os.path.normpath("C:/f//a.txt"))
         page.locator.return_value.set_input_files.assert_called_once_with(
-            "C:/f//a.txt", timeout=_ACTION_TIMEOUT_MS
+            ["C:/f//a.txt"], timeout=_ACTION_TIMEOUT_MS
         )
 
     def test_evidence_report_omits_trace_without_tracing(self, tmp_path):
@@ -396,23 +396,9 @@ class TestEnhancedActionsEvidence(BrowserActionsTestBase):
         assert not result.error
         assert "cookies 1/2" in result.output
 
-    def test_download_private_url_blocked_without_approval(self, tmp_path):
+    def test_download_private_url_allowed(self, tmp_path):
+        """按 Playwright MCP 语义：内网/环回下载地址不再拦截，直接下载。"""
         service = self._service(tmp_path)
-        page = MagicMock()
-        cm, dl = self._download_cm()
-        dl.url = "http://127.0.0.1:8765/f.txt"
-        page.expect_download.return_value = cm
-        result = self._run(service, "download", page,
-                           url="http://127.0.0.1:8765/f.txt",
-                           save_path=str(tmp_path / "f.txt"))
-        assert result.error
-        assert "download URL blocked" in result.output
-        dl.save_as.assert_not_called()
-
-    def test_download_private_url_allowed_when_origin_approved(self, tmp_path):
-        """navigate 已批准过同一 origin 时，ref/URL 下载不再被硬拒。"""
-        service = self._service(tmp_path)
-        service._approved_origins.add("http://127.0.0.1:8765")
         page = MagicMock()
         cm, dl = self._download_cm()
         dl.url = "http://127.0.0.1:8765/f.txt"
@@ -422,19 +408,6 @@ class TestEnhancedActionsEvidence(BrowserActionsTestBase):
                            save_path=str(tmp_path / "f.txt"))
         assert not result.error
         dl.save_as.assert_called_once()
-
-    def test_download_private_url_approved_non_public(self, tmp_path):
-        service = self._service(tmp_path)
-        page = MagicMock()
-        cm, dl = self._download_cm()
-        dl.url = "http://127.0.0.1:8765/f.txt"
-        page.expect_download.return_value = cm
-        result = self._run(service, "download", page,
-                           url="http://127.0.0.1:8765/f.txt",
-                           save_path=str(tmp_path / "f.txt"),
-                           approved_non_public=True)
-        assert not result.error
-        assert "http://127.0.0.1:8765" in service._approved_origins
 
     def test_auto_recover_kills_chrome(self):
         """自动恢复必须杀 Chrome：只换代 worker 的话，新线程仍连回卡死的 CDP。"""

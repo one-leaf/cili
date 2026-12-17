@@ -61,14 +61,17 @@ class TestEnhancedActionsRefs(BrowserActionsTestBase):
             service._build_snapshot(page, 0, 5)
 
     def test_document_load_bumps_generation(self):
-        """只有新文档 domcontentloaded 推进代际；SPA 同文档导航不触发。"""
+        """只有新文档 domcontentloaded 推进代际；framenavigated 只更新 console 标记。"""
         service = self._service()
         page = MagicMock()
         handlers = {}
         page.on.side_effect = lambda ev, fn: handlers.setdefault(ev, []).append(fn)
         service._ensure_listeners(page, 0)
-        assert "framenavigated" not in handlers
+        assert "framenavigated" in handlers
         assert "domcontentloaded" in handlers
+        handlers["framenavigated"][0](page.main_frame)
+        assert service._doc_generation[0] == 0
+        assert service._console_nav_mark[0] == 0
         handlers["domcontentloaded"][0]()
         assert service._doc_generation[0] == 1
 
@@ -103,7 +106,7 @@ class TestEnhancedActionsRefs(BrowserActionsTestBase):
         assert not result.error
         page.locator.return_value.select_option.assert_called_once()
 
-    def test_snapshot_wraps_untrusted_and_filters_meta(self):
+    def test_snapshot_returns_raw_and_filters_meta(self):
         from core.tools.base import UNTRUSTED_DATA_BEGIN, UNTRUSTED_DATA_END
 
         service = self._service()
@@ -113,8 +116,8 @@ class TestEnhancedActionsRefs(BrowserActionsTestBase):
             '- button "B" [ref=e2]'
         )
         result = self._run(service, "snapshot", page)
-        assert UNTRUSTED_DATA_BEGIN in result.output
-        assert UNTRUSTED_DATA_END in result.output
+        assert UNTRUSTED_DATA_BEGIN not in result.output
+        assert UNTRUSTED_DATA_END not in result.output
         assert set(result.meta["refs"]) == {"e1", "e2"}
 
     def test_attach_page_state_counts_only_new_console(self):
@@ -206,25 +209,18 @@ class TestEnhancedActionsRefs(BrowserActionsTestBase):
 
     # ─── navigate SSRF 预检 / skip 参数 ───────────────────────────
 
-    def test_navigate_private_rejects_without_skip(self):
+    def test_navigate_private_url_allowed(self):
+        """按 Playwright MCP 语义：内网/环回 URL 直接交给浏览器导航，不再预检拦截。"""
         service = self._service()
-        service._run_in_worker = MagicMock(return_value=ToolResult("should not run"))
+        service._run_in_worker = MagicMock(return_value=ToolResult("navigated"))
         result = service.navigate("http://127.0.0.1:8885/tcmp-war/")
-        assert result.error
-        service._run_in_worker.assert_not_called()
+        assert result.output == "navigated"
+        service._run_in_worker.assert_called_once()
 
     def test_navigate_public_ok(self):
         service = self._service()
         service._run_in_worker = MagicMock(return_value=ToolResult("navigated"))
         result = service.navigate("https://example.com")
-        assert result.output == "navigated"
-        service._run_in_worker.assert_called_once()
-
-    def test_navigate_approved_non_public_allows_private(self):
-        """已批准的非公网导航：跳过私网判定并真正执行。"""
-        service = self._service()
-        service._run_in_worker = MagicMock(return_value=ToolResult("navigated"))
-        result = service.navigate("http://127.0.0.1:8885/tcmp-war/", approved_non_public=True)
         assert result.output == "navigated"
         service._run_in_worker.assert_called_once()
 
@@ -249,16 +245,12 @@ class TestEnhancedActionsRefs(BrowserActionsTestBase):
         assert service._session_tab() == 1
         assert service._active_tab_index == 1
 
-    def test_navigate_approved_still_blocks_hard_deny(self):
-        """回归：用户批准不得连带绕过 scheme 白名单与云元数据端点。
-
-        此前 skip_ssrf=True 跳过的是整段校验（含 scheme），批准一个
-        file:///... 即可让 Playwright 读本地文件。
-        """
+    def test_navigate_any_scheme_passed_to_browser(self):
+        """scheme/地址校验交给浏览器：非法 URL 由 Playwright 报错，不再前置拦截。"""
         service = self._service()
         service._run_in_worker = MagicMock(return_value=ToolResult("navigated"))
         for url in ("file:///etc/passwd", "http://169.254.169.254/latest/meta-data/"):
-            result = service.navigate(url, approved_non_public=True)
-            assert result.error
-        service._run_in_worker.assert_not_called()
+            result = service.navigate(url)
+            assert result.output == "navigated"
+        assert service._run_in_worker.call_count == 2
 

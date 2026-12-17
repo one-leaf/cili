@@ -152,8 +152,9 @@ def _gen_context(block: dict, runner) -> str:
     key = _env_context_cache_key()
     if key not in cache:
         from .prompt_sections import build_environment_context
-        active = ctx.active_tools or runner.tools
-        tool_names = [t.name for t in active]
+        eligible = ctx.eligible_tools
+        tools = runner.tools if eligible is None else eligible
+        tool_names = [t.name for t in tools]
         cache[key] = build_environment_context(
             runner.workspace_uuid, runner.cwd, tools=tool_names,
             session_date=_session_start_date(runner),
@@ -173,17 +174,16 @@ def _gen_memory(block: dict, runner) -> str:
 
 
 def _gen_rules(block: dict, runner) -> str:
-    """rules 块：汇总 active 工具自带的 prompt_guidelines（去重、保序）。
+    """rules 块：汇总本回合可用工具（eligible = active + deferred）的 prompt_guidelines。
 
-    规则跟着工具实现走：工具不在本回合工具集里（deferred / 接口/模型门控），
-    它的规则也不会出现；deferred 工具激活后，下一次构建自动加入。
+    规则跟着工具实现走：被接口/模型门控隐藏的工具规则不出现；延迟工具虽然
+    schema 未加载，但行为规则仍常驻 prompt，避免延迟后规则消失。
     """
-    active = as_turn_context(runner).active_tools
-    if active is None:
-        active = getattr(runner, "tools", [])
+    eligible = as_turn_context(runner).eligible_tools
+    tools = getattr(runner, "tools", []) if eligible is None else eligible
     seen: set[str] = set()
     rules: list[str] = []
-    for tool in active:
+    for tool in tools:
         for rule in getattr(tool, "prompt_guidelines", ()) or ():
             text = str(rule).strip()
             if text and text not in seen:

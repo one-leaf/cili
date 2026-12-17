@@ -24,6 +24,7 @@ from .browser_snapshot import (
     take_snapshot,
 )
 from .browser_support import (
+    _ACTION_TIMEOUT_MS,
     _BODY_CAPTURE_MAX_CHARS,
     _BODY_MAX_CHARS,
     _BODY_READ_OPS,
@@ -39,11 +40,7 @@ from .browser_support import (
     _redirect_chain,
     _route_logged,
     _status_counts,
-    _url_origin,
     logger,
-)
-from .browser_url_policy import (
-    check_navigate_url,
 )
 from .browser_worker import (
     WorkerBusy,
@@ -73,26 +70,8 @@ class BrowserPageOpsMixin:
         self._dialog_buffers[tab_index] = dialog_buf
         self._page_error_buffers[tab_index] = error_buf
         self._ws_buffers[tab_index] = ws_buf
-        # 捕获 set 引用：route 回调在 driver 线程运行，不能依赖线程局部会话。
-        approved_origins = self._approved_origins
-
-        def _guard_document(route):
-            """重定向/子文档请求也做 SSRF 校验；同 origin 的显式批准放行。"""
-            try:
-                req = route.request
-                target = req.url or ""
-                if (getattr(req, "resource_type", "") == "document"
-                        and target.startswith(("http://", "https://"))
-                        and check_navigate_url(target)
-                        and _url_origin(target) not in approved_origins):
-                    route.abort("blockedbyclient")
-                    return
-                route.continue_()
-            except Exception:  # noqa: BLE001
-                try:
-                    route.continue_()
-                except Exception:
-                    pass
+        self._file_choosers[tab_index] = []
+        self._console_nav_mark[tab_index] = 0
 
         def _on_document_loaded():
             # 只在新文档提交时推进代际。framenavigated 对 SPA 的
@@ -105,6 +84,14 @@ class BrowserPageOpsMixin:
             except Exception:
                 pass
 
+        def _on_frame_navigated(frame):
+            # MCP console 语义：默认只看最近一次导航之后的消息
+            try:
+                if frame == page.main_frame:
+                    self._console_nav_mark[tab_index] = len(console_buf)
+            except Exception:
+                pass
+
         def _on_console(msg):
             try:
                 text = msg.text
@@ -114,6 +101,12 @@ class BrowserPageOpsMixin:
                 if url:
                     text = f"{text} ({url}:{line if line is not None else 0})"
                 console_buf.append((msg.type, text, time.time()))
+            except Exception:
+                pass
+
+        def _on_file_chooser(chooser):
+            try:
+                self._file_choosers.setdefault(tab_index, []).append(chooser)
             except Exception:
                 pass
 
@@ -144,7 +137,6 @@ class BrowserPageOpsMixin:
                 pass
 
         try:
-            page.route("**/*", _guard_document)
             page.on("console", _on_console)
             page.on("pageerror", _on_page_error)
             page.on("response", lambda resp: self._capture_response(request_buf, resp))
@@ -152,6 +144,8 @@ class BrowserPageOpsMixin:
             page.on("websocket", _on_websocket)
             page.on("dialog", lambda dlg: self._handle_dialog(tab_index, dlg))
             page.on("domcontentloaded", _on_document_loaded)
+            page.on("framenavigated", _on_frame_navigated)
+            page.on("filechooser", _on_file_chooser)
         except Exception:
             pass
 
@@ -241,7 +235,10 @@ class BrowserPageOpsMixin:
             pass
 
     def _handle_dialog(self, tab_index: int, dlg) -> None:
-        """记录弹窗并按策略自动关闭（driver 线程回调，只调 dialog 方法不调 page，防死锁）。"""
+        """记录弹窗并响应（driver 线程回调，只调 dialog 方法不调 page，防死锁）。
+
+        优先消费 browser_handle_dialog 预置的响应；否则按默认策略自动关闭。
+        """
         try:
             buf = self._dialog_buffers.get(tab_index)
             if buf is not None:
@@ -251,8 +248,24 @@ class BrowserPageOpsMixin:
                 buf.append(item)
         except Exception:
             pass
+        response = None
         try:
-            if _DIALOG_BEHAVIOR == "accept":
+            queue = self._dialog_responses.get(tab_index)
+            if queue:
+                response = queue.pop(0)
+        except Exception:
+            response = None
+        try:
+            if response is not None:
+                if response.get("accept"):
+                    prompt_text = response.get("prompt_text")
+                    if dlg.type == "prompt" and prompt_text is not None:
+                        dlg.accept(str(prompt_text))
+                    else:
+                        dlg.accept()
+                else:
+                    dlg.dismiss()
+            elif _DIALOG_BEHAVIOR == "accept":
                 dlg.accept()
             else:
                 dlg.dismiss()
@@ -331,15 +344,27 @@ class BrowserPageOpsMixin:
 
     def _build_snapshot(self, page, tab_index: int, frame: int | None = None,
                         depth: int | None = None,
-                        boxes: bool = False) -> tuple[list[tuple[str, str]], dict]:
-        """生成页面 AI 快照并记录该 tab 的 ref 映射与文档代际。
+                        boxes: bool = False,
+                        target: str | None = None) -> tuple[list[tuple[str, str]], dict]:
+        """生成页面或目标元素的 AI 快照并记录该 tab 的 ref 映射与文档代际。
 
-        frame 参数仅做范围校验（保留旧调用兼容期）；快照始终是 page-wide，
-        iframe 内容内联为 fNeM ref。
+        frame 参数仅做范围校验；target 给出时只快照该元素子树，否则快照整页
+        （iframe 内容内联为 fNeM ref）。
         """
-        if frame is not None:
-            self._resolve_frame(page, frame)
-        yaml_text = take_snapshot(page, depth=depth, boxes=boxes)
+        if target:
+            base = self._resolve_frame(page, frame)
+            entry = self._resolve_ref(tab_index, target, frame)
+            loc = self._locator_for(base, entry)
+            snap_kwargs: dict = {"mode": "ai", "timeout": _ACTION_TIMEOUT_MS}
+            if depth is not None:
+                snap_kwargs["depth"] = depth
+            if boxes:
+                snap_kwargs["boxes"] = True
+            yaml_text = loc.aria_snapshot(**snap_kwargs)
+        else:
+            if frame is not None:
+                self._resolve_frame(page, frame)
+            yaml_text = take_snapshot(page, depth=depth, boxes=boxes)
         ref_map = extract_ref_map(yaml_text)
         key = self._ref_key(tab_index, frame)
         self._snapshot_refs[key] = ref_map
@@ -456,6 +481,9 @@ class BrowserPageOpsMixin:
         self._dialog_buffers.pop(tab_index, None)
         self._page_error_buffers.pop(tab_index, None)
         self._ws_buffers.pop(tab_index, None)
+        self._file_choosers.pop(tab_index, None)
+        self._dialog_responses.pop(tab_index, None)
+        self._console_nav_mark.pop(tab_index, None)
         self._tab_contexts.pop(tab_index, None)
         try:
             self._read_session().tab_urls.pop(tab_index, None)
@@ -606,7 +634,7 @@ class BrowserPageOpsMixin:
                 "The page may be blocked by a native dialog (print preview, "
                 "certificate/permission prompt) or a frozen renderer.\n"
                 "Recovery was started automatically; if the next call still fails, "
-                "close the blocking dialog and retry, or call browser(action=\"reset\").",
+                "close the blocking dialog and retry, or call browser_debug(action=\"reset\").",
                 error=True,
             )
         except Exception as e:

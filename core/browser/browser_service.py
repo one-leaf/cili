@@ -115,7 +115,7 @@ class BrowserService(
         # 额外隔离 context：id → context；tab → 所属 context（默认 context 不登记）
         self._extra_contexts: dict[str, object] = {}
         self._tab_contexts: dict[int, object] = {}
-        # 证据目录（browser_evidence 设置），capture 回调据此落 body 文件
+        # 证据目录（browser_debug evidence 设置），capture 回调据此落 body 文件
         self._evidence_dir: str | None = None
 
         # 自愈状态：工作线程卡死（被原生弹窗/渲染器阻塞的 sync 调用占住）时，

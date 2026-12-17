@@ -491,6 +491,15 @@ class TurnContext:
         return getattr(self._host, "_deferred_tools", None)
 
     @property
+    def eligible_tools(self) -> list | None:
+        """本回合可用工具（active + deferred，已完成接口/模型门控）；未构建时为 None。"""
+        active = self.active_tools
+        deferred = self.deferred_tools
+        if active is None and deferred is None:
+            return None
+        return list(active or []) + list(deferred or [])
+
+    @property
     def prompt_section_cache(self) -> dict:
         return getattr(self._host, "_prompt_section_cache", {})
 

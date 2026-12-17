@@ -126,7 +126,7 @@ class TestBrowserDownloadDefault:
             test_workspace, "downloads")
         assert os.path.isdir(calls["save_dir"])
 
-    def test_save_path_escape_rejected(self, test_workspace, monkeypatch):
+    def test_save_path_relative_resolves_under_workspace(self, test_workspace, monkeypatch):
         calls = {}
 
         class _FakeService:
@@ -142,31 +142,39 @@ class TestBrowserDownloadDefault:
         result = tool.execute(
             action="download", url="https://example.com/file.bin",
             save_path="../file.bin")
-        assert result.error
-        assert "工作区边界" in result.output
-        assert calls == {}
+        assert not result.error
+        assert os.path.normpath(calls["save_path"]) == os.path.normpath(
+            os.path.join(test_workspace, "../file.bin"))
 
-    def test_screenshot_and_pdf_paths_reject_escape(self, test_workspace, monkeypatch):
+    def test_screenshot_and_pdf_paths_resolve_relative(self, test_workspace, monkeypatch):
+        seen = {}
+
         class _FakeService:
             def is_running(self):
                 return True
 
-            def screenshot(self, *args, **kwargs):
-                raise AssertionError("should not reach screenshot")
+            def screenshot(self, path, **kwargs):
+                seen["screenshot"] = path
+                return ToolResult("ok")
 
-            def save_pdf(self, *args, **kwargs):
-                raise AssertionError("should not reach save_pdf")
+            def save_pdf(self, path, **kwargs):
+                seen["save_pdf"] = path
+                return ToolResult("ok")
 
         monkeypatch.setattr("core.browser.browser_service.get_service", lambda: _FakeService())
         tool = BrowserTool(cwd=test_workspace, workspace_uuid="test-workspace")
-        for action, key in (("screenshot", "screenshot_path"), ("save_pdf", "pdf_path")):
+        for action, key, out in (("screenshot", "screenshot_path", "screenshot"),
+                                 ("save_pdf", "pdf_path", "save_pdf")):
             result = tool.execute(action=action, **{key: "../escape.bin"})
-            assert result.error, action
-            assert "工作区边界" in result.output
+            assert not result.error, action
+            assert seen[out] == os.path.normpath(
+                os.path.join(test_workspace, "../escape.bin"))
 
-    def test_snapshot_save_and_context_export_outside_rejected(
+    def test_snapshot_save_and_context_export_absolute_allowed(
             self, test_workspace, monkeypatch):
         from contextlib import nullcontext
+
+        calls = {}
 
         class _FakeService:
             def is_running(self):
@@ -175,14 +183,22 @@ class TestBrowserDownloadDefault:
             def session_scope(self, key):
                 return nullcontext()
 
+            def snapshot(self, **kwargs):
+                calls["snapshot"] = kwargs
+                return ToolResult("ok")
+
+            def context_export_storage(self, path, **kwargs):
+                calls["export"] = path
+                return ToolResult("ok")
+
         monkeypatch.setattr("core.browser.browser_service.get_service", lambda: _FakeService())
         outside = _outside_file(test_workspace, "browser_out.txt")
         tool = BrowserTool(cwd=test_workspace, workspace_uuid="test-workspace")
 
         snap = tool.execute(action="snapshot", save_path=outside)
-        assert snap.error or snap.conclusion is not None
-        assert not os.path.exists(outside)
+        assert not snap.error
+        assert calls["snapshot"]["save_path"] == outside
 
         export = tool.execute(action="context_export", path=outside)
-        assert export.error or export.conclusion is not None
-        assert not os.path.exists(outside)
+        assert not export.error
+        assert calls["export"] == outside

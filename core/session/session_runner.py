@@ -577,10 +577,12 @@ class SessionRunner(BaseSessionRunner):
 
         # 校验 deferred_tools 白名单：deferred_tools 按「工具 name」匹配（非注册键），
         # 未匹配到任何已加载工具的条目会静默失效，故显式告警。
+        # 用已实例化工具 + tools 白名单校验：接口/模型门控的 deferred 工具与
+        # 无账号时不实例化的可选工具（mail）不应误告警。
         # role JSON 的 tools 用注册键，deferred_tools 用工具 name；两者现已统一为 todo_write。
-        matched_deferred = {t.name for t in self._deferred_tools}
+        known_deferred = {t.name for t in self.tools} | set(self.role_cfg.tools)
         for name in self.role_cfg.deferred_tools:
-            if name not in matched_deferred:
+            if name not in known_deferred:
                 logger.warning(
                     f"[SessionRunner:{self.role}] deferred_tools 中的 {name!r} 未匹配到任何已加载工具"
                     f"（按工具 name 匹配；注册键与工具名应一致）"
@@ -751,10 +753,11 @@ class SessionRunner(BaseSessionRunner):
         self._apply_tool_visibility()
 
     def _execute_tool(self, name: str, input_data: dict, tool_use_id: str) -> dict:
-        """Override: 拒绝非本接口的专属工具；否则自动激活 deferred 工具。
+        """Override: 拒绝非本接口的专属工具和未加载的 deferred 工具。
 
         纵深防御：模型若硬调（例如历史消息里带过这个 tool_use），也直接拒绝，
         而不是让它在一个没有对应接入端的回合里执行。
+        deferred 工具必须先在 tool_search 中加载；未加载直接调用返回错误提示。
         """
         if name in SERVER_TOOL_NAMES and not capabilities.tools_visible(
             getattr(self, "model", None)
@@ -783,7 +786,16 @@ class SessionRunner(BaseSessionRunner):
                 "_meta": {"tool_name": name},
             }
         if name in getattr(self, "_deferred_names", set()):
-            self.turn_context.activate_tools([name])
+            return {
+                "type": "tool_result",
+                "tool_use_id": tool_use_id,
+                "content": (
+                    f"Error: tool '{name}' is deferred and not loaded. "
+                    f"Call tool_search(query='select:{name}') first."
+                ),
+                "is_error": True,
+                "_meta": {"tool_name": name},
+            }
         return super()._execute_tool(name, input_data, tool_use_id)
 
     # ─── system prompt / 上下文 ─────────────────────────────────────

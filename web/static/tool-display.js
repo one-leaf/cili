@@ -36,14 +36,40 @@
         // 每个动作展示最有辨识度的目标：URL / 元素 ref / 选择器 / 输入内容等
         switch (action) {
             case 'navigate': target = clip(text(i.url)); break;
-            case 'find': target = clip(text(i.pattern)); break;
-            case 'click': target = join(ref, i.button === 'right' ? '右键' : ''); break;
+            case 'find': target = clip(text(i.pattern || i.text || i.regex)); break;
+            case 'click':
+                target = join(
+                    ref,
+                    i.doubleClick === true ? '双击' : '',
+                    i.button === 'right' ? '右键' : '',
+                );
+                break;
             case 'fill':
             case 'type': target = join(ref, clip(text(i.text))); break;
             case 'press': target = join(ref, text(i.key)); break;
             case 'hover': target = ref; break;
-            case 'drag': target = join(ref, text(i.target_ref || i.target)); break;
-            case 'upload': target = join(ref, clip(text(i.path))); break;
+            case 'drag':
+                target = join(
+                    text(i.ref || i.source || i.startTarget),
+                    text(i.target_ref || i.target || i.endTarget),
+                );
+                break;
+            case 'upload':
+                target = join(
+                    ref,
+                    Array.isArray(i.paths)
+                        ? `${i.paths.length} 个文件`
+                        : clip(text(i.path)),
+                );
+                break;
+            case 'drop':
+                target = join(
+                    ref,
+                    Array.isArray(i.paths) ? `${i.paths.length} 个文件` : '',
+                    i.data && typeof i.data === 'object'
+                        ? `${Object.keys(i.data).length} 项数据` : '',
+                );
+                break;
             case 'select_option':
                 target = join(
                     ref,
@@ -60,16 +86,25 @@
                 );
                 break;
             case 'wait_for':
+                target = join(
+                    text(i.selector),
+                    clip(text(i.text || i.textGone)),
+                    isNum(i.time) ? `${i.time}s` : '',
+                );
+                break;
             case 'get_text':
             case 'extract': target = text(i.selector); break;
             case 'extract_table': target = isNum(i.index) ? `表格 #${i.index}` : ''; break;
-            case 'execute': target = clip(text(i.script)); break;
-            case 'screenshot': target = text(i.screenshot_path); break;
-            case 'save_pdf': target = text(i.pdf_path); break;
+            case 'execute': target = join(clip(text(i.script || i.function)), text(i.target)); break;
+            case 'screenshot':
+                target = join(text(i.screenshot_path || i.filename), ref,
+                    i.fullPage === true ? '整页' : '');
+                break;
+            case 'save_pdf': target = text(i.pdf_path || i.filename); break;
             case 'switch_tab':
             case 'close_tab': target = isNum(i.tab_index) ? `标签 #${i.tab_index}` : ''; break;
             case 'download': target = join(clip(text(i.url)), ref, text(i.save_path)); break;
-            case 'console': target = text(i.console_type); break;
+            case 'console': target = text(i.console_type || i.level); break;
             case 'requests': target = i.body ? '含响应体' : (i.details ? '含详情' : ''); break;
             case 'set_cookie':
                 target = i.cookie && typeof i.cookie === 'object' ? text(i.cookie.name) : '';
@@ -171,6 +206,7 @@
             return browserDisplay(text(i.action), i);
         },
         browser_navigate(i = {}) { return browserDisplay('navigate', i); },
+        browser_navigate_back(i = {}) { return browserDisplay('go_back', i); },
         browser_snapshot(i = {}) { return browserDisplay('snapshot', i); },
         browser_find(i = {}) { return browserDisplay('find', i); },
         browser_click(i = {}) { return browserDisplay('click', i); },
@@ -180,15 +216,72 @@
         browser_tabs(i = {}) {
             const action = text(i.action);
             if (action === 'list') return { icon: '◫', label: '浏览器标签', detail: '列出' };
-            if (action === 'new') return { icon: '◫', label: '浏览器标签', detail: clip(text(i.url)) };
-            return browserDisplay(action === 'switch' ? 'switch_tab' : 'close_tab',
-                { tab_index: i.tab_id });
+            if (action === 'new') {
+                return {
+                    icon: '◫', label: '浏览器标签',
+                    detail: join(clip(text(i.url)), text(i.isolatedContext)),
+                };
+            }
+            const idx = i.index ?? i.tab_id;
+            if (action === 'select' || action === 'switch') {
+                return browserDisplay('switch_tab', { tab_index: idx });
+            }
+            return browserDisplay('close_tab', { tab_index: idx });
+        },
+        browser_console_messages(i = {}) {
+            return browserDisplay('console', { console_type: i.level, filename: i.filename });
+        },
+        browser_handle_dialog(i = {}) {
+            const detail = i.list || i.clear
+                ? '列出记录'
+                : join(i.accept ? '接受' : '关闭', clip(text(i.promptText)));
+            return { icon: '◫', label: '浏览器弹窗', detail };
+        },
+        browser_file_upload(i = {}) {
+            return browserDisplay('upload', { ref: i.target, paths: i.paths });
+        },
+        browser_resize(i = {}) {
+            return {
+                icon: '◫', label: '浏览器窗口',
+                detail: isNum(i.width) && isNum(i.height) ? `${i.width}×${i.height}` : '',
+            };
+        },
+        browser_emulate_media(i = {}) {
+            return {
+                icon: '◫', label: '媒体模拟',
+                detail: join(
+                    text(i.colorScheme), text(i.reducedMotion),
+                    text(i.forcedColors), text(i.contrast), text(i.media),
+                ),
+            };
+        },
+        browser_drop(i = {}) {
+            return browserDisplay('drop', i);
+        },
+        browser_close() {
+            return { icon: '◫', label: '浏览器', detail: '关闭浏览器' };
+        },
+        browser_run_code_unsafe(i = {}) {
+            return {
+                icon: '◫', label: '浏览器代码',
+                detail: clip(text(i.code) || text(i.filename)),
+            };
+        },
+        browser_debug(i = {}) {
+            const action = text(i.action);
+            const sub = text(i.sub_action);
+            const detail = join(
+                action, sub,
+                clip(text(i.url || i.target || i.pattern || i.name || i.filename
+                    || i.save_path || i.key || i.state || i.path)),
+            );
+            return { icon: '◫', label: '浏览器调试', detail };
         },
         browser_scroll(i = {}) { return browserDisplay('scroll', i); },
         browser_take_screenshot(i = {}) {
-            return browserDisplay('screenshot', { screenshot_path: i.filename });
+            return browserDisplay('screenshot', i);
         },
-        browser_evaluate(i = {}) { return browserDisplay('execute', { script: i.function }); },
+        browser_evaluate(i = {}) { return browserDisplay('execute', i); },
         browser_observe(i = {}) {
             const kind = text(i.kind) || 'console';
             if (kind === 'network') return browserDisplay('requests', i);
@@ -261,7 +354,10 @@
         browser_wait_for(i = {}) { return browserDisplay('wait_for', i); },
         browser_hover(i = {}) { return browserDisplay('hover', { ref: i.target }); },
         browser_drag(i = {}) {
-            return browserDisplay('drag', { ref: i.source, target_ref: i.target });
+            return browserDisplay('drag', {
+                ref: i.startTarget ?? i.source,
+                target_ref: i.endTarget ?? i.target,
+            });
         },
         browser_history(i = {}) {
             const action = text(i.action);

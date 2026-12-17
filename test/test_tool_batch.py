@@ -121,14 +121,15 @@ class TestExecuteToolCalls:
         # unsafe 单独出现于中间
         assert seen == [("a", "safe"), ("b", "unsafe"), ("c", "safe")]
 
-    def test_deferred_tools_pre_activated(self):
+    def test_deferred_tools_not_auto_activated(self):
+        """批执行不预激活 deferred 工具；未加载调用交由 _execute_tool 拦截。"""
         runner = MagicMock()
         runner.tools = _tools()
         runner._deferred_names = {"safe"}
         runner._execute_tool.side_effect = lambda name, data, id_: self._result(name, id_)
         calls = [_call("safe", "a")]
         execute_tool_calls(runner, calls, parallel=True)
-        runner._activate_tools.assert_called_once_with(["safe"])
+        runner._activate_tools.assert_not_called()
 
     def test_empty_input(self):
         runner = self._make_runner(["safe"], lambda name, data, id_: self._result(name, id_))

@@ -138,10 +138,11 @@ class RuntimeStatusTool(Tool):
         if any(getattr(t, "name", "") == "browser_navigate"
                for t in getattr(runner, "tools", []) or []):
             lines.append(
-                "Browser capabilities: observe console/pageerror/network/request/"
-                "websocket; test tools browser_api, browser_route, browser_verify, "
-                "browser_evidence, browser_context, browser_emulate; "
-                "storage cookie/local/session."
+                "Browser capabilities: Playwright MCP-style browser_* tools "
+                "(snapshot/click/type/evaluate/tabs/screenshot/dialog/upload/drop/"
+                "close/run_code_unsafe); extensions browser_observe, browser_extract, "
+                "browser_scroll, browser_debug (storage/api/route/verify/evidence/"
+                "context/download/pdf/reset)."
             )
             try:
                 from core.browser.browser_service import get_service

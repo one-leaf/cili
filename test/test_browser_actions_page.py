@@ -259,7 +259,7 @@ class TestEnhancedActionsPage(BrowserActionsTestBase):
         page = MagicMock()
         service._console_buffers[0] = deque([("warning", "ads")])
         result = self._run(service, "console", page, console_type="error")
-        assert "No console messages of type 'error'" in result.output
+        assert "No console messages matched" in result.output
         assert "buffer has 1 message(s)" in result.output
 
     def test_requests_hides_extension_traffic(self):
@@ -304,17 +304,17 @@ class TestEnhancedActionsPage(BrowserActionsTestBase):
         ]
         result = self._run(service, "get_cookies", page)
         assert "theme = dark" in result.output
-        assert "sid = ***" in result.output          # httpOnly 会话值必须掩码
-        assert "Sensitive values masked: 1" in result.output
+        assert "sid = abc" in result.output          # MCP 语义：原值返回
         page.context.cookies.assert_called_once_with(urls=["https://ex.com/"])
 
-    def test_get_cookies_rejects_cross_site(self):
+    def test_get_cookies_allows_cross_site_url(self):
         service = self._service()
         page = MagicMock()
         page.url = "https://ex.com/"
+        page.context.cookies.return_value = []
         result = self._run(service, "get_cookies", page, url="https://other.com/")
-        assert result.error
-        assert "refusing" in result.output
+        assert not result.error
+        page.context.cookies.assert_called_once_with(urls=["https://other.com/"])
 
     def test_clear_cookies(self):
         service = self._service()

@@ -355,13 +355,15 @@ class BrowserRuntimeMixin:
         sess.dialog_buffers.clear()
         sess.page_error_buffers.clear()
         sess.ws_buffers.clear()
+        sess.file_choosers.clear()
+        sess.dialog_responses.clear()
+        sess.console_nav_mark.clear()
         sess.tab_contexts.clear()
         sess.extra_contexts.clear()
         sess.evidence_dir = None
         sess.evidence_tab = None
         sess.evidence_since = 0.0
         sess.evidence_context = None
-        sess.approved_origins.clear()
         sess.last_url = ""
         sess.last_error = ""
         sess.tab_urls.clear()
@@ -416,7 +418,7 @@ class BrowserRuntimeMixin:
     def reset(self, reason: str = "manual", force: bool = False) -> ToolResult:
         """强制恢复浏览器：杀 Chrome、作废连接；卡死的工作线程会被换代重建。
 
-        刻意不走工作线程——卡死时工作线程已不可用。供 ``browser(action="reset")``
+        刻意不走工作线程——卡死时工作线程已不可用。供 ``browser_debug(action="reset")``
         在页面被原生弹窗/渲染器阻塞、操作持续超时时手动恢复。
 
         ``force=True`` 时抢占进行中的自动恢复：自动恢复是超时触发的，反复超时
@@ -427,8 +429,8 @@ class BrowserRuntimeMixin:
                 elapsed = max(0.0, time.time() - self._last_recovery_ts)
                 return ToolResult(
                     f"Browser recovery is still in progress ({elapsed:.0f}s); "
-                    "retry shortly, or call browser_reset with force=true to "
-                    "stop Chrome now.",
+                    "retry shortly, or call browser_debug(action=\"reset\", force=true) "
+                    "to stop Chrome now.",
                     error=True,
                 )
             preempted = self._recovering
@@ -448,6 +450,19 @@ class BrowserRuntimeMixin:
             "Browser reset: the browser process (Edge or Chrome) was stopped and all "
             "session connections were invalidated. The next browser action will restart "
             "it automatically."
+        )
+
+    def close_browser(self) -> ToolResult:
+        """关闭浏览器及全部 tab（browser_close）：下次浏览器动作会自动重启。"""
+        logger.info("[BrowserService] 关闭浏览器（browser_close）")
+        try:
+            self._kill_chrome_internal()
+            self._restart_worker()
+        except Exception as e:  # noqa: BLE001
+            return ToolResult(f"Browser close failed: {e}", error=True)
+        return ToolResult(
+            "Browser closed and all tabs were closed. The next browser action will "
+            "start the browser again automatically."
         )
 
     def _start_playwright_error(self) -> str:

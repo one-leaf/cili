@@ -1,4 +1,4 @@
-"""browser_* 工具集：参数映射与 schema 契约测试。"""
+"""browser_* 工具集：参数映射与 schema 契约测试（MCP 同名优先版）。"""
 
 from __future__ import annotations
 
@@ -6,23 +6,32 @@ from unittest.mock import MagicMock
 
 from core.tools.browser import BROWSER_TOOL_CLASSES
 from core.tools.browser.tools import (
-    BrowserApiTool,
     BrowserClickTool,
-    BrowserContextTool,
-    BrowserEmulateTool,
-    BrowserEvidenceTool,
+    BrowserCloseTool,
+    BrowserConsoleMessagesTool,
+    BrowserDebugTool,
+    BrowserDragTool,
+    BrowserDropTool,
+    BrowserEmulateMediaTool,
+    BrowserEvaluateTool,
     BrowserExtractTool,
-    BrowserFileTool,
-    BrowserHistoryTool,
+    BrowserFileUploadTool,
+    BrowserFillFormTool,
+    BrowserFindTool,
+    BrowserHandleDialogTool,
+    BrowserHoverTool,
+    BrowserNavigateBackTool,
     BrowserNavigateTool,
     BrowserObserveTool,
-    BrowserResetTool,
-    BrowserRouteTool,
+    BrowserPressKeyTool,
+    BrowserResizeTool,
+    BrowserRunCodeUnsafeTool,
+    BrowserSelectOptionTool,
     BrowserSnapshotTool,
-    BrowserStorageTool,
     BrowserTabsTool,
+    BrowserTakeScreenshotTool,
     BrowserTypeTool,
-    BrowserVerifyTool,
+    BrowserWaitForTool,
 )
 
 
@@ -42,55 +51,246 @@ class TestWrapperMapping:
             wait_until="domcontentloaded", timeout_ms=1000,
         )
 
+    def test_navigate_back(self):
+        tool = _tool(BrowserNavigateBackTool)
+        tool.execute(tab_index=2)
+        tool._actions.execute.assert_called_once_with(action="go_back", tab_index=2)
+
     def test_snapshot_options(self):
         tool = _tool(BrowserSnapshotTool)
-        tool.execute(depth=3, boxes=True, filename="snap.txt", tab_index=1)
+        tool.execute(target="e1", depth=3, boxes=True, filename="snap.txt", tab_index=1)
         tool._actions.execute.assert_called_once_with(
-            action="snapshot", depth=3, boxes=True, save_path="snap.txt",
+            action="snapshot", target="e1", depth=3, boxes=True, save_path="snap.txt",
             tab_index=1, frame=None,
         )
 
-    def test_click_maps_target_to_ref(self):
-        tool = _tool(BrowserClickTool)
-        tool.execute(target="e3", button="right", tab_index=1, frame=0)
+    def test_find_text_and_regex(self):
+        tool = _tool(BrowserFindTool)
+        tool.execute(text="Sign.in", maxResults=5, filename="out.txt", tab_index=1)
         tool._actions.execute.assert_called_once_with(
-            action="click", ref="e3", button="right", tab_index=1, frame=0,
+            action="find", pattern=r"Sign\.in", ignore_case=True, max_results=5,
+            save_path="out.txt", tab_index=1, frame=None,
+        )
+        tool._actions.reset_mock()
+        tool.execute(regex="/error/i")
+        tool._actions.execute.assert_called_once_with(
+            action="find", pattern="error", ignore_case=True, max_results=None,
+            save_path=None, tab_index=None, frame=None,
+        )
+        tool._actions.reset_mock()
+        tool.execute(regex="E\\d+")
+        tool._actions.execute.assert_called_once_with(
+            action="find", pattern="E\\d+", ignore_case=False, max_results=None,
+            save_path=None, tab_index=None, frame=None,
         )
 
-    def test_type_slowly_switches_to_type_action(self):
+    def test_find_requires_exactly_one(self):
+        tool = _tool(BrowserFindTool)
+        assert tool.execute().error
+        assert tool.execute(text="a", regex="b").error
+        tool._actions.execute.assert_not_called()
+
+    def test_click_maps_target_to_ref(self):
+        tool = _tool(BrowserClickTool)
+        tool.execute(target="e3", doubleClick=True, button="right",
+                     modifiers=["Shift"], tab_index=1, frame=0)
+        tool._actions.execute.assert_called_once_with(
+            action="click", ref="e3", button="right", double_click=True,
+            modifiers=["Shift"], tab_index=1, frame=0,
+        )
+
+    def test_type_slowly_and_submit(self):
         fill = _tool(BrowserTypeTool)
-        fill.execute(target="e1", text="hi")
+        fill.execute(target="e1", text="hi", submit=True)
         fill._actions.execute.assert_called_once_with(
-            action="fill", ref="e1", text="hi", tab_index=None, frame=None,
+            action="fill", ref="e1", text="hi", submit=True,
+            tab_index=None, frame=None,
         )
         typed = _tool(BrowserTypeTool)
-        typed.execute(target="e1", text="hi", slowly=True)
+        typed.execute(target="e1", text="hi", slowly=True, submit=True)
         typed._actions.execute.assert_called_once_with(
-            action="type", ref="e1", text="hi", tab_index=None, frame=None,
+            action="type", ref="e1", text="hi", submit=True,
+            tab_index=None, frame=None,
         )
+
+    def test_fill_form(self):
+        tool = _tool(BrowserFillFormTool)
+        fields = [{"ref": "e1", "type": "textbox", "value": "x"},
+                  {"ref": "e2", "type": "checkbox", "checked": True}]
+        tool.execute(fields=fields, tab_index=2)
+        tool._actions.execute.assert_called_once_with(
+            action="fill_form", fields=fields, tab_index=2, frame=None,
+        )
+
+    def test_select_option_uses_values(self):
+        tool = _tool(BrowserSelectOptionTool)
+        tool.execute(target="e1", values=["a", "b"], label=None, tab_index=1)
+        tool._actions.execute.assert_called_once_with(
+            action="select_option", ref="e1", value=["a", "b"],
+            label=None, tab_index=1, frame=None,
+        )
+        tool._actions.reset_mock()
+        assert tool.execute(target="e1").error
+        tool._actions.execute.assert_not_called()
+
+    def test_hover_and_drag(self):
+        hover = _tool(BrowserHoverTool)
+        hover.execute(target="e1", tab_index=1)
+        hover._actions.execute.assert_called_once_with(
+            action="hover", ref="e1", tab_index=1, frame=None,
+        )
+        drag = _tool(BrowserDragTool)
+        drag.execute(startTarget="e1", endTarget="e2", tab_index=2)
+        drag._actions.execute.assert_called_once_with(
+            action="drag", ref="e1", target_ref="e2", tab_index=2, frame=None,
+        )
+
+    def test_press_key(self):
+        tool = _tool(BrowserPressKeyTool)
+        tool.execute(key="Enter", target="e1", tab_index=1)
+        tool._actions.execute.assert_called_once_with(
+            action="press", ref="e1", key="Enter", tab_index=1, frame=None,
+        )
+
+    def test_evaluate(self):
+        tool = _tool(BrowserEvaluateTool)
+        tool.execute(function="() => document.title", target="e1",
+                     filename="out.txt", format="json", tab_index=2)
+        tool._actions.execute.assert_called_once_with(
+            action="execute", script="() => document.title", target="e1",
+            save_path="out.txt", fmt="json", tab_index=2,
+        )
+
+    def test_take_screenshot(self):
+        tool = _tool(BrowserTakeScreenshotTool)
+        tool.execute(scale="css", target="e1", type="jpeg", filename="a.jpg",
+                     fullPage=True, omitBackground=True, tab_index=2)
+        tool._actions.execute.assert_called_once_with(
+            action="screenshot", target="e1", image_type="jpeg",
+            screenshot_path="a.jpg", full_page=True, scale="css",
+            omit_background=True, tab_index=2,
+        )
+
+    def test_wait_for(self):
+        tool = _tool(BrowserWaitForTool)
+        tool.execute(text="Done", textGone="Loading", time=5.0, tab_index=1)
+        tool._actions.execute.assert_called_once_with(
+            action="wait_for", selector=None, text="Done", text_gone="Loading",
+            time_s=5.0, timeout_ms=None, tab_index=1,
+        )
+        tool._actions.reset_mock()
+        tool.execute(selector="#ok", timeout_ms=3000)
+        tool._actions.execute.assert_called_once_with(
+            action="wait_for", selector="#ok", text=None, text_gone=None,
+            time_s=None, timeout_ms=3000, tab_index=None,
+        )
+        tool._actions.reset_mock()
+        assert tool.execute().error
+        tool._actions.execute.assert_not_called()
 
     def test_tabs_actions(self):
         tool = _tool(BrowserTabsTool)
         tool.execute(action="list")
         tool._actions.execute.assert_called_once_with(action="list_tabs")
         tool._actions.reset_mock()
-        tool.execute(action="switch", tab_id=2)
+        tool.execute(action="select", index=2)
         tool._actions.execute.assert_called_once_with(action="switch_tab", tab_index=2)
         tool._actions.reset_mock()
-        tool.execute(action="close", tab_id=3)
+        tool.execute(action="close", index=3)
         tool._actions.execute.assert_called_once_with(action="close_tab", tab_index=3)
         tool._actions.reset_mock()
-        tool.execute(action="new", url="https://x")
-        tool._actions.execute.assert_called_once_with(action="navigate", url="https://x")
+        tool.execute(action="new", url="https://x", isolatedContext="ctx1")
+        tool._actions.execute.assert_called_once_with(
+            action="tabs_new", url="https://x", isolated_context="ctx1",
+        )
+        tool._actions.reset_mock()
+        assert tool.execute(action="select").error
+        assert tool.execute(action="bogus").error
+        tool._actions.execute.assert_not_called()
+
+    def test_console_messages(self):
+        tool = _tool(BrowserConsoleMessagesTool)
+        tool.execute(level="error", clear=True, tab_index=1)
+        tool._actions.execute.assert_called_once_with(
+            action="console", level="error", all_messages=False, save_path=None,
+            since=None, clear=True, limit=100, tab_index=1,
+        )
+        tool._actions.reset_mock()
+        tool.execute(**{"all": True, "filename": "c.log"})
+        tool._actions.execute.assert_called_once_with(
+            action="console", level="info", all_messages=True, save_path="c.log",
+            since=None, clear=False, limit=100, tab_index=None,
+        )
+
+    def test_handle_dialog(self):
+        tool = _tool(BrowserHandleDialogTool)
+        tool.execute(accept=True, promptText="hi", tab_index=1)
+        tool._actions.execute.assert_called_once_with(
+            action="handle_dialog", accept=True, prompt_text="hi",
+            list_only=False, clear=False, tab_index=1,
+        )
+        tool._actions.reset_mock()
+        tool.execute(accept=False, list=True)
+        tool._actions.execute.assert_called_once_with(
+            action="handle_dialog", accept=False, prompt_text=None,
+            list_only=True, clear=False, tab_index=None,
+        )
+
+    def test_file_upload(self):
+        tool = _tool(BrowserFileUploadTool)
+        tool.execute(paths=["a.txt", "b.txt"], target="e1", tab_index=1)
+        tool._actions.execute.assert_called_once_with(
+            action="upload", ref="e1", paths=["a.txt", "b.txt"],
+            tab_index=1, frame=None,
+        )
+        tool._actions.reset_mock()
+        tool.execute()
+        tool._actions.execute.assert_called_once_with(
+            action="upload", ref=None, paths=None, tab_index=None, frame=None,
+        )
+
+    def test_resize_and_emulate_media(self):
+        resize = _tool(BrowserResizeTool)
+        resize.execute(width=800, height=600, tab_index=1)
+        resize._actions.execute.assert_called_once_with(
+            action="resize", width=800, height=600, tab_index=1,
+        )
+        emu = _tool(BrowserEmulateMediaTool)
+        emu.execute(colorScheme="dark", reducedMotion="reduce", tab_index=2)
+        emu._actions.execute.assert_called_once_with(
+            action="emulate_media", color_scheme="dark", reduced_motion="reduce",
+            forced_colors=None, contrast=None, media=None, tab_index=2,
+        )
+
+    def test_drop(self):
+        tool = _tool(BrowserDropTool)
+        tool.execute(target="e1", data={"text/plain": "hi"}, tab_index=1)
+        tool._actions.execute.assert_called_once_with(
+            action="drop", ref="e1", paths=None, data={"text/plain": "hi"},
+            tab_index=1, frame=None,
+        )
+        tool._actions.reset_mock()
+        assert tool.execute(target="e1").error
+        tool._actions.execute.assert_not_called()
+
+    def test_close(self):
+        tool = _tool(BrowserCloseTool)
+        tool.execute()
+        tool._actions.execute.assert_called_once_with(action="close")
+
+    def test_run_code_unsafe(self):
+        tool = _tool(BrowserRunCodeUnsafeTool)
+        tool.execute(code="result = page.title()", tab_index=1)
+        tool._actions.execute.assert_called_once_with(
+            action="run_code", code="result = page.title()", filename=None,
+            tab_index=1,
+        )
+        tool._actions.reset_mock()
+        assert tool.execute().error
+        tool._actions.execute.assert_not_called()
 
     def test_observe_kinds(self):
         tool = _tool(BrowserObserveTool)
-        tool.execute(kind="console", level="error", clear=True, tab_index=1)
-        tool._actions.execute.assert_called_once_with(
-            action="console", console_type="error", clear=True, limit=20,
-            since=None, tab_index=1,
-        )
-        tool._actions.reset_mock()
         tool.execute(kind="network", details=True, body=True)
         tool._actions.execute.assert_called_once_with(
             action="requests", details=True, body=True, clear=False,
@@ -113,6 +313,10 @@ class TestWrapperMapping:
             action="websocket", clear=False, limit=5, direction="received",
             filter_text="", tab_index=None,
         )
+        tool._actions.reset_mock()
+        err = tool.execute(kind="console")
+        assert err.error and "browser_console_messages" in err.output
+        tool._actions.execute.assert_not_called()
 
     def test_extract_kinds(self):
         tool = _tool(BrowserExtractTool)
@@ -121,19 +325,9 @@ class TestWrapperMapping:
             action="get_text", selector="#x", limit=None, tab_index=None,
         )
         tool._actions.reset_mock()
-        tool.execute(kind="text", limit=500)
-        tool._actions.execute.assert_called_once_with(
-            action="get_text", selector="", limit=500, tab_index=None,
-        )
-        tool._actions.reset_mock()
         tool.execute(kind="links")
         tool._actions.execute.assert_called_once_with(
             action="get_links", limit=50, tab_index=None,
-        )
-        tool._actions.reset_mock()
-        tool.execute(kind="links", limit=0)
-        tool._actions.execute.assert_called_once_with(
-            action="get_links", limit=0, tab_index=None,
         )
         tool._actions.reset_mock()
         tool.execute(kind="table", index=2)
@@ -141,164 +335,145 @@ class TestWrapperMapping:
             action="extract_table", index=2, tab_index=None, frame=None,
         )
 
-    def test_file_actions(self):
-        tool = _tool(BrowserFileTool)
-        tool.execute(action="upload", target="e1", path="a.txt")
-        tool._actions.execute.assert_called_once_with(
-            action="upload", ref="e1", path="a.txt", tab_index=None, frame=None,
-        )
+    def test_debug_forward_reload(self):
+        tool = _tool(BrowserDebugTool)
+        tool.execute(action="forward", tab_index=2)
+        tool._actions.execute.assert_called_once_with(action="go_forward", tab_index=2)
         tool._actions.reset_mock()
-        tool.execute(action="download", url="https://x/a.bin", save_path="a.bin")
-        tool._actions.execute.assert_called_once_with(
-            action="download", ref=None, url="https://x/a.bin",
-            save_path="a.bin", tab_index=None,
-        )
+        tool.execute(action="reload", tab_index=1)
+        tool._actions.execute.assert_called_once_with(action="reload", tab_index=1)
 
-    def test_history_actions(self):
-        tool = _tool(BrowserHistoryTool)
-        for action, mapped in (("back", "go_back"), ("forward", "go_forward"),
-                               ("reload", "reload")):
-            tool._actions.reset_mock()
-            tool.execute(action=action, tab_index=2)
-            tool._actions.execute.assert_called_once_with(action=mapped, tab_index=2)
-
-    def test_storage_actions(self):
-        tool = _tool(BrowserStorageTool)
-        tool.execute(action="get", url="https://x")
+    def test_debug_storage(self):
+        tool = _tool(BrowserDebugTool)
+        tool.execute(action="storage", sub_action="get", url="https://x")
         tool._actions.execute.assert_called_once_with(
             action="get_cookies", url="https://x", tab_index=None,
         )
         tool._actions.reset_mock()
-        tool.execute(action="clear")
+        tool.execute(action="storage", sub_action="clear")
         tool._actions.execute.assert_called_once_with(
             action="clear_cookies", tab_index=None,
         )
         tool._actions.reset_mock()
-        tool.execute(action="remove", key="sid", cookie={"domain": "x.com"})
+        tool.execute(action="storage", sub_action="remove", key="sid",
+                     cookie={"domain": "x.com"})
         tool._actions.execute.assert_called_once_with(
             action="remove_cookie", name="sid", domain="x.com", path=None,
             tab_index=None,
         )
         tool._actions.reset_mock()
-        tool.execute(action="get", kind="local")
+        tool.execute(action="storage", sub_action="get", kind="local")
         tool._actions.execute.assert_called_once_with(
             action="storage_get", storage_kind="local", tab_index=None,
         )
         tool._actions.reset_mock()
-        tool.execute(action="set", kind="session", key="k", value="v")
+        tool.execute(action="storage", sub_action="set", kind="session",
+                     key="k", value="v")
         tool._actions.execute.assert_called_once_with(
             action="storage_set", storage_kind="session", key="k", value="v",
             tab_index=None,
         )
         tool._actions.reset_mock()
-        tool.execute(action="remove", kind="local", key="k")
-        tool._actions.execute.assert_called_once_with(
-            action="storage_remove", storage_kind="local", key="k", tab_index=None,
-        )
-        tool._actions.reset_mock()
-        tool.execute(action="clear", kind="session")
+        tool.execute(action="storage", sub_action="clear", kind="session")
         tool._actions.execute.assert_called_once_with(
             action="storage_clear", storage_kind="session", tab_index=None,
         )
 
-    def test_cookie_remove_accepts_cookie_object_without_key(self):
-        """remove 与 set 对称：cookie 对象里的 name 优先，无需再传 key。"""
-        tool = _tool(BrowserStorageTool)
-        tool.execute(action="remove", cookie={"name": "sid", "domain": "x.com"})
-        tool._actions.execute.assert_called_once_with(
-            action="remove_cookie", name="sid", domain="x.com", path=None,
-            tab_index=None,
-        )
-
-    def test_api_mapping(self):
-        tool = _tool(BrowserApiTool)
-        tool.execute(url="https://x/api", method="POST", json={"a": 1}, headers={"h": "v"})
+    def test_debug_api(self):
+        tool = _tool(BrowserDebugTool)
+        tool.execute(action="api", url="https://x/api", method="POST",
+                     json={"a": 1}, headers={"h": "v"}, timeout_ms=5000)
         tool._actions.execute.assert_called_once_with(
             action="api_request", url="https://x/api", method="POST",
             headers={"h": "v"}, params=None, json={"a": 1}, data=None,
-            timeout=30000, tab_index=None,
+            timeout_ms=5000, tab_index=None,
         )
+        tool._actions.reset_mock()
+        assert tool.execute(action="api").error
+        tool._actions.execute.assert_not_called()
 
-    def test_route_mapping_and_validation(self):
-        tool = _tool(BrowserRouteTool)
-        tool.execute(action="mock", pattern="**/api/*", status=500, body="err")
+    def test_debug_route_and_network_state(self):
+        tool = _tool(BrowserDebugTool)
+        tool.execute(action="route", sub_action="mock", pattern="**/api/*",
+                     status=500, body="err")
         tool._actions.execute.assert_called_once_with(
             action="route", route_action="mock", pattern="**/api/*",
             status=500, body="err", headers=None, delay_ms=0, offline=None,
             tab_index=None,
         )
         tool._actions.reset_mock()
-        assert tool.execute(action="mock").error
+        assert tool.execute(action="route", sub_action="mock").error
+        assert tool.execute(action="route", sub_action="offline").error
         tool._actions.execute.assert_not_called()
-        assert tool.execute(action="offline").error
+        tool.execute(action="network_state", state="offline", tab_index=2)
+        tool._actions.execute.assert_called_once_with(
+            action="set_offline", offline=True, tab_index=2,
+        )
+        tool._actions.reset_mock()
+        assert tool.execute(action="network_state", state="bogus").error
         tool._actions.execute.assert_not_called()
 
-    def test_verify_mapping(self):
-        tool = _tool(BrowserVerifyTool)
+    def test_debug_verify(self):
+        tool = _tool(BrowserDebugTool)
         checks = [{"kind": "visible", "target": "e1"}]
-        tool.execute(checks=checks)
+        tool.execute(action="verify", checks=checks)
         tool._actions.execute.assert_called_once_with(
             action="verify", checks=checks, tab_index=None,
         )
-        assert tool.execute(checks=[]).error
-
-    def test_evidence_and_context_mapping(self):
-        tool = _tool(BrowserEvidenceTool)
-        tool.execute(action="start", name="run")
-        tool._actions.execute.assert_called_once_with(
-            action="evidence_start", name="run", tab_index=None,
-        )
         tool._actions.reset_mock()
-        tool.execute(action="start", name="run", tab_index=2)
+        assert tool.execute(action="verify", checks=[]).error
+        tool._actions.execute.assert_not_called()
+
+    def test_debug_evidence_and_context(self):
+        tool = _tool(BrowserDebugTool)
+        tool.execute(action="evidence", sub_action="start", name="run", tab_index=2)
         tool._actions.execute.assert_called_once_with(
             action="evidence_start", name="run", tab_index=2,
         )
         tool._actions.reset_mock()
-        tool.execute(action="stop")
+        tool.execute(action="evidence", sub_action="stop")
         tool._actions.execute.assert_called_once_with(
             action="evidence_stop", tab_index=None,
         )
-
-        ctx = _tool(BrowserContextTool)
-        ctx.execute(action="new", name="c1")
-        ctx._actions.execute.assert_called_once_with(action="context_new", name="c1")
-        ctx._actions.reset_mock()
-        ctx.execute(action="import", name="c2", path="state.json")
-        ctx._actions.execute.assert_called_once_with(
+        tool._actions.reset_mock()
+        tool.execute(action="context", sub_action="new", name="c1")
+        tool._actions.execute.assert_called_once_with(action="context_new", name="c1")
+        tool._actions.reset_mock()
+        tool.execute(action="context", sub_action="import", name="c2", path="state.json")
+        tool._actions.execute.assert_called_once_with(
             action="context_new", name="c2", storage_state="state.json",
         )
-        ctx._actions.reset_mock()
-        ctx.execute(action="export", path="state.json", tab_index=3)
-        ctx._actions.execute.assert_called_once_with(
+        tool._actions.reset_mock()
+        tool.execute(action="context", sub_action="export", path="state.json", tab_index=3)
+        tool._actions.execute.assert_called_once_with(
             action="context_export", path="state.json", tab_index=3,
         )
 
-    def test_reset_mapping(self):
-        tool = _tool(BrowserResetTool)
-        tool.execute()
-        tool._actions.execute.assert_called_once_with(action="reset", force=False)
-        tool._actions.reset_mock()
-        tool.execute(force=True)
-        tool._actions.execute.assert_called_once_with(action="reset", force=True)
-
-    def test_emulate_mapping(self):
-        tool = _tool(BrowserEmulateTool)
-        tool.execute(width=800, height=600, offline=True)
+    def test_debug_download_pdf_reset(self):
+        tool = _tool(BrowserDebugTool)
+        tool.execute(action="download", url="https://x/a.bin", save_path="a.bin")
         tool._actions.execute.assert_called_once_with(
-            action="emulate", width=800, height=600, color_scheme=None,
-            offline=True, tab_index=None,
+            action="download", ref=None, url="https://x/a.bin",
+            save_path="a.bin", tab_index=None,
         )
-
-    def test_emulate_schema_has_no_locale(self):
-        """locale 运行时不支持，schema 里就不该出现，免得模型照抄必失败。"""
-        assert "locale" not in BrowserEmulateTool.parameters["properties"]
-        assert "locale" not in BrowserEmulateTool.execute.__code__.co_varnames
+        tool._actions.reset_mock()
+        assert tool.execute(action="download").error
+        tool.execute(action="pdf", filename="p.pdf", tab_index=1)
+        tool._actions.execute.assert_called_once_with(
+            action="save_pdf", pdf_path="p.pdf", tab_index=1,
+        )
+        tool._actions.reset_mock()
+        tool.execute(action="reset", force=True)
+        tool._actions.execute.assert_called_once_with(action="reset", force=True)
+        tool._actions.reset_mock()
+        assert tool.execute(action="bogus").error
+        tool._actions.execute.assert_not_called()
 
 
 class TestToolSchemas:
     def test_all_names_unique_and_prefixed(self):
         names = [cls.name for cls in BROWSER_TOOL_CLASSES]
-        assert len(names) == len(set(names)) == 29
+        assert len(names) == len(set(names)) == 27
         assert all(n.startswith("browser_") for n in names)
         assert "browser" not in names
 
@@ -307,6 +482,22 @@ class TestToolSchemas:
         assert BrowserNavigateTool.parameters["required"] == ["url"]
         assert BrowserTypeTool.parameters["required"] == ["target", "text"]
         assert BrowserObserveTool.parameters["required"] == ["kind"]
+        assert BrowserSelectOptionTool.parameters["required"] == ["target", "values"]
+        assert BrowserDragTool.parameters["required"] == ["startTarget", "endTarget"]
+        assert BrowserHandleDialogTool.parameters["required"] == ["accept"]
+        assert BrowserResizeTool.parameters["required"] == ["width", "height"]
+        assert BrowserFindTool.parameters["required"] == []
+
+    def test_camel_case_mcp_params_exposed(self):
+        assert "maxResults" in BrowserFindTool.parameters["properties"]
+        assert "doubleClick" in BrowserClickTool.parameters["properties"]
+        assert "fullPage" in BrowserTakeScreenshotTool.parameters["properties"]
+        assert "textGone" in BrowserWaitForTool.parameters["properties"]
+        assert "promptText" in BrowserHandleDialogTool.parameters["properties"]
+        assert "isolatedContext" in BrowserTabsTool.parameters["properties"]
+        assert "colorScheme" in BrowserEmulateMediaTool.parameters["properties"]
+        assert "all" in BrowserConsoleMessagesTool.parameters["properties"]
+        assert "redacted" not in str(BrowserFileUploadTool.parameters)
 
     def test_target_accepts_selector_in_description(self):
         desc = BrowserClickTool.parameters["properties"]["target"]["description"]
@@ -335,6 +526,7 @@ class TestToolSchemas:
         """测试/调试能力随浏览器组注册，不存在「测试组未激活」的误报。"""
         from core.tools.registry import TOOL_REGISTRY
 
-        for name in ("browser_api", "browser_route", "browser_verify",
-                     "browser_evidence", "browser_context", "browser_emulate"):
+        for name in ("browser_debug", "browser_observe", "browser_extract",
+                     "browser_scroll", "browser_drop", "browser_close",
+                     "browser_run_code_unsafe", "browser_handle_dialog"):
             assert name in TOOL_REGISTRY

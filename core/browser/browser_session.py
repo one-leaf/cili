@@ -35,6 +35,10 @@ class BrowserSession:
         self.page_error_buffers: dict = {}
         self.ws_buffers: dict = {}
         self.listener_pages: set = set()
+        # MCP 语义辅助：待处理文件选择器、预置弹窗响应队列、最近一次导航时的 console 下标
+        self.file_choosers: dict = {}
+        self.dialog_responses: dict = {}
+        self.console_nav_mark: dict = {}
 
         # 隔离 context 与证据目录
         self.tab_contexts: dict = {}
@@ -46,8 +50,6 @@ class BrowserSession:
         self.evidence_tabs: set[int] = set()
         self.evidence_since: float = 0.0
         self.evidence_context = None
-        # 用户显式批准过的非公网 origin：重定向/子文档请求放行同一 origin
-        self.approved_origins: set = set()
         # 诊断：最近活跃页 URL、最近错误、恢复次数
         self.last_url = ""
         self.last_error = ""

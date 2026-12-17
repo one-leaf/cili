@@ -209,7 +209,7 @@ class TestClosePageInternal:
 
 
 class TestGetCookiesScope:
-    """get_cookies 只读当前站点，敏感值掩码。"""
+    """get_cookies 返回原值（MCP 语义：不掩码、不限制跨站读取）。"""
 
     def _service(self, page):
         from core.browser.browser_service import BrowserService
@@ -217,7 +217,7 @@ class TestGetCookiesScope:
         service._execute_operation = lambda name, func, tab_index=None: func(page)
         return service
 
-    def test_filters_current_site_and_masks_sensitive(self):
+    def test_returns_raw_values_for_current_site(self):
         page = MagicMock()
         page.url = "https://example.com/page"
         page.context.cookies.return_value = [
@@ -234,22 +234,22 @@ class TestGetCookiesScope:
 
         assert not result.error
         assert "Cookies for example.com (3)" in result.output
-        assert "session = ***" in result.output
-        assert "MSPAuth = ***" in result.output
+        assert "session = secret" in result.output
+        assert "MSPAuth = mssecret" in result.output
         assert "theme = dark" in result.output
-        assert "secret" not in result.output
         page.context.cookies.assert_called_once_with(urls=["https://example.com/page"])
 
-    def test_refuses_cross_site_url(self):
+    def test_allows_cross_site_url(self):
         page = MagicMock()
         page.url = "https://example.com/page"
+        page.context.cookies.return_value = []
         service = self._service(page)
 
-        result = service.get_cookies(url="https://evil.example.org/cookies")
+        result = service.get_cookies(url="https://other.example.org/cookies")
 
-        assert result.error
-        assert "refusing" in result.output
-        page.context.cookies.assert_not_called()
+        assert not result.error
+        page.context.cookies.assert_called_once_with(
+            urls=["https://other.example.org/cookies"])
 
     def test_allows_parent_domain(self):
         page = MagicMock()
@@ -286,7 +286,35 @@ class TestExecuteScriptErrors:
         result = service.execute_script("return JSON.stringify({a: 1})")
 
         assert result.error
-        assert "IIFE" in result.output
+        assert "browser_evaluate" in result.output
+        assert "not allowed" in result.output
+
+
+class TestRunCode:
+    """browser_run_code_unsafe 的 Python 片段执行。"""
+
+    def test_run_code_returns_result(self):
+        from core.browser.browser_service import BrowserService
+        page = MagicMock()
+        page.title.return_value = "Hello"
+        service = BrowserService()
+        service._execute_operation = lambda name, func, tab_index=None: func(page)
+
+        result = service.run_code("result = page.title()")
+
+        assert not result.error
+        assert "Hello" in result.output
+
+    def test_run_code_captures_exception(self):
+        from core.browser.browser_service import BrowserService
+        page = MagicMock()
+        service = BrowserService()
+        service._execute_operation = lambda name, func, tab_index=None: func(page)
+
+        result = service.run_code("raise RuntimeError('boom')")
+
+        assert result.error
+        assert "boom" in result.output
 
 
 class TestCloseTabDefault:

@@ -4,10 +4,10 @@
 - master 角色的 active/deferred 工具分离
 - tool_schemas 仅包含 active 工具
 - _activate_tools 正确迁移并重建 tool_schemas
-- ToolSearchTool.execute() 搜索并激活延迟工具
-- _execute_tool override 安全网：直接调用延迟工具自动激活
-- worker 有 deferred_tools（非交互工具可延迟加载），lite 无 deferred_tools
-- system prompt 包含 Deferred Tools 段
+- ToolSearchTool.execute() 搜索并激活延迟工具（select:/关键词/组查询）
+- _execute_tool override 安全网：未加载的 deferred 工具直接调用被拒绝并提示搜索
+- worker 有 deferred_tools（核心常驻外全部延迟），lite 无 deferred_tools
+- system prompt 的 Deferred Tools 段只列工具名
 """
 
 from unittest.mock import MagicMock, patch
@@ -41,12 +41,18 @@ class TestDeferredToolSplit:
     """master 角色的 active/deferred 工具分离。"""
 
     def test_master_has_deferred_tools(self):
-        """master 角色声明了 deferred_tools。"""
+        """master 角色声明了 deferred_tools：除核心常驻外全部延迟。"""
         role_cfg = load_role("master")
-        assert len(role_cfg.deferred_tools) == len(BROWSER_NAMES) + 6
+        residents = {
+            "read", "write", "edit", "bash", "glob", "grep", "agent", "skill",
+            "memory", "tool_search", "ask_user", "send_user_file",
+        }
+        assert set(role_cfg.deferred_tools) == set(role_cfg.tools) - residents
         assert "browser_navigate" in role_cfg.deferred_tools
         assert "latex" in role_cfg.deferred_tools
         assert "cron" in role_cfg.deferred_tools
+        for name in residents:
+            assert name not in role_cfg.deferred_tools
 
     def test_tool_search_is_core(self):
         """tool_search 在 tools 列表中，不在 deferred_tools 中。"""
@@ -103,12 +109,14 @@ class TestDeferredToolSplit:
         assert "send_user_file" not in {t.name for t in runner._deferred_tools}
 
     def test_all_tools_still_instantiated(self):
-        """所有工具（含 deferred）仍然实例化在 self.tools 中。"""
+        """所有已加载工具（含 deferred）仍然实例化在 self.tools 中；可选工具 mail 无账号可缺席。"""
         runner = _make_master_runner()
-        # Deferred tools should still exist as instances
-        for reg_name in runner.role_cfg.deferred_tools:
-            tool_obj = get_tool_by_name(runner.tools, reg_name)
-            assert tool_obj is not None, f"deferred tool {reg_name} should be instantiated"
+        missing = [
+            name for name in runner.role_cfg.deferred_tools
+            if get_tool_by_name(runner.tools, name) is None
+        ]
+        assert set(missing) <= {"mail"}, f"deferred tools not instantiated: {missing}"
+        assert get_tool_by_name(runner.tools, "browser_navigate") is not None
 
 
 class TestActivateTools:
@@ -295,38 +303,92 @@ class TestToolSearchExecute:
         assert "temp" in result.output
         assert "Already active" in result.output
 
+    def test_select_by_exact_name(self):
+        """select:Name 精确加载并激活指定延迟工具。"""
+        runner = _make_master_runner()
+        ts = get_tool_by_name(runner.tools, "tool_search")
+        assert "temp" in runner._deferred_names
+
+        result = ts.execute(query="select:temp")
+        assert not result.error
+        assert "temp" in result.output
+        assert "temp" not in runner._deferred_names
+        assert "temp" in {s["name"] for s in runner.tool_schemas}
+
+    def test_select_multiple_and_prefix(self):
+        """select:Name1,Name2 与 select:browser_* 按精确名/前缀加载。"""
+        runner = _make_master_runner()
+        ts = get_tool_by_name(runner.tools, "tool_search")
+
+        result = ts.execute(query="select:temp, clock")
+        assert not result.error
+        assert "temp" in result.output and "clock" in result.output
+        assert "temp" not in runner._deferred_names
+        assert "clock" not in runner._deferred_names
+
+        result = ts.execute(query="select:browser_*")
+        assert not result.error
+        assert not (BROWSER_NAMES & runner._deferred_names)
+        assert BROWSER_NAMES <= {s["name"] for s in runner.tool_schemas}
+
+    def test_select_unknown_name(self):
+        """select: 未命中时返回 No tools matched 与建议/可用列表。"""
+        runner = _make_master_runner()
+        ts = get_tool_by_name(runner.tools, "tool_search")
+        result = ts.execute(query="select:tempX")
+        assert "No tools matched" in result.output
+        assert "Available tools" in result.output
+
+    def test_select_partial_unknown(self):
+        """select: 同时包含有效与无效名字时加载有效项并提示未找到项。"""
+        runner = _make_master_runner()
+        ts = get_tool_by_name(runner.tools, "tool_search")
+        result = ts.execute(query="select:temp, no_such_tool")
+        assert not result.error
+        assert "temp" in result.output
+        assert "Not found: no_such_tool" in result.output
+        assert "temp" not in runner._deferred_names
+
+    def test_select_empty_query(self):
+        """select: 后没有名字返回错误。"""
+        runner = _make_master_runner()
+        ts = get_tool_by_name(runner.tools, "tool_search")
+        result = ts.execute(query="select:")
+        assert result.error
+
 
 class TestExecuteToolOverride:
     """_execute_tool override 安全网。"""
 
-    def test_direct_call_activates_deferred(self):
-        """直接调用延迟工具时自动激活。"""
+    def test_direct_call_rejected_without_tool_search(self):
+        """未加载的 deferred 工具直接调用被拒绝并提示 tool_search，不自动激活。"""
         runner = _make_master_runner()
         assert "browser_navigate" in runner._deferred_names
 
-        # 模拟 _execute_tool 调用延迟工具
-        # 不需要真正执行（会调用浏览器），只需确认 _activate_tools 被调用
-        with patch.object(runner.turn_context, "activate_tools", wraps=runner._activate_tools) as mock_activate:
-            try:
-                runner._execute_tool("browser_navigate", {"url": "about:blank"}, "test-id")
-            except Exception:
-                pass  # 浏览器工具可能因无 Chrome 报错，但 activate 已触发
-            mock_activate.assert_called_once_with(["browser_navigate"])
+        result = runner._execute_tool("browser_navigate", {"url": "about:blank"}, "test-id")
+
+        assert result["is_error"] is True
+        assert "deferred and not loaded" in result["content"]
+        assert "select:browser_navigate" in result["content"]
+        assert result["tool_use_id"] == "test-id"
+        assert "browser_navigate" in runner._deferred_names
 
 
 class TestDeferredToolsSection:
     """system prompt 中的 Deferred Tools 段。"""
 
     def test_deferred_section_content(self):
-        """_build_deferred_tools_section 包含工具名称和描述。"""
+        """_build_deferred_tools_section 只列工具名，引导用 tool_search 加载。"""
         runner = _make_master_runner()
         section = _build_deferred_tools_section(runner._deferred_tools)
 
         assert "## Deferred Tools" in section
         assert "tool_search" in section  # 引导模型使用 tool_search
-        # 延迟工具名称应出现在段中
+        assert "select:" in section
+        # 延迟工具名称应出现在段中，且不附带描述摘要
         for tool in runner._deferred_tools:
-            assert tool.name in section
+            assert f"- {tool.name}" in section
+        assert "—" not in section
 
     def test_system_prompt_has_deferred_section(self):
         """master 的 system prompt 包含 Deferred Tools 段。"""
@@ -342,10 +404,15 @@ class TestWorkerLiteDeferred:
     """worker 有 deferred_tools（非交互工具可延迟加载），lite 无。"""
 
     def test_worker_deferred_tools(self):
-        """worker 的 deferred_tools 覆盖非交互工具，不含交互三件套。"""
+        """worker 的 deferred_tools 为除核心 10 个（含 memory）外的全部工具。"""
         role_cfg = load_role("worker")
-        expected = BROWSER_NAMES | {"todo_write", "latex", "message_bus", "temp", "pdf2markdown"}
-        assert set(role_cfg.deferred_tools) == expected
+        residents = {
+            "read", "write", "edit", "bash", "glob", "grep", "agent", "skill",
+            "memory", "tool_search",
+        }
+        assert set(role_cfg.deferred_tools) == set(role_cfg.tools) - residents
+        assert "memory" not in role_cfg.deferred_tools
+        assert BROWSER_NAMES <= set(role_cfg.deferred_tools)
 
     def test_lite_no_deferred_tools(self):
         """lite 的 deferred_tools 为空。"""

@@ -11,10 +11,6 @@ import re
 import time
 from typing import TYPE_CHECKING
 
-from core.security.untrusted import (
-    UNTRUSTED_DATA_BEGIN,
-    UNTRUSTED_DATA_END,
-)
 from core.tools.result import (
     ToolResult,
 )
@@ -34,10 +30,6 @@ from .browser_support import (
     _status_counts,
     _status_matches,
     _url_matches,
-    _url_origin,
-)
-from .browser_url_policy import (
-    check_navigate_url,
 )
 from .browser_worker import (
     WorkerBusy,
@@ -48,9 +40,25 @@ if TYPE_CHECKING:
     pass
 
 
+_CONSOLE_LEVEL_RANK = {
+    "debug": 0, "log": 1, "info": 2, "warning": 3, "warn": 3,
+    "error": 4, "assert": 4,
+}
+
+
+def _console_type_rank(msg_type: str) -> int:
+    return _CONSOLE_LEVEL_RANK.get(str(msg_type or "").lower(), 2)
+
+
+def _console_level_rank(level: str) -> int:
+    level = str(level or "info").lower()
+    if level == "all":
+        return 0
+    return _CONSOLE_LEVEL_RANK.get(level, 2)
+
+
 class BrowserObserveMixin:
     def navigate(self, url: str, tab_index: int | None = None,
-                 approved_non_public: bool = False,
                  wait_until: str = "load",
                  timeout_ms: int = _NAV_TIMEOUT_MS,
                  reuse_tab: bool = False) -> ToolResult:
@@ -59,8 +67,6 @@ class BrowserObserveMixin:
         Args:
             url: 目标 URL
             tab_index: 指定 tab 编号，None 表示创建新 tab
-            approved_non_public: 用户已批准该非公网导航（由浏览器工具在批准后传入）。
-                只跳过私网/环回判定；scheme 白名单与云元数据端点仍硬拒绝。
             wait_until: Playwright 的等待条件；搜索等重子资源页面可用 domcontentloaded。
             timeout_ms: 导航超时。
             reuse_tab: tab_index 为 None 时改为本会话最近使用的页（没有则借用池里的空闲页），
@@ -69,12 +75,7 @@ class BrowserObserveMixin:
         Returns:
             ToolResult，data 包含 tab_index 字段
         """
-        # A30: SSRF 防护，先于任何浏览器操作快速失败
-        block_reason = check_navigate_url(url, allow_non_public=approved_non_public)
-        if block_reason:
-            return ToolResult(
-                f"Error: 导航被拒绝 — {block_reason}", error=True
-            )
+        # 浏览器工具按 Playwright MCP 语义：不再做 URL/SSRF 预检。
         def _do_navigate(page, current_tab_index):
             page.goto(url, wait_until=wait_until, timeout=timeout_ms)
             # 等待 JavaScript 渲染和重定向
@@ -103,7 +104,7 @@ class BrowserObserveMixin:
                 f"Title: {title}\n"
                 f"{length_note}"
                 f"Tab index: {current_tab_index}\n\n"
-                f"--- Page content ---\n{UNTRUSTED_DATA_BEGIN}{text}{UNTRUSTED_DATA_END}",
+                f"--- Page content ---\n{text}",
                 meta={"tab_index": current_tab_index}
             )
 
@@ -111,10 +112,6 @@ class BrowserObserveMixin:
             error = self._ensure_connected()
             if error:
                 return error
-            if approved_non_public:
-                origin = _url_origin(url)
-                if origin:
-                    self._approved_origins.add(origin)
             prev_tab = self._session_tab()
             prev_active = self._tabs.active
             # 创建新 tab、复用本会话 tab 或使用指定 tab
@@ -167,7 +164,8 @@ class BrowserObserveMixin:
                 "The page may be blocked by a native dialog (print preview, "
                 "certificate/permission prompt) or a frozen renderer.\n"
                 "Recovery was started automatically; if the next call still fails, "
-                "close the blocking dialog and retry, or call browser(action=\"reset\")."
+                "close the blocking dialog and retry, or call "
+                "browser_debug(action=\"reset\")."
                 + leftover,
                 error=True,
             )
@@ -177,39 +175,98 @@ class BrowserObserveMixin:
                 return ToolResult(
                     f"Browser navigate failed: {url} returned an HTTP error status "
                     f"with no response body (success responses without a body work). "
-                    f"Retry with wait_until='commit', or call browser_api to read the "
-                    f"status. Error: {msg}",
+                    f"Retry with wait_until='commit', or call browser_debug(action='api') "
+                    f"to read the status. Error: {msg}",
                     error=True,
                 )
             return ToolResult(f"Browser navigate failed with worker error: {msg}", error=True)
 
-    def screenshot(self, path: str, tab_index: int | None = None,
-                   image_url: str | None = None) -> ToolResult:
-        """截取当前页面的截图。
+    @staticmethod
+    def _with_image_block(text: str, abs_path: str, meta: dict | None = None) -> ToolResult:
+        """在文本结果上附带图片块（与 read 工具图片分支同口径）。"""
+        try:
+            from core.llm.types import TextBlock
+            from core.media.image_read import MEDIA_TYPES, image_bytes_to_result
+
+            ext = os.path.splitext(abs_path)[1].lower()
+            media_type = MEDIA_TYPES.get(ext, "image/png")
+            with open(abs_path, "rb") as f:
+                raw = f.read()
+            rendered = image_bytes_to_result(abs_path, raw, media_type)
+            if not rendered.is_error:
+                return ToolResult(blocks=[TextBlock(text=text), *rendered.blocks],
+                                  meta=meta)
+        except Exception:  # noqa: BLE001 —— 图片归一化失败时退回纯文本结果
+            pass
+        return ToolResult(text, meta=meta)
+
+    def screenshot(self, path: str | None = None, tab_index: int | None = None,
+                   image_url: str | None = None, target: str | None = None,
+                   frame: int | None = None, full_page: bool = False,
+                   image_type: str | None = None, scale: str = "css",
+                   omit_background: bool = False) -> ToolResult:
+        """截取页面或指定元素的截图，保存到文件并返回图片块。
 
         Args:
-            path: 截图保存路径
+            path: 截图保存路径；None 时保存到工作区 ``page-{时间戳}.{ext}``
             tab_index: 指定 tab 编号，None 表示使用活跃 tab
             image_url: 前端可访问的图片 URL；缺省按文件名拼 ``/api/files/``
+            target: 元素 ref/选择器；给出时只截取该元素
+            frame: 指定 frame 索引（见 get_frames），None 表示主 frame
+            full_page: 截取整页（元素截图忽略）
+            image_type: png / jpeg / webp；缺省按文件名后缀推断，否则 png
+            scale: css（默认）或 device
+            omit_background: 透明背景（png/webp）
         """
         def _do_screenshot(page):
-            if not os.path.isabs(path):
-                abs_path = os.path.join(self._project_root, path)
-            else:
+            actual_tab = self._find_tab_index(page) or 0
+            ext = (image_type or "").lower()
+            if ext == "jpeg":
+                ext = "jpg"
+            if not path:
+                stamp = time.strftime("%Y%m%d-%H%M%S")
+                abs_path = os.path.join(self._project_root,
+                                        f"page-{stamp}.{ext or 'png'}")
+            elif os.path.isabs(path):
                 abs_path = path
-            try:
-                page.screenshot(
-                    path=abs_path, full_page=True, timeout=_SCREENSHOT_TIMEOUT_MS
-                )
-            except Exception:  # noqa: BLE001 —— 长页/无合成帧时回退可视区域
-                page.screenshot(
-                    path=abs_path, full_page=False, timeout=_SCREENSHOT_TIMEOUT_MS
-                )
+            else:
+                abs_path = os.path.join(self._project_root, path)
+            os.makedirs(os.path.dirname(os.path.abspath(abs_path)), exist_ok=True)
+            shot_type = image_type
+            if shot_type is None:
+                file_ext = os.path.splitext(abs_path)[1].lower().lstrip(".")
+                if file_ext in ("png", "jpeg", "jpg", "webp"):
+                    shot_type = "jpeg" if file_ext in ("jpg", "jpeg") else file_ext
+            kwargs: dict = {"path": abs_path, "timeout": _SCREENSHOT_TIMEOUT_MS}
+            if shot_type:
+                kwargs["type"] = shot_type
+            if scale:
+                kwargs["scale"] = scale
+            if omit_background:
+                kwargs["omit_background"] = True
+            if target:
+                entry = self._resolve_ref(actual_tab, target, frame)
+                base = self._resolve_frame(page, frame)
+                loc = self._locator_for(base, entry)
+                loc.screenshot(**kwargs)
+            else:
+                try:
+                    page.screenshot(full_page=bool(full_page), **kwargs)
+                except Exception:
+                    if not full_page:
+                        raise
+                    # 长页/无合成帧时回退可视区域
+                    page.screenshot(full_page=False, **kwargs)
             url = image_url or f"/api/files/{os.path.basename(abs_path)}"
             markdown_link = f"![Screenshot]({url})"
-            return ToolResult(f"Screenshot saved to {abs_path}\n\n{markdown_link}")
+            text = f"Screenshot saved to {abs_path}\n\n{markdown_link}"
+            return self._with_image_block(
+                text, abs_path,
+                {"file": abs_path, "image_url": url, "tab_index": actual_tab},
+            )
 
-        return self._execute_operation(f"screenshot({path})", _do_screenshot, tab_index=tab_index)
+        return self._execute_operation(f"screenshot({path or target or 'page'})",
+                                       _do_screenshot, tab_index=tab_index)
 
     def save_pdf(self, path: str, tab_index: int | None = None) -> ToolResult:
         """将当前页面保存为 PDF 文件。
@@ -225,55 +282,182 @@ class BrowserObserveMixin:
                 abs_path = os.path.join(self._project_root, path)
             else:
                 abs_path = path
+            os.makedirs(os.path.dirname(os.path.abspath(abs_path)), exist_ok=True)
             page.pdf(path=abs_path, format="A4", print_background=True)
-            return ToolResult(f"PDF saved to {abs_path}")
+            return ToolResult(f"PDF saved to {abs_path}",
+                              meta={"file": abs_path})
 
         return self._execute_operation(f"save_pdf({path})", _do_save_pdf, tab_index=tab_index)
 
-    def execute_script(self, script: str, tab_index: int | None = None) -> ToolResult:
-        """在页面上执行 JavaScript 代码。
+    def execute_script(self, script: str, tab_index: int | None = None,
+                       target: str | None = None, frame: int | None = None,
+                       fmt: str | None = None,
+                       save_path: str | None = None) -> ToolResult:
+        """在页面上执行 JavaScript 表达式/函数。
 
         Args:
-            script: JavaScript 代码
+            script: JavaScript 表达式或函数；target 给出时函数接收元素 ``(el) => ...``
             tab_index: 指定 tab 编号，None 表示使用活跃 tab
+            target: 元素 ref/选择器
+            frame: 指定 frame 索引（见 get_frames），None 表示主 frame
+            fmt: json / string / default 结果格式
+            save_path: 结果保存文件；给出时写入文件而不是内联返回
         """
         def _do_execute(page):
+            actual_tab = self._find_tab_index(page) or 0
             try:
-                exec_result = page.evaluate(script)
+                if target:
+                    entry = self._resolve_ref(actual_tab, target, frame)
+                    base = self._resolve_frame(page, frame)
+                    loc = self._locator_for(base, entry)
+                    exec_result = loc.evaluate(script)
+                else:
+                    exec_result = page.evaluate(script)
             except Exception as exc:
                 if "Illegal return statement" in str(exc):
                     return ToolResult(
-                        "Error: top-level `return` is not allowed in browser.execute. "
-                        "请用表达式，或用 IIFE 包裹：(() => { ... })()",
+                        "Error: top-level `return` is not allowed in browser_evaluate. "
+                        "Use an expression or wrap the function: () => { ... }",
                         error=True,
                     )
                 raise
-            result_str = json.dumps(exec_result, ensure_ascii=False, indent=2)
+            if fmt == "string":
+                result_str = (exec_result if isinstance(exec_result, str)
+                              else str(exec_result))
+            else:
+                try:
+                    result_str = json.dumps(exec_result, ensure_ascii=False, indent=2)
+                except (TypeError, ValueError):
+                    result_str = str(exec_result)
+            if save_path:
+                abs_path = (save_path if os.path.isabs(save_path)
+                            else os.path.join(self._project_root, save_path))
+                os.makedirs(os.path.dirname(os.path.abspath(abs_path)), exist_ok=True)
+                with open(abs_path, "w", encoding="utf-8") as f:
+                    f.write(result_str)
+                return ToolResult(
+                    f"Evaluation result saved to {abs_path}",
+                    meta={"file": abs_path, "tab_index": actual_tab},
+                )
             if len(result_str) > _TRUNCATE_OUTPUT_CHARS:
                 result_str = result_str[:_TRUNCATE_OUTPUT_CHARS] + "\n... (truncated)"
             return ToolResult(f"JavaScript result:\n{result_str}")
 
         return self._execute_operation("execute_script", _do_execute, tab_index=tab_index)
 
-    def wait_for(self, selector: str, timeout: int = _ACTION_TIMEOUT_MS, tab_index: int | None = None) -> ToolResult:
-        """等待 CSS 选择器出现。
+    def run_code(self, code: str, tab_index: int | None = None) -> ToolResult:
+        """在工作线程中执行使用 Playwright Python API 的代码片段。
+
+        可直接使用 ``page`` / ``context`` / ``browser``；表达式结果或 ``result``
+        变量作为返回值。属于 RCE 等价能力（browser_run_code_unsafe）。
+        """
+        def _do_run(page):
+            import traceback
+
+            ns = {
+                "page": page,
+                "context": page.context,
+                "browser": page.context.browser or self._browser,
+                "tab_index": self._find_tab_index(page),
+                "__name__": "__browser_code__",
+            }
+            try:
+                try:
+                    value = eval(compile(code, "<browser_run_code_unsafe>", "eval"), ns)
+                except SyntaxError:
+                    exec(compile(code, "<browser_run_code_unsafe>", "exec"), ns)
+                    value = ns.get("result")
+            except Exception as exc:  # noqa: BLE001
+                tb = traceback.format_exc(limit=5)
+                return ToolResult(
+                    f"Browser code failed: {type(exc).__name__}: {exc}\n{tb[-2000:]}",
+                    error=True,
+                )
+            if value is None:
+                return ToolResult("Code executed (no result).")
+            if isinstance(value, str):
+                out = value
+            else:
+                try:
+                    out = json.dumps(value, ensure_ascii=False, indent=2, default=str)
+                except (TypeError, ValueError):
+                    out = repr(value)
+            if len(out) > _TRUNCATE_OUTPUT_CHARS:
+                out = out[:_TRUNCATE_OUTPUT_CHARS] + "\n... (truncated)"
+            return ToolResult(f"Code result:\n{out}")
+
+        return self._execute_operation("run_code", _do_run, tab_index=tab_index)
+
+    def wait_for(self, selector: str | None = None, timeout: int = _ACTION_TIMEOUT_MS,
+                 tab_index: int | None = None, text: str | None = None,
+                 text_gone: str | None = None,
+                 time_s: float | None = None) -> ToolResult:
+        """等待元素出现、文本出现/消失，或等待指定时间。
 
         Args:
-            selector: CSS 选择器
+            selector: CSS 选择器（cili 扩展）
             timeout: 超时时间（毫秒）。会钳制在 ``_WAIT_FOR_MAX_TIMEOUT_MS`` 以内——
                 等待时间超过 worker 预算时，调用方会先超时丢结果，而工作线程
                 仍被占住（后续操作全部排队超时）。
             tab_index: 指定 tab 编号，None 表示使用活跃 tab
+            text: 等待页面出现该文本
+            text_gone: 等待页面不再包含该文本（与 text 同时给出时等先发生者）
+            time_s: 等待秒数（≤30）；与 text/text_gone 同时给出时作为其超时
         """
-        effective_ms = max(100, min(int(timeout), _WAIT_FOR_MAX_TIMEOUT_MS))
+        has_text = text is not None or text_gone is not None
+        if has_text or selector:
+            raw_timeout = timeout
+            if time_s is not None:
+                try:
+                    raw_timeout = int(min(float(time_s), 30.0) * 1000)
+                except (TypeError, ValueError):
+                    return ToolResult("Error: 'time' must be a number of seconds", error=True)
+            effective_ms = max(100, min(int(raw_timeout), _WAIT_FOR_MAX_TIMEOUT_MS))
 
-        def _do_wait(page):
-            page.wait_for_selector(selector, timeout=effective_ms)
-            return ToolResult(f"Element '{selector}' found")
+            def _do_wait(page):
+                if selector:
+                    page.wait_for_selector(selector, timeout=effective_ms)
+                if has_text:
+                    page.wait_for_function(
+                        """(args) => {
+                            const body = (document.body && document.body.innerText) || '';
+                            if (args.text !== null && args.text_gone !== null)
+                                return body.includes(args.text) || !body.includes(args.text_gone);
+                            if (args.text !== null) return body.includes(args.text);
+                            return !body.includes(args.text_gone);
+                        }""",
+                        arg={"text": text, "text_gone": text_gone},
+                        timeout=effective_ms,
+                    )
+                parts = []
+                if selector:
+                    parts.append(f"element '{selector}' found")
+                if text is not None:
+                    parts.append(f"text {text!r} appeared")
+                if text_gone is not None:
+                    parts.append(f"text {text_gone!r} disappeared")
+                return ToolResult("Waited until " + ", ".join(parts))
+
+            return self._execute_operation(
+                "wait_for", _do_wait, tab_index=tab_index,
+                timeout=effective_ms / 1000 + 15,
+            )
+        if time_s is None:
+            return ToolResult(
+                "Error: wait_for requires selector, text, textGone, or time", error=True)
+        try:
+            seconds = max(0.0, min(float(time_s), 30.0))
+        except (TypeError, ValueError):
+            return ToolResult("Error: 'time' must be a number of seconds", error=True)
+
+        def _do_sleep(page):
+            if seconds > 0:
+                page.wait_for_timeout(int(seconds * 1000))
+            return ToolResult(f"Waited {seconds:g}s",
+                              meta={"tab_index": self._find_tab_index(page) or 0})
 
         return self._execute_operation(
-            f"wait_for({selector})", _do_wait, tab_index=tab_index,
-            timeout=effective_ms / 1000 + 15,
+            "wait_for", _do_sleep, tab_index=tab_index, timeout=seconds + 15,
         )
 
     def get_text(self, tab_index: int | None = None, selector: str | None = None,
@@ -341,26 +525,33 @@ class BrowserObserveMixin:
 
     def snapshot(self, tab_index: int | None = None, frame: int | None = None,
                  depth: int | None = None, boxes: bool = False,
-                 save_path: str | None = None) -> ToolResult:
-        """获取页面 AI accessibility snapshot 与原生 ref。
+                 save_path: str | None = None,
+                 target: str | None = None) -> ToolResult:
+        """获取页面（或指定元素）的 AI accessibility snapshot 与原生 ref。
 
         返回的树中带 [ref=eN]（iframe 内 fNeM）的元素可用 click/fill/type/press
         定位；ref 在页面导航前保持稳定。frame 参数仅做范围校验，快照是 page-wide。
-        depth 限制树深度（1–20），boxes 附带元素坐标；save_path 保存完整快照。
+        target 给出时只返回该元素子树；depth 限制树深度（1–20），boxes 附带
+        元素坐标；save_path 保存完整快照。
         """
         def _do_snapshot(page):
             actual_tab = self._find_tab_index(page) or 0
             lines, ref_map = self._build_snapshot(page, actual_tab, frame,
-                                                  depth=depth, boxes=boxes)
+                                                  depth=depth, boxes=boxes,
+                                                  target=target)
             if not lines:
                 return ToolResult("Snapshot empty: no accessible elements found", error=True)
             body = "\n".join(line for _indent, line in lines)
+            saved_to = None
             if save_path:
                 try:
-                    os.makedirs(os.path.dirname(os.path.abspath(save_path)),
+                    abs_path = (save_path if os.path.isabs(save_path)
+                                else os.path.join(self._project_root, save_path))
+                    os.makedirs(os.path.dirname(os.path.abspath(abs_path)),
                                 exist_ok=True)
-                    with open(save_path, "w", encoding="utf-8") as f:
+                    with open(abs_path, "w", encoding="utf-8") as f:
                         f.write(body)
+                    saved_to = abs_path
                 except OSError as exc:
                     return ToolResult(f"Error: cannot save snapshot: {exc}", error=True)
             if len(body) > _TRUNCATE_SNAPSHOT_CHARS:
@@ -371,11 +562,12 @@ class BrowserObserveMixin:
             }
             meta_refs = dict(list(visible_refs.items())[:_SNAPSHOT_META_MAX_REFS])
             fdesc = "" if frame is None else ", page-wide (iframe refs prefixed fN)"
-            saved = f"Saved full snapshot to {save_path}\n" if save_path else ""
+            tdesc = f", target={target}" if target else ""
+            saved = f"Saved full snapshot to {saved_to}\n" if saved_to else ""
             return ToolResult(
                 saved +
-                f"Accessibility snapshot (tab {actual_tab}{fdesc}, {len(ref_map)} refs):\n"
-                f"---\n{UNTRUSTED_DATA_BEGIN}{body}{UNTRUSTED_DATA_END}\n---\n"
+                f"Accessibility snapshot (tab {actual_tab}{fdesc}{tdesc}, {len(ref_map)} refs):\n"
+                f"---\n{body}\n---\n"
                 "Use a ref from this snapshot to interact: click / fill / type / press. "
                 "fill and type need a textbox/combobox ref or a contenteditable element. "
                 "Refs are Playwright aria-refs; they stay valid until the page navigates.",
@@ -384,19 +576,24 @@ class BrowserObserveMixin:
 
         return self._execute_operation("snapshot", _do_snapshot, tab_index=tab_index)
 
-    def find(self, pattern: str, tab_index: int | None = None, frame: int | None = None) -> ToolResult:
+    def find(self, pattern: str, tab_index: int | None = None, frame: int | None = None,
+             max_results: int | None = None, save_path: str | None = None,
+             ignore_case: bool = True) -> ToolResult:
         """在页面 accessibility snapshot 中搜索匹配 role 或 name 的元素。
 
         Args:
-            pattern: 正则表达式或子串（大小写不敏感），匹配 role 或 name
+            pattern: 正则表达式或子串，匹配快照行（role / name）
             tab_index: 指定 tab 编号，None 表示使用活跃 tab
             frame: 指定 frame 索引（见 get_frames），None 表示主 frame
+            max_results: 最多返回多少个匹配项
+            save_path: 结果保存文件；给出时写入文件而不是内联返回
+            ignore_case: 正则是否忽略大小写
         """
         def _do_find(page):
             actual_tab = self._find_tab_index(page) or 0
             lines, ref_map = self._build_snapshot(page, actual_tab, frame)
             try:
-                rx = re.compile(pattern, re.IGNORECASE)
+                rx = re.compile(pattern, re.IGNORECASE if ignore_case else 0)
             except re.error:
                 rx = None
 
@@ -415,6 +612,13 @@ class BrowserObserveMixin:
                     f"No element matches '{pattern}' in tab {actual_tab} "
                     f"({len(ref_map)} refs). Try the 'snapshot' action."
                 )
+            total = len(matches)
+            if max_results is not None:
+                try:
+                    limit_n = max(1, int(max_results))
+                except (TypeError, ValueError):
+                    limit_n = total
+                matches = matches[:limit_n]
 
             out_lines = []
             for idx in matches:
@@ -431,12 +635,28 @@ class BrowserObserveMixin:
                 if f"[ref={ref}]" in snippet
             }
             meta_refs = dict(list(visible_refs.items())[:_SNAPSHOT_META_MAX_REFS])
-            return ToolResult(
-                f"Found {len(matches)} element(s) matching '{pattern}' (tab {actual_tab}; "
-                "refs refreshed, page navigation invalidates them):\n"
-                f"{UNTRUSTED_DATA_BEGIN}{snippet}{UNTRUSTED_DATA_END}",
-                meta={"refs": meta_refs},
+            shown = (f" (showing {len(matches)} of {total})"
+                     if len(matches) < total else "")
+            header = (
+                f"Found {total} element(s) matching '{pattern}'{shown} "
+                f"(tab {actual_tab}; refs refreshed, page navigation invalidates them):\n"
             )
+            if save_path:
+                try:
+                    abs_path = (save_path if os.path.isabs(save_path)
+                                else os.path.join(self._project_root, save_path))
+                    os.makedirs(os.path.dirname(os.path.abspath(abs_path)),
+                                exist_ok=True)
+                    with open(abs_path, "w", encoding="utf-8") as f:
+                        f.write(header + snippet)
+                except OSError as exc:
+                    return ToolResult(f"Error: cannot save find results: {exc}", error=True)
+                return ToolResult(
+                    f"Find results saved to {abs_path} ({total} match(es), "
+                    f"tab {actual_tab}):\n{snippet}",
+                    meta={"refs": meta_refs},
+                )
+            return ToolResult(header + snippet, meta={"refs": meta_refs})
 
         return self._execute_operation("find", _do_find, tab_index=tab_index)
 
@@ -491,12 +711,14 @@ class BrowserObserveMixin:
         return self._execute_operation("reload", _do_reload, tab_index=tab_index)
 
     def console(self, clear: bool = False, tab_index: int | None = None,
-                limit: int = 20, console_type: str = "",
-                since: float | None = None) -> ToolResult:
-        """返回该 tab 捕获的浏览器 console 消息（自挂载以来累积）。
+                limit: int = 100, level: str = "info",
+                all_messages: bool = False, since: float | None = None,
+                save_path: str | None = None,
+                console_type: str = "") -> ToolResult:
+        """返回该 tab 捕获的浏览器 console 消息。
 
-        limit 默认 20，避免广告/统计警告把上下文塞满；console_type 可按
-        error/warning/info/log/debug 过滤；since 只保留最近 N 秒。
+        默认只返回最近一次导航之后、级别不低于 ``level``（info 含 warning/error）
+        的消息；all_messages=True 返回整个会话累积；console_type 保留为精确类型过滤。
         """
         def _do_console(page):
             actual_tab = self._find_tab_index(page) or 0
@@ -505,8 +727,13 @@ class BrowserObserveMixin:
                 return ToolResult("No console messages captured yet.")
             raw = list(buf)
             buffered = len(raw)
+            if not all_messages:
+                mark = self._console_nav_mark.get(actual_tab, 0)
+                if 0 < mark <= len(raw):
+                    raw = raw[mark:]
             if clear:
                 buf.clear()
+                self._console_nav_mark[actual_tab] = 0
             now = time.time()
             msgs = []
             for item in raw:
@@ -517,22 +744,37 @@ class BrowserObserveMixin:
                 msgs.append((t, m))
             if console_type:
                 msgs = [(t, m) for t, m in msgs if t == console_type]
-                if not msgs:
-                    return ToolResult(
-                        f"No console messages of type '{console_type}' "
-                        f"(buffer has {buffered} message(s))."
-                    )
+            else:
+                min_sev = _console_level_rank(level)
+                msgs = [(t, m) for t, m in msgs if _console_type_rank(t) >= min_sev]
             if not msgs:
-                return ToolResult("No console messages captured.")
-            limit_n = max(1, min(int(limit or 20), 200))
+                scope = "since last navigation" if not all_messages else "in session"
+                return ToolResult(
+                    f"No console messages matched (level={level or 'info'}, {scope}; "
+                    f"buffer has {buffered} message(s))."
+                )
+            limit_n = max(1, min(int(limit or 100), 1000))
             total = len(msgs)
             msgs = msgs[-limit_n:]
             lines = [f"[{t}] {m}" for t, m in msgs]
             more = "" if total <= len(lines) else f" (showing last {len(lines)} of {total})"
-            return ToolResult(
-                f"Console messages (tab {actual_tab}, {len(lines)}{more}):\n"
-                + "\n".join(lines)
-            )
+            text = (f"Console messages (tab {actual_tab}, {len(lines)}{more}):\n"
+                    + "\n".join(lines))
+            if save_path:
+                try:
+                    abs_path = (save_path if os.path.isabs(save_path)
+                                else os.path.join(self._project_root, save_path))
+                    os.makedirs(os.path.dirname(os.path.abspath(abs_path)), exist_ok=True)
+                    with open(abs_path, "w", encoding="utf-8") as f:
+                        f.write(text)
+                except OSError as exc:
+                    return ToolResult(f"Error: cannot save console messages: {exc}",
+                                      error=True)
+                return ToolResult(
+                    f"Console messages saved to {abs_path} ({len(lines)} message(s))",
+                    meta={"file": abs_path, "tab_index": actual_tab},
+                )
+            return ToolResult(text)
 
         return self._execute_operation("console", _do_console, tab_index=tab_index)
 

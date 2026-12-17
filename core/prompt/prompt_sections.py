@@ -57,19 +57,19 @@ def _build_tools_section(tools: list) -> str:
 
 
 def _build_deferred_tools_section(deferred_tools: list) -> str:
-    """生成延迟工具摘要段：列出名称和简介，引导模型用 tool_search 加载。"""
+    """生成延迟工具摘要段：只列名称，引导模型用 tool_search 加载。"""
     if not deferred_tools:
         return ""
     lines = [
         "## Deferred Tools",
         "",
         "The following tools are available but not loaded by default.",
-        "Use `tool_search(query='...')` to load a tool's full schema before using it.",
+        "Use `tool_search(query='select:<name>')` or a keyword query to load a tool's full schema before using it.",
         "Once loaded, the tool becomes active for the rest of the session.",
         "",
     ]
-    for tool in deferred_tools:
-        lines.append(f"- **{tool.name}** — {_tool_snippet(tool)}")
+    for tool in sorted(deferred_tools, key=lambda t: t.name):
+        lines.append(f"- {tool.name}")
     return "\n".join(lines)
 
 

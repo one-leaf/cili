@@ -30,7 +30,9 @@ class BrowserActionsTestBase:
         service._tab_contexts = {}
         service._extra_contexts = {}
         service._evidence_dir = None
-        service._approved_origins = set()
+        service._file_choosers = {}
+        service._dialog_responses = {}
+        service._console_nav_mark = {}
         service._listener_pages = set()
         service._project_root = str(tmp_path)
         service._free_tab_indices = []

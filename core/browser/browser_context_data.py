@@ -18,14 +18,12 @@ from .browser_support import (
     _EVIDENCE_FILE_ORDER,
     _capture_failure_evidence,
     _cookie_host,
-    _cookie_sensitive,
     _load_storage_state,
     _local_storage_init_script,
     _log_route,
     _redact_headers,
     _route_pattern,
     _status_matches,
-    _storage_sensitive,
     _url_matches,
     _write_evidence_files,
 )
@@ -250,6 +248,82 @@ class BrowserContextDataMixin:
 
         return self._execute_operation("dialogs", _do_dialogs, tab_index=tab_index)
 
+    def handle_dialog(self, accept: bool, prompt_text: str | None = None,
+                      tab_index: int | None = None, list_only: bool = False,
+                      clear: bool = False) -> ToolResult:
+        """预置下一个弹窗的响应（accept/dismiss + promptText）；或列出已记录弹窗。"""
+        if list_only or clear:
+            return self.dialogs(clear=clear, tab_index=tab_index)
+
+        def _do_handle(page):
+            actual_tab = self._find_tab_index(page) or 0
+            self._dialog_responses.setdefault(actual_tab, []).append({
+                "accept": bool(accept),
+                "prompt_text": prompt_text,
+            })
+            action = "accept" if accept else "dismiss"
+            extra = (f" with promptText={prompt_text!r}"
+                     if prompt_text is not None else "")
+            return ToolResult(
+                f"Next dialog on tab {actual_tab} will be handled: {action}{extra}. "
+                "Trigger the dialog again (for example re-run the action that opened it).",
+                meta={"tab_index": actual_tab, "accept": bool(accept)},
+            )
+
+        return self._execute_operation("handle_dialog", _do_handle, tab_index=tab_index)
+
+    def context_new_page(self, name: str) -> ToolResult:
+        """在隔离 context（不存在则新建）中开一个新 tab，返回 tab_index。"""
+        def _do_new(page):
+            browser = page.context.browser or self._browser
+            ctx = self._extra_contexts.get(name)
+            created = False
+            if ctx is None:
+                if not browser:
+                    return ToolResult("Error: browser not connected", error=True)
+                ctx = browser.new_context()
+                created = True
+            tab_index = None
+            try:
+                new_page = ctx.new_page()
+                tab_index = self._tabs.allocate()
+                if tab_index is None:
+                    victim_idx, victim_page = self._evict_lru_tab()
+                    if victim_page is not None:
+                        self._close_page_internal(victim_idx, victim_page)
+                    tab_index = self._tabs.allocate()
+                if tab_index is None:
+                    if created:
+                        ctx.close()
+                    else:
+                        new_page.close()
+                    return ToolResult("No free tab slot in the fixed pool", error=True)
+                entry = self._page_pool.get(tab_index)
+                if entry is not None:
+                    self._close_page_internal(tab_index, entry[0])
+                    if tab_index in self._tabs.free:
+                        self._tabs.free.remove(tab_index)
+                self._doc_generation[tab_index] = 0
+                self._extra_contexts[name] = ctx
+                self._tab_contexts[tab_index] = ctx
+                self._touch_page(tab_index, new_page)
+                return ToolResult(
+                    f"Created tab {tab_index} in isolated context '{name}'",
+                    meta={"context_id": name, "tab_index": tab_index},
+                )
+            except Exception:
+                if tab_index is not None:
+                    self._tab_contexts.pop(tab_index, None)
+                if created:
+                    self._extra_contexts.pop(name, None)
+                    try:
+                        ctx.close()
+                    except Exception:  # noqa: BLE001
+                        pass
+                raise
+
+        return self._execute_operation("context_new_page", _do_new, tab_index=None)
+
     def get_frames(self, tab_index: int | None = None) -> ToolResult:
         """列出当前页面的所有 frame（index 0 为主 frame，其余为 iframe）。"""
         def _do_get_frames(page):
@@ -267,51 +341,25 @@ class BrowserContextDataMixin:
         return self._execute_operation("get_frames", _do_get_frames, tab_index=tab_index)
 
     def get_cookies(self, url: str | None = None, tab_index: int | None = None) -> ToolResult:
-        """返回当前站点 cookies；默认只读当前页同站，敏感值掩码。
-
-        ``url`` 只允许当前 host 或其父域；跨站请求直接拒绝，避免把整个
-        Chrome profile 的登录态交给调用方。
-        """
+        """返回当前站点 cookies（原值返回，不做掩码或跨站限制）。"""
         def _do_get_cookies(page):
-            page_url = page.url or ""
-            page_host = _cookie_host(page_url)
-            target_url = url or page_url
+            target_url = url or (page.url or "")
             target_host = _cookie_host(target_url)
             if not target_host:
                 return ToolResult(
                     "Error: no current page/site; navigate to a site first.", error=True)
-            if url:
-                allowed = bool(page_host) and (
-                    target_host == page_host
-                    or (target_host.count(".") >= 1 and page_host.endswith("." + target_host))
-                )
-                if not allowed:
-                    return ToolResult(
-                        f"Error: refusing to read cookies for {target_host}; "
-                        "only the current site (or its parent domain) is allowed. "
-                        "Navigate to that site first.",
-                        error=True,
-                    )
             ctx = page.context
             cookies = ctx.cookies(urls=[target_url])
             if not cookies:
                 return ToolResult(f"No cookies found for {target_host}")
             lines = []
-            masked = 0
             for c in cookies:
-                name = c.get("name", "")
-                value = c.get("value", "")
-                if _cookie_sensitive(name, bool(c.get("httpOnly"))):
-                    value = "***"
-                    masked += 1
                 lines.append(
-                    f"  {name} = {value} "
+                    f"  {c.get('name', '')} = {c.get('value', '')} "
                     f"(domain={c.get('domain')}, path={c.get('path')}, "
                     f"secure={c.get('secure')}, httpOnly={c.get('httpOnly')}, sameSite={c.get('sameSite')})"
                 )
             head = f"Cookies for {target_host} ({len(cookies)}):"
-            if masked:
-                head += f"\nSensitive values masked: {masked}"
             return ToolResult(head + "\n" + "\n".join(lines))
 
         return self._execute_operation("get_cookies", _do_get_cookies, tab_index=tab_index)
@@ -363,7 +411,7 @@ class BrowserContextDataMixin:
                                        tab_index=tab_index)
 
     def storage_get(self, kind: str = "local", tab_index: int | None = None) -> ToolResult:
-        """读取 localStorage/sessionStorage；敏感键值掩码。"""
+        """读取 localStorage/sessionStorage 原值。"""
         storage = "localStorage" if kind == "local" else "sessionStorage"
 
         def _do_get(page):
@@ -381,18 +429,8 @@ class BrowserContextDataMixin:
             )
             if not isinstance(data, dict) or not data:
                 return ToolResult(f"{storage} is empty")
-            lines = []
-            masked = 0
-            for key, value in data.items():
-                text = str(value)
-                if _storage_sensitive(str(key)):
-                    text = "***"
-                    masked += 1
-                lines.append(f"  {key} = {text[:500]}")
-            head = f"{storage} ({len(data)}):"
-            if masked:
-                head += f"\nSensitive values masked: {masked}"
-            return ToolResult(head + "\n" + "\n".join(lines))
+            lines = [f"  {key} = {str(value)[:500]}" for key, value in data.items()]
+            return ToolResult(f"{storage} ({len(data)}):\n" + "\n".join(lines))
 
         return self._execute_operation("storage_get", _do_get, tab_index=tab_index)
 
@@ -518,29 +556,52 @@ class BrowserContextDataMixin:
 
         return self._execute_operation("route", _do_route, tab_index=tab_index)
 
-    def emulate(self, width: int | None = None, height: int | None = None,
-                color_scheme: str | None = None, offline: bool | None = None,
-                tab_index: int | None = None) -> ToolResult:
-        """调整视口/配色/离线状态。"""
-        def _do_emulate(page):
-            notes = []
-            if width is not None or height is not None:
-                vp = page.viewport_size or {"width": 1280, "height": 720}
-                page.set_viewport_size({
-                    "width": int(width or vp["width"]),
-                    "height": int(height or vp["height"]),
-                })
-                notes.append(f"viewport={page.viewport_size}")
-            if color_scheme:
-                page.emulate_media(color_scheme=color_scheme)
-                notes.append(f"color_scheme={color_scheme}")
-            if offline is not None:
-                page.context.set_offline(bool(offline))
-                notes.append(f"offline={bool(offline)}")
-            return ToolResult("Emulated: " + ", ".join(notes) if notes
-                              else "Nothing to emulate")
+    def resize(self, width: int, height: int,
+               tab_index: int | None = None) -> ToolResult:
+        """调整视口大小。"""
+        def _do_resize(page):
+            page.set_viewport_size({"width": int(width), "height": int(height)})
+            return ToolResult(
+                f"Viewport resized to {page.viewport_size}",
+                meta={"tab_index": self._find_tab_index(page) or 0},
+            )
 
-        return self._execute_operation("emulate", _do_emulate, tab_index=tab_index)
+        return self._execute_operation("resize", _do_resize, tab_index=tab_index)
+
+    def emulate_media(self, color_scheme: str | None = None,
+                      reduced_motion: str | None = None,
+                      forced_colors: str | None = None,
+                      contrast: str | None = None,
+                      media: str | None = None,
+                      tab_index: int | None = None) -> ToolResult:
+        """模拟 CSS 媒体特性；未给出的参数保持不变，传 'null' 清除覆盖。"""
+        kwargs = {
+            "color_scheme": color_scheme,
+            "reduced_motion": reduced_motion,
+            "forced_colors": forced_colors,
+            "contrast": contrast,
+            "media": media,
+        }
+        active = {k: v for k, v in kwargs.items() if v is not None}
+        if not active:
+            return ToolResult("No media features provided; nothing changed.")
+
+        def _do_emulate(page):
+            page.emulate_media(**active)
+            return ToolResult(
+                "Emulated media: " + ", ".join(f"{k}={v}" for k, v in active.items()),
+                meta={"tab_index": self._find_tab_index(page) or 0},
+            )
+
+        return self._execute_operation("emulate_media", _do_emulate, tab_index=tab_index)
+
+    def set_offline(self, offline: bool, tab_index: int | None = None) -> ToolResult:
+        """切换浏览器 context 离线/在线状态。"""
+        def _do_offline(page):
+            page.context.set_offline(bool(offline))
+            return ToolResult(f"Offline mode: {bool(offline)}")
+
+        return self._execute_operation("set_offline", _do_offline, tab_index=tab_index)
 
     def evidence_start(self, base_dir: str, name: str = "",
                        tab_index: int | None = None) -> ToolResult:

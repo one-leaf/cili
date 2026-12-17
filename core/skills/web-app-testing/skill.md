@@ -19,16 +19,16 @@ Base directory for this skill: `$SKILL_DIR`
 ## 标准流程
 
 1. **准备**
-   - 需要干净登录态：`browser_context(action="new")`。
-   - 需要保留现场：`browser_evidence(action="start", name="...")`。
+   - 需要干净登录态：`browser_debug(action="context", sub_action="new")`。
+   - 需要保留现场：`browser_debug(action="evidence", sub_action="start", name="...")`。
 2. **打开页面**
    - `browser_navigate(url)` → `browser_snapshot()` 拿 ref。
    - 页面有 iframe 时，快照里的 `fNeM` ref 直接可用。
 3. **操作**
    - `browser_click` / `browser_type` / `browser_press_key` / `browser_select_option` / `browser_fill_form`。
-   - 元素定位优先用 ref；需要稳定选择器时也可传 CSS selector。
+   - 元素定位优先用 ref；需要稳定选择器时也可传 CSS selector（`target`）。
 4. **收集证据**
-   - `browser_observe(kind="console", level="error")`
+   - `browser_console_messages(level="error")`
    - `browser_observe(kind="pageerror")`
    - `browser_observe(kind="network", status="4xx")` / `status="5xx"` / `failed_only=true`
    - `browser_observe(kind="request", index=-1)` 看单条请求的请求体/响应体/时序/重定向。
@@ -36,20 +36,20 @@ Base directory for this skill: `$SKILL_DIR`
 5. **定位层级**
    - 接口 4xx/5xx 或返回体错误 → 后端/接口层。
    - 接口 200 但页面不对 → 前端渲染/状态层（看 console/pageerror、hydration、资源 404）。
-   - `requestfailed` → DNS、超时、CORS、证书、断网（必要时 `browser_route(action="offline")` 复现）。
+   - `requestfailed` → DNS、超时、CORS、证书、断网（必要时 `browser_debug(action="network_state", state="offline")` 复现）。
 6. **接口重放**
-   - 从 network 列表找到实际接口后，用 `browser_api` 带同一登录态重放，改参数验证边界。
-   - `browser_api` 不受页面 CORS 限制；它共享浏览器 cookie。
+   - 从 network 列表找到实际接口后，用 `browser_debug(action="api", url=...)` 带同一登录态重放，改参数验证边界。
+   - 该动作不受页面 CORS 限制；它共享浏览器 cookie。
 7. **错误态与边界**
-   - `browser_route(action="mock", pattern="**/api/x", status=500, body="...")`
-   - `browser_route(action="abort", pattern="**/api/x")`
-   - `browser_route(action="delay", pattern="**/api/x", delay_ms=3000)`
-   - `browser_route(action="offline", offline=true)`
+   - `browser_debug(action="route", sub_action="mock", pattern="**/api/x", status=500, body="...")`
+   - `browser_debug(action="route", sub_action="abort", pattern="**/api/x")`
+   - `browser_debug(action="route", sub_action="delay", pattern="**/api/x", delay_ms=3000)`
+   - `browser_debug(action="route", sub_action="offline", offline=true)`
 8. **断言**
-   - `browser_verify(checks=[...])`，支持 `visible/text/value/count/url/status`。
+   - `browser_debug(action="verify", checks=[...])`，支持 `visible/text/value/count/url/status`。
    - 元素不存在或超时会返回 `INCONCLUSIVE`，不会误报 PASS；失败自动留证。
 9. **导出**
-   - `browser_evidence(action="stop")`：`trace.zip`、`network.har`、`console.log`、
+   - `browser_debug(action="evidence", sub_action="stop")`：`trace.zip`、`network.har`、`console.log`、
      `page-errors.log`、`snapshots/`、`screenshots/`、`report.md`。
    - 证据目录：`{workspace}/.cili/browser/evidence/{时间戳}/`。
 
@@ -86,11 +86,11 @@ Base directory for this skill: `$SKILL_DIR`
 
 - 4xx/5xx：看请求体、响应体、鉴权头、参数类型。
 - 401/403：cookie 是否过期、CSRF、权限角色。
-- CORS/CSP：console 报错 + 预检请求；用 `browser_api` 区分是浏览器策略还是接口问题。
+- CORS/CSP：console 报错 + 预检请求；用 `browser_debug(action="api", url=...)` 区分是浏览器策略还是接口问题。
 - 资源 404：network 里 `resource_type=script/stylesheet/image`。
 - hydration/白屏：pageerror + console，确认 JS 是否加载成功。
 - WebSocket 断连：`browser_observe(kind="websocket")` 看 close 前后帧。
-- 慢请求：`browser_observe(kind="request")` 的 timing；必要时 `browser_route(delay)` 复现。
+- 慢请求：`browser_observe(kind="request")` 的 timing；必要时 `browser_debug(action="route", sub_action="delay", ...)` 复现。
 - 第三方脚本报错：先确认是否影响主流程，再判断归属。
 
 ## 禁止事项

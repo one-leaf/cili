@@ -445,26 +445,14 @@ class TestToolIntegration:
         assert result.conclusion == Await(kind="approval")
         assert result.meta[META_KEY]["kind"] == "path:read"
 
-    def test_browser_no_store_fail_closed(self):
+    def test_browser_navigate_no_approval_gate(self):
+        """按 Playwright MCP 语义：浏览器导航不再走审批门，内网 URL 直接交给浏览器。"""
         from unittest.mock import MagicMock, patch
         svc = MagicMock()
         svc.is_running.return_value = True
         with patch("core.browser.browser_service.get_service", return_value=svc):
-            result = BrowserTool().execute(action="navigate", url="http://127.0.0.1:8000/")
-        assert result.error
-        svc.navigate.assert_not_called()
-
-    def test_browser_with_store_placeholder(self):
-        from unittest.mock import MagicMock, patch
-        svc = MagicMock()
-        svc.is_running.return_value = True
-        store = PermissionStore()
-        with patch("core.browser.browser_service.get_service", return_value=svc):
-            result = BrowserTool(permission_store=store).execute(
-                action="navigate", url="http://127.0.0.1:8000/")
-        assert result.conclusion == Await(kind="approval")
-        assert result.meta[META_KEY]["kind"] == "browser:navigate"
-        svc.navigate.assert_not_called()
+            BrowserTool().execute(action="navigate", url="http://127.0.0.1:8000/")
+        svc.navigate.assert_called_once()
 
 
 class TestTexts:

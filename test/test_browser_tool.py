@@ -19,7 +19,7 @@ class TestBrowserTool:
         nav_tool = get_tool_by_name(tools, "browser_navigate")
         browser_tool = nav_tool._actions
 
-        # 检查浏览器是否可用（about:blank 已被 SSRF 防护拦截，改用公网地址探测）
+        # 检查浏览器是否可用
         try:
             result = browser_tool.execute(action="navigate", url="https://example.com")
             if result.error:
@@ -104,11 +104,12 @@ class TestBrowserTool:
 class TestBrowserToolSchemaAndParsing:
     """无需真实浏览器的回归（上类的 autouse fixture 只作用于该类）。"""
 
-    def test_upload_schema_exposes_path(self):
-        """upload 实现要求 path，schema 必须暴露它，否则模型无从传参（曾整条不可用）。"""
-        from core.tools.browser.tools import BrowserFileTool
+    def test_upload_schema_exposes_paths(self):
+        """upload 支持多文件，schema 必须暴露 paths（MCP 同名参数）。"""
+        from core.tools.browser.tools import BrowserFileUploadTool
 
-        assert "path" in BrowserFileTool.parameters["properties"]
+        assert "paths" in BrowserFileUploadTool.parameters["properties"]
+        assert "target" in BrowserFileUploadTool.parameters["properties"]
 
     def test_nameless_interactive_element_gets_ref(self):
         """原生 AI 快照会给无名交互元素也分配 ref（可见即可寻址）。"""
@@ -177,8 +178,9 @@ class TestBrowserToolSchemaAndParsing:
 
         page.locator.assert_called_once_with("aria-ref=f1e2")
 
-    def test_reset_action_exposed(self):
-        """被原生弹窗/渲染器卡死时的恢复入口必须对模型可见。"""
-        from core.tools.browser.tools import BrowserResetTool
+    def test_reset_and_close_exposed(self):
+        """被原生弹窗/渲染器卡死时的恢复入口（browser_debug reset）与 browser_close 可见。"""
+        from core.tools.browser.tools import BrowserCloseTool, BrowserDebugTool
 
-        assert BrowserResetTool.action == "reset"
+        assert "reset" in BrowserDebugTool.parameters["properties"]["action"]["enum"]
+        assert BrowserCloseTool.name == "browser_close"
