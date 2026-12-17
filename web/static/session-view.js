@@ -62,8 +62,14 @@ const SessionViewRegistry = (() => {
                     }
                     div.dataset.rawContent = event.content;
                 } else if (fresh && event.content) {
-                    // 其他页面/后台泵投递的批次：补一条用户气泡
-                    addMessage('user', event.content);
+                    // 其他页面/后台泵投递的批次：补一条用户气泡。
+                    // 回合进行中投递是安全边界插入，后续流式内容接在它后面：
+                    // 气泡必须落在回合容器内，否则会挂在回合末尾（右下方），
+                    // 直到回合结束重载才回到插入位置
+                    const container = activeTurnContainers.has(sessionId)
+                        ? view.turnContainer
+                        : chatMessages;
+                    addMessage('user', event.content, undefined, undefined, container);
                 }
                 view.userDiv = null;
                 view.userAttachments = null;

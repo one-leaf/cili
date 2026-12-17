@@ -1212,6 +1212,10 @@ function createTurnStreamRenderer({ sessionId, turnContainer, addTurnMessage, sc
             assistantContent = '';
             finalizeThinkBlock();
         } else if (event.type === 'user_message') {
+            // 回合中途投递的用户消息是新的步骤边界：先收尾当前块，
+            // 后续流式内容才会另起气泡接在插入消息之后
+            finalizeThinkBlock();
+            finalizeAssistantBlock();
             // 回调会改全局队列条状态：切走后不得作用到新会话
             if (onUserMessage && isCurrentSession()) onUserMessage(event);
         } else if (event.type === 'error') {
