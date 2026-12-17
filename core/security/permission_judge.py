@@ -576,7 +576,6 @@ class PermissionJudge:
             "reason": (decision.reason or "")[:160],
             "findings": len(permission.get("findings") or []),
             "targets": len(permission.get("targets") or []),
-            "intent_used": bool(permission.get("user_intent")),
             "action_truncated": len(str(permission.get("command") or "")) > 8000,
             "transcript_chars": int(getattr(ctx, "transcript_chars", 0) or 0),
             "transcript_entries": int(getattr(ctx, "transcript_entries", 0) or 0),

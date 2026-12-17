@@ -177,7 +177,7 @@ def resolve_permission_results(runner, results: list[dict], tool_calls: list,
             permission["summary"] = decision.summary
             permission["risk"] = decision.risk
             permission["reason"] = decision.reason
-            permission["rule_display"] = (decision.suggested_rule or {}).get("display", "")
+            permission["rule_display"] = ""
             ask_permission = permission
             result["is_error"] = True
             result["content"] = "该操作需要用户确认，正在询问用户..."
@@ -216,7 +216,7 @@ def resolve_permission_results(runner, results: list[dict], tool_calls: list,
                 result.setdefault("_meta", {})["outcome"] = "judge-blocked"
     return ask_permission
 
-@staticmethod
+
 def emit_resolved_permission_result(runner, result: dict) -> None:
     """权限占位解析后的补发：ask 留给审批卡，其余发最终结果。
 
