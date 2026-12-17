@@ -141,10 +141,11 @@
         // 后台启动：title 里点明「后台任务」，否则调用卡与普通命令无法区分，
         // 事后看到「读取后台任务 bg-3」也回不到是哪条命令
         const badge = i.run_in_background === true ? '后台任务' : '';
+        // description 是模型给的简短动作说明，优先当标题；没给时退回命令文本
         return {
             icon: '$',
             label,
-            detail: join(badge, clip(text(i.command) || text(i.description))),
+            detail: join(badge, clip(text(i.description) || text(i.command))),
         };
     }
 
@@ -672,6 +673,17 @@
         return fillTitle(el, display, true);
     }
 
+    // bash/pwsh 展开后直接显示命令原文（保留换行）；其余参数仍走 JSON
+    function callArgsText(name, input) {
+        if ((name === 'bash' || name === 'pwsh') && input && typeof input === 'object') {
+            const action = text(input.action) || 'run';
+            if (action === 'run' && typeof input.command === 'string' && input.command) {
+                return input.command;
+            }
+        }
+        return typeof input === 'string' ? input : JSON.stringify(input, null, 2);
+    }
+
     // 调用卡：标题即 details 的 summary（行首箭头折叠），收起时只有标题一行
     function renderCall(contentDiv, name, input) {
         const display = call(name, input);
@@ -687,7 +699,7 @@
         summary.className = 'tool-title';
         fillTitle(summary, display, false);
         const pre = document.createElement('pre');
-        let raw = typeof input === 'string' ? input : JSON.stringify(input, null, 2);
+        let raw = callArgsText(name, input);
         if (raw.length > MAX_ARGS_CHARS) {
             raw = raw.slice(0, MAX_ARGS_CHARS) + '\n... (内容过长已截断)';
         }

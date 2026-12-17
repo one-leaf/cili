@@ -92,6 +92,15 @@ class ShellToolBase(ShellMixin, BackgroundMixin, Tool):
                     "type": "string",
                     "description": self._command_param_desc,
                 },
+                "description": {
+                    "type": "string",
+                    "description": (
+                        "action='run' only. Optional short description of what the command does, shown as "
+                        "the tool card title in the UI. Write it in Chinese (zh-CN), concise (about 5-15 "
+                        "characters), describing the action in plain words (e.g. '运行测试套件'); do not "
+                        "echo the command itself."
+                    ),
+                },
                 "timeout": {
                     "type": "integer",
                     "description": "Timeout in seconds (default: 120, max: 600). Set this as a SEPARATE parameter, do not embed in command.",
@@ -158,6 +167,7 @@ class ShellToolBase(ShellMixin, BackgroundMixin, Tool):
         run_in_background: bool | None = None,
         task_id: str | None = None,
         text: str | None = None,
+        description: str | None = None,
     ) -> ToolResult:
         """Execute a shell command or manage background tasks."""
         effective_action = action or "run"
