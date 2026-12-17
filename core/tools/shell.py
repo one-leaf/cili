@@ -41,6 +41,13 @@ _PS51_EXIT_SUFFIX = (
 )
 
 
+def _resolve_mpl_config_dir(cwd: str) -> str:
+    """matplotlib 配置目录：deps 布局存在时用 deps，否则用工作区 .cili/tmp。"""
+    if os.path.isdir(_VENV_DIR):
+        return os.path.join(_VENV_DIR, "matplotlib")
+    return os.path.join(cwd, ".cili", "tmp", "matplotlib")
+
+
 def _to_bash_path(path: str) -> str:
     """Convert Windows path to Git Bash format.
 
@@ -402,6 +409,7 @@ class ShellMixin:
                     f'$env:LANG = "C.UTF-8"; '
                     f'$env:PYTHONIOENCODING = "utf-8"; '
                     f'$env:PYTHONUTF8 = "1"; '
+                    f'$env:MPLCONFIGDIR = "{_resolve_mpl_config_dir(self.cwd)}"; '
                 )
                 suffix = (
                     _PS51_EXIT_SUFFIX
@@ -420,11 +428,12 @@ class ShellMixin:
                 # 统一临时目录（bash 格式）；TEMP/TMP/TMPDIR 与 CILI_TMP 一致指向工作区 .cili/tmp
                 tmp_bash = _to_bash_path(self._workspace_tmp(self.workspace_uuid))
                 cili_tmp_bash = tmp_bash
+                mpl_bash = shell_escape(_to_bash_path(_resolve_mpl_config_dir(self.cwd)))
 
                 full_command = (
                     f'export PATH="{path_str}:$PATH" '
                     f'TEMP="{tmp_bash}" TMP="{tmp_bash}" TMPDIR="{tmp_bash}" '
-                    f'CILI_TMP="{cili_tmp_bash}" '
+                    f'CILI_TMP="{cili_tmp_bash}" MPLCONFIGDIR={mpl_bash} '
                     f'LANG=C.UTF-8 PYTHONIOENCODING=utf-8 PYTHONUTF8=1 PYTHONUNBUFFERED=1 '
                     f'&& {command}'
                 )

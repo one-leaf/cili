@@ -1244,6 +1244,13 @@ class PermissionRules:
                 if not match["value"]:
                     return None
         rule = dict(raw)
+        # python 工具已并入 bash：旧自动落盘的 path 规则迁到 bash 工具继续生效；
+        # command 规则无法等价映射（语义是 python 工具入参而非 shell 文本），置为停用。
+        if str(rule.get("tool") or "*") == "python":
+            if kind.startswith("path:"):
+                rule["tool"] = "bash"
+            else:
+                rule["enabled"] = False
         rule["decision"] = decision
         rule["kind"] = kind
         rule["match"] = match

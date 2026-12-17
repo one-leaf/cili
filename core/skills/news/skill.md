@@ -71,7 +71,7 @@ def fetch(url, retries=3):
 
 **Reference implementation** — 单脚本 fetch + format 模板，按需裁剪：
 
-完整模板见 `scripts/reference_fetch.py`：用 `skill(action='read', file='scripts/reference_fetch.py')` 读取，按需裁剪后执行（内置脚本也可直接 `python(action='execute_file', script_file='$SKILL_DIR/scripts/reference_fetch.py')`）。
+完整模板见 `scripts/reference_fetch.py`：用 `skill(action='read', file='scripts/reference_fetch.py')` 读取，按需裁剪后执行（内置脚本也可在 `bash` 中直接 `python "$SKILL_DIR/scripts/reference_fetch.py"`）。
 
 ### Channel B — direct free APIs (verified, no auth)
 

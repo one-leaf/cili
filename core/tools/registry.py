@@ -76,7 +76,6 @@ TOOL_SPECS: dict[str, tuple[str, str, bool, bool]] = {
     "deepseek_web_search": ("core.tools.deepseek_web", "DeepSeekWebSearchTool", False, False),
     "deepseek_read_url": ("core.tools.deepseek_web", "DeepSeekReadUrlTool", False, False),
     "memory": ("core.tools.memory", "MemoryTool", False, False),
-    "python": ("core.tools.python", "PythonTool", True, True),
     "todo_write": ("core.tools.todo", "TodoWriteTool", False, False),
     "latex": ("core.tools.latex", "LatexTool", False, True),
     "message_bus": ("core.tools.message_bus", "MessageBusTool", False, False),

@@ -11,7 +11,7 @@ Base directory: `$SKILL_DIR`
 先跑盘点脚本，按结果决定动作。**不要凭猜测跳过盘点。**
 
 ```
-python(action="execute_file", script_file="$SKILL_DIR/scripts/inspect_agents.py", args=".")
+python "$SKILL_DIR/scripts/inspect_agents.py" .
 ```
 
 ## 第一步：确定工作区类型

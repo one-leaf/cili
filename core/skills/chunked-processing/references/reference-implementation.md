@@ -5,7 +5,7 @@ Read this when actually building the init/process/merge loop. **The agent orches
 ## Step 1: Init (Python)
 
 ```python
-# Agent calls: python(code="...")
+# Agent runs via bash: python - <<'PY' ... PY
 import os, json, time
 
 TASK_DIR = os.environ["CILI_TMP"]
@@ -75,7 +75,7 @@ Read `state.json` / list `results/` once, then for each chunk:
 
 3. Checkpoint (~every 10 chunks, or when resuming) — one python call that re-reads the results dir, updates `state.json`, and prints missing chunks:
    ```python
-   # Agent calls: python(code="...") — every ~10 chunks, or once when resuming
+   # Agent runs via bash: python - <<'PY' ... PY — every ~10 chunks, or once when resuming
    import json, os, glob
    base = os.path.join(os.environ["CILI_TMP"], "{task_id}")
    done = set()
@@ -104,7 +104,7 @@ Read `state.json` / list `results/` once, then for each chunk:
 ## Step 3: Merge (Python)
 
 ```python
-# Agent calls: python(code="...")
+# Agent runs via bash: python - <<'PY' ... PY
 import os, json, shutil
 
 TASK_DIR = os.environ["CILI_TMP"]
@@ -144,7 +144,7 @@ print(json.dumps({"status": "completed", "output": OUTPUT_FILE, "chunks_merged":
 When processing multiple HTTP requests, apply the same single-call-per-invocation rule. The agent orchestrates; Python does one call at a time:
 
 ```python
-# Agent calls: python(code="...") — processes exactly 1 URL
+# Agent runs via bash: python - <<'PY' ... PY — processes exactly 1 URL
 import requests, json, os
 
 state_path = os.path.join(os.environ["CILI_TMP"], "task_abc/state.json")

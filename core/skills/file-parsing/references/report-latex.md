@@ -35,7 +35,7 @@ When the user requests generating a report, document, or publication, **prioriti
 ## Workflow: LaTeX → PDF
 
 ```
-1. python tool: Generate .tex file with proper structure
+1. bash + python (heredoc or script file): Generate .tex file with proper structure
 2. latex tool: Compile .tex → PDF
 3. Handle errors (missing packages, compilation issues)
 4. Output: report.pdf
@@ -44,7 +44,7 @@ When the user requests generating a report, document, or publication, **prioriti
 ## LaTeX Report Template
 
 ```python
-# python tool: Generate LaTeX report
+# bash: python - <<'PY'  (generate LaTeX report)
 tex_content = r"""\documentclass[12pt,a4paper]{article}
 
 % Packages

@@ -36,10 +36,10 @@ Base directory for this skill: `$SKILL_DIR`
 
 ## 运行
 
+用 `bash` 执行（脚本首行注释有全部参数）：
+
 ```text
-python(action="execute_file",
-       script_file="$SKILL_DIR/scripts/citation_check.py",
-       args="--input paper/references.bib --out-md paper/review/citation_report.md --out-json paper/review/citation_report.json --mailto 你的邮箱")
+python "$SKILL_DIR/scripts/citation_check.py" --input paper/references.bib --out-md paper/review/citation_report.md --out-json paper/review/citation_report.json --mailto 你的邮箱
 ```
 
 常用参数：
@@ -60,9 +60,7 @@ python(action="execute_file",
 ## 格式初稿
 
 ```text
-python(action="execute_file",
-       script_file="$SKILL_DIR/scripts/citation_format.py",
-       args="--input paper/references.bib --style apa7 --out paper/references_formatted.md")
+python "$SKILL_DIR/scripts/citation_format.py" --input paper/references.bib --style apa7 --out paper/references_formatted.md
 ```
 
 支持 `apa7` / `gb7714` / `ieee` / `chicago` / `vancouver`。这是**格式化初稿 + 缺字段检查**，不是完整样式引擎；学校/期刊模板优先。输出末尾会列缺 title/year/venue 等警告。
@@ -70,9 +68,7 @@ python(action="execute_file",
 ## 正文审计
 
 ```text
-python(action="execute_file",
-       script_file="$SKILL_DIR/scripts/manuscript_audit.py",
-       args="--manuscript paper/draft.md --refs paper/references.bib --out-md paper/review/manuscript_audit.md --claims-out paper/review/claim_packet.json")
+python "$SKILL_DIR/scripts/manuscript_audit.py" --manuscript paper/draft.md --refs paper/references.bib --out-md paper/review/manuscript_audit.md --claims-out paper/review/claim_packet.json
 ```
 
 检查：

@@ -16,7 +16,13 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from core.tools.result import ToolResult
-from core.tools.shell import _GIT_BASH_PATH, _PWSH_PATH, _VENV_DIR, _VENV_SCRIPTS
+from core.tools.shell import (
+    _GIT_BASH_PATH,
+    _PWSH_PATH,
+    _VENV_DIR,
+    _VENV_SCRIPTS,
+    _resolve_mpl_config_dir,
+)
 from core.turn.exec_state import is_terminal
 
 logger = logging.getLogger(__name__)
@@ -46,17 +52,16 @@ def owner_session_id(session: Any) -> str:
     )
 
 
-# 用 subprocess 跑的任务类型：bash/pwsh 命令与 python 脚本。
-# 两者共享 process 状态轮询逻辑，只在列表展示的 kind 上区分。
-_PROCESS_KINDS = ("shell", "python")
+# 用 subprocess 跑的任务类型：bash/pwsh 命令（Python 经 bash 执行，同为 shell）。
+_PROCESS_KINDS = ("shell",)
 
 
 @dataclass
 class BackgroundTask:
-    """A background task (shell/python subprocess or remote agent runner).
+    """A background task (shell subprocess or remote agent runner).
 
     Supports task kinds:
-    - "shell"/"python": subprocess.Popen (command execution)
+    - "shell": subprocess.Popen (command execution)
     - "agent": background subagent runner (see agent_background.py)
     """
     task_id: str
@@ -72,7 +77,7 @@ class BackgroundTask:
     # 会话归属（/status 聚合与后台停止按 workspace+session 过滤）
     workspace_uuid: str = ""
     session_id: str = ""  # root master session id
-    kind: str = ""  # "agent" | "shell" | "python"
+    kind: str = ""  # "agent" | "shell"
     label: str = ""
 
     # 停止意图：UI 停后台后置位；run_runner 收尾时据此抑制自动恢复
@@ -198,11 +203,9 @@ class BackgroundTaskManager:
         agents = sum(1 for task in tasks if task.kind == "agent")
         # 未标 kind 的旧任务按 shell 计，避免从 active 总数里消失。
         shells = sum(1 for task in tasks if task.kind in ("", "shell"))
-        pythons = sum(1 for task in tasks if task.kind == "python")
         return {
             "agents": agents,
             "shells": shells,
-            "pythons": pythons,
             "active": len(tasks),
             "items": items,
         }
@@ -278,7 +281,7 @@ def owned_task(task_id: str, session: Any):
 
 
 class BackgroundMixin:
-    """后台 shell 命令方法族，由 ShellToolBase / PythonTool 等工具类混入。
+    """后台 shell 命令方法族，由 ShellToolBase 等工具类混入。
 
     依赖宿主 Tool 提供的 self.cwd / self.output_file / self.on_output /
     self._emit_output / self._kill_process_tree（来自 ShellMixin）。
@@ -316,12 +319,13 @@ class BackgroundMixin:
             "PYTHONIOENCODING": "utf-8",
             "PYTHONUTF8": "1",
             "PYTHONUNBUFFERED": "1",
+            "MPLCONFIGDIR": _resolve_mpl_config_dir(self.cwd),
         })
         env["PATH"] = os.pathsep.join([_VENV_DIR, _VENV_SCRIPTS, env.get("PATH", "")])
         return env
 
     def _finish_background_task(self, task: BackgroundTask | None) -> None:
-        """记录 shell/python 任务的终态并发送完成通知（幂等）。
+        """记录 shell 任务的终态并发送完成通知（幂等）。
 
         reader 线程收尾、kill 主动收尾两处调用；finished_notified 保证只发一次。
         停止意图（stop_requested）先于 kill 成功置位，据此保留 terminated 语义。
@@ -362,7 +366,7 @@ class BackgroundMixin:
         return proc.returncode
 
     def _on_background_task_finished(self, task: BackgroundTask) -> None:
-        """shell/python 后台任务结束时通知会话（否则只能 read/sleep 轮询）。
+        """shell 后台任务结束时通知会话（否则只能 read/sleep 轮询）。
 
         默认实现：把完成回执投进本会话的 message_bus，master 空闲时由
         SessionRunner 的 on_background_complete 回调恢复循环消费；运行中则
@@ -452,7 +456,7 @@ class BackgroundMixin:
         Args:
             command: Shell command to execute.
             shell: "bash"（默认）或 "pwsh"，决定命令前缀与 Popen argv。
-        kind: 任务类型标签（"shell" / "python"），仅用于列表展示。
+        kind: 任务类型标签（"shell"），仅用于列表展示。
         """
         task_id = BackgroundTaskManager.allocate_task_id()
 

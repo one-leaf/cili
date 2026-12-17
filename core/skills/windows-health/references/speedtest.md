@@ -1,6 +1,6 @@
 # Network speed test (windows-health, on demand)
 
-Run when the user explicitly asks (测速/网速/宽带) or complains about 网速慢/下载慢, or when the fast report flags a network problem. Cost: ~20-30s and up to ~60MB traffic (~25MB per download node) — say so before running. Zero dependencies, pure stdlib: write the script with the write tool to `$CILI_TMP/winops_speedtest.py`, then run `python(action='execute_file', script_file='<the path>')` — do NOT run it from pwsh (python invocation there needs approval; the python tool is the dedicated path).
+Run when the user explicitly asks (测速/网速/宽带) or complains about 网速慢/下载慢, or when the fast report flags a network problem. Cost: ~20-30s and up to ~60MB traffic (~25MB per download node) — say so before running. Zero dependencies, pure stdlib: write the script with the write tool to `$CILI_TMP/winops_speedtest.py`, then run `python "$CILI_TMP/winops_speedtest.py"` via the `bash` tool.
 
 ```python
 # -*- coding: utf-8 -*-

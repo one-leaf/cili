@@ -1,7 +1,7 @@
 """python 代码静态证据：动态执行与 shell 逃逸的 AST 扫描。
 
-原先住在 ``core/tools/python.py``。判定属于权限子系统，工具只负责把代码文本交进来；
-搬到这里后 ``ToolGate.script_intent`` 能在同一处算完目标与证据。
+由 shell 管线（``core.security.shell_python``）从 bash/pwsh 命令中提取 Python
+源码后调用。判定属于权限子系统，提取器只负责把代码文本交进来。
 
 用 AST 而非正则：字符串拼接/别名/动态 getattr 都无法绕过。
 注意：这是护栏而非沙箱——有意的全面绕过（如 sys._getframe / marshal 构造）

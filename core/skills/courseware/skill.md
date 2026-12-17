@@ -36,15 +36,11 @@ Base directory for this skill: `$SKILL_DIR`
    建议页面序列：封面 → 学习目标 → 概念 → 图示/插图 → 例题 → 步骤 → 课堂练习 → 小结。
 3. 渲染：
    ```text
-   python(action="execute_file",
-          script_file="$SKILL_DIR/scripts/render_html.py",
-          args="<plan> <out.html> --workspace-root <workspace> --workspace-uuid <uuid>")
+   python "$SKILL_DIR/scripts/render_html.py" <plan> <out.html> --workspace-root <workspace> --workspace-uuid <uuid>
    ```
 4. 质检：
    ```text
-   python(action="execute_file",
-          script_file="$SKILL_DIR/scripts/qa_courseware.py",
-          args="--plan <plan> --html <out.html> --out .cili/tmp/courseware/<slug>")
+   python "$SKILL_DIR/scripts/qa_courseware.py" --plan <plan> --html <out.html> --out .cili/tmp/courseware/<slug>
    ```
    读 `report.json`；有 blocker 就修 plan 重新渲染，最多 3 轮；
    用 `read` 抽查 `.cili/tmp/courseware/<slug>/page-*.png`。
@@ -54,9 +50,7 @@ Base directory for this skill: `$SKILL_DIR`
 
 1. 解析错题本：
    ```text
-   python(action="execute_file",
-          script_file="$SKILL_DIR/scripts/parse_mistakes.py",
-          args="<错题本.md> <workspace>/.cili/courseware/quiz-results.jsonl --out .cili/tmp/courseware/<slug>/mistakes.json")
+   python "$SKILL_DIR/scripts/parse_mistakes.py" <错题本.md> <workspace>/.cili/courseware/quiz-results.jsonl --out .cili/tmp/courseware/<slug>/mistakes.json
    ```
 2. 按 `references/courseware-plan.md` 的错题模式生成 plan：`mode: "error_type"`，`focus` 记录类型与题目 ID。
 3. 页面序列：封面 → 错题分布 → 每类（讲解 → 典型错例 → 正确方法 → 变式练习）→ 小结。

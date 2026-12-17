@@ -409,7 +409,7 @@ class TurnExecutor:
         """Execute a tool and return result metadata.
 
         Tool output is saved to external file {session_dir}/{tool_use_id}.txt only when needed:
-        - Streaming tools (bash, python) for real-time frontend polling
+        - Streaming tools (bash, pwsh) for real-time frontend polling
         - Large outputs (exceeds threshold, will be truncated)
         - Multimodal content (images, saved as .json)
         Returns result dict with _meta containing internal fields.
@@ -503,7 +503,7 @@ class TurnExecutor:
         output_dir = self._tool_output_dir() if self.runner.session_dir else None
         if output_dir and output_filename and not _tool_flag(tool, "placeholder_output"):
             output_file_path = str(output_dir / output_filename)
-            # 仅流式工具（bash/python）需要实例属性实时写 + 前端轮询文件；
+            # 仅流式工具（bash/pwsh）需要实例属性实时写 + 前端轮询文件；
             # 并发安全工具（纯读）execute 不读 output_file，不设实例属性防互覆。
             if _tool_flag(tool, "streams_output"):
                 tool.output_file = output_file_path
@@ -657,7 +657,7 @@ class TurnExecutor:
                 result_dict["_meta"] = {}
             result_dict["_meta"].update(meta)
 
-        # Clean up orphaned external file: streaming tools (bash/python) always
+        # Clean up orphaned external file: streaming tools (bash/pwsh) always
         # create a .txt file for frontend polling, but when content is inlined
         # (not truncated, not multimodal) the file becomes unnecessary.
         # _resolve_tool_results skips blocks with inline content, so it never

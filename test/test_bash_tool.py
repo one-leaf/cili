@@ -139,8 +139,8 @@ def test_background_tasks_scoped_by_owner_session():
         BackgroundTaskManager._tasks.update(saved)
 
 
-def test_background_list_labels_python_tasks(tools):
-    """python 后台任务在共享列表里显示 [python]，不再一律标成 [shell]。"""
+def test_background_list_labels_task_kinds(tools):
+    """后台任务在共享列表里按 kind 标注（shell / agent）。"""
     from unittest.mock import MagicMock
 
     from core.tools import get_tool_by_name
@@ -149,14 +149,17 @@ def test_background_list_labels_python_tasks(tools):
     saved = dict(BackgroundTaskManager._tasks)
     BackgroundTaskManager._tasks.clear()
     try:
-        for tid, kind in (("bg-sh", "shell"), ("bg-py", "python")):
+        for tid, kind in (("bg-sh", "shell"), ("bg-ag", "agent")):
             proc = MagicMock()
             proc.poll.return_value = None
-            BackgroundTaskManager.register(BackgroundTask(
-                task_id=tid, command=f"echo {tid}", kind=kind, process=proc))
+            task = BackgroundTask(task_id=tid, command=f"echo {tid}", kind=kind, process=proc)
+            if kind == "agent":
+                task.result = {"status": "running"}
+                task.command = "agent task"
+            BackgroundTaskManager.register(task)
         result = get_tool_by_name(tools, "bash")._list_background_tasks()
         assert "[shell]" in result.output
-        assert "[python]" in result.output
+        assert "[agent]" in result.output
     finally:
         BackgroundTaskManager._tasks.clear()
         BackgroundTaskManager._tasks.update(saved)

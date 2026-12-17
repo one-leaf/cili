@@ -54,19 +54,20 @@ class TestPrompts:
         assert build_memory_section("", ["memory"]) == ""
 
     def test_environment_context_shell_table(self):
-        """context 层含三个 shell 环境的区分表格。"""
+        """context 层含 shell 环境表格与 Python 执行说明（经 bash）。"""
         from core.prompt.prompt_sections import build_environment_context
         ctx = build_environment_context("u", "/cwd")
         assert "bash" in ctx
         assert "pwsh" in ctx
-        assert "python" in ctx
+        assert "Python" in ctx
+        assert "| `python` |" not in ctx  # 不再有独立 python 工具行
 
     def test_environment_context_filters_unavailable_tools(self):
         """lite 等角色没有 pwsh/temp 时，环境段不应描述这些工具。"""
         from core.prompt.prompt_sections import build_environment_context
-        ctx = build_environment_context("u", "/cwd", tools=["bash", "python"])
+        ctx = build_environment_context("u", "/cwd", tools=["bash"])
         assert "bash" in ctx
-        assert "python" in ctx
+        assert "Python" in ctx
         assert "pwsh" not in ctx
         assert "`temp` tool" not in ctx
 

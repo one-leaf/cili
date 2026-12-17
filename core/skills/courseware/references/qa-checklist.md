@@ -45,9 +45,7 @@
 ## 六、自动质检命令
 
 ```text
-python(action="execute_file",
-       script_file="$SKILL_DIR/scripts/qa_courseware.py",
-       args="--plan <plan> --html <html> --out .cili/tmp/courseware/<slug>")
+python "$SKILL_DIR/scripts/qa_courseware.py" --plan <plan> --html <html> --out .cili/tmp/courseware/<slug>
 ```
 
 查看：

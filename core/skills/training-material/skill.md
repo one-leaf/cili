@@ -44,16 +44,12 @@ Builds training material for internal corporate training. Two forms:
 2. Write `<output dir>/脑图.plan.json` strictly per `references/training-plan.md`.
 3. Render:
    ```text
-   python(action="execute_file",
-          script_file="$SKILL_DIR/scripts/render_mindmap.py",
-          args="<plan> <output dir>/<topic>-脑图.html")
+   python "$SKILL_DIR/scripts/render_mindmap.py" <plan> <output dir>/<topic>-脑图.html
    ```
    Script arguments are split on spaces; keep paths free of spaces.
 4. QA:
    ```text
-   python(action="execute_file",
-          script_file="$SKILL_DIR/scripts/qa_training.py",
-          args="--plan <plan> --html <out.html> --out .cili/tmp/training/<slug>")
+   python "$SKILL_DIR/scripts/qa_training.py" --plan <plan> --html <out.html> --out .cili/tmp/training/<slug>
    ```
    Read `report.json`; on blockers, fix the plan and re-render, at most 3 rounds.
    Use `read` on `.cili/tmp/training/<slug>/map.png` and 2–3 `page-*.png`.

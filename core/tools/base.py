@@ -133,7 +133,7 @@ class Tool:
         """
         self.cwd = os.path.abspath(cwd)
         self.workspace_uuid = workspace_uuid
-        self.session = session  # For accessing session info (e.g., in python tool)
+        self.session = session  # For accessing session info
         # 权限存储 / 规则 / 裁决（根/子代理共享同一实例，由 runner 注入）
         self.permission_store = permission_store
         self.permission_rules = permission_rules
@@ -150,7 +150,7 @@ class Tool:
         self._exec_lock = threading.Lock()
         # 当前回合的能力档案（由 SessionRunner.set_turn_interface 推送）
         self.interface_profile = None
-        # 后台 shell/python 任务完成回调（由 SessionRunner 注入）：
+        # 后台 shell 任务完成回调（由 SessionRunner 注入）：
         # callback(task_id, status)，master 空闲时恢复循环消费完成通知。
         self.on_background_complete = None
 

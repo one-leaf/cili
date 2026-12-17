@@ -615,7 +615,7 @@ class SessionRunner(BaseSessionRunner):
                 # 后台 session 完成后自动恢复 master 循环
                 agent_tool.on_background_complete = self._handle_background_session_complete
 
-            # shell/python 后台任务完成同样自动恢复（此前只有 agent 有通知，
+            # shell 后台任务完成同样自动恢复（此前只有 agent 有通知，
             # bash 工具却对外宣称「会自动通知」，模型只能 read/sleep 轮询）。
             # 回调挂在 Tool 基类属性上，由 BackgroundMixin 完成后触发。
             for tool in self.tools:
@@ -1435,7 +1435,7 @@ class SessionRunner(BaseSessionRunner):
     def _handle_background_session_complete(self, task_id: str, status: str) -> None:
         """后台 session 完成后自动恢复 master 循环（如果 master 空闲）。
 
-        由后台 agent 与 shell/python 任务的 on_background_complete 回调触发。
+        由后台 agent 与 shell 任务的 on_background_complete 回调触发。
         检查 message_bus 是否有未读通知，如果有且 master 空闲，则自动恢复循环。
         使用 default_sink（发布事件到全局事件总线）。
 

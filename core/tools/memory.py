@@ -122,7 +122,7 @@ class MemoryTool(Tool):
             "source": {
                 "type": "string",
                 "enum": list(SOURCES),
-                "description": "Where this memory came from: session, user, web, file, python, derived. Default user."
+                "description": "Where this memory came from: session, user, web, file, derived. Default user."
             },
             "refs": {
                 "type": "array",

@@ -166,30 +166,57 @@ def test_command_intent_deny_without_channel(tmp_path):
     assert result is not None and result.error
 
 
-def test_script_intent_detects_dynamic_exec(tmp_path):
+def test_script_analysis_pure_allows_without_ask_in_ai(tmp_path):
+    """纯 Python 调用、无证据/无目标：ai 模式直接放行（不白等判定）。"""
+    from core.security.shell_python import ShellPythonAnalysis
     from core.tools.base import Tool
+
     class _T(Tool):
-        name = "python"
-    result = _T(cwd=str(tmp_path))._gate().script_intent(
-        "eval('1+1')", tool_name="python",
+        name = "bash"
+
+    gate = _T(cwd=str(tmp_path), permission_store=PermissionStore())._gate()
+    pure = ShellPythonAnalysis(pure=True, gated=True)
+    assert gate.command_intent(
+        "bash", "python -c \"print(1)\"", targets=[], findings=[], decision_id="d1",
+        script_analysis=pure,
+    ) is None
+
+
+def test_script_analysis_findings_still_goes_approval(tmp_path):
+    from core.security.shell_python import ShellPythonAnalysis
+    from core.tools.base import Tool
+
+    class _T(Tool):
+        name = "bash"
+
+    gate = _T(cwd=str(tmp_path), permission_store=PermissionStore())._gate()
+    py = ShellPythonAnalysis(
+        pure=True, gated=True,
+        findings=[{"id": "python-dynamic-exec", "evidence": "eval"}],
+        code_display="eval('1+1')",
+    )
+    result = gate.command_intent(
+        "bash", "python -c \"eval('1+1')\"", targets=[], findings=py.findings,
+        decision_id="d1", script_analysis=py,
     )
     assert result is not None
+    assert result.meta[META_KEY]["script_code"] == "eval('1+1')"
 
 
-def test_script_intent_targets_only_skips_findings(tmp_path):
-    from core.tools.base import Tool
-    class _T(Tool):
-        name = "python"
-    gate = _T(cwd=str(tmp_path))._gate()
-    # 有动态执行证据但 targets_only=True 时只走路径门（无目标 → 放行）
-    assert gate.script_intent("eval('1+1')", tool_name="python", targets_only=True) is None
-
-
-def test_script_intent_disabled_skips_ask_default_mode(tmp_path):
+def test_script_analysis_disabled_skips_ask_default_mode(tmp_path):
     """权限系统关闭时，即使默认策略是 ask 也不出卡。"""
+    from core.security.shell_python import ShellPythonAnalysis
+    from core.tools.base import Tool
+
+    class _T(Tool):
+        name = "bash"
+
     gate = _gate(tmp_path, cfg={"enabled": False, "default_mode": "ask"},
                  store=_FakeStore())
-    assert gate.script_intent("x = 1", tool_name="python") is None
+    assert gate.command_intent(
+        "bash", "python -c \"x = 1\"", targets=[], findings=[], decision_id="d1",
+        script_analysis=ShellPythonAnalysis(pure=True, gated=True),
+    ) is None
 
 
 def test_url_intent_public_allows(tmp_path):

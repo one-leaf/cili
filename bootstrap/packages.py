@@ -405,10 +405,10 @@ def install_packages(
             if failing & critical:
                 if not paths.running_in_deps:
                     # 服务实际跑在当前解释器上（缺关键包时已在 ensure_runtime
-                    # 切到 deps Python）：managed 工具环境损坏只影响 python
-                    # 工具，不应阻断服务启动
+                    # 切到 deps Python）：managed 工具环境损坏只影响 shell 里的
+                    # Python 调用，不应阻断服务启动
                     print(f"[setup] Warning: managed Python env is broken; "
-                          f"the python tool may fail: {detail}")
+                          f"running Python via shell may fail: {detail}")
                     return True, False
                 # 运行在 deps Python 上：环境无法自愈，交启动器重建
                 raise EnvironmentBrokenError(remaining_imports)

@@ -175,7 +175,7 @@ class AgentTool(AgentBackgroundMixin, BackgroundMixin, Tool):
                     "enum": ["worker", "lite"],
                     "description": (
                         "Sub-agent role (action='spawn' only): 'worker' (default, full tool set + check phase) "
-                        "or 'lite' (minimal read/write/edit/bash/python/message_bus/clock; "
+                        "or 'lite' (minimal read/write/edit/bash/message_bus/clock; "
                         "NO MCP tools, tool_search, skill or memory; no check phase). "
                         "Use 'worker' when the task needs MCP or deferred tools. "
                         "If you are already a sub-agent (delegation depth 1), only 'lite' is allowed."

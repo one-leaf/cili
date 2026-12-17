@@ -11,6 +11,7 @@ import os
 import re
 from typing import Any
 
+from core.fs_utils import is_path_within
 from core.security.path_target import OP_WRITE, PathTarget
 from core.security.permission_rules import is_readonly_command
 from core.security.shell_targets import (
@@ -185,22 +186,39 @@ class ShellToolBase(ShellMixin, BackgroundMixin, Tool):
             initial_dir = resolved
             working_targets = [PathTarget(OP_WRITE, working_dir, "working_dir", resolved=resolved)]
 
-        if is_readonly_command(self.name, command):
+        from core.security.shell_python import analyze_shell_python
+
+        py = analyze_shell_python(command, self.shell_kind, self.cwd, initial_dir)
+        scan_command = py.sanitized_command or command
+
+        # 与旧 python 工具 read fence 对齐：脚本路径用相对 `..` 跳出工作区时硬拒。
+        root = os.path.realpath(self.cwd)
+        for inv in py.invocations:
+            raw_script = inv.script_raw
+            resolved_script = inv.script_path
+            if not raw_script or not resolved_script or os.path.isabs(raw_script):
+                continue
+            if ".." not in raw_script.replace("\\", "/").split("/"):
+                continue
+            if not is_path_within(resolved_script, root):
+                return ToolResult(relative_escape_text([raw_script]), error=True)
+
+        if is_readonly_command(self.name, scan_command):
             escapes = find_relative_escapes(
-                command, self.shell_kind, cwd=self.cwd, initial_dir=initial_dir)
+                scan_command, self.shell_kind, cwd=self.cwd, initial_dir=initial_dir)
             if escapes:
                 return ToolResult(relative_escape_text(escapes), error=True)
 
         targets = collect_shell_targets(
-            command, self.shell_kind, cwd=self.cwd, initial_dir=initial_dir,
-        ) + working_targets
+            scan_command, self.shell_kind, cwd=self.cwd, initial_dir=initial_dir,
+        ) + working_targets + list(py.targets)
         read_targets = collect_shell_read_targets(
-            command, self.shell_kind, cwd=self.cwd, initial_dir=initial_dir,
-        )
-        findings = self.collect_command_findings(command)
+            scan_command, self.shell_kind, cwd=self.cwd, initial_dir=initial_dir,
+        ) + list(py.read_targets)
+        findings = self.collect_command_findings(scan_command) + list(py.findings)
         gate = self._gate().command_intent(
             self.name, command, targets=targets, findings=findings, decision_id=did,
-            read_targets=read_targets,
+            read_targets=read_targets, script_analysis=py,
         )
         if gate:
             return gate

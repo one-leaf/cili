@@ -21,7 +21,7 @@ The agent calls tools step by step — Python for state management and file spli
 ```
 Worker (orchestrator)
     │
-    │ 1. python(code="init + split chunks + save state")
+    │ 1. bash + python (heredoc): init + split chunks + save state
     ▼
     State saved to $CILI_TMP/{task_id}/state.json
     │
@@ -31,7 +31,7 @@ Worker (orchestrator)
     │    (result_NNN.txt IS the progress record — no per-chunk python call;
     │     python checkpoint every ~10 chunks, or once when resuming)
     │
-    │ 4. python(code="merge results + cleanup")
+    │ 4. bash + python (heredoc): merge results + cleanup
     ▼
     Final output ready
 ```
@@ -58,7 +58,7 @@ The agent reads `state.json` / lists `results/` at start to know progress, then 
 
 **How Python actually works in this system:**
 
-- Python is a **tool call**, not an autonomous worker. The agent calls `python(code="...")` and gets the result back.
+- Python runs through the **`bash` tool** (`python - <<'PY' ... PY` or a script file), not as an autonomous worker. The agent runs one bash command per operation and gets the result back.
 - Each Python invocation runs code and returns — it does NOT orchestrate loops or make repeated external calls.
 - Python is ideal for: state management, file splitting, data transformation, chunking, merging results.
 - Python MUST NOT loop over slow external operations (HTTP requests, etc.) — the agent handles that orchestration.

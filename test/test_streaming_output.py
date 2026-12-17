@@ -1,4 +1,4 @@
-"""测试 bash/python 工具实时流式输出功能"""
+"""测试 shell 工具（bash，含 Python 调用）实时流式输出功能"""
 
 import os
 import tempfile
@@ -38,7 +38,7 @@ class TestStreamingOutput:
         monitor_thread.start()
 
         # 执行命令：每 0.2 秒输出一个字符，无换行符
-        # 用纯 bash（printf/sleep）而非 python：bash 工具的黑名单禁止从 bash 调 python
+        # 用纯 bash（printf/sleep），不依赖 Python
         result = bash_tool.execute(
             command='for c in A B C D E; do printf "%s" "$c"; sleep 0.2; done',
             timeout=30
@@ -92,17 +92,17 @@ class TestStreamingOutput:
         # 清理
         os.unlink(output_file)
 
-    def test_python_streaming_no_newline(self, tools, test_workspace):
-        """测试 python 工具 - 无换行符的实时流式输出"""
+    def test_bash_python_streaming_no_newline(self, tools, test_workspace):
+        """测试经 bash 运行 Python - 无换行符的实时流式输出"""
         from core.tools import get_tool_by_name
 
-        python_tool = get_tool_by_name(tools, "python")
+        bash_tool = get_tool_by_name(tools, "bash")
 
         # 创建临时文件
         with tempfile.NamedTemporaryFile(mode='w', suffix='.txt', delete=False, dir=test_workspace, encoding='utf-8') as f:
             output_file = f.name
 
-        python_tool.output_file = output_file
+        bash_tool.output_file = output_file
 
         # 监控文件大小
         sizes = []
@@ -127,7 +127,7 @@ for i in range(5):
     print(i, end=' ', flush=True)
     time.sleep(0.2)
 """
-        result = python_tool.execute(action='execute', code=code)
+        result = bash_tool.execute(command=f"python - <<'PY'\n{code}\nPY")
 
         stop_monitoring = True
         monitor_thread.join(timeout=2)

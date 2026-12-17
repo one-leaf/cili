@@ -377,18 +377,6 @@ def test_outcome_mapping(tmp_path, name, meta, is_error, expected):
             {"action": "write_stdin", "task_id": "bg-1", "text": "y\n"},
             {"action": "write_stdin", "task_id": "bg-1", "text": "y\n"},
         ),
-        ("python", {"code": "print(1)"}, {"code": "print(1)"}),
-        (
-            "python",
-            {"action": "execute_file", "script_file": "a.py", "args": "--x 1", "timeout": 9},
-            {"action": "execute_file", "script_file": "a.py", "args": "--x 1"},
-        ),
-        (
-            "python",
-            {"action": "install", "packages": "requests", "upgrade": True},
-            {"action": "install", "packages": "requests"},
-        ),
-        ("python", {"action": "kill", "task_id": "bg-2"}, {"action": "kill", "task_id": "bg-2"}),
         ("write", {"file_path": "a.txt", "content": "hi"}, {"file_path": "a.txt", "content": "hi"}),
         (
             "edit",
@@ -486,10 +474,6 @@ def test_project_tool_input_truncation_flags():
     assert edit["removesTruncated"] is True
     assert len(edit["removes"]) == 8000
     assert "…truncated…" in edit["removes"]
-
-    py = project_tool_input("python", {"code": long_text})
-    assert py["codeTruncated"] is True
-    assert len(py["code"]) == 8000
 
     browser = project_tool_input("browser", {"action": "execute", "script": long_text})
     assert browser["scriptTruncated"] is True

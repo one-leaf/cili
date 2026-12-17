@@ -90,7 +90,7 @@ def test_command_verdict_honors_dynamic_target_approval(tmp_path):
     store.approve(did, target.raw, kind="path:write")
 
     verdict = policy.command_verdict(
-        "python", code, [target],
+        "bash", code, [target],
         [{"id": "python-dynamic-exec", "evidence": "exec"}],
     )
     assert verdict.action == "allow"
@@ -141,7 +141,7 @@ def test_command_approval_covers_opaque_shell_targets(tmp_path):
 
 
 def test_opaque_rule_cannot_be_persisted():
-    result = build_granted_rule(kind="path:write", tool="python", action="path")
+    result = build_granted_rule(kind="path:write", tool="bash", action="path")
     assert result.rule is None
     assert result.reason
 
@@ -151,7 +151,7 @@ def test_prefixed_rule_persisted_and_matched(tmp_path):
         'open(f".cili/tmp/pricing/{name}.txt", "w")', str(tmp_path)
     )[0]
     result = build_granted_rule(
-        kind="path:write", tool="python", action=target.display,
+        kind="path:write", tool="bash", action=target.display,
         suggested=target.suggested_rule, granted_by="user",
     )
     assert result.rule is not None
@@ -163,7 +163,7 @@ def test_prefixed_rule_persisted_and_matched(tmp_path):
     assert rules.evaluate_path(
         "path:write",
         os.path.realpath(tmp_path / ".cili/tmp/pricing/other.txt"),
-        tool="python",
+        tool="bash",
     )[0] == "allow"
 
 
@@ -182,7 +182,7 @@ def test_standard_preset_dynamic_write_goes_to_judge(tmp_path):
     )[0]
     verdict = resolver.path_verdict(
         "path:write", None, static_prefix=target.static_prefix,
-        tool="python", raw=target.raw,
+        tool="bash", raw=target.raw,
     )
     assert verdict.action == "ai"
 
@@ -221,7 +221,7 @@ def test_prefixed_inside_workspace_allowed(tmp_path):
     )
     verdict = policy.permission_policy.path_verdict(
         "path:write", None, static_prefix=target.static_prefix,
-        tool="python", raw=target.raw,
+        tool="bash", raw=target.raw,
     )
     assert verdict.action == "allow"
 
@@ -235,7 +235,7 @@ def test_prefixed_traversal_still_asks(tmp_path):
     verdict = policy.permission_policy.path_verdict(
         "path:write", None,
         static_prefix=os.path.realpath(tmp_path / ".cili/tmp"),
-        tool="python", raw="f'.cili/tmp/../{name}'",
+        tool="bash", raw="f'.cili/tmp/../{name}'",
     )
     assert verdict.action != "allow"
 
@@ -245,7 +245,7 @@ def test_prefixed_path_verdict_hits_rule(tmp_path):
         'open(f".cili/tmp/pricing/{name}.txt", "w")', str(tmp_path)
     )[0]
     built = build_granted_rule(
-        kind="path:write", tool="python", action=target.display,
+        kind="path:write", tool="bash", action=target.display,
         suggested=target.suggested_rule, granted_by="user",
     )
     rules = PermissionRules(tmp_path / "permission_rules.json")
@@ -255,7 +255,7 @@ def test_prefixed_path_verdict_hits_rule(tmp_path):
         permission_rules=rules, permission_store=PermissionStore(),
     )
     verdict = policy.permission_policy.path_verdict(
-        "path:write", None, static_prefix=target.static_prefix, tool="python",
+        "path:write", None, static_prefix=target.static_prefix, tool="bash",
     )
     assert verdict.action == "allow"
 
@@ -263,7 +263,7 @@ def test_prefixed_path_verdict_hits_rule(tmp_path):
 def test_relative_path_rule_is_rejected(tmp_path):
     rules = PermissionRules(tmp_path / "permission_rules.json")
     rule = {
-        "kind": "path:write", "decision": "allow", "tool": "python",
+        "kind": "path:write", "decision": "allow", "tool": "bash",
         "match": {"type": "prefix", "value": "f'.cili/tmp"},
     }
     assert rules.add_rule(rule) is None
@@ -277,7 +277,7 @@ def test_permission_meta_exposes_dynamic_fields(tmp_path):
         workspace_root=str(tmp_path), cwd=str(tmp_path),
         permission_store=PermissionStore(),
     )
-    meta = policy.permission_meta(target, tool="python")
+    meta = policy.permission_meta(target, tool="bash")
     assert meta["dynamic_kind"] == "opaque"
     assert meta["suggested_rule"] is None
     assert meta["display"]

@@ -38,7 +38,7 @@ class TestBashFindings:
         assert "cross-tool-isolation" in _ids(_bash_findings("wsl ls /"))
 
     def test_python_invocation_allowed(self):
-        """python/py 直接调用不再强制路由到 python 工具"""
+        """python/py 直接调用不产生 bash 级证据（Python 由 shell_python 静态分析）"""
         assert _bash_findings("python x.py") == []
         assert _bash_findings("python3 x.py") == []
         assert _bash_findings("pythonw x.py") == []
@@ -93,7 +93,7 @@ class TestPwshFindings:
                 or "cross-tool-isolation" in _ids(self._check(cmd)), cmd
 
     def test_python_invocation_allowed(self):
-        """python/py 直接调用不再强制路由到 python 工具"""
+        """python/py 直接调用不产生 bash 级证据（Python 由 shell_python 静态分析）"""
         assert self._check("python script.py") == []
         assert self._check("py -3 x.py") == []
 

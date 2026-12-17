@@ -63,9 +63,7 @@ Base directory for this skill: `$SKILL_DIR`
 ### 3. 检索（脚本）
 
 ```text
-python(action="execute_file",
-       script_file="$SKILL_DIR/scripts/literature_search.py",
-       args="--query 研究主题 --query 同义词 --sources openalex,crossref,semantic_scholar,arxiv,pubmed --limit 50 --out-json review/search_results.json --out-csv review/search_results.csv --mailto 你的邮箱")
+python "$SKILL_DIR/scripts/literature_search.py" --query 研究主题 --query 同义词 --sources openalex,crossref,semantic_scholar,arxiv,pubmed --limit 50 --out-json review/search_results.json --out-csv review/search_results.csv --mailto 你的邮箱
 ```
 
 - `--query` 可重复；每个 query 会在每个来源各查一次。

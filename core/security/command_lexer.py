@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 # Windows 盘符起始（C:\ 或 C:/）。词形到该前缀时反斜杠是路径分隔符而非转义。
 _WIN_DRIVE_START = re.compile(r"^[A-Za-z]:[\\/]")
@@ -13,6 +13,8 @@ class _Tok:
     kind: str  # "word" | "redir"
     text: str
     dynamic: bool = False
+    start: int = 0  # 在所属 segment 字符串中的起止位置
+    end: int = 0
 
 
 def _split_segments(command: str, mode: str) -> list[str]:
@@ -29,6 +31,25 @@ class _HereDoc:
     delimiter: str
     strip_tabs: bool = False
     quoted: bool = False
+
+
+@dataclass
+class HeredocInfo:
+    """一段命令附带的 here-doc（定界符 / 体文本 / 定界符是否被引用）。"""
+
+    delimiter: str
+    body: str
+    quoted: bool = False
+
+
+@dataclass
+class SegmentInfo:
+    """一个顶层命令段：``header`` 是不含 here-doc 体的命令文本，``text``
+    是兼容 ``_split_segments`` 旧语义的文本（未引用定界符时含体文本）。"""
+
+    header: str
+    text: str
+    heredocs: list[HeredocInfo] = field(default_factory=list)
 
 
 def _parse_heredoc(command: str, i: int) -> tuple[_HereDoc, int] | None:
@@ -94,23 +115,26 @@ def _consume_heredoc(command: str, i: int, doc: _HereDoc) -> tuple[int, bool, st
             check = check[:-1]
         if check == doc.delimiter:
             return (newline + 1 if newline != -1 else n), True, "".join(body)
-        body.append(line + ("\n" if newline != -1 else ""))
+        body.append((line.lstrip("\t") if doc.strip_tabs else line) + ("\n" if newline != -1 else ""))
         if newline == -1:
             break
         i = newline + 1
     return n, False, "".join(body)
 
 
-def _split_segments_checked(command: str, mode: str) -> tuple[list[str], bool]:
-    """切段并返回语法是否完整。
+def split_segments_detail(
+    command: str, mode: str,
+) -> tuple[list[SegmentInfo], list[str], bool]:
+    """切段并返回完整信息：段列表、分隔符列表（长度 = 段数 - 1）、语法是否完整。
 
-    - bash：支持引号、括号、``\\`` 续行、注释、here-doc；
-    - pwsh：支持引号、括号、反引号续行、注释；
-    - 返回 ``ok=False`` 表示引号/here-doc 未闭合，调用方应 fail-closed。
+    ``header`` 不含 here-doc 体，供词法分析/载荷提取使用；``text`` 保持旧
+    ``_split_segments`` 语义（未引用定界符时把体拼回段尾）。
     """
-    segments: list[str] = []
+    segments: list[SegmentInfo] = []
+    seps: list[str] = []
     cur: list[str] = []
     pending: list[_HereDoc] = []
+    sep_before = ""
     i, n = 0, len(command)
     quote: str | None = None
     depth = 0
@@ -118,19 +142,14 @@ def _split_segments_checked(command: str, mode: str) -> tuple[list[str], bool]:
     ok = True
 
     def flush() -> None:
-        nonlocal cur
+        nonlocal cur, sep_before
         seg = "".join(cur).strip()
-        if seg:
-            segments.append(seg)
         cur = []
-
-    def append_body(text: str) -> None:
-        if not text:
-            return
-        if segments:
-            segments[-1] += "\n" + text if not segments[-1].endswith("\n") else text
-        else:
-            cur.append(text)
+        if seg:
+            if segments:
+                seps.append(sep_before or "\n")
+            segments.append(SegmentInfo(header=seg, text=seg))
+            sep_before = ""
 
     while i < n:
         c = command[i]
@@ -192,6 +211,7 @@ def _split_segments_checked(command: str, mode: str) -> tuple[list[str], bool]:
             two = command[i:i + 2]
             if two in ("&&", "||"):
                 flush()
+                sep_before = two
                 i += 2
                 at_word_start = True
                 continue
@@ -206,12 +226,14 @@ def _split_segments_checked(command: str, mode: str) -> tuple[list[str], bool]:
                     at_word_start = False
                     continue
             flush()
+            sep_before = c
             i += 1
             at_word_start = True
             continue
 
         if depth == 0 and c in "\r\n":
             flush()
+            sep_before = "\n"
             if c == "\r" and i + 1 < n and command[i + 1] == "\n":
                 i += 2
             else:
@@ -220,8 +242,13 @@ def _split_segments_checked(command: str, mode: str) -> tuple[list[str], bool]:
             if pending:
                 for doc in pending:
                     i, found, body = _consume_heredoc(command, i, doc)
-                    if not doc.quoted:
-                        append_body(body)
+                    if segments:
+                        info = segments[-1]
+                        info.heredocs.append(HeredocInfo(
+                            delimiter=doc.delimiter, body=body, quoted=doc.quoted,
+                        ))
+                        if not doc.quoted:
+                            info.text += ("\n" + body) if not info.text.endswith("\n") else body
                     if not found:
                         ok = False
                         break
@@ -253,7 +280,18 @@ def _split_segments_checked(command: str, mode: str) -> tuple[list[str], bool]:
     if quote is not None or pending:
         ok = False
     flush()
-    return segments, ok
+    return segments, seps, ok
+
+
+def _split_segments_checked(command: str, mode: str) -> tuple[list[str], bool]:
+    """切段并返回语法是否完整。
+
+    - bash：支持引号、括号、``\\`` 续行、注释、here-doc；
+    - pwsh：支持引号、括号、反引号续行、注释；
+    - 返回 ``ok=False`` 表示引号/here-doc 未闭合，调用方应 fail-closed。
+    """
+    segments, _seps, ok = split_segments_detail(command, mode)
+    return [s.text for s in segments], ok
 
 
 def shell_parse_ok(command: str, mode: str) -> bool:
@@ -265,13 +303,22 @@ def _lex(segment: str, mode: str) -> list[_Tok]:
     """把一段命令切成 word / redir 记号，跟踪引号与动态标记。
 
     动态标记（dynamic=True）：$、反引号、命令替换、通配符、{、,（数组）——
-    无法静态解析为单个字面路径，保守按越界待审。
+    无法静态解析为单个字面路径，保守按越界待审。每个记号带 ``start``/``end``
+    指向 segment 原文区间（含引号），供按位置遮蔽载荷。
     """
     tokens: list[_Tok] = []
     buf: list[str] = []
     dynamic = False
     in_word = False
+    word_start = 0
     quote: str | None = None
+
+    def begin(pos: int) -> None:
+        nonlocal in_word, word_start
+        if not in_word:
+            in_word = True
+            word_start = pos
+
     i, n = 0, len(segment)
     while i < n:
         c = segment[i]
@@ -291,39 +338,48 @@ def _lex(segment: str, mode: str) -> list[_Tok]:
                 dynamic = True
             buf.append(c); i += 1; continue
         if c in "'\"":
+            begin(i)
             quote = c; in_word = True; i += 1; continue
         if c == "\\" and mode == "bash" and i + 1 < n:
             if _WIN_DRIVE_START.match("".join(buf) + "\\"):
+                begin(i)
                 buf.append(c); i += 1; continue  # Windows 盘符路径，反斜杠保持字面
+            begin(i)
             buf.append(segment[i + 1]); i += 2; in_word = True; continue
         if c == "`" and mode == "pwsh" and i + 1 < n:
+            begin(i)
             buf.append(segment[i + 1]); i += 2; in_word = True; continue
         if c == "`" and mode == "bash":
+            begin(i)
             j = segment.find("`", i + 1)
             if j == -1:
                 dynamic = True; i += 1; in_word = True; continue
             buf.append(segment[i:j + 1]); i = j + 1; dynamic = True; in_word = True; continue
         if c.isspace():
             if in_word:
-                tokens.append(_Tok("word", "".join(buf), dynamic))
+                tokens.append(_Tok("word", "".join(buf), dynamic, word_start, i))
                 buf = []; dynamic = False; in_word = False
             i += 1; continue
         if c in "$":
+            begin(i)
             dynamic = True; buf.append(c); i += 1; in_word = True; continue
         if c in "*?[{,":
+            begin(i)
             dynamic = True; buf.append(c); i += 1; in_word = True; continue
         if mode == "pwsh" and c == "]":
+            begin(i)
             dynamic = True; buf.append(c); i += 1; in_word = True; continue
         if c in "><":
             if in_word:
-                tokens.append(_Tok("word", "".join(buf), dynamic))
+                tokens.append(_Tok("word", "".join(buf), dynamic, word_start, i))
                 buf = []; dynamic = False; in_word = False
             if c == ">" and i + 1 < n and segment[i + 1] == ">":
-                tokens.append(_Tok("redir", ">>")); i += 2; continue
-            tokens.append(_Tok("redir", c)); i += 1; continue
+                tokens.append(_Tok("redir", ">>", False, i, i + 2)); i += 2; continue
+            tokens.append(_Tok("redir", c, False, i, i + 1)); i += 1; continue
+        begin(i)
         buf.append(c); i += 1; in_word = True
     if in_word:
-        tokens.append(_Tok("word", "".join(buf), dynamic))
+        tokens.append(_Tok("word", "".join(buf), dynamic, word_start, n))
     return tokens
 
 

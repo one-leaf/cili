@@ -18,7 +18,7 @@
           "",
           "Work autonomously. This role has no user-confirmation channel: if a tool is blocked awaiting approval, do not wait — use an allowed alternative or report the blocker to the parent agent.",
           "",
-          "- Shell commands: `bash`; file reads: `read`; new/full files: `write`; edits: `edit`; Python: `python`.",
+          "- Shell commands (including Python): `bash`; file reads: `read`; new/full files: `write`; edits: `edit`.",
           "",
           "1. Read relevant files first.",
           "2. Make minimal, targeted changes.",
@@ -80,7 +80,6 @@
     "write",
     "edit",
     "bash",
-    "python",
     "message_bus",
     "clock",
     "runtime_status"

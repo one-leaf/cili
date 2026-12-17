@@ -12,8 +12,8 @@ import pytest
 # 添加项目根目录到 Python 路径
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
+from core.tools.bash import BashTool
 from core.tools.edit import EditTool
-from core.tools.python import PythonTool
 from core.tools.read import ReadTool
 from core.tools.write import WriteTool
 
@@ -100,11 +100,10 @@ class TestUTF8Encoding:
         assert "修改后包含 ∀ ∃ ∑ 字符" in content
         assert "鿿" not in content
 
-    def test_python_execute_utf8(self):
-        """测试执行包含特殊 Unicode 字符的 Python 代码"""
-        python_tool = PythonTool(cwd=self.cwd)
+    def test_bash_python_execute_utf8(self):
+        """测试经 bash 执行包含特殊 Unicode 字符的 Python 代码"""
+        bash_tool = BashTool(cwd=self.cwd)
 
-        # 执行打印特殊字符的代码
         # 用 chr() 而非 f-string 内的 \u 转义：Python < 3.12 不允许
         # f-string 表达式内出现反斜杠（deps Python 为 3.11）
         test_code = """
@@ -112,23 +111,22 @@ print("中文输出")
 print(f"特殊字符: {chr(0x9fff)}")
 print(f"数学符号: {chr(0x2200)} {chr(0x2203)} {chr(0x2211)}")
 """
-        result = python_tool.execute(action="execute", code=test_code)
+        result = bash_tool.execute(command=f"python - <<'PY'\n{test_code}\nPY")
 
         # 验证没有错误
         assert not result.error, f"Python 执行失败: {result.output}"
         assert "中文输出" in result.output
         assert "鿿" in result.output
 
-    def test_python_execute_exception(self):
-        """测试执行抛出异常的 Python 代码"""
-        python_tool = PythonTool(cwd=self.cwd)
+    def test_bash_python_execute_exception(self):
+        """测试经 bash 执行抛出异常的 Python 代码"""
+        bash_tool = BashTool(cwd=self.cwd)
 
-        # 执行会抛出异常的代码
         test_code = """
 x = "包含特殊字符 鿿"
 raise ValueError(f"测试错误: {x}")
 """
-        result = python_tool.execute(action="execute", code=test_code)
+        result = bash_tool.execute(command=f"python - <<'PY'\n{test_code}\nPY")
 
         # 验证有错误输出
         assert result.error, "应该有错误"

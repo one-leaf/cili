@@ -193,12 +193,12 @@ read(file_path="document.pdf", offset=2001, limit=2000)
 # Repeat until all lines are read
 ```
 
-For documents parsed with python tool (e.g., PDF):
-1. First use python to extract full text and save as temp file
+For documents parsed with Python via bash (e.g., PDF):
+1. First use `python - <<'PY' ... PY` (in `bash`) to extract full text and save as temp file
 2. Then use read tool to read the temp file in segments
 
 ```python
-# python tool: extract full text
+# bash: python - <<'PY'  (extract full text)
 import fitz, os
 doc = fitz.open("long_document.pdf")
 full_text = ""
@@ -233,7 +233,7 @@ pdf2markdown(file_path="document.pdf")  → outputs document.md
  ↓
 read(file_path="document.md")           → read Markdown content
  ↓
-python tool: convert Markdown to DOCX
+bash: python - <<'PY' ... PY — convert Markdown to DOCX
 ```
 
 ### Implementation Example

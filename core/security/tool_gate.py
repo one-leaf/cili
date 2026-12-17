@@ -26,7 +26,7 @@ from core.browser.browser_url_policy import check_navigate_url, hard_deny_reason
 from core.fs_utils import PathDenied, is_path_within, normalize_bash_path
 from core.security.path_policy import PathPolicy
 from core.security.path_target import OP_DELETE, OP_READ, OP_WRITE, PathTarget
-from core.security.permission_policy import PermissionResolver, PermissionVerdict
+from core.security.permission_policy import PermissionResolver
 from core.teen.teen_mode import guard_tool_command, guard_tool_read
 from core.tools.result import Await, ToolResult
 
@@ -226,11 +226,13 @@ class ToolGate:
         rule: dict | None = None,
         read_targets: list | None = None,
         cwd: str = "",
+        script_code: str = "",
     ) -> dict:
         """构造判定占位 meta：证据齐全（目标 / 静态发现），供判定/审批/审计。
 
         ``read_targets`` 与 ``targets`` 分开传：判定器看得到「这是 grep a/*.py」
-        才能区分只读探查与写操作，不必从命令文本里猜。
+        才能区分只读探查与写操作，不必从命令文本里猜。``script_code`` 是 shell
+        中 Python 调用的源码（脚本文件 / heredoc），让审批卡与判定器看得到内容。
         """
         policy = self.path_policy()
         meta = {
@@ -249,6 +251,11 @@ class ToolGate:
             meta["read_targets"] = [policy.target_evidence(t) for t in read_targets]
         if cwd:
             meta["cwd"] = cwd
+        if script_code:
+            text = script_code
+            if len(text) > 2000:
+                text = text[:2000] + f"\n...（共 {len(script_code)} 字符）"
+            meta["script_code"] = text
         return meta
 
     def decision_result(self, verdict, approval: dict) -> ToolResult:
@@ -278,6 +285,7 @@ class ToolGate:
         decision_id: str,
         reason: str = "未命中允许规则，需要权限判定",
         read_targets: list | None = None,
+        script_analysis=None,
     ) -> ToolResult | None:
         """命令执行的三态入口：``None`` 放行，否则返回拒绝或审批占位。
 
@@ -286,64 +294,17 @@ class ToolGate:
         """
         verdict = self.policy().command_verdict(
             tool_name, command, targets, findings, decision_id,
-            read_targets=read_targets,
+            read_targets=read_targets, script_analysis=script_analysis,
         )
         if verdict.action == "allow":
             return None
+        script_code = str(getattr(script_analysis, "code_display", "") or "")
         approval = self.pending_meta(
             command, decision_id, targets, findings,
             reason=verdict.reason or reason, mode=verdict.action, rule=verdict.rule,
-            read_targets=read_targets, cwd=self.cwd,
+            read_targets=read_targets, cwd=self.cwd, script_code=script_code,
         )
         return self.decision_result(verdict, approval)
-
-    def script_intent(
-        self, code: str, *, tool_name: str, targets_only: bool = False,
-    ) -> ToolResult | None:
-        """Python 代码执行的三态入口：目标与证据在这里一次算完。
-
-        ``targets_only=True`` 用于「已确认为应用代码、只复核写/删目标」的场景
-        （内置技能脚本的青少年读侧门）：不做证据判定，也不套用默认策略出卡。
-        """
-        from core.security.python_findings import analyze_python_code
-        from core.security.python_targets import collect_python_targets
-
-        targets = collect_python_targets(code, cwd=self.cwd)
-        if targets_only:
-            return self.path(targets) if targets else None
-        evidence = analyze_python_code(code)
-        did = permission_decision_id(code)
-        if not evidence:
-            if targets:
-                return self.path(targets)
-            # 无证据/无越界目标：ai 不白等一次 LLM；ask 按权限设置出卡；allow 执行
-            cfg = self.policy().config
-            if cfg.enabled and cfg.default_mode == "ask":
-                approval = self._script_approval(
-                    code, did, targets, evidence, mode="ask", reason="默认策略：人工询问",
-                )
-                return self.decision_result(PermissionVerdict(action="ask"), approval)
-            return None
-        verdict = self.policy().command_verdict(tool_name, code, targets, evidence, did)
-        if verdict.action == "allow":
-            return None
-        approval = self._script_approval(
-            code, did, targets, evidence,
-            mode=verdict.action, rule=verdict.rule,
-            reason=verdict.reason or "代码命中安全证据，需要权限判定",
-        )
-        return self.decision_result(verdict, approval)
-
-    def _script_approval(
-        self, code: str, decision_id: str, targets: list, findings: list,
-        *, mode: str = "ai", rule: dict | None = None,
-        reason: str = "代码命中动态执行/shell 逃逸证据，需要权限判定",
-    ) -> dict:
-        display = code if len(code) <= 2000 else code[:2000] + f"\n...（共 {len(code)} 字符）"
-        return self.pending_meta(
-            display, decision_id, targets, findings,
-            reason=reason, mode=mode, rule=rule,
-        )
 
     def url_intent(
         self,

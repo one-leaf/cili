@@ -331,8 +331,6 @@ def _cmd_status(
     )
     bg = activity["background"]
     counts = f"agent {bg['agents']} / shell {bg['shells']}"
-    if bg.get("pythons"):
-        counts += f" / python {bg['pythons']}"
     lines.append(f"- 后台任务：{bg['active']}（{counts}）")
 
     if footer_lines:

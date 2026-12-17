@@ -182,34 +182,6 @@ def _project_shell(args: dict) -> dict:
     return out
 
 
-def _project_python(args: dict) -> dict:
-    out: dict = {}
-    action = str(args.get("action") or "execute")
-    if action == "execute":
-        _copy(out, args, "code")
-        _copy(out, args, "run_in_background")
-        _cap_field(out, "code", flag="codeTruncated")
-    elif action == "execute_file":
-        out["action"] = action
-        _copy(out, args, "script_file")
-        _copy(out, args, "args")
-        _copy(out, args, "run_in_background")
-        _cap_field(out, "script_file")
-    elif action in ("install", "uninstall", "upgrade", "check"):
-        out["action"] = action
-        _copy(out, args, "packages")
-    elif action in ("read", "kill", "write_stdin"):
-        out["action"] = action
-        _copy(out, args, "task_id")
-        if action == "write_stdin":
-            _copy(out, args, "text")
-        _cap_field(out, "text")
-    else:
-        out["action"] = action
-        _copy(out, args, "task_id")
-    return out
-
-
 def _project_write(args: dict) -> dict:
     out: dict = {}
     _copy(out, args, "file_path")
@@ -359,14 +331,22 @@ def _normalize_generic(value, *, drop_internal: bool):
     return _clip(str(value), TOOL_STR_LIMIT, marker=_TOOL_TRUNC_MARK)
 
 
+SCRIPT_CODE_LIMIT = 4000
+
+
+def _attach_script_code(projection: dict, permission: dict) -> None:
+    """把 shell 中 Python 调用的源码塞进判定器可见的 action 字段。"""
+    code = str((permission or {}).get("script_code") or "")
+    if code:
+        projection["script_code"] = code[:SCRIPT_CODE_LIMIT]
+
+
 def project_tool_input(tool_name: str, args: dict) -> dict:
     """把工具入参投影为判定器可见字段（设计 §4.3）。"""
     name = str(tool_name or "")
     args = args if isinstance(args, dict) else {}
     if name in ("bash", "pwsh"):
         return _project_shell(args)
-    if name == "python":
-        return _project_python(args)
     if name == "write":
         return _project_write(args)
     if name == "edit":
@@ -1043,6 +1023,7 @@ def build_judge_context(runner, permission: dict, tool_calls=None,
             "action": str(permission.get("command") or "")[:TOOL_STR_LIMIT],
             "permission_kind": permission.get("kind", "command"),
         }
+    _attach_script_code(action_projection, permission)
     action_obj = {tool_name: action_projection, "id": _short_id(tool_use_id)}
     action_line = _json_line(action_obj)
 
@@ -1138,6 +1119,7 @@ def build_minimal_context(permission: dict, *, workspace_root: str = "", cwd: st
         "action": str(permission.get("command") or "")[:TOOL_STR_LIMIT],
         "permission_kind": permission.get("kind", "command"),
     }
+    _attach_script_code(projection, permission)
     action_line = _json_line({
         tool_name: projection,
         "id": _short_id(str(permission.get("tool_use_id") or "")),

@@ -118,7 +118,8 @@ def build_environment_context(workspace_uuid: str = "", cwd: str = "", *,
     记忆不在这里：它由独立的 memory block 生成，便于单独失效与更新。
     """
     import platform
-    available = set(tools) if tools is not None else {"bash", "pwsh", "python"}
+    available = set(tools) if tools is not None else {"bash", "pwsh"}
+    has_shell = "bash" in available or "pwsh" in available
     from core.ws.workspaces import get_workspace_data_dir
     # 工作区临时目录：写在 {workspace}/.cili/tmp 内，受统一路径权限（写/删限工作区）约束
     tmp_dir = str(get_workspace_data_dir(workspace_uuid) / "tmp")
@@ -136,7 +137,7 @@ def build_environment_context(workspace_uuid: str = "", cwd: str = "", *,
         f"Workspace directory (CWD): `{cwd}`",
         node_line,
         "",
-        "**This directory is the CWD for all tool executions** (python, bash, etc.). All relative paths resolve against this directory.",
+        "**This directory is the CWD for all tool executions**. All relative paths resolve against this directory.",
         "",
         "**Path convention**: pass workspace-relative paths to every tool (e.g. `src/app.py`) rather than absolute paths. Do not use `../` or any relative path that escapes the workspace boundary. If a file outside the workspace is genuinely required, pass its absolute path (subject to the permission policy) or ask the user first.",
         "",
@@ -152,11 +153,9 @@ def build_environment_context(workspace_uuid: str = "", cwd: str = "", *,
         "|------|-------------|---------|",
     ]
     if "bash" in available:
-        parts.append("| `bash` | Git Bash (MSYS2) | ls, git, npm, curl, Unix commands |")
+        parts.append("| `bash` | Git Bash (MSYS2) | ls, git, npm, curl, Unix commands, Python |")
     if "pwsh" in available:
         parts.append("| `pwsh` | PowerShell | Get-*, Set-*, Windows APIs, registry |")
-    if "python" in available:
-        parts.append("| `python` | Python interpreter | Python code, pip install |")
     parts.append("")
     if "bash" in available:
         parts.extend([
@@ -170,14 +169,26 @@ def build_environment_context(workspace_uuid: str = "", cwd: str = "", *,
             "**Path format for pwsh**: Use native Windows format (e.g., `C:\\Users`).",
             "",
         ])
-    if "python" in available:
+    if has_shell:
         parts.extend([
-            "**Python execution**: Prefer the `python` tool for Python code and scripts. "
-            "Running Python from `bash` bypasses the python tool's static analysis and may require permission approval.",
+            "## Python",
             "",
-            "## Python Environment",
+            "Python is executed through the shell tool (`bash` in this setup): the managed Python "
+            "and its packages are first on `PATH`, so `python` / `python3` work directly. "
+            "For short scripts use a quoted heredoc (`python - <<'PY' ... PY`); for longer ones "
+            "`write` the file and run `python script.py`. Install packages with `python -m pip install <pkg>` "
+            "(the pip mirror is already configured).",
             "",
-            "Use the `python` tool for Python execution. The agent's virtual environment is automatically activated there.",
+            "Pre-installed: requests, httpx, beautifulsoup4, lxml, numpy, pandas, pyyaml, toml, Pillow, pytest. "
+            "Matplotlib CJK fonts are preconfigured — use Chinese text directly; use mathtext `$...$` for "
+            "sub/superscripts, not Unicode ₁₂³. Save generated images to a workspace-relative path; never call "
+            "`plt.show()` / `Image.show()` / `cv2.imshow()`.",
+            "",
+            "Python code is statically analyzed: avoid eval/exec/compile, os.system/popen, subprocess invoking "
+            "shells, and invoking other shell tools from Python code; keep write/delete paths literal so the path check "
+            "can resolve them. Built-in skill scripts under core/skills run without approval when invoked with "
+            "`python <script>`; workspace skill scripts still go through the checks. Respect stdout/exit codes; "
+            "for long jobs use the shell tool's `run_in_background`.",
             "",
         ])
     parts.extend([
@@ -193,10 +204,10 @@ def build_environment_context(workspace_uuid: str = "", cwd: str = "", *,
             "For session-scoped temp storage use the `temp` tool — it creates "
             "`{workspace}/.cili/tmp/{session_id}/`.",
         ])
-    if "python" in available:
+    if has_shell:
         parts.append(
-            "In Python, `tempfile` and the `TEMP`/`TMP`/`TMPDIR` environment variables "
-            "are redirected to the workspace temp directory, so `tempfile.gettempdir()` "
+            "In Python run through the shell tool, `tempfile` and the `TEMP`/`TMP`/`TMPDIR` environment "
+            "variables are redirected to the workspace temp directory, so `tempfile.gettempdir()` "
             "resolves inside the workspace."
         )
     # 会话开始日期冻结（设计 5.10.12）；精确当前时间由模型调用 clock

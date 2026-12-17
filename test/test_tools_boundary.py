@@ -1,4 +1,4 @@
-"""Tests for tool boundary conditions — bash, python_tool, read, edit, grep, browser."""
+"""Tests for tool boundary conditions — bash, read, edit, grep, browser."""
 
 import os
 
@@ -8,7 +8,6 @@ from core.tools.bash import BashTool
 from core.tools.edit import EditTool
 from core.tools.glob import GlobTool
 from core.tools.grep import GrepTool
-from core.tools.python import PythonTool
 from core.tools.read import ReadTool
 from core.tools.result import ToolResult
 from core.tools.write import WriteTool
@@ -63,52 +62,34 @@ class TestBashToolBoundary:
         assert len(lines) <= 10000
 
 
-# ========== Python Tool ==========
+# ========== Python via bash ==========
 
 
-class TestPythonToolBoundary:
-    """PythonTool edge cases."""
+class TestBashPythonBoundary:
+    """Python 经 bash 执行的边界用例。"""
 
     @pytest.fixture
-    def python_tool(self, test_workspace):
-        return PythonTool(cwd=test_workspace, workspace_uuid="test-workspace")
+    def bash_tool(self, test_workspace):
+        return BashTool(cwd=test_workspace, workspace_uuid="test-workspace")
 
-    def test_execute_code_action(self, python_tool, test_workspace):
-        """execute action works."""
-        result = python_tool.execute(action="execute", code="print('hello')")
+    def test_execute_inline_code(self, bash_tool):
+        result = bash_tool.execute(command='python -c "print(\'hello\')"')
         assert result.error is False
         assert "hello" in result.output
 
-    def test_execute_code_syntax_error(self, python_tool, test_workspace):
-        """Syntax error in code."""
-        result = python_tool.execute(action="execute", code="def foo(")
-        assert result.error is True or "error" in result.output.lower() or "syntax" in result.output.lower()
+    def test_execute_code_syntax_error(self, bash_tool):
+        result = bash_tool.execute(command='python -c "def foo("')
+        assert result.error is True or "syntax" in result.output.lower() or "error" in result.output.lower()
 
-    def test_execute_code_runtime_error(self, python_tool, test_workspace):
-        """Runtime error in code."""
-        result = python_tool.execute(action="execute", code="raise ValueError('test error')")
+    def test_execute_code_runtime_error(self, bash_tool):
+        result = bash_tool.execute(command='python -c "raise ValueError(\'test error\')"')
         assert result.error is True or "ValueError" in result.output
 
-    def test_missing_code_parameter(self, python_tool, test_workspace):
-        """Missing code for execute action."""
-        result = python_tool.execute(action="execute")
-        assert result.error is True
-
-    def test_unknown_parameter_silently_ignored(self, python_tool):
-        """未知参数（如把 bash 的 timeout 张冠李戴）在 coerce_input 静默过滤，返回合法参数 dict。"""
-        result = python_tool.coerce_input({"code": "print(1)", "timeout": "120"})
-        # 静默忽略未知参数，返回 dict（不是 ToolResult）
+    def test_bash_coerce_ignores_unknown_parameters(self, bash_tool):
+        result = bash_tool.coerce_input({"command": "echo 1", "bogus": "x"})
         assert isinstance(result, dict)
-        assert "timeout" not in result  # 未知参数被过滤
-        assert "code" in result  # 合法参数保留
-        assert result["code"] == "print(1)"
-
-    def test_valid_parameters_pass_coerce(self, python_tool):
-        """合法参数正常通过 coerce_input（类型转换后返回 dict）。"""
-        result = python_tool.coerce_input({"action": "execute", "code": "print(1)"})
-        assert isinstance(result, dict)
-        assert result["action"] == "execute"
-        assert result["code"] == "print(1)"
+        assert result["command"] == "echo 1"
+        assert "bogus" not in result
 
 
 # ========== Read Tool ==========

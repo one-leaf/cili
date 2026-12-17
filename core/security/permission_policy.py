@@ -153,11 +153,16 @@ class PermissionResolver:
         findings: list | None = None,
         decision_id: str = "",
         read_targets: list | None = None,
+        script_analysis=None,
     ) -> PermissionVerdict:
         """命令裁决。``read_targets`` 为读类命令的文件操作数（可省略）。
 
         省略且 tool 是 shell 时，按命令文本自行提取一次，保证所有调用方
         （含直接调裁决器的代码）读侧口径一致。
+
+        ``script_analysis`` 是 shell 管线对 Python 调用的静态分析
+        （``core.security.shell_python.ShellPythonAnalysis``）：提供
+        ``pure`` / ``trusted_skill`` 快速路径，保持原 python 工具的行为。
         """
         tool = tool or "*"
         command = command or ""
@@ -258,6 +263,18 @@ class PermissionResolver:
             if all(getattr(t, "resolved", None) and self.is_inside(t.resolved) for t in targets):
                 return PermissionVerdict("allow", "安全区内创建")
 
+        # 纯 Python 调用快速路径（与原 python 工具 script_intent 行为一致）：
+        # 无 shell 级 Python 证据、无越界目标时，ai 不再白等一次判定；
+        # strict/ask 仍出卡；内置技能脚本（core/skills）视为应用代码直接放行。
+        if script_analysis is not None and getattr(script_analysis, "pure", False):
+            if getattr(script_analysis, "trusted_skill", False) and not findings:
+                return PermissionVerdict("allow", "内置技能脚本")
+            if not findings and self.config.default_mode == "ask":
+                return self._mode_or_judge("ask", "默认策略：人工询问")
+            if not findings:
+                return PermissionVerdict("allow", "Python 静态检查通过")
+            # 有证据：走常规判定（ai 判定器 / ask 出卡）
+
         # 默认策略
         mode = self.config.default_mode
         reason = "默认策略"
@@ -271,6 +288,33 @@ class PermissionResolver:
         resolved = getattr(target, "resolved", None)
         raw = getattr(target, "raw", "")
         kind = "path:delete" if op == "delete" else ("path:read" if op == "read" else "path:write")
+        if op == "read" and resolved:
+            from core.teen.teen_mode import get_teen_mode, teen_read_allowed
+
+            if get_teen_mode().is_enabled() and not teen_read_allowed(
+                resolved, is_inside=self.is_inside
+            ):
+                return PermissionVerdict("deny", "青少年模式：阅读工作区外文件需要家长授权。")
+        # 青少年模式：受保护路径硬禁；锁定期间写/删工作区外按 outside_workspace 裁决。
+        if op in ("write", "delete") and resolved:
+            try:
+                from core.teen.teen_mode import get_teen_mode
+
+                tm = get_teen_mode()
+            except Exception:
+                tm = None
+            if tm is not None and tm.is_enabled():
+                from core.security.teen_paths import teen_path_verdict
+
+                if teen_path_verdict(resolved, op) == "deny":
+                    return PermissionVerdict("deny", "青少年模式：受保护路径不可写/删")
+                if tm.approval_strict() and not tm.is_unlocked():
+                    if self.is_inside(resolved):
+                        return PermissionVerdict("allow", "安全区")
+                    outside_policy = tm.policy().get("outside_workspace") or "deny"
+                    if outside_policy == "approval" and self.store is not None:
+                        return PermissionVerdict("ask", "青少年模式：工作区外操作需家长确认")
+                    return PermissionVerdict("deny", "青少年模式：禁止写/删工作区外路径")
         static_prefix = getattr(target, "static_prefix", None)
         decision_id = self.path_decision_id(
             op, resolved, raw,

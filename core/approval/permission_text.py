@@ -120,6 +120,9 @@ def build_permission_question(permission: dict[str, Any]) -> str:
         head = f"检测到工作区外文件操作，需要您批准后才能执行：\n\n操作：{_mono(_path_verb('写入'))}\n"
     else:
         head = f"检测到需要确认的操作，需要您批准后才能执行：\n\n操作：`{shown}`\n"
+    script_code = str(permission.get("script_code") or "").strip()
+    if script_code:
+        head += f"\nPython 脚本内容：\n{_mono(mask_secrets(script_code))}\n"
 
     cwd = str(permission.get("cwd") or "").strip()
     if kind.startswith("path:") and cwd and not display.startswith(("读取 ", "写入 ", "删除 ")):
