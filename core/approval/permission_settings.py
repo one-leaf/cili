@@ -45,7 +45,7 @@ PRESET_META: tuple[dict, ...] = (
     {
         "name": "standard",
         "label": "标准（推荐）",
-        "description": "工作区内的读写直接执行；工作区外写入/删除、未知命令由 AI 先判断，拿不准再问你",
+        "description": "工作区内的读写直接执行；工作区外写入/删除、未知命令由 AI 先判断：判定不通过时会弹出审批卡由你确认（凭据外泄等硬性禁止直接拒绝）",
     },
     {
         "name": "strict",
@@ -122,35 +122,45 @@ class OutsideConfig:
 
 @dataclass
 class JudgeConfig:
-    """AI 判定器参数（权限配置的 judge 子块）。"""
+    """AI 判定器参数（权限配置的 judge 子块，设计 §7.3）。"""
 
     enabled: bool = True
     timeout_seconds: int = 60
-    on_error: str = "ask"  # ask | deny
-    persist_allow: bool = True
-    cache: str = "session"  # session | none
+    on_error: str = "deny"  # ask | deny
     max_consecutive_failures: int = 3
-    intent_context: bool = True   # 是否把最近用户消息文本交给判定器
     model: str = ""               # 判定模型引用；空 = 使用 lite 角色
+    two_stage: bool = True
+    stage1_threshold: int = 25    # t1：stage 1 超过则进入 stage 2
+    block_threshold: int = 35     # t2：最终 severity 超过则 block
+    max_transcript_chars: int = 40000
+    project_instructions: bool = True
+    git_status: bool = True
 
     @classmethod
     def from_dict(cls, data: dict) -> "JudgeConfig":
         data = data if isinstance(data, dict) else {}
-        on_error = str(data.get("on_error", "ask"))
+        on_error = str(data.get("on_error", "deny"))
         if on_error not in ("ask", "deny"):
-            on_error = "ask"
-        cache = str(data.get("cache", "session"))
-        if cache not in ("session", "none"):
-            cache = "session"
+            on_error = "deny"
+        t1 = _as_int(data.get("stage1_threshold"), 25)
+        t2 = _as_int(data.get("block_threshold"), 35)
+        if not (0 <= t1 <= t2 <= 100):
+            t1, t2 = 25, 35
+        max_chars = _as_int(data.get("max_transcript_chars"), 40000)
+        if max_chars <= 0:
+            max_chars = 40000
         return cls(
             enabled=_as_bool(data.get("enabled"), True),
             timeout_seconds=max(5, _as_int(data.get("timeout_seconds"), 60)),
             on_error=on_error,
-            persist_allow=_as_bool(data.get("persist_allow"), True),
-            cache=cache,
             max_consecutive_failures=max(1, _as_int(data.get("max_consecutive_failures"), 3)),
-            intent_context=_as_bool(data.get("intent_context"), True),
             model=str(data.get("model") or ""),
+            two_stage=_as_bool(data.get("two_stage"), True),
+            stage1_threshold=t1,
+            block_threshold=t2,
+            max_transcript_chars=max_chars,
+            project_instructions=_as_bool(data.get("project_instructions"), True),
+            git_status=_as_bool(data.get("git_status"), True),
         )
 
     def to_dict(self) -> dict:
@@ -158,11 +168,14 @@ class JudgeConfig:
             "enabled": self.enabled,
             "timeout_seconds": self.timeout_seconds,
             "on_error": self.on_error,
-            "persist_allow": self.persist_allow,
-            "cache": self.cache,
             "max_consecutive_failures": self.max_consecutive_failures,
-            "intent_context": self.intent_context,
             "model": self.model,
+            "two_stage": self.two_stage,
+            "stage1_threshold": self.stage1_threshold,
+            "block_threshold": self.block_threshold,
+            "max_transcript_chars": self.max_transcript_chars,
+            "project_instructions": self.project_instructions,
+            "git_status": self.git_status,
         }
 
 

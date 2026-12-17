@@ -30,6 +30,69 @@ _DANGEROUS_MODULES = {
 _ALWAYS_DANGEROUS = {"__builtins__"}
 _SHELL_TOKENS = ("bash", "pwsh", "powershell")
 
+# 敏感模块导入：注册表 / 外部 DLL / 网络访问走权限判定（不直接放行）。
+_SENSITIVE_IMPORT_MODULES = frozenset({"winreg", "ctypes", "socket", "requests"})
+_SENSITIVE_IMPORT_PREFIXES = ("urllib.request", "http.client")
+_SENSITIVE_IMPORT_FROM = {
+    "urllib": {"request"},
+    "http": {"client"},
+}
+
+# subprocess 直接拉起系统管理命令（非 shell 字符串时也识别）。
+_SENSITIVE_SUBPROCESS_HEADS = frozenset({
+    "reg", "regedit", "schtasks", "sc", "net", "icacls", "cacls", "takeown",
+    "attrib", "wmic", "regsvr32", "rundll32", "mshta", "certutil", "bitsadmin",
+    "cmd", "powershell", "pwsh", "bash", "sh",
+})
+
+
+def _is_sensitive_module_name(name: str) -> bool:
+    name = name or ""
+    return (
+        name in _SENSITIVE_IMPORT_MODULES
+        or name in _SENSITIVE_IMPORT_PREFIXES
+        or any(name.startswith(prefix + ".") for prefix in _SENSITIVE_IMPORT_PREFIXES)
+    )
+
+
+def _sensitive_import_reason(code: str) -> str | None:
+    """导入注册表 / DLL / 网络模块 → 返回证据，交由判定器结合用户意图裁决。"""
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
+        return None
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if _is_sensitive_module_name(alias.name):
+                    return f"导入了敏感模块 {alias.name}（系统/网络访问）"
+        elif isinstance(node, ast.ImportFrom):
+            module = node.module or ""
+            if _is_sensitive_module_name(module):
+                return f"导入了敏感模块 {module}（系统/网络访问）"
+            targets = _SENSITIVE_IMPORT_FROM.get(module)
+            if targets:
+                for alias in node.names:
+                    if alias.name in targets:
+                        return f"导入了敏感模块 {module}.{alias.name}（系统/网络访问）"
+    return None
+
+
+def _subprocess_executable(node: ast.Call) -> str:
+    """提取 subprocess 首参里的可执行文件名（支持字符串与 list/tuple 字面量）。"""
+    if not node.args:
+        return ""
+    arg = node.args[0]
+    if isinstance(arg, (ast.List, ast.Tuple)) and arg.elts:
+        arg = arg.elts[0]
+    if not isinstance(arg, ast.Constant) or not isinstance(arg.value, str):
+        return ""
+    words = arg.value.strip().split()
+    if not words:
+        return ""
+    head = words[0].replace("\\", "/").rsplit("/", 1)[-1].lower()
+    return head[:-4] if head.endswith(".exe") else head
+
 
 def analyze_python_code(code: str) -> list[dict]:
     """AST 静态分析：动态执行与 shell 逃逸转为判定证据（设计 §3.3.2）。
@@ -43,7 +106,12 @@ def analyze_python_code(code: str) -> list[dict]:
     except SyntaxError:
         return []
     reason = find_dynamic_exec(code)
-    return [{"id": "python-dynamic-exec", "evidence": reason}] if reason else []
+    if reason:
+        return [{"id": "python-dynamic-exec", "evidence": reason}]
+    sensitive = _sensitive_import_reason(code)
+    if sensitive:
+        return [{"id": "python-sensitive-import", "evidence": sensitive}]
+    return []
 
 
 def find_dynamic_exec(code: str) -> str | None:
@@ -176,6 +244,9 @@ def find_dynamic_exec(code: str) -> str | None:
                         strings = _string_literals(node)
                         if any(tok in s.lower() for s in strings for tok in _SHELL_TOKENS):
                             return f"subprocess 调用 {attr}() 指向 bash/pwsh 被禁止，请改用 bash/pwsh 工具"
+                        head = _subprocess_executable(node)
+                        if head in _SENSITIVE_SUBPROCESS_HEADS:
+                            return f"subprocess 调用 {attr}() 指向系统管理命令 {head}，需要权限判定"
                         break  # subprocess 非 shell 调用放行
                     if (
                         mod == "importlib"

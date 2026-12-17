@@ -23,7 +23,7 @@ DEFAULT_LEVELS_BY_PROTOCOL: dict[str, tuple[str, ...]] = {
 
 DEFAULT_LEVEL = "medium"
 
-# 连接探测 / 标题生成这类极小 max_tokens 的请求一律不携带思考参数：
+# 连接探测 / 标题生成这类极小 max_tokens 的请求不携带思考参数（显式 off 除外）：
 # 思考与正文共享输出预算，留给思考就写不出正文。
 PROBE_MAX_TOKENS = 64
 

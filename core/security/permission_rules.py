@@ -415,16 +415,35 @@ def _readonly_git_segment(tokens: list[str]) -> bool:
             return True
         return len(operands) <= 1
     if sub == "branch":
-        return not ({t.lower() for t in tokens[2:]} & {
-            "-d", "-D", "-m", "-M", "--delete", "--move", "--copy", "-c", "-C", "-f", "--force",
-        })
+        args = tokens[2:]
+        flags = {t.lower() for t in args if t.startswith("-")}
+        if flags & {
+            "-d", "-m", "--delete", "--move", "--copy", "-c", "-f", "--force",
+            "-u", "--set-upstream-to", "--unset-upstream", "--edit-description",
+            "--create-reflog", "-t", "--track",
+        }:
+            return False
+        # 列表模式（-l/--list）可带 pattern；无操作数才是查看，带分支名是创建。
+        if flags & {"-l", "--list"}:
+            return True
+        return not any(not t.startswith("-") for t in args)
     if sub == "remote":
         args = [t.lower() for t in tokens[2:]]
         if not args:
             return True
         return all(a in ("-v", "--verbose", "show", "get-url") for a in args)
     if sub == "tag":
-        return not ({t.lower() for t in tokens[2:]} & {"-d", "--delete", "-a", "-f", "--force", "-s", "--sign"})
+        args = tokens[2:]
+        flags = {t.lower() for t in args if t.startswith("-")}
+        if flags & {
+            "-d", "--delete", "-a", "--annotate", "-f", "--force", "-s", "--sign",
+            "-m", "--message", "-F", "--file", "-u", "--local-user", "--create-reflog",
+        }:
+            return False
+        # 列表模式（-l/--list）可带 pattern；带 tag 名是创建轻量 tag。
+        if flags & {"-l", "--list"}:
+            return True
+        return not any(not t.startswith("-") for t in args)
     return True
 
 
@@ -434,6 +453,17 @@ _READONLY_OPTION_DENY: dict[str, frozenset[str]] = {
     "sort": frozenset({"-o", "--output", "--compress-program"}),
     "tree": frozenset({"-o", "--output"}),
 }
+
+# 仅影响只读白名单（不参与规则生成时的 prefix 降级）：
+# git --output/--ext-diff 会写文件或拉起外部程序；date -s/--set 修改系统时间。
+_READONLY_EXTRA_OPTION_DENY: dict[str, frozenset[str]] = {
+    "git": frozenset({"--output", "--ext-diff"}),
+    "date": frozenset({"-s", "--set"}),
+}
+
+_GIT_OPTION_DRIVEN_SUBS = frozenset({
+    "diff", "log", "show", "branch", "tag", "remote", "config",
+})
 
 # 单横线长选项按整 token 精确匹配：find 的 `-iname` 里也含 `i`，
 # 不能走下面的短选项簇逻辑，否则常见只读用例会被误杀。
@@ -472,7 +502,7 @@ def _has_denied_readonly_option(head: str, tokens: list[str],
         # 脚本正文里的 w/W/e 同样是写/执行（`sed -n '/x/w out' f`）。
         # 脚本串必须按词法切出来的 token 取，`seg.split()` 会把引号里的空格切碎。
         return any(_sed_script_danger(script) for script in (args or []))
-    denied = _READONLY_OPTION_DENY.get(head)
+    denied = _READONLY_OPTION_DENY.get(head) or _READONLY_EXTRA_OPTION_DENY.get(head)
     if not denied:
         return False
     for tok in tokens[1:]:
@@ -543,6 +573,19 @@ def _has_write_redirect(seg: str) -> bool:
     return False
 
 
+def _readonly_hostname_segment(tokens: list[str]) -> bool:
+    """hostname 只看查询：无参数/查询选项放行；设置主机名、-F/--file、-b 不算只读。"""
+    for tok in tokens[1:]:
+        if not tok.startswith("-"):
+            return False  # 位置参数 = 设置主机名
+        low = tok.lower()
+        if low in ("-b", "--boot", "--file") or low.startswith("--file="):
+            return False
+        if tok.startswith("-F"):
+            return False
+    return True
+
+
 def _readonly_segment(tool: str, seg: str) -> bool:
     tokens = seg.split()
     if not tokens:
@@ -569,8 +612,14 @@ def _readonly_segment(tool: str, seg: str) -> bool:
         return True
     if head == "git":
         return _readonly_git_segment(tokens)
+    if head == "hostname":
+        return _readonly_hostname_segment(tokens)
     if head in _READONLY_PKG_SUBCOMMANDS:
         sub = _head_token(tokens[1]) if len(tokens) > 1 else ""
+        if head == "npm" and sub == "config":
+            # npm config 只读子命令：get/list/ls；set/delete/edit 等会写配置。
+            ops = [t.lower() for t in tokens[2:] if not t.startswith("-")]
+            return bool(ops) and ops[0] in ("get", "list", "ls")
         return sub in _READONLY_PKG_SUBCOMMANDS[head]
     if head in _READONLY_SIMPLE_HEADS:
         return True
@@ -652,6 +701,64 @@ def match_builtin_deny(tool: str, command: str) -> dict | None:
     return _match_builtin(builtin_deny_rules(), tool, command)
 
 
+_RM_ROOT_NOTE = "禁止递归删除系统盘根目录"
+_RM_HOME_NOTE = "禁止递归删除用户主目录"
+
+
+def _rm_target_note(operand: str) -> str | None:
+    """rm 目标是否为系统盘根 / 用户主目录（含通配与 Windows 盘根变体）。"""
+    raw = operand.strip("\"'")
+    norm = raw.replace("\\", "/")
+    while "//" in norm:
+        norm = norm.replace("//", "/")
+    if norm.endswith("/") and len(norm) > 1:
+        norm = norm.rstrip("/")
+    if norm in ("/", "/*"):
+        return _RM_ROOT_NOTE
+    if norm in ("~", "~/*"):
+        return _RM_HOME_NOTE
+    if re.fullmatch(r"[A-Za-z]:/?\*?", norm):
+        return _RM_ROOT_NOTE
+    return None
+
+
+def _rm_root_deny_note(seg: str) -> str | None:
+    """归一化识别 `rm -fr /`、`rm -r -f /`、`rm -rf / --no-preserve-root` 等。"""
+    tokens = seg.split()
+    if not tokens or _head_token(tokens[0]) != "rm":
+        return None
+    recursive = False
+    force = False
+    options_done = False
+    operands: list[str] = []
+    for tok in tokens[1:]:
+        if not options_done and tok == "--":
+            options_done = True
+            continue
+        if not options_done and tok.startswith("--"):
+            low = tok.lower()
+            if low == "--recursive":
+                recursive = True
+            elif low == "--force":
+                force = True
+            continue
+        if not options_done and tok.startswith("-") and tok != "-":
+            flags = tok[1:]
+            if "r" in flags or "R" in flags:
+                recursive = True
+            if "f" in flags:
+                force = True
+            continue
+        operands.append(tok)
+    if not (recursive and force):
+        return None
+    for operand in operands:
+        note = _rm_target_note(operand)
+        if note:
+            return note
+    return None
+
+
 def _match_builtin(rules: list[dict], tool: str, command: str) -> dict | None:
     """内置 deny 匹配：命令段级（exact 整条或整段）。"""
     mode = "pwsh" if tool == "pwsh" else "bash"
@@ -659,15 +766,27 @@ def _match_builtin(rules: list[dict], tool: str, command: str) -> dict | None:
     if not canon:
         return None
     segments = [canonical_text(s) for s in _split_command(command, mode) if canonical_text(s)]
+    rm_notes = [_rm_root_deny_note(seg) for seg in segments]
     for rule in rules:
         match = rule["match"]
         if match["type"] == "exact":
-            if canonical_text(match["value"]) == canon or canonical_text(match["value"]) in segments:
+            value = canonical_text(match["value"])
+            if value == canon or value in segments:
+                return rule
+            # rm 根目录/主目录规则按归一化后的标志与目标匹配。
+            if value.startswith("rm ") and rule.get("note") in rm_notes:
                 return rule
         elif match["type"] == "prefix":
             value = canonical_text(match["value"])
-            if any(seg == value or seg.startswith(value + " ") for seg in segments):
-                return rule
+            value_l = value.lower()
+            for seg in segments:
+                seg_l = seg.lower()
+                if seg_l == value_l or seg_l.startswith(value_l + " "):
+                    return rule
+                if value_l == "mkfs":
+                    head = _head_token(seg.split()[0])
+                    if head.startswith("mkfs."):
+                        return rule
         else:
             for seg in segments:
                 if _glob_match(match["value"], seg.split()):
@@ -734,6 +853,8 @@ def _segment_match(segment: str) -> dict | None:
         head in _READONLY_EXACT_DENY
         or head in _READONLY_OPTION_DENY
         or head == "sed"
+        or (head == "git" and _head_token(tokens[1]) in _GIT_OPTION_DRIVEN_SUBS
+            if len(tokens) > 1 else False)
     )
     if (
         option_driven

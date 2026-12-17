@@ -159,11 +159,16 @@ class PermissionResolver:
         省略且 tool 是 shell 时，按命令文本自行提取一次，保证所有调用方
         （含直接调裁决器的代码）读侧口径一致。
         """
+        tool = tool or "*"
+        command = command or ""
+        # 内置 deny 是硬性保护：权限系统关闭（enabled=false）时仍生效。
+        if tool in ("bash", "pwsh"):
+            builtin = match_builtin_deny(tool, command)
+            if builtin:
+                return PermissionVerdict("deny", builtin.get("note", "命中内置保护规则"), builtin)
         if not self.config.enabled:
             return PermissionVerdict("allow", "权限系统已关闭")
 
-        tool = tool or "*"
-        command = command or ""
         targets = list(targets or [])
         findings = list(findings or [])
         if read_targets is None and tool in ("bash", "pwsh"):
@@ -177,16 +182,13 @@ class PermissionResolver:
                 read_targets = []
         targets = targets + list(read_targets or [])
 
-        # 内置 deny（仅命令文本工具；python 代码不按 shell 语法切段）
-        if tool in ("bash", "pwsh"):
-            builtin = match_builtin_deny(tool, command)
-            if builtin:
-                return PermissionVerdict("deny", builtin.get("note", "命中内置保护规则"), builtin)
-            # 引号/here-doc 未闭合时无法可靠分段，不能落到默认 allow；交给用户确认。
-            if not shell_parse_ok(command, "pwsh" if tool == "pwsh" else "bash"):
-                return PermissionVerdict(
-                    "ask", "命令包含未闭合的引号或 here-doc，无法安全判断", None
-                )
+        # 引号/here-doc 未闭合时无法可靠分段，不能落到默认 allow；交给用户确认。
+        if tool in ("bash", "pwsh") and not shell_parse_ok(
+            command, "pwsh" if tool == "pwsh" else "bash"
+        ):
+            return PermissionVerdict(
+                "ask", "命令包含未闭合的引号或 here-doc，无法安全判断", None
+            )
 
         verdict: PermissionVerdict | None = None
         if self.rules is not None:

@@ -151,6 +151,15 @@ def test_redact_messages_blocks_and_no_mutation(tmp_path):
     assert msg.content[0] is text
 
 
+def test_redact_preserves_cache_breakpoint(tmp_path):
+    _rules(tmp_path, [("朱雀计划", "某项目")])
+    msg = Message(role="user", content=[TextBlock(text="朱雀计划", cache_breakpoint=True)])
+    messages, _ = redact_messages([msg], "", tmp_path)
+    block = messages[0].content[0]
+    assert block.text == "某项目"
+    assert block.cache_breakpoint is True
+
+
 def test_redact_system_list_and_string_content(tmp_path):
     _rules(tmp_path, [("朱雀计划", "某项目")])
     messages, system = redact_messages(

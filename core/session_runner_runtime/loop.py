@@ -26,9 +26,6 @@ from core.session_runner_runtime.permission_resolution import (
     emit_resolved_permission_result,
     resolve_permission_results,
 )
-from core.session_runner_runtime.permission_resolution import (
-    should_persist_judge_decision as should_persist_judge_decision,
-)
 from core.session_runner_runtime.tool_batch import execute_tool_calls
 from core.tools.result import Await, Conclude
 
@@ -566,7 +563,7 @@ class Loop:
             on_execute=lambda names: ctx.save_progress(n, phase=phase, current_tool=names),
         )
 
-        # lite 判定分派（autonomous 无询问通道：allow 落盘并重执行，ask/deny 拒绝）
+        # 判定分派（autonomous 无询问通道：allow 重执行，ask/deny 拒绝）
         resolve_permission_results(runner, results, tool_calls, has_channel=False)
 
         tripped = False
@@ -643,7 +640,7 @@ class Loop:
         ctx.save_progress(ctx.turn_iterations, phase="running", tool_calls=len(tool_calls))
         results = execute_tool_calls(runner, tool_calls, parallel=parallel)
 
-        # lite 判定分派（设计 §3.1 ②③）：META_KEY 占位在此被替换/降级
+        # 判定分派（v2 判定器）：META_KEY 占位在此被替换/降级
         ask_permission = resolve_permission_results(
             runner, results, tool_calls,
             has_channel=bool(getattr(runner.role_cfg, "approval", False)),
@@ -661,7 +658,7 @@ class Loop:
             ctx.sync_to_session()
 
         # 合成确认卡（放在所有工具结果之后，保持消息配对正确；本批已有模型自发的
-        # 占位时顺延不合成——判定结论已缓存，模型下轮重发该命令零判定开销）
+        # 占位时顺延不合成——模型处理完占位后重发本动作会再次进入判定）
         if ask_permission and not state.external_already and not ctx.is_stopped:
             ctx.handle_permission_required(ask_permission)
             state.wait_for_external = True

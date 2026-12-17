@@ -93,6 +93,18 @@ class TestAnthropicAdapter:
         assert "thinking" not in body
         assert "output_config" not in body
 
+    def test_thinking_disabled_still_sent_for_probe_max_tokens(self):
+        """显式 off 的极小 max_tokens 请求仍发 disabled（否则网关默认开思考）。"""
+        config = ResolvedModel(
+            name="m", api_key="key", base_url="https://example.com",
+            protocol="anthropic", reasoning="off",
+        )
+        body = AnthropicAdapter(config).serialize(
+            [Message(role="user", content="hi")],
+            system="", tools=None, model="m", max_tokens=64,
+        )
+        assert body["thinking"] == {"type": "disabled"}
+
     def test_thinking_skipped_for_chat_model(self):
         """model_type='chat' 不发送任何思考参数，即使配置了 medium 档位。"""
         config = ResolvedModel(
@@ -163,6 +175,37 @@ class TestAnthropicAdapter:
         messages = [Message(role="user", content="hi")]
         body = adapter.serialize(messages, system="You are helpful", tools=None, model="claude-sonnet-4-6", max_tokens=4096)
         assert body["messages"][-1]["content"] == "hi"
+
+    def test_explicit_cache_breakpoint(self, adapter):
+        # 调用方显式标注块级断点：映射为 cache_control，且不再叠加自动消息断点
+        messages = [
+            Message(role="user", content=[
+                TextBlock(text="a"),
+                TextBlock(text="b", cache_breakpoint=True),
+            ]),
+            Message(role="assistant", content=[TextBlock(text="c")]),
+            Message(role="user", content=[TextBlock(text="d")]),
+        ]
+        body = adapter.serialize(
+            messages, system="You are helpful",
+            tools=[{"name": "read", "description": "read files"}],
+            model="claude-sonnet-4-6", max_tokens=4096,
+        )
+        first = body["messages"][0]["content"]
+        assert "cache_control" not in first[0]
+        assert first[1]["cache_control"] == {"type": "ephemeral"}
+        # 有显式断点时 messages[-3]/messages[-1] 不再自动打标
+        assert "cache_control" not in body["messages"][1]["content"][0]
+        assert "cache_control" not in body["messages"][2]["content"][0]
+        # system 与 tools 断点保留
+        assert body["system"][0]["cache_control"] == {"type": "ephemeral", "scope": "global"}
+        assert body["tools"][-1]["cache_control"] == {"type": "ephemeral"}
+
+    def test_cache_breakpoint_not_stored(self):
+        # 请求期字段不进 to_dict / from_dict
+        block = TextBlock(text="x", cache_breakpoint=True)
+        assert block.to_dict() == {"type": "text", "text": "x"}
+        assert TextBlock.from_dict({"type": "text", "text": "x"}).cache_breakpoint is False
 
     def test_backend_session_headers(self):
         """backend 预设 → 请求头按 {session_id} 展开；无会话整条省略"""
@@ -308,6 +351,18 @@ class TestOpenAIAdapter:
             system="", tools=None, model="gpt-5.1", max_tokens=64,
         )
         assert "reasoning_effort" not in body
+
+    def test_reasoning_effort_none_sent_for_probe_off(self):
+        """显式 off 的探测级请求仍发 reasoning_effort=none。"""
+        config = ResolvedModel(
+            name="gpt-5.1", api_key="sk-test-key", base_url="https://api.openai.com",
+            protocol="openai", reasoning="off",
+        )
+        body = OpenAIAdapter(config).serialize(
+            [Message(role="user", content="hi")],
+            system="", tools=None, model="gpt-5.1", max_tokens=64,
+        )
+        assert body["reasoning_effort"] == "none"
 
     def test_parse_modelscope_null_fields(self, adapter):
         """ModelScope 响应带显式 null 字段（tool_calls/function_calls、空 content），parse 不得崩。"""
@@ -467,6 +522,46 @@ class TestOpenAIAdapter:
             f"用户文本被丢弃: {result}"
 
     # --- Response parsing ---
+
+    def _cache_breakpoint_body(self, cache_control: str = "true") -> dict:
+        from core.llm.types import ImageBlock
+
+        config = ResolvedModel(
+            name="gpt-4o", api_key="sk-test-key",
+            base_url="https://api.openai.com", protocol="openai",
+            cache_control=cache_control,
+        )
+        messages = [
+            Message(role="user", content=[
+                TextBlock(text="a"),
+                TextBlock(text="b", cache_breakpoint=True),
+            ]),
+            Message(role="assistant", content=[TextBlock(text="c")]),
+            Message(role="user", content=[
+                TextBlock(text="d"),
+                ImageBlock(data="AAA", mime_type="image/png"),
+            ]),
+        ]
+        return OpenAIAdapter(config).serialize(
+            messages, system="sys", tools=None, model="gpt-4o", max_tokens=100,
+        )
+
+    def test_explicit_cache_breakpoint_mapped(self):
+        body = self._cache_breakpoint_body()
+        first = body["messages"][0]["content"]
+        assert isinstance(first, list)
+        assert "cache_control" not in first[0]
+        assert first[1]["cache_control"] == {"type": "ephemeral"}
+        # 有显式断点时不叠加最后一条消息的自动断点
+        last = body["messages"][-1]["content"]
+        assert isinstance(last, list)
+        assert "cache_control" not in last[0]
+
+    def test_explicit_cache_breakpoint_ignored_when_auto(self):
+        body = self._cache_breakpoint_body(cache_control="auto")
+        first = body["messages"][0]["content"]
+        assert isinstance(first, str)
+        assert "cache_control" not in json.dumps(body, ensure_ascii=False)
 
     def test_parse_response_text(self, adapter):
         data = {

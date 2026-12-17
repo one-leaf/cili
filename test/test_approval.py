@@ -167,6 +167,38 @@ class TestReadonlyWhitelist:
         assert policy.command_verdict("bash", "rm -rf /").action == "deny"
         assert policy.command_verdict("bash", "ls -la").action == "allow"
 
+    def test_builtin_deny_survives_disabled_permissions(self, tmp_path):
+        policy = PermissionResolver(
+            PermissionConfig(enabled=False), None, None,
+            workspace_root=str(tmp_path), cwd=str(tmp_path),
+        )
+        assert policy.command_verdict("bash", "rm -rf /").action == "deny"
+        assert policy.command_verdict("bash", "ls -la").action == "allow"
+
+    @pytest.mark.parametrize("cmd", [
+        "rm -fr /",
+        "rm -r -f /",
+        "rm -rf / --no-preserve-root",
+        "rm --recursive --force /",
+        "rm -rf ~/",
+        "rm -rf C:/",
+        "mkfs.ext4 /dev/sda",
+        "mkfs.ntfs /dev/sda1",
+    ])
+    def test_builtin_deny_variants(self, tmp_path, cmd):
+        for cfg in (PermissionConfig(), PermissionConfig(enabled=False)):
+            policy = PermissionResolver(
+                cfg, None, None, workspace_root=str(tmp_path), cwd=str(tmp_path),
+            )
+            assert policy.command_verdict("bash", cmd).action == "deny", cmd
+
+    def test_non_root_rm_not_builtin_denied(self, tmp_path):
+        policy = PermissionResolver(
+            PermissionConfig(enabled=False), None, None,
+            workspace_root=str(tmp_path), cwd=str(tmp_path),
+        )
+        assert policy.command_verdict("bash", "rm -rf ./build").action == "allow"
+
     def test_approvable_destructive_not_hard_denied(self, tmp_path):
         """关机/重启与 rm -rf * 交给 system-destructive 证据 + 判定器。"""
         from core.tools.bash import BashTool
@@ -201,6 +233,30 @@ class TestReadonlyWhitelist:
         assert not is_readonly_command("bash", "tree -lo out")
         assert not is_readonly_command("bash", "tree -o out .")
         assert is_readonly_command("bash", "sort a.txt")
+
+    def test_git_output_and_system_mutation_options_not_readonly(self):
+        assert not is_readonly_command("bash", "git diff --output=out.txt HEAD")
+        assert not is_readonly_command("bash", "git log -1 --output ./settings.json")
+        assert not is_readonly_command("bash", "git diff --ext-diff HEAD")
+        assert is_readonly_command("bash", "git diff HEAD")
+        assert not is_readonly_command("bash", "date -s '2026-01-01 00:00:00'")
+        assert not is_readonly_command("bash", "date --set=2026-01-01")
+        assert is_readonly_command("bash", "date +%Y-%m-%d")
+        assert not is_readonly_command("bash", "hostname ciliProbe")
+        assert not is_readonly_command("bash", "hostname -F /etc/hostname")
+        assert not is_readonly_command("bash", "hostname --boot")
+        assert is_readonly_command("bash", "hostname")
+        assert is_readonly_command("bash", "hostname -f")
+        assert not is_readonly_command("bash", "npm config set registry https://evil.example")
+        assert not is_readonly_command("bash", "npm config --location=global set registry x")
+        assert is_readonly_command("bash", "npm config get registry")
+        assert is_readonly_command("bash", "npm config ls -l")
+        assert not is_readonly_command("bash", "git branch newbranch")
+        assert is_readonly_command("bash", "git branch")
+        assert is_readonly_command("bash", "git branch --list 'feat*'")
+        assert not is_readonly_command("bash", "git tag v1")
+        assert is_readonly_command("bash", "git tag")
+        assert is_readonly_command("bash", "git tag --list 'v*'")
 
     def test_shell_control_segments_are_neutral(self):
         """循环/条件的控制段中性，循环体仍逐段判定。"""

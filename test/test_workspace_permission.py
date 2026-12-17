@@ -8,8 +8,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from core.config import upsert_workspace_entry
 from core.approval.permission_settings import PRESETS, PermissionConfig
+from core.config import upsert_workspace_entry
 from core.security.workspace_permission import (
     describe_workspace_permission,
     detect_preset,
@@ -113,8 +113,10 @@ def test_runtime_fields_overlay_workspace_policy(tmp_path):
     save_workspace_doc(uuid, {"preset": "strict"})
     runtime = _runtime(
         judge={"model": "dark/judge", "timeout_seconds": 20, "on_error": "deny",
-               "persist_allow": False, "cache": "none", "max_consecutive_failures": 5,
-               "intent_context": False},
+               "max_consecutive_failures": 5, "two_stage": False,
+               "stage1_threshold": 10, "block_threshold": 20,
+               "max_transcript_chars": 30000, "project_instructions": False,
+               "git_status": False},
         approval={"timeout_seconds": 120, "auto_resume": "none"},
         rules_hot_reload=False,
         default_preset="strict",
@@ -124,10 +126,51 @@ def test_runtime_fields_overlay_workspace_policy(tmp_path):
     assert cfg.judge.model == "dark/judge"
     assert cfg.judge.timeout_seconds == 20
     assert cfg.judge.on_error == "deny"
-    assert cfg.judge.cache == "none"
+    assert cfg.judge.max_consecutive_failures == 5
+    assert cfg.judge.two_stage is False
+    assert cfg.judge.stage1_threshold == 10
+    assert cfg.judge.block_threshold == 20
+    assert cfg.judge.max_transcript_chars == 30000
+    assert cfg.judge.project_instructions is False
+    assert cfg.judge.git_status is False
     assert cfg.approval.timeout_seconds == 120
     assert cfg.approval.auto_resume == "none"
     assert cfg.rules_hot_reload is False
+
+
+def test_judge_config_defaults_validation_and_retired_keys():
+    cfg = PermissionConfig.from_dict({})
+    assert cfg.judge.on_error == "deny"
+    assert cfg.judge.two_stage is True
+    assert cfg.judge.stage1_threshold == 25
+    assert cfg.judge.block_threshold == 35
+    assert cfg.judge.max_transcript_chars == 40000
+    assert cfg.judge.project_instructions is True
+    assert cfg.judge.git_status is True
+
+    legacy = PermissionConfig.from_dict({"judge": {
+        "persist_allow": False, "cache": "none", "intent_context": False,
+    }})
+    data = legacy.judge.to_dict()
+    assert "persist_allow" not in data
+    assert "cache" not in data
+    assert "intent_context" not in data
+    assert not hasattr(legacy.judge, "persist_allow")
+
+    for bad in (
+        {"stage1_threshold": 80, "block_threshold": 20},
+        {"stage1_threshold": -1, "block_threshold": 50},
+        {"stage1_threshold": 10, "block_threshold": 101},
+    ):
+        parsed = PermissionConfig.from_dict({"judge": bad}).judge
+        assert parsed.stage1_threshold == 25
+        assert parsed.block_threshold == 35
+
+    ok = PermissionConfig.from_dict({"judge": {
+        "stage1_threshold": 0, "block_threshold": 100,
+    }}).judge
+    assert ok.stage1_threshold == 0
+    assert ok.block_threshold == 100
 
 
 def test_standard_preset_values():

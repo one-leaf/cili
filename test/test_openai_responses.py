@@ -186,6 +186,13 @@ def test_serialize_reasoning_skipped_for_probe_request():
     assert "include" not in body
 
 
+def test_serialize_reasoning_none_sent_for_probe_off():
+    """显式 off 的探测级请求仍发 reasoning.effort=none。"""
+    adapter = OpenAIResponsesAdapter(make_config(reasoning="off"))
+    body = adapter.serialize([], "", None, "gpt-5.1", 64)
+    assert body["reasoning"] == {"effort": "none"}
+
+
 def test_serialize_cache_disabled_omits_prompt_cache_key():
     adapter = OpenAIResponsesAdapter(make_config(cache_control="false"))
     body = adapter.serialize([], "", None, "gpt-5.1", 100, session_id="s1")

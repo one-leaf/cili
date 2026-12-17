@@ -130,6 +130,9 @@ class AnthropicAdapter(Adapter):
                 block_dict = block_to_dict(block)
                 # Responses 的回放 item id 不属于 Anthropic wire 格式
                 block_dict.pop("item_id", None)
+                # 请求期显式缓存断点（仅用于临时构造的消息，不落盘）
+                if getattr(block, "cache_breakpoint", False) and "cache_control" not in block_dict:
+                    block_dict["cache_control"] = {"type": "ephemeral"}
                 # Convert tool_call to tool_use (Anthropic's format)
                 if block_dict.get("type") == "tool_call":
                     block_dict["type"] = "tool_use"
@@ -209,19 +212,20 @@ class AnthropicAdapter(Adapter):
           而 ``disabled`` 与 ``output_config`` 同时出现会被重新开启思考（实测）。
         - 其余档位：只发 ``output_config: {effort}``，不发 ``thinking.type``。
           兼容端点默认「省略即开思考」，与 OpenAI 的「只有 none 特殊」形态对齐。
-        - 连接探测等极小 ``max_tokens``：不携带思考参数，避免思考挤占全部输出。
+        - 连接探测等极小 ``max_tokens``：不携带思考参数，避免思考挤占全部输出；
+          但显式 ``off`` 仍发 ``disabled``（否则网关默认开思考，反而挤占输出）。
 
         ``model_type == "chat"`` 等价于 off（不携带任何思考参数）。
         """
         max_out = body.get("max_tokens")
         if getattr(self.config, "model_type", "reasoning") == "chat":
             return
-        if is_probe_request(max_out):
-            return
 
         level = resolve_level(self.config, getattr(self.config, "reasoning", None))
         if level == "off":
             body["thinking"] = {"type": "disabled"}
+            return
+        if is_probe_request(max_out):
             return
         body["output_config"] = {"effort": level}
 
@@ -294,6 +298,10 @@ class AnthropicAdapter(Adapter):
                     break
 
         # ── 消息断点：messages[-3]（稳定区尾部）+ messages[-1]（最新尾部）──
+        # 调用方已在块上显式标注断点（TextBlock.cache_breakpoint）时不再叠加自动断点，
+        # 以免超过 4 个断点上限并打乱调用方的布局。
+        if self._has_explicit_breakpoint(anthropic_messages):
+            return
         n = len(anthropic_messages)
         # messages[-3]：tool-use loop 中，这条之前的内容在多轮内稳定
         if n >= 3:
@@ -301,6 +309,18 @@ class AnthropicAdapter(Adapter):
         # messages[-1]：捕获最新上下文
         if n >= 1:
             self._mark_last_cacheable(anthropic_messages[-1])
+
+    @staticmethod
+    def _has_explicit_breakpoint(messages: list[dict[str, Any]]) -> bool:
+        """消息 content 中是否已有调用方显式标注的 cache_control 块。"""
+        for message in messages:
+            content = message.get("content")
+            if isinstance(content, list) and any(
+                isinstance(block, dict) and block.get("cache_control")
+                for block in content
+            ):
+                return True
+        return False
 
     def _mark_last_cacheable(self, message: dict[str, Any]) -> None:
         """给消息最后一个可缓存 block 打 cache_control 断点。"""

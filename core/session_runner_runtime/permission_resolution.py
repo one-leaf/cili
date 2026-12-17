@@ -1,4 +1,4 @@
-"""审批占位解析：lite 判定分派、规则落盘、重执行与结果补发。
+"""审批占位解析：判定分派、结果补发与重执行。
 
 从 Loop 移出（与循环控制无关）：Loop 只调用 ``resolve_permission_results``。
 """
@@ -7,12 +7,11 @@ from __future__ import annotations
 
 import logging
 
-from core.approval.permission_settings import PermissionConfig, get_permission_config
 from core.kernel.turn_context import as_turn_context
+from core.security.judge_prompt import HARD_RULE_SLUGS
+from core.security.permission_context import build_judge_context
 from core.security.permission_judge import JudgeDecision
-from core.security.permission_rules import build_granted_rule, implied_path_rules
 from core.security.permission_state import append_permission_audit, audit_action_fields
-from core.session.session import get_turn_user_intent, recent_user_texts
 from core.tools.permission import (
     META_KEY,
     denied_rule_text,
@@ -24,17 +23,7 @@ from core.tools.permission import (
 logger = logging.getLogger(__name__)
 
 
-def should_persist_judge_decision(decision, cfg, teen_unlocked: bool) -> bool:
-    """判定器放行后是否允许自动落盘规则：只接受低风险 + 显式建议。"""
-    return bool(
-        cfg.judge.persist_allow
-        and decision.risk == "low"
-        and decision.source == "judge"
-        and decision.suggested_rule
-        and not teen_unlocked
-    )
-
-# ── lite 判定分派（设计 §3.1 ②③） ─────────────────────────────
+# ── lite 判定分派（设计 v2 §4 / §6） ──────────────────────────
 
 def resolve_permission_results(runner, results: list[dict], tool_calls: list,
                                has_channel: bool) -> dict | None:
@@ -43,17 +32,15 @@ def resolve_permission_results(runner, results: list[dict], tool_calls: list,
     占位携带 ``verdict``：
     - deny：黑名单/内置保护 → 直接拒绝 + 审计；
     - ask：跳过判定，有通道 → 确认卡；无通道 → 拒绝；
-    - ai：调用 lite 判定器，按 allow/ask/deny 分派；allow 可落盘规则并重执行。
+    - ai：调用判定器（两态 allow/deny，失败/熔断可弹卡），allow 直接重执行；
+      主 agent 有用户通道时，SOFT block 由系统自动转审批卡（不经过模型发起），
+      HARD block（凭据外泄）与无通道会话仍直接拒绝。
     同批多条 pending 只处理第一条（单槽语义不变）。
     """
     # runner 是显式入参（可能不是 self.runner：循环内按批传入）
     ctx = as_turn_context(runner)
     judge = getattr(runner, "permission_judge", None)
-    rules = getattr(runner, "permission_rules", None)
     store = getattr(runner, "permission_store", None)
-    cfg = getattr(runner, "permission_cfg", None)
-    if cfg is None:
-        cfg = get_permission_config(runner.config) if getattr(runner, "config", None) is not None else PermissionConfig()
     from core.teen.teen_mode import get_teen_mode
 
     teen = get_teen_mode()
@@ -97,6 +84,7 @@ def resolve_permission_results(runner, results: list[dict], tool_calls: list,
         if verdict == "deny":
             result["is_error"] = True
             result["content"] = denied_rule_text(permission, permission.get("rule"))
+            result.setdefault("_meta", {})["outcome"] = "blocked-by-permissions"
             append_permission_audit(getattr(runner, "session_dir", None), "denied_rule", {
                 "decision_id": permission.get("decision_id", ""),
                 "tool": permission.get("tool", ""),
@@ -122,24 +110,20 @@ def resolve_permission_results(runner, results: list[dict], tool_calls: list,
             continue
 
         # verdict == "ai"（或旧占位未带 verdict）
-        if judge is not None and cfg.judge.intent_context:
-            intent = get_turn_user_intent(
-                getattr(runner, "session", None),
-                getattr(runner, "current_turn_id", ""),
-            )
-            permission["user_intent"] = intent or recent_user_texts(
-                getattr(runner, "messages", []))
         if judge is None:
-            decision = JudgeDecision(decision="deny", summary="", reason="判定器缺失",
-                                          source="failure", error="no judge")
+            decision = JudgeDecision(
+                decision="deny", summary="", reason="判定器缺失",
+                source="failure", error="no judge", error_kind="config_error",
+            )
         else:
-            decision = judge.decide(permission)
+            judge_ctx = build_judge_context(runner, permission, tool_calls, result)
+            decision = judge.decide(permission, judge_ctx)
         if decision.usage:
             try:
                 ctx.update_usage(
                     input_tokens=decision.usage.get("input_tokens", 0),
                     output_tokens=decision.usage.get("output_tokens", 0),
-                    api_calls=1,
+                    api_calls=decision.usage.get("api_calls", 1),
                     cache_read_tokens=decision.usage.get("cache_read_tokens", 0),
                     cache_creation_tokens=decision.usage.get("cache_creation_tokens", 0),
                     model=decision.usage.get("model", ""),
@@ -155,37 +139,26 @@ def resolve_permission_results(runner, results: list[dict], tool_calls: list,
                     f"青少年模式：高风险动作需家长逐次授权（risk={decision.risk}）",
                     decision.alternative)
                 continue
-            persistable = (
-                rules is not None
-                and should_persist_judge_decision(decision, cfg, teen_unlocked)
-            )
-            if persistable:
-                built = build_granted_rule(
-                    kind=permission.get("kind", "command"), tool=permission.get("tool", "*"),
-                    action=str(permission.get("command") or ""), decision="allow",
-                    suggested=decision.suggested_rule, granted_by="judge",
-                    summary=decision.summary, decision_id=permission.get("decision_id", ""),
-                    strict=True)
-                if built.rule:
-                    for rule in built.rules:
-                        rules.add_rule(rule)
-                    for extra in implied_path_rules(
-                            permission.get("targets") or [], "judge",
-                            permission.get("decision_id", ""), strict=True):
-                        rules.add_rule(extra)
-                    append_permission_audit(getattr(runner, "session_dir", None),
-                                            "rule_persisted", {
-                        "decision_id": permission.get("decision_id", ""),
-                        "rule_id": built.rule.get("id", ""),
-                        "match": built.rule.get("match", {}),
-                        "risk": decision.risk,
-                    })
-                elif built.reason:
-                    logger.info(f"[permission] 判定放行未落盘：{built.reason}")
             if store:
                 store.approve(permission.get("decision_id", ""),
                               str(permission.get("command") or ""),
                               kind=permission.get("kind", "command"))
+                # 会话级放行越界目标：重执行时路径门用目标自己的 decision_id
+                # 查批准（与用户批准卡同口径），否则静态越界目标会把结论抬回 ai。
+                for target in permission.get("targets") or []:
+                    if (
+                        isinstance(target, dict)
+                        and target.get("decision_id")
+                        and not target.get("inside_workspace")
+                    ):
+                        t_kind = "path:read" if target.get("op") == "read" else (
+                            "path:delete" if target.get("op") == "delete" else "path:write"
+                        )
+                        store.approve(
+                            target["decision_id"],
+                            str(target.get("raw") or ""),
+                            kind=t_kind,
+                        )
             # 原地重执行（规则/会话批准此时放行），结果替换占位
             tc = next((t for t in tool_calls if t.id == result.get("tool_use_id")), None)
             if tc is not None:
@@ -209,15 +182,38 @@ def resolve_permission_results(runner, results: list[dict], tool_calls: list,
             result["is_error"] = True
             result["content"] = "该操作需要用户确认，正在询问用户..."
             result.setdefault("_meta", {})["awaiting_approval"] = True
+        elif (
+            decision.decision == "deny"
+            and decision.source == "judge"
+            and has_channel
+            and decision.category not in HARD_RULE_SLUGS
+        ):
+            # 主 agent 有用户通道： SOFT block 由系统直接合成审批卡，交由用户
+            # 拍板；不依赖模型再调 ask_user，避免模型改写/忘记/循环。
+            permission["summary"] = decision.summary or ""
+            permission["risk"] = decision.risk or "high"
+            permission["reason"] = decision.reason
+            permission["rule_display"] = ""
+            ask_permission = permission
+            result["is_error"] = True
+            result["content"] = "该操作需要用户确认，正在询问用户..."
+            result.setdefault("_meta", {})["awaiting_approval"] = True
         else:
             result["is_error"] = True
             if decision.source == "failure":
                 result["content"] = judge_unavailable_text(permission, decision.error)
+                outcome = (
+                    "judge-parse-error"
+                    if getattr(decision, "error_kind", "") == "parse_error"
+                    else "judge-unavailable"
+                )
+                result.setdefault("_meta", {})["outcome"] = outcome
             elif decision.decision == "ask":
                 result["content"] = no_channel_text(permission, decision.summary)
             else:
                 result["content"] = judge_deny_text(permission, decision.summary,
-                                                    decision.reason, decision.alternative)
+                                                    decision.reason, "")
+                result.setdefault("_meta", {})["outcome"] = "judge-blocked"
     return ask_permission
 
 @staticmethod

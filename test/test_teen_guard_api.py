@@ -157,7 +157,7 @@ class _FakeJudge:
         self._risk = risk
         self.called = 0
 
-    def decide(self, permission):
+    def decide(self, permission, ctx=None):
         self.called += 1
         from core.security.permission_judge import JudgeDecision
 

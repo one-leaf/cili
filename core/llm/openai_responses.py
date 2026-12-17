@@ -110,15 +110,15 @@ class OpenAIResponsesAdapter(Adapter):
 
         - ``off``：``effort="none"``
         - 其余档位：直传；同时请求 summary 以便界面展示思考摘要
-        - chat 模型 / 探测级请求：不携带 reasoning
+        - chat 模型 / 探测级请求：不携带 reasoning（显式 off 例外，仍发 none）
         """
         if getattr(self.config, "model_type", "reasoning") == "chat":
-            return
-        if is_probe_request(max_tokens):
             return
         level = resolve_level(self.config, getattr(self.config, "reasoning", None))
         if level == "off":
             body["reasoning"] = {"effort": "none"}
+            return
+        if is_probe_request(max_tokens):
             return
         body["reasoning"] = {"effort": level, "summary": "auto"}
         # store=false 时必须显式索取加密思考内容，才能在下一轮原样回传

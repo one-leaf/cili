@@ -363,7 +363,7 @@ def _redact_message(msg: Any, rules: SensitiveRules) -> Any:
     for block in content:
         if isinstance(block, TextBlock):
             new_text = rules.replace_text(block.text)
-            new_block = block if new_text == block.text else TextBlock(text=new_text)
+            new_block = block if new_text == block.text else dc_replace(block, text=new_text)
         elif isinstance(block, ToolResultBlock):
             if isinstance(block.content, str):
                 new_text = rules.replace_text(block.content)

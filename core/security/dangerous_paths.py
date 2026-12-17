@@ -47,8 +47,12 @@ def dangerous_path_reason(resolved: str | None) -> str | None:
         if name == ".cili":
             # 只看紧邻的子段：.cili/<子目录>；.cili 下直接放的配置文件（如
             # approval_rules.json）没有子目录，下一段就是文件名，同样保护。
+            # 豁免目录只跳过这一段，继续扫描后面的嵌套敏感路径（如
+            # .cili/tmp/x/.git/config 不能因为前缀是 .cili/tmp 就放行）。
             nxt = lowered[idx + 1] if idx + 1 < len(lowered) else ""
-            return None if nxt in _CILI_EXEMPT else "cili 工作区数据（审批规则/技能/会话）"
+            if nxt in _CILI_EXEMPT:
+                continue
+            return "cili 工作区数据（审批规则/技能/会话）"
         if name in DANGEROUS_DIRS:
             return f"版本库/IDE 配置目录 {parts[idx]}"
         if name in DANGEROUS_FILES:

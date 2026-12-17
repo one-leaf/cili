@@ -24,6 +24,11 @@ class TestReason:
         ("C:/ws/.idea/workspace.xml", "IDE 配置目录"),
         ("C:/ws/.cili/approval_rules.json", "cili 工作区数据"),
         ("C:/ws/.cili/skills/x/skill.md", "cili 工作区数据"),
+        # 豁免目录内的嵌套敏感路径不能因前缀 .cili/tmp 被跳过
+        ("C:/ws/.cili/tmp/x/.git/config", "版本库"),
+        ("C:/ws/.cili/tmp/x/.cili/approval_rules.json", "cili 工作区数据"),
+        ("C:/ws/.cili/tmp/x/.bashrc", "启动脚本"),
+        ("C:/ws/.cili/cache/y/.vscode/settings.json", "IDE 配置目录"),
     ])
     def test_hits(self, path, fragment):
         reason = dangerous_path_reason(path)

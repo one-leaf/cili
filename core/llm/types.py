@@ -28,6 +28,8 @@ class TextBlock:
     """Plain text visible to the end user."""
 
     text: str = ""
+    # 请求期显式缓存断点：不落盘、不进 to_dict；适配器据此在 wire block 上加 cache_control
+    cache_breakpoint: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         """Convert to dict for serialization."""

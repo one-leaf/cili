@@ -33,6 +33,8 @@ class _MsgParts:
     """单条消息 content blocks 的分类结果，供 _convert_message 各分支消费。"""
 
     text: list[str] = field(default_factory=list)
+    # 与 text 平行的显式缓存断点标记（来自 TextBlock.cache_breakpoint）
+    text_bp: list[bool] = field(default_factory=list)
     # Anthropic thinking 块（含 signature / redacted），供 thinking_blocks 原样回传
     reasoning: list[dict[str, Any]] = field(default_factory=list)
     tool_calls: list[dict[str, Any]] = field(default_factory=list)
@@ -127,23 +129,23 @@ class OpenAIAdapter(Adapter):
             # Include any text from the original message
             out.append({
                 "role": "user",
-                "content": self._build_user_content("\n".join(parts.text), images_from_tools),
+                "content": self._build_user_content(self._text_payload(parts), images_from_tools),
             })
         # User message with images (from paste) — multimodal content
         elif parts.images and role == "user":
             out.append({
                 "role": "user",
-                "content": self._build_user_content("\n".join(parts.text), parts.images),
+                "content": self._build_user_content(self._text_payload(parts), parts.images),
             })
         # User message with tool results and leftover text: tool results already
         # emitted as role=tool, emit the remaining text as a user message.
         # （merge_consecutive_same_role 合并相邻 user 消息后会出现此形态，
         #  之前 text_parts 被静默丢弃，用户问话不发模型）
         elif parts.tool_results and parts.text and role == "user":
-            out.append({"role": "user", "content": "\n".join(parts.text)})
+            out.append({"role": "user", "content": self._text_payload(parts)})
         # User message with only text (no tool calls or results)
         elif not parts.tool_calls and not parts.tool_results and parts.text and role != "assistant":
-            out.append({"role": role, "content": "\n".join(parts.text)})
+            out.append({"role": role, "content": self._text_payload(parts)})
 
     def _classify_blocks(self, content: list[ContentBlock]) -> _MsgParts:
         """将 content blocks 按类型分类，供 _convert_message 各分支消费。"""
@@ -155,6 +157,7 @@ class OpenAIAdapter(Adapter):
 
             if btype == "text":
                 parts.text.append(block_dict.get("text", ""))
+                parts.text_bp.append(bool(getattr(block, "cache_breakpoint", False)))
 
             # Support both Anthropic format ("thinking") and legacy format ("reasoning")
             elif btype in ("reasoning", "thinking"):
@@ -229,7 +232,7 @@ class OpenAIAdapter(Adapter):
         msg_dict: dict[str, Any] = {"role": "assistant"}
         # OpenAI 规范：仅含 tool_calls 时 content 必须为 null（空串会被部分
         # 兼容端点拒绝）
-        content = "\n".join(parts.text)
+        content = self._text_payload(parts)
         msg_dict["content"] = content if content else None
         # CoT passback: reasoning text concatenated back to the wire.
         # Reference: deepseek-harness serializeAssistant() — required on
@@ -297,10 +300,26 @@ class OpenAIAdapter(Adapter):
 
         return images_from_tools
 
-    def _build_user_content(self, text: str, images: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    def _text_payload(self, parts: _MsgParts) -> str | list[dict[str, Any]]:
+        """文本块 → wire content；启用 cache_control 且带显式断点时保持分块。"""
+        if self.cache_enabled and any(parts.text_bp):
+            blocks: list[dict[str, Any]] = []
+            for text, bp in zip(parts.text, parts.text_bp):
+                item: dict[str, Any] = {"type": "text", "text": text}
+                if bp:
+                    item["cache_control"] = {"type": "ephemeral"}
+                blocks.append(item)
+            return blocks
+        return "\n".join(parts.text)
+
+    def _build_user_content(
+        self, text: str | list[dict[str, Any]], images: list[dict[str, Any]],
+    ) -> list[dict[str, Any]]:
         """组装 user 多模态 content：可选文本 + 图片列表。"""
         user_content: list[dict[str, Any]] = []
-        if text:
+        if isinstance(text, list):
+            user_content.extend(text)
+        elif text:
             user_content.append({"type": "text", "text": text})
         user_content.extend(images)
         return user_content
@@ -384,6 +403,10 @@ class OpenAIAdapter(Adapter):
             tools[-1] = {**tools[-1], "cache_control": {"type": "ephemeral"}}
             body["tools"] = tools
 
+        # 调用方已在块上显式标注断点时不再叠加自动尾块断点
+        if self._has_explicit_breakpoint(openai_messages):
+            return
+
         # messages 最后一条的最后一个 text content 加 cache_control
         if openai_messages:
             last_msg = openai_messages[-1]
@@ -394,6 +417,18 @@ class OpenAIAdapter(Adapter):
                     if content[i].get("type") == "text":
                         content[i]["cache_control"] = {"type": "ephemeral"}
                         break
+
+    @staticmethod
+    def _has_explicit_breakpoint(messages: list[dict[str, Any]]) -> bool:
+        """消息 content 中是否已有调用方显式标注的 cache_control 块。"""
+        for message in messages:
+            content = message.get("content")
+            if isinstance(content, list) and any(
+                isinstance(block, dict) and block.get("cache_control")
+                for block in content
+            ):
+                return True
+        return False
 
     def serialize(
         self,
@@ -427,13 +462,14 @@ class OpenAIAdapter(Adapter):
             body["system"] = sys_list
 
         # 思考档位：只有 off 特殊（"none"），其余直传 effort。
-        # chat 模型（非推理模型）与探测级请求不携带 reasoning_effort。
-        if (
-            getattr(self.config, "model_type", "reasoning") != "chat"
-            and not is_probe_request(max_tokens)
-        ):
+        # chat 模型（非推理模型）不携带 reasoning_effort；探测级请求省略非 off 档位，
+        # 但显式 off 仍发 "none"（否则端点默认开思考，挤占极小输出预算）。
+        if getattr(self.config, "model_type", "reasoning") != "chat":
             level = resolve_level(self.config, getattr(self.config, "reasoning", None))
-            body["reasoning_effort"] = "none" if level == "off" else level
+            if level == "off":
+                body["reasoning_effort"] = "none"
+            elif not is_probe_request(max_tokens):
+                body["reasoning_effort"] = level
 
         if tools:
             body["tools"] = self._convert_tools(tools)
