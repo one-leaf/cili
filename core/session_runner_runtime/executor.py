@@ -158,6 +158,9 @@ class TurnExecutor:
         self.runner = runner
         # 复用宿主持有的契约实例：测试/循环/执行器钉住同一个对象
         self.ctx = as_turn_context(runner)
+        # 本轮已广播过 tool_use 的 tool_use_id：权限判定放行后会原地重执行同一
+        # 调用，不能再次 on_tool_call（否则前端重复画调用卡、IM 端重复计数）
+        self._announced_tool_ids: set[str] = set()
 
     # ========== 输出（收口 sink 调用点） ==========
     #
@@ -193,6 +196,7 @@ class TurnExecutor:
         from core.session_runner_runtime import hooks_bridge
         from core.session_runner_runtime.events import flush_pending_system_events
 
+        self._announced_tool_ids.clear()
         flush_pending_system_events(self.runner)
         self.ctx.check_and_compress()
         spec = hooks_bridge.waterfall(
@@ -529,8 +533,10 @@ class TurnExecutor:
         tool_use_id: str, output_filename: str,
     ):
         """通知开始并执行工具，返回 (result, elapsed, output_filename)。"""
-        # Notify callback
-        self.runner.sink.on_tool_call(name, input_data, tool_use_id)
+        # Notify callback（同一 tool_use 只广播一次：权限放行重执行时跳过）
+        if tool_use_id not in self._announced_tool_ids:
+            self._announced_tool_ids.add(tool_use_id)
+            self.runner.sink.on_tool_call(name, input_data, tool_use_id)
 
         # Execute tool
         start_time = time.perf_counter()

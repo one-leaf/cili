@@ -373,3 +373,29 @@ def test_autonomous_exec_uses_session_store(tmp_path):
     assert data["status"] == "completed"
     assert data["task"] == "测试任务"
     assert any(m["content"] == "hello" for m in data["messages"])
+
+
+class TestToolCallAnnounce:
+    def test_reexecute_same_tool_use_id_announces_once(self, tmp_path):
+        """权限判定放行后的原地重执行复用同一 tool_use_id，不重复广播 on_tool_call。"""
+        from types import SimpleNamespace
+
+        from core.output_sink import OutputSink
+
+        class _ShellTool(_FakeTool):
+            name = "fake_shell"
+
+        announced: list[str] = []
+        session_dir = tmp_path / "sessions" / "s"
+        session_dir.mkdir(parents=True)
+        fake = SimpleNamespace(
+            tools=[_ShellTool()],
+            session_dir=session_dir,
+            cwd=str(tmp_path),
+            sink=OutputSink(on_tool_call=lambda name, inp, tid: announced.append(tid)),
+        )
+        executor = TurnExecutor(fake)
+        executor.execute_tool("fake_shell", {}, "tu1")
+        executor.execute_tool("fake_shell", {}, "tu1")   # 权限放行后原地重执行
+
+        assert announced == ["tu1"]
