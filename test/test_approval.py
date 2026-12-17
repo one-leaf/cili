@@ -494,7 +494,8 @@ class TestRuleGeneration:
 
     def test_root_or_home_path_rule_rejected(self):
         """盘根 / home 级路径 allow 等于全盘放行，记住与隐含派生都不能落盘。"""
-        for action in ("E:\\a.txt", "C:\\Users\\wangp\\x.txt"):
+        home_file = os.path.join(os.path.expanduser("~"), "x.txt")
+        for action in ("E:\\a.txt", home_file):
             result = build_granted_rule(
                 kind="path:write", tool="*", action=action, granted_by="user")
             assert result.rule is None

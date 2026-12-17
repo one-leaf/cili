@@ -419,9 +419,13 @@ class GrepTool(ShellMixin, Tool):
 
         # stderr 与 stdout 合并输出：grep 的诊断（路径不存在/权限/非法正则）以
         # "grep: ..." 开头，须与真实匹配文件行区分开——全为诊断时报错（由调用方
-        # 捕获转成错误结果），否则静默丢弃
+        # 捕获转成错误结果），否则静默丢弃。新版 GNU grep 的 warning（如
+        # "grep: warning: stray \ before d"）不是失败，不能当错误抛出。
         lines = [line for line in result.output.strip().split('\n') if line]
-        diagnostics = [line for line in lines if line.startswith("grep:")]
+        diagnostics = [
+            line for line in lines
+            if line.startswith("grep:") and not line.startswith("grep: warning:")
+        ]
         files = [line for line in lines if not line.startswith("grep:")]
         if not files and diagnostics:
             raise ValueError("; ".join(diagnostics))

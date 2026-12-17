@@ -433,7 +433,9 @@ class TestAskUserDirectInput:
         assert store.pending is None
         assert not (tmp_path / "permission_rules.json").exists()
 
-    def test_send_message_resumes_ask_user_with_other_answer(self, monkeypatch, tmp_path):
+    def test_send_message_resumes_ask_user_with_other_answer(
+        self, monkeypatch, tmp_path, config,
+    ):
         """send_message 检测到待回答 ask_user 时：注入输入为"其他"答案并 resume，
         不调用 agent.run、不追加新 user message；关闭卡片事件走 EventBus。"""
         import asyncio
@@ -464,6 +466,8 @@ class TestAskUserDirectInput:
             return agent
 
         monkeypatch.setattr(web_api, "_get_or_create_runner", fake_get_agent)
+        # CI 无 setting.json；伪造 runner 无 config，注入测试配置供 load_config 兜底
+        monkeypatch.setattr(web_api, "load_config", lambda: config)
         monkeypatch.setattr("core.memory.memory_service.memory_enabled", lambda *a: False)
         monkeypatch.setattr(
             web_api, "start_turn",
@@ -513,7 +517,7 @@ class TestSendMessageAck:
 
         monkeypatch.setattr(module, "start_turn", fake_start)
 
-    def test_ack_and_web_interface(self, monkeypatch):
+    def test_ack_and_web_interface(self, monkeypatch, config):
         import asyncio
 
         from core.output_sink import OutputSink
@@ -536,6 +540,8 @@ class TestSendMessageAck:
             return agent
 
         monkeypatch.setattr(web_api, "_get_or_create_runner", fake_get_agent)
+        # CI 无 setting.json；伪造 runner 无 config，注入测试配置供 load_config 兜底
+        monkeypatch.setattr(web_api, "load_config", lambda: config)
         monkeypatch.setattr("core.memory.memory_service.memory_enabled", lambda *a: False)
         self._sync_start(monkeypatch, web_api)
 

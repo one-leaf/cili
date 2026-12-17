@@ -271,6 +271,21 @@ class TestGrepToolBoundary:
         assert result.error is False
         assert result.output == "No matches found."
 
+    def test_grep_warning_only_is_not_error(self, grep_tool, test_workspace, monkeypatch):
+        """新版 GNU grep 的 warning 诊断不应让"无匹配"变成错误。"""
+        test_file = os.path.join(test_workspace, "warn.txt")
+        with open(test_file, "w") as f:
+            f.write("test-123-456\n")
+
+        monkeypatch.setattr(
+            grep_tool, "_run_bash",
+            lambda *a, **k: ToolResult(
+                "grep: warning: stray \\ before d\n", meta={"exit_code": 0}),
+        )
+        result = grep_tool.execute(pattern=r"\\d+", path="warn.txt")
+        assert result.error is False
+        assert result.output == "No matches found."
+
     def test_grep_path_not_exists(self, grep_tool, test_workspace):
         """路径不存在时返回明确的错误信息，而非空输出（前端显示"[工具输出文件路径缺失]"）。
 

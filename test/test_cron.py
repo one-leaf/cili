@@ -850,10 +850,12 @@ class TestCopyNaming:
 
 
 class TestCronExecutor:
-    def test_get_runner_creates_session_runner(self, cron_env):
+    def test_get_runner_creates_session_runner(self, cron_env, config, monkeypatch):
         """回归 D1：_get_runner 必须真正构造 SessionRunner，而不是被 NameError 吞成 None。"""
         from core.cron import executor as executor_mod
 
+        # CI 无 setting.json；注入测试配置避免 load_config() 找不到模型 provider
+        monkeypatch.setattr(executor_mod, "load_config", lambda: config)
         ws = cron_env["workspace_uuid"]
         runner = executor_mod._get_runner(ws)
         try:
