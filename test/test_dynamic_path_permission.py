@@ -89,11 +89,14 @@ def test_command_verdict_honors_dynamic_target_approval(tmp_path):
     )
     store.approve(did, target.raw, kind="path:write")
 
+    verdict = policy.command_verdict("bash", code, [target])
+    assert verdict.action == "allow"
+    # 路径批准只覆盖该路径，不能吞掉命令级静态证据
     verdict = policy.command_verdict(
         "bash", code, [target],
         [{"id": "python-dynamic-exec", "evidence": "exec"}],
     )
-    assert verdict.action == "allow"
+    assert verdict.action == "ai"
 
 
 def test_command_approval_covers_opaque_shell_targets(tmp_path):

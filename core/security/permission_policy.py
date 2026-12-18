@@ -245,7 +245,11 @@ class PermissionResolver:
         if store_hit:
             return PermissionVerdict("allow", "会话已批准", approved=True)
         if verdict is not None and verdict.action == "allow":
-            return verdict
+            # 安全区/路径放行不能吞掉命令级静态证据：有 findings 且非显式批准
+            # （命令规则/会话批准）时继续走默认策略，避免 `echo $(rm -rf /) > 区内文件`
+            # 这类命令被区内写目标直接带过。
+            if not findings or explicit_allow:
+                return verdict
 
         # 内置只读白名单
         has_write_target = any(getattr(t, "op", "") in ("write", "delete") for t in targets)

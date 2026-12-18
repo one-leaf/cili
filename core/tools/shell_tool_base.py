@@ -12,6 +12,7 @@ import re
 from typing import Any
 
 from core.fs_utils import is_path_within
+from core.security.command_lexer import extract_substitutions, strip_heredoc_bodies
 from core.security.path_target import OP_WRITE, PathTarget
 from core.security.permission_rules import is_readonly_command
 from core.security.shell_targets import (
@@ -158,6 +159,41 @@ class ShellToolBase(ShellMixin, BackgroundMixin, Tool):
                 findings.append({"id": constraint_id, "evidence": label})
         return findings
 
+    def _collect_substitution_evidence(self, command: str, initial_dir: str,
+                                       _depth: int = 0, _seen: set | None = None):
+        """命令替换（``$(...)`` / 反引号）内部也是可执行命令：递归提取证据。"""
+        if _depth >= 8:
+            return [], [], []
+        from core.security.shell_python import analyze_shell_python
+
+        mode = self.shell_kind
+        seen = _seen if _seen is not None else set()
+        targets: list[PathTarget] = []
+        read_targets: list[PathTarget] = []
+        findings: list[dict] = []
+        for sub in extract_substitutions(command, mode):
+            if not sub.strip():
+                continue
+            sub_py = analyze_shell_python(sub, mode, self.cwd, initial_dir)
+            scan = strip_heredoc_bodies(sub_py.sanitized_command or sub, mode)
+            targets.extend(collect_shell_targets(
+                scan, mode, cwd=self.cwd, initial_dir=initial_dir))
+            targets.extend(sub_py.targets)
+            read_targets.extend(collect_shell_read_targets(
+                scan, mode, cwd=self.cwd, initial_dir=initial_dir))
+            read_targets.extend(sub_py.read_targets)
+            for finding in self.collect_command_findings(scan) + list(sub_py.findings):
+                key = (finding.get("id"), finding.get("evidence"))
+                if key not in seen:
+                    seen.add(key)
+                    findings.append(finding)
+            t2, r2, f2 = self._collect_substitution_evidence(
+                sub, initial_dir, _depth + 1, seen)
+            targets.extend(t2)
+            read_targets.extend(r2)
+            findings.extend(f2)
+        return targets, read_targets, findings
+
     def execute(
         self,
         action: str | None = None,
@@ -199,7 +235,7 @@ class ShellToolBase(ShellMixin, BackgroundMixin, Tool):
         from core.security.shell_python import analyze_shell_python
 
         py = analyze_shell_python(command, self.shell_kind, self.cwd, initial_dir)
-        scan_command = py.sanitized_command or command
+        scan_command = strip_heredoc_bodies(py.sanitized_command or command, self.shell_kind)
 
         # 与旧 python 工具 read fence 对齐：脚本路径用相对 `..` 跳出工作区时硬拒。
         root = os.path.realpath(self.cwd)
@@ -226,6 +262,20 @@ class ShellToolBase(ShellMixin, BackgroundMixin, Tool):
             scan_command, self.shell_kind, cwd=self.cwd, initial_dir=initial_dir,
         ) + list(py.read_targets)
         findings = self.collect_command_findings(scan_command) + list(py.findings)
+        sub_targets, sub_reads, sub_findings = self._collect_substitution_evidence(
+            command, initial_dir,
+        )
+        targets += sub_targets
+        read_targets += sub_reads
+        seen_findings: set = set()
+        merged_findings: list[dict] = []
+        for finding in findings + sub_findings:
+            key = (finding.get("id"), finding.get("evidence"))
+            if key in seen_findings:
+                continue
+            seen_findings.add(key)
+            merged_findings.append(finding)
+        findings = merged_findings
         gate = self._gate().command_intent(
             self.name, command, targets=targets, findings=findings, decision_id=did,
             read_targets=read_targets, script_analysis=py,

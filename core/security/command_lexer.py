@@ -299,6 +299,372 @@ def shell_parse_ok(command: str, mode: str) -> bool:
     return _split_segments_checked(command, mode)[1]
 
 
+def _heredoc_span(command: str, i: int, doc: _HereDoc) -> tuple[int, int, bool]:
+    """从 i 起定位 here-doc 正文终点：返回 (正文结束下标, 定界符行之后下标, 是否找到)。
+
+    与 ``_consume_heredoc`` 不同，正文长度按原文字符计（``<<-`` 去掉前导 tab
+    的体文本长度不等于原文跨度）。
+    """
+    n = len(command)
+    while i < n:
+        newline = command.find("\n", i)
+        end_line = newline if newline != -1 else n
+        line = command[i:end_line]
+        check = line.lstrip("\t") if doc.strip_tabs else line
+        if check.endswith("\r"):
+            check = check[:-1]
+        if check == doc.delimiter:
+            return i, (newline + 1 if newline != -1 else n), True
+        if newline == -1:
+            break
+        i = newline + 1
+    return n, n, False
+
+
+def _heredoc_regions(command: str, mode: str) -> list[tuple[int, int, bool]]:
+    """返回 here-doc 正文区间 ``(start, end, quoted)``（仅 bash）。
+
+    与 ``split_segments_detail`` 共用同一套扫描状态（引号/括号/续行/注释）；
+    ``end`` 指向结束定界符行首。未闭合时区间延伸到命令末尾。
+    """
+    if mode != "bash" or "<<" not in command:
+        return []
+    regions: list[tuple[int, int, bool]] = []
+    pending: list[_HereDoc] = []
+    quote: str | None = None
+    depth = 0
+    at_word_start = True
+    i, n = 0, len(command)
+    while i < n:
+        c = command[i]
+        if quote is not None:
+            if c == quote:
+                quote = None
+                i += 1
+                continue
+            if c == "\\" and quote == '"' and i + 1 < n:
+                i += 2
+                continue
+            i += 1
+            continue
+        if c in "'\"":
+            quote = c
+            i += 1
+            at_word_start = False
+            continue
+        if c == "\\" and i + 1 < n:
+            nxt = command[i + 1]
+            if nxt == "\n":
+                i += 2
+                continue
+            if nxt == "\r" and i + 2 < n and command[i + 2] == "\n":
+                i += 3
+                continue
+            i += 2
+            at_word_start = False
+            continue
+        if c == "(":
+            depth += 1
+            i += 1
+            at_word_start = True
+            continue
+        if c == ")":
+            depth = max(0, depth - 1)
+            i += 1
+            at_word_start = False
+            continue
+        if depth == 0 and c == "#" and at_word_start:
+            newline = command.find("\n", i)
+            if newline == -1:
+                break
+            i = newline
+            continue
+        if depth == 0 and c in ";&|":
+            i += 1
+            at_word_start = True
+            continue
+        if depth == 0 and c in "\r\n":
+            if c == "\r" and i + 1 < n and command[i + 1] == "\n":
+                i += 2
+            else:
+                i += 1
+            at_word_start = True
+            for doc in pending:
+                start = i
+                body_end, next_i, found = _heredoc_span(command, i, doc)
+                regions.append((start, body_end, doc.quoted))
+                i = next_i
+                if not found:
+                    i = n
+                    break
+            pending = []
+            continue
+        if depth == 0 and c == "<" and i + 1 < n and command[i + 1] == "<":
+            parsed = _parse_heredoc(command, i)
+            if parsed is not None:
+                doc, j = parsed
+                pending.append(doc)
+                i = j
+                at_word_start = False
+                continue
+            i += 2
+            at_word_start = False
+            continue
+        if c.isspace():
+            i += 1
+            at_word_start = True
+            continue
+        i += 1
+        at_word_start = False
+    return regions
+
+
+def strip_heredoc_bodies(command: str, mode: str = "bash") -> str:
+    """去掉 here-doc 正文，保留命令头与定界符行。
+
+    正文不是 shell 代码：引号定界符时是纯数据，未引号定界符时只有其中的
+    命令替换会执行（由 :func:`extract_substitutions` 单独提取）。shell 级
+    证据/目标扫描必须先去正文，避免代码/文档内容误触发证据。
+    """
+    command = command or ""
+    regions = _heredoc_regions(command, mode)
+    if not regions:
+        return command
+    out: list[str] = []
+    last = 0
+    for start, end, _quoted in regions:
+        out.append(command[last:start])
+        last = end
+    out.append(command[last:])
+    return "".join(out)
+
+
+def _skip_arithmetic(text: str, start: int) -> int:
+    """``$((`` 之后：跳过算术展开到匹配的 ``))``，返回后续下标。"""
+    n = len(text)
+    depth = 2
+    i = start
+    while i < n:
+        c = text[i]
+        if c == "(":
+            depth += 1
+        elif c == ")":
+            depth -= 1
+            if depth == 0:
+                return i + 1
+        i += 1
+    return n
+
+
+def _read_paren_body(text: str, start: int, mode: str) -> tuple[str, int] | None:
+    """``$(``/``@(`` 之后：读取到匹配 ``)``，返回 (正文, 后续下标)。"""
+    n = len(text)
+    depth = 1
+    i = start
+    quote: str | None = None
+    while i < n:
+        c = text[i]
+        if quote is not None:
+            if mode == "bash" and c == "\\" and quote == '"' and i + 1 < n:
+                i += 2
+                continue
+            if c == quote:
+                if mode == "pwsh" and quote == "'" and i + 1 < n and text[i + 1] == "'":
+                    i += 2
+                    continue
+                quote = None
+            i += 1
+            continue
+        if c in "'\"":
+            quote = c
+            i += 1
+            continue
+        if mode == "bash" and c == "\\" and i + 1 < n:
+            i += 2
+            continue
+        if mode == "pwsh" and c == "`" and i + 1 < n:
+            i += 2
+            continue
+        if c == "(":
+            depth += 1
+        elif c == ")":
+            depth -= 1
+            if depth == 0:
+                return text[start:i], i + 1
+        i += 1
+    return None
+
+
+def _read_backtick_body(text: str, start: int) -> tuple[str, int] | None:
+    """bash 反引号命令替换：读取到未转义的反引号，返回 (正文, 后续下标)。"""
+    n = len(text)
+    i = start
+    buf: list[str] = []
+    while i < n:
+        c = text[i]
+        if c == "\\" and i + 1 < n:
+            nxt = text[i + 1]
+            if nxt in "`\\$":
+                buf.append(nxt)
+                i += 2
+                continue
+            buf.append(c)
+            i += 1
+            continue
+        if c == "`":
+            return "".join(buf), i + 1
+        buf.append(c)
+        i += 1
+    return None
+
+
+def _scan_heredoc_substitutions(body: str) -> list[str]:
+    """未引号定界的 here-doc 正文：只做命令替换展开，引号只是普通字符。"""
+    out: list[str] = []
+    n = len(body)
+    i = 0
+    while i < n:
+        c = body[i]
+        if c == "\\" and i + 1 < n:
+            i += 2
+            continue
+        if c == "$" and i + 1 < n and body[i + 1] == "(":
+            if i + 2 < n and body[i + 2] == "(":
+                i = _skip_arithmetic(body, i + 3)
+                continue
+            res = _read_paren_body(body, i + 2, "bash")
+            if res is None:
+                i += 2
+                continue
+            content, i = res
+            out.append(content)
+            continue
+        if c == "`":
+            res = _read_backtick_body(body, i + 1)
+            if res is None:
+                i += 1
+                continue
+            content, i = res
+            out.append(content)
+            continue
+        i += 1
+    return out
+
+
+def extract_substitutions(command: str, mode: str = "bash") -> list[str]:
+    """提取命令替换正文（bash: ``$(...)`` / 反引号；pwsh: ``$(...)`` / ``@(...)``）。
+
+    - 单引号内是字面量（bash），不提取；双引号内仍会执行，提取；
+    - ``$((...))`` 算术展开不是命令，跳过；
+    - 引号定界的 here-doc 正文是数据，跳过；未引号定界体会展开，照常提取；
+    - 返回最外层正文，嵌套内容由调用方递归处理。
+    """
+    command = command or ""
+    if not command:
+        return []
+    regions = {start: (end, quoted) for start, end, quoted in _heredoc_regions(command, mode)}
+    out: list[str] = []
+    n = len(command)
+    i = 0
+    quote: str | None = None
+    at_word_start = True
+    while i < n:
+        if i in regions:
+            end, quoted = regions.pop(i)
+            if not quoted and mode == "bash" and end > i:
+                out.extend(_scan_heredoc_substitutions(command[i:end]))
+            i = end
+            at_word_start = True
+            continue
+        c = command[i]
+        if quote == "'":
+            if c == "'":
+                if mode == "pwsh" and i + 1 < n and command[i + 1] == "'":
+                    i += 2
+                    continue
+                quote = None
+                at_word_start = False
+            i += 1
+            continue
+        if quote == '"':
+            if mode == "bash" and c == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if mode == "pwsh" and c == "`" and i + 1 < n:
+                i += 2
+                continue
+            if c == '"':
+                quote = None
+                i += 1
+                at_word_start = False
+                continue
+        else:
+            if c == "#" and at_word_start:
+                newline = command.find("\n", i)
+                if newline == -1:
+                    break
+                i = newline
+                at_word_start = True
+                continue
+            if c == "'":
+                quote = "'"
+                i += 1
+                at_word_start = False
+                continue
+            if c == '"':
+                quote = '"'
+                i += 1
+                at_word_start = False
+                continue
+            if mode == "bash" and c == "\\" and i + 1 < n:
+                i += 2
+                at_word_start = False
+                continue
+            if mode == "pwsh" and c == "`" and i + 1 < n:
+                i += 2
+                at_word_start = False
+                continue
+        if mode == "bash":
+            if c == "$" and i + 1 < n and command[i + 1] == "(":
+                if i + 2 < n and command[i + 2] == "(":
+                    i = _skip_arithmetic(command, i + 3)
+                    at_word_start = False
+                    continue
+                res = _read_paren_body(command, i + 2, mode)
+                if res is not None:
+                    content, i = res
+                    out.append(content)
+                    at_word_start = False
+                    continue
+                i += 2
+                at_word_start = False
+                continue
+            if c == "`":
+                res = _read_backtick_body(command, i + 1)
+                if res is not None:
+                    content, i = res
+                    out.append(content)
+                    at_word_start = False
+                    continue
+                i += 1
+                at_word_start = False
+                continue
+        else:
+            if c in "$@" and i + 1 < n and command[i + 1] == "(":
+                res = _read_paren_body(command, i + 2, mode)
+                if res is not None:
+                    content, i = res
+                    out.append(content)
+                    at_word_start = False
+                    continue
+                i += 2
+                at_word_start = False
+                continue
+        at_word_start = bool(c.isspace() or c in ";&|(")
+        i += 1
+    return out
+
+
 def _lex(segment: str, mode: str) -> list[_Tok]:
     """把一段命令切成 word / redir 记号，跟踪引号与动态标记。
 

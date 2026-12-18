@@ -773,8 +773,11 @@ def _match_builtin(rules: list[dict], tool: str, command: str) -> dict | None:
             value = canonical_text(match["value"])
             if value == canon or value in segments:
                 return rule
-            # rm 根目录/主目录规则按归一化后的标志与目标匹配。
-            if value.startswith("rm ") and rule.get("note") in rm_notes:
+            # rm 根目录/主目录规则按归一化后的标志与目标匹配（规则备注可能带封禁命令后缀）。
+            if value.startswith("rm ") and any(
+                rm_note and str(rule.get("note", "")).startswith(rm_note)
+                for rm_note in rm_notes
+            ):
                 return rule
         elif match["type"] == "prefix":
             value = canonical_text(match["value"])
