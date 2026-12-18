@@ -438,3 +438,89 @@ class TestChatStructuredTruncationRetry:
                 max_tokens=2000,
             )
         assert [c["max_tokens"] for c in calls] == [2000, 2000]
+
+
+class _RawStreamTransport:
+    """直接按事件列表吐 SSE 事件的假传输层（构造截断流用）。"""
+
+    def __init__(self, events):
+        self.events = events
+        self.requests = []
+
+    def stream(self, url, headers, body, stop_check=None, timeout=None):
+        yield from self.events
+
+    def with_retry(self, operation, total_timeout=None, stop_check=None,
+                   max_retries=None):
+        return operation()
+
+    def close(self):
+        pass
+
+
+class TestChatStreamTruncation:
+    """流截断判定：未收到 finish chunk 时按 usage / 内容形态区分截断与兼容。"""
+
+    @staticmethod
+    def _client(events):
+        config = ResolvedModel(
+            name="m", api_key="key", protocol="anthropic",
+            base_url="https://example.invalid",
+        )
+        c = create_llm_client(config)
+        c.transport = _RawStreamTransport(events)
+        return c
+
+    @staticmethod
+    def _reasoning_events(*, with_usage: bool, thinking: str = "mom+"):
+        events = []
+        if with_usage:
+            events.append({
+                "type": "message_start",
+                "message": {"model": "m", "usage": {"input_tokens": 12, "output_tokens": 0}},
+            })
+        events += [
+            {"type": "content_block_start", "index": 0,
+             "content_block": {"type": "thinking"}},
+            {"type": "content_block_delta", "index": 0,
+             "delta": {"type": "thinking_delta", "thinking": thinking}},
+        ]
+        return events
+
+    def test_reasoning_only_with_zero_usage_raises(self):
+        from core.llm.errors import StreamErrorEvent
+
+        c = self._client(self._reasoning_events(with_usage=False))
+        with pytest.raises(StreamErrorEvent, match="截断"):
+            c.chat_stream(messages=[Message(role="user", content="hi")], max_tokens=100)
+
+    def test_reasoning_only_with_usage_raises(self):
+        from core.llm.errors import StreamErrorEvent
+
+        c = self._client(self._reasoning_events(with_usage=True))
+        with pytest.raises(StreamErrorEvent, match="截断"):
+            c.chat_stream(messages=[Message(role="user", content="hi")], max_tokens=100)
+
+    def test_text_with_zero_usage_raises(self):
+        from core.llm.errors import StreamErrorEvent
+
+        c = self._client([
+            {"type": "content_block_start", "index": 0, "content_block": {"type": "text"}},
+            {"type": "content_block_delta", "index": 0,
+             "delta": {"type": "text_delta", "text": "hello"}},
+        ])
+        with pytest.raises(StreamErrorEvent, match="截断"):
+            c.chat_stream(messages=[Message(role="user", content="hi")], max_tokens=100)
+
+    def test_compatible_server_text_with_usage_no_finish_allowed(self):
+        """有正文且带 usage、只缺 finish chunk 的兼容服务器不被误判。"""
+        c = self._client([
+            {"type": "message_start",
+             "message": {"model": "m", "usage": {"input_tokens": 12, "output_tokens": 0}}},
+            {"type": "content_block_start", "index": 0, "content_block": {"type": "text"}},
+            {"type": "content_block_delta", "index": 0,
+             "delta": {"type": "text_delta", "text": "hello"}},
+        ])
+        response = c.chat_stream(messages=[Message(role="user", content="hi")], max_tokens=100)
+        assert response.get_text() == "hello"
+        assert response.stop_reason == ""

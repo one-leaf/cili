@@ -70,7 +70,7 @@ _RETRYABLE_429_TEXT = (
 )
 
 
-class StreamErrorEvent(Exception):
+class StreamErrorEvent(RuntimeError):
     """Raised when the SSE stream carries an error event (e.g. model overloaded).
 
     The stream's partial response must be discarded and the call treated as a

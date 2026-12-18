@@ -30,11 +30,12 @@ import httpx
 from core.config import ResolvedModel
 from core.llm.adapter import Adapter
 from core.llm.assembler import BlockAssembler
-from core.llm.errors import format_llm_error
+from core.llm.errors import StreamErrorEvent, format_llm_error
 from core.llm.transport import HttpTransport
 from core.llm.types import (
     LLMResponse,
     Message,
+    ReasoningBlock,
     StreamChunk,
     TextBlock,
     ToolCallBlock,
@@ -337,7 +338,7 @@ class LLMClient:
             LLMResponse with assembled content blocks
 
         Raises:
-            RuntimeError: 流结束后未收到 finish chunk 且无任何内容（视为失败，供上层重试）
+            StreamErrorEvent: 流结束后未收到 finish chunk 且无有效内容/usage（视为截断，供上层重试）
         """
         max_tokens = max_tokens or self.max_tokens
         messages, system = self._sensitive_view(messages, system)
@@ -394,10 +395,22 @@ class LLMClient:
             else:
                 raise
 
-        # 流结束未收到 finish chunk 且无任何内容 = 连接被静默截断，视为失败供上层重试。
-        # （有内容但缺 finish chunk 的兼容服务器不误判。）
-        if not assembler.finished and not assembler.blocks:
-            raise RuntimeError("LLM 流结束但未收到完成信号（可能被截断），请重试")
+        # 流结束未收到 finish chunk：无内容、usage 全 0、或只有残缺 reasoning
+        # 都说明连接被静默截断（例如上游思考中途断开），抛瞬态流错误供上层重试；
+        # 有正文/工具调用且带 usage 的兼容服务器不误判。
+        if not assembler.finished:
+            usage = assembler.usage
+            usage_missing = not (
+                usage.input_tokens
+                or usage.output_tokens
+                or usage.cache_read_tokens
+                or usage.cache_write_tokens
+            )
+            only_reasoning = bool(assembler.blocks) and all(
+                isinstance(block, ReasoningBlock) for block in assembler.blocks
+            )
+            if not assembler.blocks or usage_missing or only_reasoning:
+                raise StreamErrorEvent("LLM 流结束但未收到完成信号（可能被截断），请重试")
 
         # Notify about completed tool calls
         if on_tool_call:
