@@ -43,6 +43,17 @@ async def save_sensitive_words(request: SensitiveWordsRequest,
     from core.security.sensitive_words import write_config
     return write_config(ws_dir, request.model_dump())
 _TEMPLATES_DIR = project_root() / "core" / "templates" / "prompts"
+# 模板列表展示顺序：先通用 / 角色，再非开发职能，最后技术栈项目模板；未列出的按名称排在末尾
+_TEMPLATE_ORDER = (
+    "信息学奥赛",
+    "后端开发工程师", "前端开发工程师", "全栈开发工程师",
+    "架构评审员", "调试工程师", "DevOps工程师", "数据库管理员",
+    "技术文档工程师", "代码审查员", "安全审计员", "测试工程师",
+    "无障碍审计员", "Web性能审计员", "财务顾问", "金融分析师",
+    "销售顾问", "市场营销顾问", "二次元创作助手",
+    "Python项目", "FastAPI项目", "TypeScript项目", "React项目",
+    "Nextjs项目", "Go项目", "Rust项目",
+)
 class SaveInstructionsRequest(BaseModel):
     filename: str  # 文件名（AGENTS.md / CLAUDE.md 等）
     content: str
@@ -147,13 +158,16 @@ async def list_instruction_templates(workspace_uuid: str, ws_dir: Path = Depends
     """
     templates = []
     if _TEMPLATES_DIR.exists():
-        files = await asyncio.to_thread(lambda: sorted(_TEMPLATES_DIR.iterdir()))
+        rank = {name: i for i, name in enumerate(_TEMPLATE_ORDER)}
+        files = await asyncio.to_thread(lambda: sorted(
+            (f for f in _TEMPLATES_DIR.iterdir() if f.is_file() and f.suffix == ".md"),
+            key=lambda f: (rank.get(f.stem, len(rank)), f.stem),
+        ))
         for f in files:
-            if f.is_file() and f.suffix == ".md":
-                templates.append({
-                    "name": f.stem,
-                    "filename": f.name,
-                })
+            templates.append({
+                "name": f.stem,
+                "filename": f.name,
+            })
     return {"templates": templates}
 @router.get("/api/workspaces/{workspace_uuid}/instructions/templates/{template_name}")
 async def load_instruction_template(workspace_uuid: str, template_name: str, ws_dir: Path = Depends(require_workspace_data_dir)):
