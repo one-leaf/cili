@@ -504,3 +504,61 @@ class TestChatTimeoutParam:
         )
         assert captured["timeout"].read == 123.0
         assert resp.get_text() == "Hi"
+
+
+class TestTimeoutDefaultPreserved:
+    """timeout=None 时不能把 timeout=None 传给 httpx（会关掉 client 默认超时）。"""
+
+    def test_post_omits_none_timeout(self):
+        t = HttpTransport()
+        captured = {}
+
+        class FakeClient:
+            def post(self, url, **kwargs):
+                captured.update(kwargs)
+                return httpx.Response(200, json={"ok": True},
+                                      request=httpx.Request("POST", url))
+
+        original = t._client
+        t._client = FakeClient()
+        try:
+            status, _headers, data, _raw = t.post("https://example.invalid", {}, {})
+            assert status == 200 and data == {"ok": True}
+            assert "timeout" not in captured
+            t.post("https://example.invalid", {}, {}, timeout=httpx.Timeout(5.0))
+            assert captured["timeout"].read == 5.0
+        finally:
+            t._client = original
+            t.close()
+
+    def test_stream_omits_none_timeout(self):
+        t = HttpTransport()
+        captured = {}
+
+        class FakeClient:
+            def stream(self, method, url, **kwargs):
+                captured.update(kwargs)
+
+                class _Ctx:
+                    def __enter__(self):
+                        return httpx.Response(
+                            200, content=b"",
+                            request=httpx.Request(method, url),
+                        )
+
+                    def __exit__(self, *args):
+                        return False
+
+                return _Ctx()
+
+        original = t._client
+        t._client = FakeClient()
+        try:
+            list(t.stream("https://example.invalid", {}, {}))
+            assert "timeout" not in captured
+            list(t.stream("https://example.invalid", {}, {},
+                          timeout=httpx.Timeout(7.0)))
+            assert captured["timeout"].read == 7.0
+        finally:
+            t._client = original
+            t.close()

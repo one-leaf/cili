@@ -113,11 +113,14 @@ class HttpTransport:
             时不抛异常，由调用方（client.do_request）用 raw_body 构造并抛
             HTTPStatusError（保留供应商原始错误体）。
         """
+        # timeout=None 在 httpx 里表示「不设超时」（Timeout(None)），会覆盖
+        # client 默认的 connect/read 超时；null 时必须不传该参数。
+        extra = {} if timeout is None else {"timeout": timeout}
         resp = self._client.post(
             url,
             headers=headers,
             json=body,
-            timeout=timeout,
+            **extra,
         )
 
         # Parse response body；同时把原始 bytes 交给 client，错误路径不能再把
@@ -154,7 +157,9 @@ class HttpTransport:
             InterruptedError: If stop_check returns True
             StreamErrorEvent: On error events or malformed JSON (aborts the stream)
         """
-        with self._client.stream("POST", url, headers=headers, json=body, timeout=timeout) as resp:
+        # 同 post：timeout=None 会关掉 client 默认超时，未指定时不传。
+        extra = {} if timeout is None else {"timeout": timeout}
+        with self._client.stream("POST", url, headers=headers, json=body, **extra) as resp:
             if resp.status_code >= 400:
                 try:
                     error_body = resp.read().decode("utf-8", errors="replace")
