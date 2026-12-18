@@ -5905,6 +5905,10 @@ details.p-headers-panel .p-headers {
 #workspace-settings-modal .settings-status.success { color: var(--ms-ok-fg); }
 #workspace-settings-modal .settings-status.error { color: var(--ms-danger); }
 #workspace-settings-modal .settings-status.info { color: var(--primary-color); }
+/* 纯文本值行（如工作区 UUID）没有 34px 输入框占位：补上与标签相同的上内边距对齐首行 */
+#workspace-settings-modal .setting-row .control > .settings-status:first-child {
+    padding-top: 8px;
+}
 
 #workspace-settings-modal .setting-row .control { flex: 1 1 auto; max-width: 720px; }
 #workspace-settings-modal .setting-row .sensitive-check {
