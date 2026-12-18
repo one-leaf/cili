@@ -1391,6 +1391,11 @@ body {
     font-family: inherit;
     cursor: pointer;
     transition: all 0.15s;
+    /* 超长示例单行截断显示；按钮文本仍是完整内容，点击写入输入框 */
+    max-width: min(340px, 100%);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 
 .welcome-example:hover {

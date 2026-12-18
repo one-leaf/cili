@@ -6,7 +6,7 @@ const NEW_SESSION_EXAMPLES = [
     '今日有哪些新闻',
     '给电脑做一次体检',
     '小学一年级语文第一课是什么',
-    '画一张剖切的中式凉亭透视结构图，掀开屋顶能看到房梁的榫卯结构',
+    '请制作一个初冬雨夜便利店街角微缩场景，以第三人称环绕视角观察整个场景。整体是一个可以自由拖拽、旋转、缩放观看的完整三维微缩模型或小型景观，画面中没有任何 UI 界面元素。所有元素都搭建在一个完整的正方形底座上，构图紧凑、主次清晰、层次丰富，呈现小巧、精致、可收藏的展示级模型质感。要让便利店内部显得温暖、真实、充实，与室外潮湿昏暗的雨夜形成鲜明对比，整体气质应偏向安静、治愈、带一点都市夜晚孤独感但依然温暖。',
 ];
 
 // 工作流模式的示例输入：侧栏切到工作流且没打开任何工作流时展示
@@ -49,7 +49,7 @@ function workflowSessionExamples(metadata) {
 
 function examplesHtml(examples) {
     return examples
-        .map(t => `<button type="button" class="welcome-example">${t}</button>`)
+        .map(t => `<button type="button" class="welcome-example" title="${t}">${t}</button>`)
         .join('');
 }
 
