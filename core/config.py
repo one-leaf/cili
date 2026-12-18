@@ -64,7 +64,7 @@ class ResolvedModel:
     backend: str = "custom"  # 接入服务商预设键（见 core/llm/server_presets.py）
     credential: str = ""  # OAuth 凭证标识（"chatgpt-oauth:<account_id>"）；非秘密
     headers: dict[str, str] = field(default_factory=dict)  # 值支持 {session_id} 占位符
-    max_output_tokens: int = 32768  # 单次响应最大输出 token
+    max_output_tokens: int = 128000  # 单次响应最大输出 token
     max_context_tokens: int = 200000  # 上下文工作预算（压缩阈值基数）
     model_type: str = "reasoning"  # "reasoning" | "chat"：思考选项按此设置
     input: list[str] = field(default_factory=lambda: ["text", "image"])  # 输入模态，必须含 "text"
@@ -87,7 +87,7 @@ class ResolvedModel:
             backend=data.get("backend", "custom"),
             credential=str(data.get("credential", "") or ""),
             headers={str(k): str(v) for k, v in (data.get("headers") or {}).items()},
-            max_output_tokens=int(data.get("max_output_tokens", data.get("max_tokens", 32768))),
+            max_output_tokens=int(data.get("max_output_tokens", data.get("max_tokens", 128000))),
             max_context_tokens=int(data.get("max_context_tokens", 200000)),
             model_type=data.get("model_type", "reasoning"),
             input=list(data.get("input") or ["text", "image"]),
@@ -122,7 +122,7 @@ class ResolvedModel:
 class ModelSpec:
     """模型条目（provider 下 models 表的值；键为自由别名，``name`` 省略时用键名作 API 模型 ID）。"""
     name: str = ""  # 发给 API 的真实模型 ID；空 = 用键名
-    max_output_tokens: int = 32768  # 单次响应最大输出 token
+    max_output_tokens: int = 128000  # 单次响应最大输出 token
     max_context_tokens: int = 200000  # 上下文工作预算（压缩阈值基数）
     model_type: str = "reasoning"  # "reasoning" | "chat"
     input: list[str] = field(default_factory=lambda: ["text", "image"])
@@ -134,7 +134,7 @@ class ModelSpec:
     def from_dict(cls, data: dict) -> "ModelSpec":
         return cls(
             name=str(data.get("name", "")),
-            max_output_tokens=int(data.get("max_output_tokens", data.get("max_tokens", 32768))),
+            max_output_tokens=int(data.get("max_output_tokens", data.get("max_tokens", 128000))),
             max_context_tokens=int(data.get("max_context_tokens", 200000)),
             model_type=data.get("model_type", "reasoning"),
             input=list(data.get("input") or ["text", "image"]),
