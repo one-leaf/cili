@@ -354,7 +354,7 @@ function renderModelRow(key, m, iface) {
         + '<input type="text" class="p-model-key" data-model-key="' + escAttr(key) + '" value="' + escAttr(key) + '" placeholder="别名" title="别名（agents 引用它）">'
         + '<input type="text" class="p-model-name" data-model-key="' + escAttr(key) + '" value="' + escAttr(m.name) + '" placeholder="API 模型 ID（留空=用别名）">'
         + '<input type="number" class="p-model-max-output" data-model-key="' + escAttr(key) + '" value="' + (m.max_output_tokens || 128000) + '" title="max_output_tokens：单次响应最大输出 token">'
-        + '<input type="number" class="p-model-max-context" data-model-key="' + escAttr(key) + '" value="' + (m.max_context_tokens || 200000) + '" title="max_context_tokens：上下文工作预算（达到 80% 触发压缩）">'
+        + '<input type="number" class="p-model-max-context" data-model-key="' + escAttr(key) + '" value="' + (m.max_context_tokens || 320000) + '" title="max_context_tokens：上下文工作预算（达到 80% 触发压缩）">'
         + '<span class="p-model-actions">'
         + '<button type="button" class="icon-btn play p-model-test" data-model-key="' + escAttr(key) + '" title="测试连接">' + MS_ICONS.play + '</button>'
         + '<button type="button" class="icon-btn danger p-model-remove" data-model-key="' + escAttr(key) + '" title="删除模型">' + MS_ICONS.trash + '</button>'
@@ -574,7 +574,7 @@ function collectSiwcProviderConfig(card) {
         const name = row.querySelector('.p-model-name').value.trim();
         if (name) spec.name = name;
         spec.max_output_tokens = parseInt(row.querySelector('.p-model-max-output').value) || 128000;
-        spec.max_context_tokens = parseInt(row.querySelector('.p-model-max-context').value) || 200000;
+        spec.max_context_tokens = parseInt(row.querySelector('.p-model-max-context').value) || 320000;
         spec.model_type = row.querySelector('.p-model-type').value;
         spec.reasoning = row.querySelector('.p-model-reasoning').value;
         // 只回存显式声明的档位；未声明的模型保持空，继续按协议缺省集
@@ -838,7 +838,7 @@ function collectProviders() {
             const name = row.querySelector('.p-model-name').value.trim();
             if (name) spec.name = name;
             spec.max_output_tokens = parseInt(row.querySelector('.p-model-max-output').value) || 128000;
-            spec.max_context_tokens = parseInt(row.querySelector('.p-model-max-context').value) || 200000;
+            spec.max_context_tokens = parseInt(row.querySelector('.p-model-max-context').value) || 320000;
             spec.model_type = row.querySelector('.p-model-type').value;
             spec.reasoning = row.querySelector('.p-model-reasoning').value;
             // 只回存显式声明的档位；未声明的模型保持空，继续按协议缺省集
