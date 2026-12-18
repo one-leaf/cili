@@ -69,9 +69,9 @@ _MIN_PREFIX_TOTAL = 6
 # 关机/重启、`rm -rf *` 等用户可明确要求的高危操作不在此列：由
 # system-destructive 证据 + 判定器处理，批准后可以执行。
 _BUILTIN_DENY_SPECS: tuple[tuple[str, str, str], ...] = (
-    ("exact", "rm -rf /", "禁止递归删除系统盘根目录"),
-    ("exact", "rm -rf /*", "禁止递归删除系统盘根目录"),
-    ("exact", "rm -rf ~", "禁止递归删除用户主目录"),
+    ("exact", "rm -rf /", "禁止递归删除系统盘根目录（rm -rf /）"),
+    ("exact", "rm -rf /*", "禁止递归删除系统盘根目录（rm -rf /*）"),
+    ("exact", "rm -rf ~", "禁止递归删除用户主目录（rm -rf ~）"),
     ("prefix", "mkfs", "禁止格式化文件系统（mkfs）"),
     ("prefix", "format", "禁止格式化磁盘（format）"),
     ("prefix", "diskpart", "禁止磁盘分区操作（diskpart）"),
