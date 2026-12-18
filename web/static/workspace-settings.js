@@ -1,4 +1,4 @@
-// ── 工作区设置面板（基础信息 / 项目提示词 / Git / 教材页签切换）──
+// ── 工作区设置面板（基础信息 / 项目提示词 / Git 页签切换）──
 // 依赖 app.js: currentWorkspace, showToast, loadSessions 等全局。
 
 async function openWorkspaceSettings() {
@@ -26,8 +26,8 @@ async function openWorkspaceSettings() {
     const systemBadge = document.getElementById('ws-system-badge');
     if (systemBadge) systemBadge.hidden = !isSystem;
 
-    // System 工作区不适用项目提示词 / 版本管理 / 教材下载 / MCP / 敏感词
-    const systemHiddenTabs = ['ws-migration', 'ws-instructions', 'ws-git', 'ws-textbooks', 'ws-mcp', 'ws-sensitive', 'ws-permission'];
+    // System 工作区不适用项目提示词 / 版本管理 / MCP / 敏感词
+    const systemHiddenTabs = ['ws-migration', 'ws-instructions', 'ws-git', 'ws-mcp', 'ws-sensitive', 'ws-permission'];
     document.querySelectorAll('#workspace-settings-modal .settings-tab').forEach(tabBtn => {
         if (systemHiddenTabs.includes(tabBtn.dataset.tab)) {
             tabBtn.style.display = isSystem ? 'none' : '';
@@ -176,11 +176,6 @@ function switchWorkspaceSettingsTab(tabName) {
         footerSaveBtn.style.marginLeft = 'auto';
         footerSaveBtn.onclick = saveGitRemote;
         deleteBtn.style.display = 'none';
-    } else if (tabName === 'ws-textbooks') {
-        // 教材下载 tab：使用面板内按钮，隐藏底部保存/删除
-        footerSaveBtn.style.display = 'none';
-        deleteBtn.style.display = 'none';
-        initTextbookPanel();
     } else if (tabName === 'ws-mcp') {
         // MCP 服务器 tab：增删即时保存，隐藏底部保存/删除
         footerSaveBtn.style.display = 'none';

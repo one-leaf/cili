@@ -42,7 +42,6 @@ from web.routes_session_admin import router as session_admin_router
 from web.routes_skills import router as skills_router
 from web.routes_suggest import router as suggest_router
 from web.routes_teen import router as teen_router
-from web.routes_textbooks import router as textbooks_router
 from web.routes_update import router as update_router
 from web.routes_wechat import router as wechat_router
 from web.routes_workflows import router as workflows_router
@@ -236,7 +235,6 @@ app.include_router(permissions_router)
 app.include_router(org_router)
 app.include_router(update_router)
 app.include_router(teen_router)
-app.include_router(textbooks_router)
 app.include_router(cron_router)
 app.include_router(inbox_router)
 app.include_router(files_router)

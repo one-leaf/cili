@@ -6,7 +6,11 @@ import asyncio
 import base64
 import hashlib
 import hmac
+import importlib.util
 import json
+import sys
+from pathlib import Path
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -477,3 +481,68 @@ class TestWizardTextbookLaunch:
         cat, specs = asyncio.run(scenario())
         assert cat is catalog
         assert specs == []
+
+
+SCRIPT_PATH = Path(__file__).resolve().parents[1] / "core" / "skills" / "textbook" / "scripts" / "download.py"
+
+
+def _load_download_script():
+    spec = importlib.util.spec_from_file_location("textbook_download_script", SCRIPT_PATH)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+class TestSkillDownloadScript:
+    """textbook 技能下载脚本：列出匹配、启动下载、参数校验。"""
+
+    def test_list_only(self, tmp_path, monkeypatch, capsys):
+        mod = _load_download_script()
+        catalog = _catalog(_book())
+        monkeypatch.setattr(mod, "dataset_catalog", lambda: catalog)
+        monkeypatch.setattr(sys, "argv", [
+            "download.py", "--workspace", str(tmp_path),
+            "--stage", "小学", "--subject", "数学", "--list",
+        ])
+        assert mod.main() == 0
+        out = capsys.readouterr().out
+        assert "匹配到 1 本教材" in out
+        assert _book()["content_id"] in out
+        assert not (tmp_path / "教材").exists()
+
+    def test_download_runs_task(self, tmp_path, monkeypatch, capsys):
+        mod = _load_download_script()
+        catalog = _catalog(_book())
+        monkeypatch.setattr(mod, "dataset_catalog", lambda: catalog)
+        monkeypatch.setattr(mod, "copy_textbook_markdown", lambda ws, cat, books: [])
+        started = {}
+
+        class FakeManager:
+            def start(self, **kwargs):
+                started.update(kwargs)
+                async def noop():
+                    return None
+                book = kwargs["books"][0]
+                return SimpleNamespace(
+                    status="done",
+                    books={book.content_id: SimpleNamespace(
+                        status="done", title=book.title,
+                        target_path="教材/义务教育教科书·数学一年级上册.pdf", error="")},
+                    async_task=noop(),
+                )
+
+        monkeypatch.setattr(mod, "TextbookTaskManager", FakeManager)
+        monkeypatch.setattr(sys, "argv", [
+            "download.py", "--workspace", str(tmp_path), "--book", _book()["content_id"],
+        ])
+        assert mod.main() == 0
+        assert started["workspace_dir"] == tmp_path.resolve()
+        assert started["data_dir"] == tmp_path.resolve() / ".cili"
+        assert "下载状态：done" in capsys.readouterr().out
+
+    def test_requires_filter_or_book(self, tmp_path, monkeypatch, capsys):
+        mod = _load_download_script()
+        monkeypatch.setattr(mod, "dataset_catalog", lambda: _catalog(_book()))
+        monkeypatch.setattr(sys, "argv", ["download.py", "--workspace", str(tmp_path)])
+        assert mod.main() == 1
+        assert "需要指定 --book" in capsys.readouterr().err

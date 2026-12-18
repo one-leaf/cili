@@ -887,7 +887,6 @@
                 <button class="settings-tab" data-tab="ws-migration" onclick="switchWorkspaceSettingsTab('ws-migration')">数据迁移</button>
                 <button class="settings-tab" data-tab="ws-instructions" onclick="switchWorkspaceSettingsTab('ws-instructions')">项目提示词</button>
                 <button class="settings-tab" data-tab="ws-git" onclick="switchWorkspaceSettingsTab('ws-git')">版本管理</button>
-                <button class="settings-tab" data-tab="ws-textbooks" onclick="switchWorkspaceSettingsTab('ws-textbooks')">教材下载</button>
                 <button class="settings-tab" data-tab="ws-mcp" onclick="switchWorkspaceSettingsTab('ws-mcp')">MCP 服务器</button>
                 <button class="settings-tab" data-tab="ws-sensitive" onclick="switchWorkspaceSettingsTab('ws-sensitive')">敏感词</button>
                 <button class="settings-tab" data-tab="ws-permission" onclick="switchWorkspaceSettingsTab('ws-permission')">权限</button>
@@ -1041,53 +1040,6 @@
                         </div>
 
                         <div id="git-settings-status" class="settings-status"></div>
-                    </div>
-                </div>
-                <!-- 教材下载 Tab -->
-                <div class="tab-content" id="tab-ws-textbooks">
-                    <div class="settings-pane">
-                        <div class="pane-desc"><strong>教材下载</strong> — 按学段与年级匹配官方教材，勾选后下载到工作区。</div>
-
-                        <div class="settings-card">
-                            <div class="settings-card-head">
-                                <span class="title">筛选与操作</span>
-                                <span class="spacer"></span>
-                                <button type="button" id="textbook-refresh-btn" class="btn-secondary">刷新教材</button>
-                                <button type="button" id="textbook-select-all-btn" class="btn-ghost">全选</button>
-                                <button type="button" id="textbook-clear-btn" class="btn-ghost">清空</button>
-                                <button type="button" id="textbook-download-btn" class="btn-primary">下载选中教材</button>
-                                <button type="button" id="textbook-cancel-btn" class="btn-soft" style="display:none;">取消任务</button>
-                                <button type="button" id="textbook-retry-btn" class="btn-soft" style="display:none;">重试失败</button>
-                            </div>
-                            <div class="setting-row">
-                                <label for="textbook-stage">学段</label>
-                                <div class="control">
-                                    <select id="textbook-stage" style="width:200px"></select>
-                                </div>
-                            </div>
-                            <div class="setting-row" id="textbook-grade-group">
-                                <label for="textbook-grade">年级</label>
-                                <div class="control">
-                                    <select id="textbook-grade" style="width:200px"></select>
-                                </div>
-                            </div>
-                        </div>
-
-                        <div class="textbook-columns">
-                            <div class="settings-card">
-                                <div class="settings-card-head"><span class="title">科目与教材版本</span><span class="sub">勾选科目并选择版本</span></div>
-                                <div id="textbook-subjects" class="wizard-subject-list"></div>
-                            </div>
-                            <div class="settings-card">
-                                <div class="settings-card-head">
-                                    <span class="title">匹配结果</span>
-                                    <div id="textbook-summary" class="sub">勾选科目并选择版本后自动匹配教材。</div>
-                                </div>
-                                <progress id="textbook-progress" value="0" max="100" style="display:none;"></progress>
-                                <div id="textbook-task-status" class="settings-status"></div>
-                                <div id="textbook-list" class="textbook-list"><div class="textbook-empty">勾选科目并选择版本后自动匹配教材。</div></div>
-                            </div>
-                        </div>
                     </div>
                 </div>
                 <!-- MCP Servers Tab（工作区） -->
@@ -1670,7 +1622,6 @@
     <script src="/static/app.js"></script>
     <script src="/static/chat-empty-state.js"></script>
     <script src="/static/composer.js"></script>
-    <script src="/static/textbook-settings.js"></script>
     <script src="/static/workspace-wizard.js"></script>
     <script src="/static/mcp-settings.js"></script>
     <script src="/static/skills-settings.js"></script>

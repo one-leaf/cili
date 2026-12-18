@@ -1,6 +1,6 @@
 ---
 name: 教材
-description: 中小学教材知识库：1300+ 本、按章节懒加载，可查章节内容、备课、出题、对比不同版本、溯源知识点出处。Use when 用户说"教材 / 课本 / 备课 / 出题 / 哪个版本讲过 / 知识点在哪一章 / 溯源"。
+description: 中小学教材知识库：1300+ 本、按章节懒加载，可查章节内容、备课、出题、对比不同版本、溯源知识点出处，也可下载教材 PDF 到工作区。Use when 用户说"教材 / 课本 / 备课 / 出题 / 哪个版本讲过 / 知识点在哪一章 / 溯源 / 下载教材 / 下载课本"。
 roles: [master, worker]
 ---
 
@@ -17,9 +17,28 @@ roles: [master, worker]
 要「整本书的章节脉络」           → textbook_outline(book=..., chapter=all)（一次返回全部章的小节）
 已知书和章，要「内容」           → textbook_read
 不知道在哪本书，按知识点找        → textbook_search（跨书全文检索）
+要把教材文件下载到工作区          → scripts/download.py（见下节）
 ```
 
 典型链：`find → outline → read`；检索直达：`search → read`。
+
+## 下载教材到工作区
+
+用户明确要求「下载教材 / 下载课本 / 把某本教材 PDF 存到工作区」时才下载，不要主动预下载。
+
+1. 先确认书目。可按学段/学科/版本/年级/册次筛选并预览，或用 `textbook_find` 拿到 `content_id`：
+   ```bash
+   python "$SKILL_DIR/scripts/download.py" --stage 小学 --subject 数学 --edition 人教版 --grade 一年级 --list
+   ```
+2. 去掉 `--list` 执行下载（或用 `--book <content_id>` 精确指定，可重复；`--volume 上册` 限定册次）：
+   ```bash
+   python "$SKILL_DIR/scripts/download.py" --stage 小学 --subject 数学 --edition 人教版 --grade 一年级
+   ```
+   - 文件写到工作区 `教材/`：PDF 源文件（重名带版本前缀）+ 已生成的 Markdown 副本，并更新 `教材/.manifest.json`；
+   - 已存在且大小一致的文件自动跳过，`--overwrite` 强制重下；
+   - 批量或单本体积较大时，用 `bash` 的 `run_in_background=true` 运行并在结束后读输出，不要反复轮询；
+   - 退出码 0 为成功；失败时读输出里的单本原因（"需平台账号授权" 等），不要循环重试，直接告知用户；
+     部分失败时重新执行同一条命令即可，已完成的文件会自动跳过。
 
 ## 使用要点
 
