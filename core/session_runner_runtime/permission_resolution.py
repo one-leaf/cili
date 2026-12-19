@@ -35,7 +35,8 @@ def resolve_permission_results(runner, results: list[dict], tool_calls: list,
     - ai：调用判定器（两态 allow/deny，失败/熔断可弹卡），allow 直接重执行；
       主 agent 有用户通道时，SOFT block 由系统自动转审批卡（不经过模型发起），
       HARD block（凭据外泄）与无通道会话仍直接拒绝。
-    同批多条 pending 只处理第一条（单槽语义不变）。
+    同批多条 pending 逐条判定/拒绝；一旦本批已有一条需要合成人工确认卡
+    （单槽），其后的调用退回给模型稍后重试（不在等用户确认时先执行别的）。
     """
     # runner 是显式入参（可能不是 self.runner：循环内按批传入）
     ctx = as_turn_context(runner)
@@ -47,7 +48,15 @@ def resolve_permission_results(runner, results: list[dict], tool_calls: list,
     teen_active = teen.is_enabled() and teen.approval_strict()
     teen_unlocked = teen.is_enabled() and teen.is_unlocked()
     ask_permission: dict | None = None
-    first = True
+
+    def _offer_card(permission: dict, result: dict) -> None:
+        """本批第一条需人工确认的占位合成审批卡（单槽）。"""
+        nonlocal ask_permission
+        ask_permission = permission
+        result["is_error"] = True
+        result["content"] = "该操作需要用户确认，正在询问用户..."
+        result.setdefault("_meta", {})["awaiting_approval"] = True
+
     for idx, result in enumerate(results):
         meta = result.get("_meta") or {}
         if META_KEY not in meta:
@@ -61,11 +70,11 @@ def resolve_permission_results(runner, results: list[dict], tool_calls: list,
         # 需问人的走 ask_permission → 合成审批卡）。若留在 _meta，批循环会把
         # 它当成「模型自发占位」置 external_already，反而短路掉卡片合成。
         meta.pop("conclusion", None)
-        if not first:
+        if ask_permission is not None:
+            # 单槽：本批已有一条待用户确认，其余留到用户答复后的下一批
             result["is_error"] = True
             result["content"] = "该操作需要权限判定，本批仅处理一条，请稍后重试其余操作。"
             continue
-        first = False
 
         if teen_active and not teen_unlocked:
             teen.audit("deny", action="permission",
@@ -103,10 +112,7 @@ def resolve_permission_results(runner, results: list[dict], tool_calls: list,
             permission["risk"] = permission.get("risk") or "medium"
             permission["reason"] = permission.get("reason") or "权限设置：人工询问"
             permission["rule_display"] = (permission.get("rule") or {}).get("display", "")
-            ask_permission = permission
-            result["is_error"] = True
-            result["content"] = "该操作需要用户确认，正在询问用户..."
-            result.setdefault("_meta", {})["awaiting_approval"] = True
+            _offer_card(permission, result)
             continue
 
         # verdict == "ai"（或旧占位未带 verdict）
@@ -178,10 +184,7 @@ def resolve_permission_results(runner, results: list[dict], tool_calls: list,
             permission["risk"] = decision.risk
             permission["reason"] = decision.reason
             permission["rule_display"] = ""
-            ask_permission = permission
-            result["is_error"] = True
-            result["content"] = "该操作需要用户确认，正在询问用户..."
-            result.setdefault("_meta", {})["awaiting_approval"] = True
+            _offer_card(permission, result)
         elif (
             decision.decision == "deny"
             and decision.source == "judge"
@@ -194,10 +197,7 @@ def resolve_permission_results(runner, results: list[dict], tool_calls: list,
             permission["risk"] = decision.risk or "high"
             permission["reason"] = decision.reason
             permission["rule_display"] = ""
-            ask_permission = permission
-            result["is_error"] = True
-            result["content"] = "该操作需要用户确认，正在询问用户..."
-            result.setdefault("_meta", {})["awaiting_approval"] = True
+            _offer_card(permission, result)
         else:
             result["is_error"] = True
             if decision.source == "failure":

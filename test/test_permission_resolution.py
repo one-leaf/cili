@@ -346,6 +346,49 @@ def test_judge_deny_without_action_outcome_logic(test_workspace):
     assert "无询问通道" in results[0]["content"]
 
 
+def test_multiple_pending_all_judged_and_reexecuted(test_workspace):
+    """同批多条 ai 判定各自放行重执行，不再只处理第一条。"""
+    decision = JudgeDecision(decision="allow", risk="low", source="judge")
+    judge = _FakeJudge(decision)
+    executed: list = []
+    runner = _runner(test_workspace, judge, store=_FakeStore(), executed=executed)
+    results = [
+        _pending_result(decision_id="d1", tool_use_id="tu1"),
+        _pending_result(decision_id="d2", tool_use_id="tu2", command="git tag"),
+    ]
+    tool_calls = [
+        _tool_call("tu1"),
+        _tool_call("tu2", args={"command": "git tag"}),
+    ]
+
+    ask = resolve_permission_results(runner, results, tool_calls, True)
+
+    assert ask is None
+    assert len(judge.calls) == 2
+    assert results[0]["content"] == "re-executed"
+    assert results[1]["content"] == "re-executed"
+    assert [e[2] for e in executed] == ["tu1", "tu2"]
+
+
+def test_multiple_pending_only_first_gets_card(test_workspace):
+    """单槽：同批两条都需人工确认时只合成第一张卡，其余提示稍后重试。"""
+    runner = _runner(test_workspace, _FakeJudge(JudgeDecision(
+        decision="ask", risk="medium", source="judge", summary="s", reason="r",
+    )))
+    results = [
+        _pending_result(decision_id="d1", tool_use_id="tu1"),
+        _pending_result(decision_id="d2", tool_use_id="tu2", command="git tag"),
+    ]
+
+    ask = resolve_permission_results(runner, results, [], True)
+
+    assert ask is not None and ask["decision_id"] == "d1"
+    assert results[0]["_meta"]["awaiting_approval"] is True
+    assert results[1]["is_error"] is True
+    assert "本批仅处理一条" in results[1]["content"]
+    assert "awaiting_approval" not in results[1]["_meta"]
+
+
 def test_policy_deny_writes_blocked_by_permissions(test_workspace):
     runner = _runner(test_workspace, None)
     results = [_pending_result(
