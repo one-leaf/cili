@@ -230,5 +230,5 @@
   "streaming": true,
   "mcp": true,
   "approval": true,
-  "max_iterations": 1000
+  "max_iterations": null
 }

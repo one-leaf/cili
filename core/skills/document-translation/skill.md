@@ -10,7 +10,7 @@ Translate a large or multi-format document by splitting it into ~5K-character bl
 
 Follow the `file-parsing` skill for all format conversion mechanics (pdf2markdown, python-docx, openpyxl, LibreOffice / Office COM).
 
-> **Batch, don't spawn per block.** One `agent` call per block burns the master's tool-call budget (264 blocks → 264 calls) and hits `max_iterations` on large files. A Lite sub-agent has a ~200-call budget (and `python` for progress state), so it can process ~40 blocks in one delegation. 264 blocks → ~7 Lite delegations.
+> **Batch, don't spawn per block.** One `agent` call per block burns the master's tool-call budget (264 blocks → 264 calls) and hits `max_iterations` on large files. A Lite sub-agent has a ~500-call budget (and `python` for progress state), so it can process ~100 blocks in one delegation. 264 blocks → ~3 Lite delegations.
 
 ## Step 1: Normalize the input
 

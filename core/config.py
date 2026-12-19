@@ -260,7 +260,7 @@ class SystemConfig:
     browser_path: str = ""  # Browser executable path (auto-detected if empty or invalid)
     search_engine: str = "bing"  # Web search engine: "bing" or "google"
     mineru_api_key: str = ""  # MinerU API key for PDF to Markdown (Precision Parse API)
-    max_iterations: int = 200  # Agent maximum tool call iterations per session
+    max_iterations: int = 500  # Agent maximum tool call iterations per session
     max_concurrent_agents: int = 2  # 同时运行的后台子代理上限（范围 1-10）
     access_token: str = ""  # 访问令牌：非 localhost 绑定且未配置时拒绝启动；配置后 Web 请求需携带
     parallel_tools: bool = True  # 工具批内并行：无依赖的纯读工具（concurrency_safe）同一回合并行执行
@@ -277,7 +277,7 @@ class SystemConfig:
             browser_path=data.get("browser_path", ""),
             search_engine=data.get("search_engine", "bing"),
             mineru_api_key=data.get("mineru_api_key", ""),
-            max_iterations=coerce_int(data.get("max_iterations"), 200, minimum=1),
+            max_iterations=coerce_int(data.get("max_iterations"), 500, minimum=1),
             max_concurrent_agents=max_concurrent_agents,
             access_token=data.get("access_token", ""),
             parallel_tools=bool(data.get("parallel_tools", True)),

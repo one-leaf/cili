@@ -205,12 +205,12 @@ If Python is NOT making slow external calls, it can loop normally without this r
 
 ### Worker iteration budget — how much fits in one run
 
-A Worker sub-agent has a ~200-tool-call budget (`max_iterations`, default 200) plus a check phase. Each chunk costs **2 calls** (`read` + `write`), so **one run handles ~90 chunks** (~180 calls, leaving room for the check phase):
+A Worker sub-agent has a ~500-tool-call budget (`max_iterations`, default 500) plus a check phase. Each chunk costs **2 calls** (`read` + `write`), so **one run handles ~220 chunks** (~440 calls, leaving room for the check phase):
 
 | chunk_size | chars per run |
 |------------|---------------|
-| 10000 | ~900K chars |
-| 20000-30000 | ~2M-2.7M chars |
+| 10000 | ~2.2M chars |
+| 20000-30000 | ~4.4M-6.6M chars |
 
 **Files larger than one run must be processed across multiple runs via resume:**
 

@@ -74,5 +74,5 @@
   "streaming": true,
   "mcp": false,
   "approval": false,
-  "max_iterations": 100
+  "max_iterations": null
 }

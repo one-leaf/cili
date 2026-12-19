@@ -136,7 +136,7 @@ agent(
 - Worker/Lite sub-agent performs LLM processing in its own context (there is no separate `llm` tool)
 - Sub-agent timeout is 1 hour
 - **Delegation depth limit (1 level)**: only master can delegate — to a worker or lite (depth 1). A sub-agent at depth 1 cannot delegate further; calling `agent` there returns an error, so complete the task directly
-- **Partial runs resume**: if a sub-agent returns before finishing (hit `max_iterations` or reported partial progress), its chunks, results, and `state.json` persist under `$CILI_TMP/{task_id}/`. Re-delegate the same task with the **same `task_id`** — it resumes from the lowest missing chunk; never restart from scratch. For jobs that clearly exceed one run (~90 chunks, see chunked-processing), split the input into segments and delegate one sub-agent per segment up front, or plan for re-delegation rounds.
+- **Partial runs resume**: if a sub-agent returns before finishing (hit `max_iterations` or reported partial progress), its chunks, results, and `state.json` persist under `$CILI_TMP/{task_id}/`. Re-delegate the same task with the **same `task_id`** — it resumes from the lowest missing chunk; never restart from scratch. For jobs that clearly exceed one run (~220 chunks, see chunked-processing), split the input into segments and delegate one sub-agent per segment up front, or plan for re-delegation rounds.
 - Sub-agent execution is visible in UI (real-time progress)
 - Return format: `{"status": "completed"/"error"/"timeout", "summary": "...", "iterations": N}`
 - Use the chunked-processing skill inside the sub-agent for files that exceed the context window

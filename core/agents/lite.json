@@ -86,5 +86,5 @@
   ],
   "streaming": true,
   "mcp": false,
-  "max_iterations": 200
+  "max_iterations": null
 }

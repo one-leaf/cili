@@ -71,7 +71,7 @@ Read `state.json` / list `results/` once, then for each chunk:
    write("$CILI_TMP/{task_id}/results/result_000.txt", <processed text>)
    ```
 
-2. The existence of `result_000.txt` **is** the progress record — do NOT call python after every chunk (that wastes 1 of your ~200 tool calls per chunk and halves your throughput).
+2. The existence of `result_000.txt` **is** the progress record — do NOT call python after every chunk (that wastes 1 of your ~500 tool calls per chunk and halves your throughput).
 
 3. Checkpoint (~every 10 chunks, or when resuming) — one python call that re-reads the results dir, updates `state.json`, and prints missing chunks:
    ```python

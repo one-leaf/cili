@@ -53,7 +53,7 @@ class TestLiteConstruction:
         assert runner.role == "lite"
         assert runner._mode == "autonomous"
         assert runner.task == "read file"
-        # lite.json 显式 max_iterations=200，支持批量循环，不继承 config 默认
+        # lite.json 未显式设置，回退到 config.system.max_iterations
         assert runner.max_iterations == 200
         assert runner.max_consecutive_failures == 5  # 缺省
         assert runner.role_cfg.check_phase is False

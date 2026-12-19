@@ -87,7 +87,7 @@ def load_role(role: str, config: Config | None = None) -> RoleConfig:
         ),
         budget_notice=bool(merged["budget_notice"]),
         max_iterations=(
-            coerce_int(merged["max_iterations"], 200, minimum=1)
+            coerce_int(merged["max_iterations"], 500, minimum=1)
             if merged["max_iterations"] is not None else None
         ),
         max_consecutive_failures=coerce_int(
@@ -99,6 +99,6 @@ def load_role(role: str, config: Config | None = None) -> RoleConfig:
     )
 
     if role_cfg.max_iterations is None:
-        role_cfg.max_iterations = config.system.max_iterations if config else 200
+        role_cfg.max_iterations = config.system.max_iterations if config else 500
 
     return role_cfg

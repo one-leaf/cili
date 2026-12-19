@@ -16,7 +16,7 @@ class TestDirtyConfigValues:
             "max_iterations": "abc",
             "max_concurrent_agents": "many",
         })
-        assert system.max_iterations == 200
+        assert system.max_iterations == 500
         assert system.max_concurrent_agents == 2
         image = ImageConfig.from_dict({
             "max_dimension": "huge",
