@@ -1240,6 +1240,68 @@ class TurnExecutor:
             system_prompt=system_prompt,
         )
 
+    def summarize_for_exhaustion(self) -> str:
+        """迭代额度耗尽时的兜底交接总结（单次无工具 LLM 调用，不占迭代）。
+
+        模型一直调工具直到额度用尽时，消息里往往没有可用的收尾正文；
+        直接回给主代理只剩「Exceeded max iterations」，主代理无从判断进度，
+        只会原样重派同一任务。这里以 ``tools=None`` 发起一次 LLM 调用，
+        杜绝兜底调用再次触发工具循环；失败/为空返回 ""，由调用方回退。
+        """
+        runner = self.runner
+        ctx = self.ctx
+        if ctx.is_stopped:
+            return ""
+        from core.session_runner_runtime.prompts import EXHAUSTION_SUMMARY_PROMPT
+
+        # 尾部悬挂的 tool_use 必须补占位，否则请求被 API 拒绝
+        self.ctx.pad_dangling_tool_results()
+        api_messages = self._prepare_messages_for_llm(
+            pad_dangling=False, force_reference=True
+        )
+        api_messages.append(Message(role="user", content=EXHAUSTION_SUMMARY_PROMPT))
+        system_prompt = ctx.system_prompt or ctx.build_system_prompt()
+        try:
+            response = runner.client.chat(
+                messages=api_messages,
+                system=system_prompt,
+                tools=None,
+                session_id=ctx.master_session_id,
+            )
+        except Exception as e:  # noqa: BLE001 —— 兜底总结失败不阻断收尾
+            logger.warning(f"[SessionRunner:{ctx.role}] 兜底总结调用失败: {e}")
+            return ""
+
+        usage = getattr(response, "usage", None)
+        model = getattr(response, "model", "") or ""
+        if not isinstance(model, str):
+            model = ""
+        if usage is not None:
+            try:
+                ctx.update_usage(
+                    input_tokens=int(usage.input_tokens or 0),
+                    output_tokens=int(usage.output_tokens or 0),
+                    api_calls=1,
+                    cache_read_tokens=int(usage.cache_read_tokens or 0),
+                    cache_creation_tokens=int(usage.cache_write_tokens or 0),
+                    model=model,
+                    kind="compact",
+                )
+            except (AttributeError, TypeError, ValueError):
+                pass
+
+        text = response.get_text()
+        text = text.strip() if isinstance(text, str) else ""
+        if not text:
+            return ""
+        # 成功才写入历史：失败时不留下无回复的收尾提示
+        runner.add_message(
+            "user", [{"type": "text", "text": EXHAUSTION_SUMMARY_PROMPT}],
+            meta={"budget": "wrapup"},
+        )
+        runner.add_message("assistant", text, meta={"model": model})
+        return text
+
     def maybe_full_compact_for_user_input(self, user_text: str) -> None:
         """Compact before a new user turn, using the input as the next task."""
         if not user_text or not user_text.strip():

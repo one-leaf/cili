@@ -35,7 +35,7 @@ class NoToolCallOutcome:
 
     def __init__(self, done: bool, action: str):
         self.done = done
-        self.action = action  # complete/deliver/budget_wrapup/enter_check/check_complete
+        self.action = action  # complete/deliver/budget_wrapup/wrapup_deliver/enter_check/check_complete
 
 
 class PhaseMachine:
@@ -47,18 +47,27 @@ class PhaseMachine:
         self.check_iters = 0
         self.max_check_iterations: int | None = None
 
-    def decide_no_tool_calls(self, budget_final_triggered: bool) -> NoToolCallOutcome:
-        """无工具调用轮：决定是交付/进入检查还是继续等待。"""
+    def decide_no_tool_calls(
+        self, budget_final_triggered: bool, wrapup_triggered: bool = False
+    ) -> NoToolCallOutcome:
+        """无工具调用轮：决定是交付/进入检查还是继续等待。
+
+        90% 收尾提示已插入（``wrapup_triggered``）后模型不再调工具 → 直接以
+        ``wrapup_deliver`` 交付交接总结，不再进检查阶段（检查阶段会要求模型
+        继续调工具，与收尾提示矛盾）。
+        """
         if self.policy.mode != "autonomous":
             return NoToolCallOutcome(done=True, action="complete")
-        if not self.in_check_phase:
-            if self.policy.budget_notice and budget_final_triggered:
-                # 额度兜底下跳过检查阶段，直接交付总结
-                return NoToolCallOutcome(done=True, action="budget_wrapup")
-            if not self.policy.check_phase:
-                return NoToolCallOutcome(done=True, action="deliver")
-            return NoToolCallOutcome(done=False, action="enter_check")
-        return NoToolCallOutcome(done=True, action="check_complete")
+        if wrapup_triggered:
+            return NoToolCallOutcome(done=True, action="wrapup_deliver")
+        if self.in_check_phase:
+            return NoToolCallOutcome(done=True, action="check_complete")
+        if self.policy.budget_notice and budget_final_triggered:
+            # 额度兜底下跳过检查阶段，直接交付总结
+            return NoToolCallOutcome(done=True, action="budget_wrapup")
+        if not self.policy.check_phase:
+            return NoToolCallOutcome(done=True, action="deliver")
+        return NoToolCallOutcome(done=False, action="enter_check")
 
     def enter_check(self, current_iteration: int) -> None:
         """主阶段结束 → 进入检查阶段。

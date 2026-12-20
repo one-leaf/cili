@@ -157,6 +157,7 @@ const AgentCardStore = (() => {
                 : (PHASE_TITLES[model.phase] || '运行中'))
             : (model.status === 'failed' ? '失败'
                 : model.status === 'stopped' || model.status === 'killed' ? '已停止'
+                : model.status === 'timeout' ? '超时'
                 : model.status === 'wrapup' ? '已收尾'
                 : model.status === 'deprecated' ? '已作废' : '完成');
         let meta = stats
@@ -182,6 +183,7 @@ const AgentCardStore = (() => {
         const statusText = active ? '运行中'
             : model.status === 'failed' ? '失败'
             : model.status === 'stopped' || model.status === 'killed' ? '已停止'
+            : model.status === 'timeout' ? '超时'
             : model.status === 'wrapup' ? '已收尾'
             : model.status === 'deprecated' ? '已作废' : '完成';
         const icon = active ? '🔄' : (model.status === 'failed' ? '❌'

@@ -128,6 +128,9 @@ class AgentBackgroundMixin:
                 result = runner.run()
                 task.result = result
                 task.status = (result or {}).get("status", "completed")
+                self._record_task_outcome(
+                    getattr(runner, "task", "") or task_summary, task.status
+                )
 
                 # 执行日志由 SessionRunner._finalize 单写；这里只保存主会话状态。
                 if session and hasattr(session, "save"):
@@ -202,10 +205,13 @@ class AgentBackgroundMixin:
                                 if task.result:
                                     summary_text = (task.result.get("summary")
                                                     or task.result.get("message") or "")
+                                # 额度耗尽（wrapup/timeout）的交接总结是主代理继续的依据，
+                                # 保留较长预览（上限 4000）；普通完成仍只带 200 字
+                                limit = 4000 if status in ("wrapup", "timeout") else 200
                                 mbus.send_to_agent(
                                     exec_id,
                                     master_session_id,
-                                    f"[子 Runner 完成通知] exec_id={exec_id}, status={status}\nsummary: {summary_text[:200]}",
+                                    f"[子 Runner 完成通知] exec_id={exec_id}, status={status}\nsummary: {summary_text[:limit]}",
                                     message_type="notification",
                                 )
                                 # 发送特殊事件通知前端触发 master 继续（作为后端回调的兜底）。

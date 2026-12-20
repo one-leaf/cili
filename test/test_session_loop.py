@@ -154,6 +154,22 @@ class TestPhaseMachine:
         out = pm.decide_no_tool_calls(False)
         assert out.action == "check_complete"
 
+    def test_wrapup_triggered_delivers_directly(self):
+        """90% 收尾提示已响应（无工具调用）→ 直接 wrapup 交付，不进检查阶段。"""
+        pm = PhaseMachine(_FakePolicy(mode="autonomous", check_phase=True))
+        out = pm.decide_no_tool_calls(False, wrapup_triggered=True)
+        assert out.done is True
+        assert out.action == "wrapup_deliver"
+        pm.enter_check(3)
+        assert pm.decide_no_tool_calls(False, wrapup_triggered=True).action == "wrapup_deliver"
+
+    def test_wrapup_not_triggered_keeps_behavior(self):
+        """未触发收尾提示时行为不变（仍进检查阶段）。"""
+        pm = PhaseMachine(_FakePolicy(mode="autonomous", check_phase=True))
+        out = pm.decide_no_tool_calls(False, wrapup_triggered=False)
+        assert out.done is False
+        assert out.action == "enter_check"
+
     def test_enter_check_max_computation(self):
         """检查轮次上限以 max(已耗迭代, 配置) 起算；None = 不设上限。"""
         pm = PhaseMachine(_FakePolicy(check_phase=True, check_iterations=5))

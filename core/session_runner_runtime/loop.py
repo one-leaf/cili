@@ -393,7 +393,9 @@ class Loop:
             self._waiting_for_external = False
             return False, None
 
-        outcome = pm.decide_no_tool_calls(ctx.budget_triggered("final"))
+        outcome = pm.decide_no_tool_calls(
+            ctx.budget_triggered("final"), ctx.wrapup_triggered
+        )
         if not outcome.done:
             # 进入检查阶段：本回合仍在继续，不发 turn/stopping（§十三 #2）
             self._enter_check_phase(n, response)
@@ -403,6 +405,12 @@ class Loop:
         if self._close_step(n, state, had_tools=False):
             return True, None         # 监听器 steer：回合继续
         self._waiting_for_external = False
+        if outcome.action == "wrapup_deliver":
+            # 90% 收尾提示已响应：直接以 wrapup 交回主代理，不再进检查阶段
+            summary = response.get_text() or "（收尾总结为空）"
+            runner.add_message("assistant", response.content_as_dicts(), meta=_response_message_meta(response))
+            ctx.finalize("wrapup", summary, n)
+            return False, self.autonomous_result("wrapup", summary, n, wrapup_summary=summary)
         if outcome.action == "budget_wrapup":
             summary = response.get_text() or "预算耗尽，模型未输出总结"
             runner.add_message("assistant", response.content_as_dicts(), meta=_response_message_meta(response))
@@ -524,11 +532,21 @@ class Loop:
             )
             return None
 
-        # 子代理不再续任 / 不再额外调用 LLM 兜底：直接 hard-stop 交回主会话。
-        # 触发过 90% 收尾记 wrapup，否则 timeout；两者都标 truncated。
+        # 子代理不再续任 / 不开新 epoch：直接 hard-stop 交回主会话。
+        # 模型一路调工具直到额度用尽时消息里没有可用正文——做一次无工具的
+        # 兜底总结（tools=None，不占迭代），避免只回「Exceeded max iterations」
+        # 让主代理无从判断进度而原样重派。失败/为空再退回已有文本。
         wrapped_up = ctx.wrapup_triggered
         status = "wrapup" if wrapped_up else "timeout"
-        summary = self._last_assistant_text() or f"Exceeded max iterations ({max_iterations})"
+        summary = ""
+        stop_check = ctx.stop_check
+        if not ctx.is_stopped and not (callable(stop_check) and stop_check()):
+            try:
+                summary = (ctx.summarize_for_exhaustion() or "").strip()
+            except Exception as e:  # noqa: BLE001 —— 兜底总结失败不阻断收尾
+                logger.warning(f"[SessionRunner:{ctx.role}] 兜底总结失败: {e}")
+        if not summary:
+            summary = self._last_assistant_text() or f"Exceeded max iterations ({max_iterations})"
         ctx.finalize(status, summary, max_iterations)
         return self.autonomous_result(
             status, summary, max_iterations, truncated=True,

@@ -323,3 +323,69 @@ def test_no_continuation_chain_in_result(agent_tool):
     assert "continuation" not in result.meta
     assert "max_epochs" not in result.meta
 
+
+
+class TestTimeoutRespawnGuard:
+    """同一任务连续 timeout 后拒绝原样重派（B：防主代理盲目重跑）。"""
+
+    def _mock_runner(self, status="timeout"):
+        mock_agent = MagicMock()
+        mock_agent.run.return_value = {
+            "status": status, "summary": "x", "iterations": 1, "usage": {},
+        }
+        mock_agent.close.return_value = None
+        mock_agent.messages = []
+        mock_agent._started_at = None
+        mock_agent.max_iterations = 200
+        return mock_agent
+
+    def test_identical_task_after_timeout_refused(self, agent_tool):
+        mock_agent = self._mock_runner("timeout")
+        with patch("core.session.session_runner.SessionRunner", return_value=mock_agent) as cls:
+            first = agent_tool.execute(task="do something")
+            second = agent_tool.execute(task="  do   something  ")  # 空白差异视为同一任务
+        assert cls.call_count == 1
+        assert first.meta["status"] == "timeout"
+        assert second.error is True
+        assert "re-spawn" in second.output
+
+    def test_changed_task_after_timeout_allowed(self, agent_tool):
+        mock_agent = self._mock_runner("timeout")
+        with patch("core.session.session_runner.SessionRunner", return_value=mock_agent) as cls:
+            agent_tool.execute(task="do something")
+            second = agent_tool.execute(task="do the remaining half, starting from X")
+        assert cls.call_count == 2
+        assert second.error is False
+
+    def test_completed_clears_guard_for_same_task(self, agent_tool):
+        """同一任务再次执行成功会清掉 timeout 记录（换任务文本后成功不算）。"""
+        statuses = iter(["timeout", "completed", "completed"])
+
+        def _make(**kw):
+            mock = MagicMock()
+            mock.run.return_value = {
+                "status": next(statuses), "summary": "x", "iterations": 1,
+                "usage": {},
+            }
+            mock.close.return_value = None
+            mock.messages = []
+            mock._started_at = None
+            mock.max_iterations = 200
+            return mock
+
+        with patch("core.session.session_runner.SessionRunner", side_effect=_make):
+            agent_tool.execute(task="t")
+            third = agent_tool.execute(task="t 2")  # 任务文本变化 → 放行
+            fourth = agent_tool.execute(task="t")   # 仍是 timeout 记录 → 拒绝
+        assert third.error is False
+        assert fourth.error is True
+        assert "re-spawn" in fourth.output
+
+    def test_wrapup_respawning_allowed(self, agent_tool):
+        """wrapup 是正常交接：固定 task_id 的原样续派（如 chunked-processing 恢复）必须放行。"""
+        mock_agent = self._mock_runner("wrapup")
+        with patch("core.session.session_runner.SessionRunner", return_value=mock_agent) as cls:
+            first = agent_tool.execute(task="chunked task")
+            second = agent_tool.execute(task="chunked task")
+        assert cls.call_count == 2
+        assert first.error is False and second.error is False

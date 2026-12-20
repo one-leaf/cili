@@ -17,6 +17,17 @@ SUBAGENT_WRAPUP_PROMPT = (
     "5. 下一步建议"
 )
 
+EXHAUSTION_SUMMARY_PROMPT = (
+    "## 额度耗尽：收尾总结\n\n"
+    "本次执行的迭代额度已用尽，任务循环被强制终止。请基于上方全部历史输出交接总结，"
+    "不要调用任何工具，用固定小标题组织：\n"
+    "1. 已完成的工作与产出位置\n"
+    "2. 未完成/未验证的部分及原因\n"
+    "3. 关键决策与注意事项\n"
+    "4. 验证状态（已运行/未运行的检查）\n"
+    "5. 下一步建议"
+)
+
 # Check phase prompt (injected after main execution completes)
 CHECK_PROMPT = (
     "## 检查阶段\n\n"

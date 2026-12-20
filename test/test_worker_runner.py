@@ -224,7 +224,7 @@ class TestWorkerBudgetAwareness:
         assert result["budget_wrapup"] is True
 
     def test_iteration_exhaustion_hard_stops(self):
-        """迭代耗尽不再调用 LLM 兜底：直接 hard-stop，标 truncated。"""
+        """迭代耗尽：无工具兜底总结一次（tools=None，不占迭代），hard-stop 标 truncated。"""
         runner = self._make_runner()
         runner.max_iterations = 3
 
@@ -232,13 +232,57 @@ class TestWorkerBudgetAwareness:
         with patch.object(runner.turn_context, "check_and_compress"), \
              patch.object(runner.turn_context, "execute_tool", return_value=_make_tool_result()), \
              patch.object(runner.turn_context, "call_llm", side_effect=responses), \
-             patch.object(runner.client, "chat") as mock_chat:
+             patch.object(runner.client, "chat",
+                          return_value=_make_text_response("已完成 A，未完成 B")) as mock_chat:
+            result = runner.run()
+
+        assert result["status"] == "timeout"
+        assert result["summary"] == "已完成 A，未完成 B"
+        assert result["truncated"] is True
+        # 兜底总结只能有一次、且不传 tools（杜绝再次进入工具循环）
+        assert mock_chat.call_count == 1
+        assert mock_chat.call_args.kwargs.get("tools") is None
+
+    def test_iteration_exhaustion_fallback_on_summary_error(self):
+        """兜底总结调用失败时退回已有文本，不中断收尾。"""
+        runner = self._make_runner()
+        runner.max_iterations = 3
+
+        responses = [_make_tool_call_response() for _ in range(3)]
+        with patch.object(runner.turn_context, "check_and_compress"), \
+             patch.object(runner.turn_context, "execute_tool", return_value=_make_tool_result()), \
+             patch.object(runner.turn_context, "call_llm", side_effect=responses), \
+             patch.object(runner.client, "chat", side_effect=RuntimeError("超时")):
             result = runner.run()
 
         assert result["status"] == "timeout"
         assert result["summary"] == "Exceeded max iterations (3)"
         assert result["truncated"] is True
-        mock_chat.assert_not_called()
+
+    def test_wrapup_reply_delivers_as_wrapup(self):
+        """90% 收尾提示后模型纯文本回复 → 直接以 wrapup 交付，不进检查阶段。"""
+        from core.session_runner_runtime.loop import LoopTurnState
+
+        runner = self._make_runner()
+        runner.max_iterations = 10
+        runner._turn_iterations = 9
+        with patch.object(runner.runner, "_context_ratio", return_value=(100, 1000, 0.1)):
+            assert runner.runner._enforce_context_pressure([]) is True
+        assert runner._wrapup_triggered is True
+
+        keep, result = runner.loop._handle_no_tool_calls(
+            True, 9, _make_text_response("交接总结"), LoopTurnState()
+        )
+
+        assert keep is False
+        assert result["status"] == "wrapup"
+        assert result["summary"] == "交接总结"
+        assert result["wrapup_summary"] == "交接总结"
+        # 未进入检查阶段
+        assert not any(
+            isinstance(m.get("content"), str) and "检查阶段" in m["content"]
+            for m in runner.messages
+        )
 
     def test_no_notice_below_threshold(self):
         """额度充足时正常走完执行+检查流程，无任何预算消息"""

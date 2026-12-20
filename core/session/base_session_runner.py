@@ -312,6 +312,10 @@ class BaseSessionRunner:
         """Build a handoff document (delegated to TurnExecutor)."""
         return self.executor.summarize_for_handoff(next_steps, reason, pending_tool_use_id)
 
+    def _summarize_for_exhaustion(self) -> str:
+        """迭代额度耗尽时的兜底交接总结（单次无工具 LLM 调用，delegated to TurnExecutor）。"""
+        return self.executor.summarize_for_exhaustion()
+
     def maybe_full_compact_for_user_input(self, user_text: str) -> None:
         """Full compact before a new user turn (delegated to TurnExecutor)."""
         return self.executor.maybe_full_compact_for_user_input(user_text)

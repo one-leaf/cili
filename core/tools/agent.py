@@ -25,6 +25,7 @@ class AgentTool(AgentBackgroundMixin, BackgroundMixin, Tool):
     prompt_guidelines = (
         "Delegate context-heavy or long-running work; do not delegate simple reads/edits or work that depends on this conversation.",
         "The sub-agent sees only the task — include every file path, constraint, and expected output format.",
+        "A sub-agent that stops at its iteration budget (`timeout`/`wrapup`) returns a handoff `summary` — continue from it (remaining work, narrower scope, split) instead of re-spawning the identical task; identical retries after `timeout` are refused.",
     )
     description = (
         "**Delegate a self-contained task to an autonomous sub-agent (Worker/Lite).**\n"
@@ -41,7 +42,8 @@ class AgentTool(AgentBackgroundMixin, BackgroundMixin, Tool):
         "- Do NOT use for simple reads/edits/commands/search.\n"
         "- The sub-agent does NOT see this conversation or project instructions: put all context, file paths, constraints, and expected output format in `task`.\n"
         "- Delegation: master may delegate to worker/lite; depth-1 may delegate only to `lite`; depth-2+ cannot delegate. Spawn timeout: 1 hour.\n"
-        "- Returns: {\"status\": \"completed|error|timeout|failed\", \"summary\": \"...\", \"iterations\": N}"
+        "- Returns: {\"status\": \"completed|wrapup|timeout|error|failed\", \"summary\": \"...\", \"iterations\": N}\n"
+        "- A sub-agent stops at its iteration budget with status `wrapup` (wrapup notice answered) or `timeout` (hard stop, a fallback handoff summary is still generated). Its `summary` is the handoff report: continue from it or split the task. Re-spawning the identical task after a `timeout` is refused — change the task (include the summary, narrower scope) or split it."
     )
 
     def __init__(self, *args, config=None,
@@ -62,6 +64,41 @@ class AgentTool(AgentBackgroundMixin, BackgroundMixin, Tool):
         self.hook_bus = None  # 委派方的钩子总线（SessionRunner 注入），用于 subagent/* 事件
         self.on_background_complete = None  # Callback(exec_id, status) fired when background session completes (for auto-resume)
         self.current_tool_use_id = ""
+        # 同一任务的连续耗尽次数（key: 规范化任务文本）：超限后拒绝原样重派，
+        # 防止主代理拿到无信息量的 timeout 结果后无限重试同一任务
+        self._task_timeouts: dict[str, int] = {}
+
+    # ── 原样重派护栏 ────────────────────────────────────────────────
+
+    @staticmethod
+    def _task_guard_key(task: str) -> str:
+        if not isinstance(task, str):
+            return ""
+        return " ".join(task.split())
+
+    def _record_task_outcome(self, task: str, status: str) -> None:
+        key = self._task_guard_key(task)
+        if not key:
+            return
+        # 只有未触发收尾提示的 hard-stop（timeout）计入；wrapup 是正常交接，
+        # 固定 task_id 的原样续派（如 chunked-processing 恢复）必须放行
+        if status == "timeout":
+            self._task_timeouts[key] = self._task_timeouts.get(key, 0) + 1
+        else:
+            self._task_timeouts.pop(key, None)
+
+    def _task_timeout_block(self, task: str) -> ToolResult | None:
+        count = self._task_timeouts.get(self._task_guard_key(task), 0)
+        if count <= 0:
+            return None
+        return ToolResult(
+            "Error: the identical task already stopped without finishing "
+            f"({count}x timeout). Do NOT re-spawn the exact same task: "
+            "use the summary from that result as the handoff, submit only the "
+            "remaining work as a changed task (include the summary and narrower "
+            "scope), or split the task into smaller pieces.",
+            error=True,
+        )
 
 
     def _publish(self, ev_type: str, **extra) -> None:
@@ -308,6 +345,12 @@ class AgentTool(AgentBackgroundMixin, BackgroundMixin, Tool):
                 error=True,
             )
 
+        # 原样重派护栏：同一任务上次迭代耗尽（timeout）后拒绝再次 spawning，
+        # 避免主代理拿到无信息量的结果后无限重试；任务文本有变化即放行。
+        timeout_block = self._task_timeout_block(task)
+        if timeout_block is not None:
+            return timeout_block
+
         # Deferred import to avoid circular dependency
         from core.session.session_runner import SessionRunner
 
@@ -461,6 +504,7 @@ class AgentTool(AgentBackgroundMixin, BackgroundMixin, Tool):
             "summary": "Agent 执行超时",
             "stats": runner.stats(getattr(runner, "_turn_iterations", 0)).to_dict(),
         }
+        self._record_task_outcome(task, self._terminal_status(result))
 
         result_json = json.dumps(result, ensure_ascii=False, indent=2)
         meta = {"exec_id": exec_id,

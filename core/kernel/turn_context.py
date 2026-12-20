@@ -450,6 +450,10 @@ class TurnContext:
     def last_user_input_text(self) -> str:
         return self._delegate("_last_user_input_text")()
 
+    def summarize_for_exhaustion(self) -> str:
+        """迭代额度耗尽时的兜底交接总结；失败或为空返回 ""。"""
+        return self._delegate("_summarize_for_exhaustion")()
+
     # ─── 钩子总线与 overlay ────────────────────────────────────────
 
     @property
