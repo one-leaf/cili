@@ -139,6 +139,7 @@ function teenUnlockedHtml(st) {
             ${checkbox('deny_read_outside', '禁止读取工作区外文件（agent）', p.deny_read_outside)}
             ${checkbox('mcp_tools', '禁用外部 MCP 工具', p.mcp_tools === 'deny')}
             ${checkbox('cron', '禁用定时任务增删改', p.cron === 'deny')}
+            ${checkbox('web_tasks', '禁用网页任务工具', p.web_tasks === 'deny')}
             ${checkbox('prompt_block', '注入受限模式提示词', p.prompt_block)}
         </div>
     </div>
@@ -345,6 +346,7 @@ function collectTeenPolicyPayload() {
     // 三态键（deny/allow）由 checkbox 布尔映射
     policy.mcp_tools = policy.mcp_tools ? 'deny' : 'allow';
     policy.cron = policy.cron ? 'deny' : 'allow';
+    policy.web_tasks = policy.web_tasks ? 'deny' : 'allow';
     policy.allowed_workspaces = Array.from(document.querySelectorAll('[data-teen-ws]:checked'))
         .map(cb => cb.dataset.teenWs);
     const windowsText = document.getElementById('teen-allowed-windows').value.trim();

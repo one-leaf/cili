@@ -175,7 +175,8 @@
     "textbook_outline",
     "textbook_read",
     "textbook_search",
-    "runtime_status"
+    "runtime_status",
+    "web_task"
   ],
   "deferred_tools": [
     "pwsh",
@@ -225,7 +226,8 @@
     "textbook_outline",
     "textbook_read",
     "textbook_search",
-    "runtime_status"
+    "runtime_status",
+    "web_task"
   ],
   "streaming": true,
   "mcp": true,

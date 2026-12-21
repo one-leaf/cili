@@ -101,6 +101,8 @@ TOOL_SPECS: dict[str, tuple[str, str, bool, bool]] = {
     "send_user_file": ("core.tools.send_user_file", "SendUserFileTool", False, False),
     # 全局收件箱通知（master / worker / workflow 可用）
     "send_notification": ("core.tools.send_notification", "SendNotificationTool", False, False),
+    # 网页任务（网站测试/自动化脚本的创建、维护与执行；master / worker）
+    "web_task": ("core.tools.web_task", "WebTaskTool", False, True),
 }
 
 # 不能按声明表造工厂的工具：需要额外的构造参数。

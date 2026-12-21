@@ -12,8 +12,9 @@
 
 命中是 ask 而非 deny：用户看到卡片后可以批准，批准按 ``decision_id`` 复用。
 allow 规则与「安全区」都不能短路它——判定器可自动落盘 allow 规则，若能短路，
-一次自动落盘就等于自批。``.cili/tmp``、``.cili/cache``、``.cili/workflows`` 是
-工具内部暂存区与工作流定义（后者由 workflow 守卫单独拒绝），不在此列。
+一次自动落盘就等于自批。``.cili/tmp``、``.cili/cache``、``.cili/workflows``、``.cili/web-tasks``
+是工具内部暂存区、工作流定义（后者由 workflow 守卫单独拒绝）与网页任务脚本
+（由 web_task 的 create/register 校验），不在此列。
 """
 
 from __future__ import annotations
@@ -30,7 +31,7 @@ DANGEROUS_FILES = frozenset({
 DANGEROUS_DIRS = frozenset({".git", ".vscode", ".idea"})
 
 # ``.cili/`` 下不保护的子目录。
-_CILI_EXEMPT = frozenset({"tmp", "cache", "workflows"})
+_CILI_EXEMPT = frozenset({"tmp", "cache", "workflows", "web-tasks"})
 
 
 def dangerous_path_reason(resolved: str | None) -> str | None:

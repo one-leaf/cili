@@ -401,6 +401,20 @@ class ToolGate:
         return None
 
 
+    def teen_web_task(self) -> ToolResult | None:
+        """青少年模式：网页任务（web_task 工具）整类需要家长授权。"""
+        from core.teen.teen_mode import get_teen_mode
+
+        teen = get_teen_mode()
+        if (teen.is_enabled()
+                and (teen.policy().get("web_tasks") or "deny") == "deny"
+                and not teen.is_unlocked()):
+            return ToolResult(
+                "Error: 青少年模式已开启：网页任务需要家长授权", error=True,
+            )
+        return None
+
+
 class FenceRejected(PathDenied):
     """fence 在 fs 原语内复核失败时抛出，携带原始 ``ToolResult``（文案零变化）。"""
 

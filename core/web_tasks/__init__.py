@@ -1,0 +1,43 @@
+"""网页任务（web_task）存储层：任务定义、目录扫描、运行统计与运行目录。"""
+
+from core.web_tasks.store import (
+    WebTaskBusyError,
+    WebTaskError,
+    create_task,
+    get_task,
+    list_tasks,
+    load_meta,
+    load_stats,
+    mark_stale,
+    next_run_dir,
+    record_run,
+    register,
+    remove_task,
+    runtime_task_dir,
+    search_tasks,
+    stats_path,
+    task_dir,
+    validate_meta,
+    web_tasks_dir,
+)
+
+__all__ = [
+    "WebTaskBusyError",
+    "WebTaskError",
+    "create_task",
+    "get_task",
+    "list_tasks",
+    "load_meta",
+    "load_stats",
+    "mark_stale",
+    "next_run_dir",
+    "record_run",
+    "register",
+    "remove_task",
+    "runtime_task_dir",
+    "search_tasks",
+    "stats_path",
+    "task_dir",
+    "validate_meta",
+    "web_tasks_dir",
+]
