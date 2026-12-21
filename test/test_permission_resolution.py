@@ -260,6 +260,32 @@ def test_judge_allow_approves_outside_targets(test_workspace):
     assert executed == [("bash", {"command": command}, "tu1")]
 
 
+def test_judge_allow_approves_inside_workspace_dangerous_target(test_workspace):
+    """区内危险路径（.cili 数据）也按目标 decision_id 放行，否则重执行仍弹卡。"""
+    decision = JudgeDecision(decision="allow", risk="low", source="judge")
+    judge = _FakeJudge(decision)
+    store = _FakeStore()
+    executed: list = []
+    runner = _runner(test_workspace, judge, store=store, executed=executed)
+    command = "rm -f .cili/runtime/web-tasks/x/storage.json"
+    results = [_pending_result(
+        command=command,
+        decision_id="cmd-did",
+        targets=[{
+            "op": "delete", "raw": ".cili/runtime/web-tasks/x/storage.json",
+            "resolved": f"{test_workspace}/.cili/runtime/web-tasks/x/storage.json",
+            "inside_workspace": True, "decision_id": "inside-did",
+        }],
+    )]
+
+    ask = resolve_permission_results(
+        runner, results, [_tool_call(args={"command": command})], True,
+    )
+
+    assert ask is None
+    assert ("inside-did", ".cili/runtime/web-tasks/x/storage.json", "path:delete") in store.approved
+
+
 def test_failure_outcomes_parse_error_and_unavailable(test_workspace):
     parse_decision = JudgeDecision(
         decision="deny", risk="high", source="failure",

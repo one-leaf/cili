@@ -18,7 +18,11 @@ import time
 from typing import Any, Iterable
 
 from core.security.permission_rules import build_granted_rule, implied_path_rules
-from core.security.permission_state import append_permission_audit, audit_action_fields
+from core.security.permission_state import (
+    append_permission_audit,
+    approve_targets,
+    audit_action_fields,
+)
 from core.time_utils import now_str
 
 logger = logging.getLogger(__name__)
@@ -474,6 +478,7 @@ def _apply_permission_side_effects(
             if store is not None:
                 store.approve(scope_key, command, kind=kind)
                 store.approve(did, command, kind=kind)
+                approve_targets(store, permission)
             return True, "", "本会话放行整类动作"
         if rules is not None:
             built = build_granted_rule(
@@ -516,18 +521,15 @@ def _apply_permission_side_effects(
                 )
         if store is not None:
             store.approve(did, command, kind=kind)
+            approve_targets(store, permission)
         return persisted, rule_id, reason
 
     if decision == DECISION_APPROVE:
         if store is not None:
             store.approve(did, command, kind=kind)
-            # 会话级放行越界目标：重执行直接通过路径门，无需再判定（设计 §3.4）
-            for t in permission.get("targets") or []:
-                if isinstance(t, dict) and t.get("decision_id") and not t.get("inside_workspace"):
-                    t_kind = "path:read" if t.get("op") == "read" else (
-                        "path:delete" if t.get("op") == "delete" else "path:write"
-                    )
-                    store.approve(t["decision_id"], str(t.get("raw") or ""), kind=t_kind)
+            # 会话级放行目标：重执行直接通过路径门，无需再判定（设计 §3.4）。
+            # 区内危险路径也按目标 decision_id 放行，不能只批越界目标。
+            approve_targets(store, permission)
         logger.info(f"[approval] 用户批准高风险命令(本次会话): {command[:80]}")
         return False, "", ""
 

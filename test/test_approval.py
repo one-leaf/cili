@@ -18,6 +18,7 @@ from core.security.permission_policy import PermissionResolver
 from core.security.permission_rules import (
     PermissionRules,
     build_granted_rule,
+    canonical_text,
     implied_path_rules,
     is_readonly_command,
     is_safe_create_command,
@@ -601,6 +602,71 @@ class TestRuleGeneration:
             granted_by="user").rules] == [
             {"type": "exact", "value": "cd x && echo $(date)"},
         ]
+
+    def test_heredoc_persists_whole_exact_only(self):
+        """here-doc 正文不在段里：落段规则会放行任意同定界符脚本，只能整条 exact。"""
+        action = "cd .cili/tmp && python - <<'PY'\nprint(1)\nPY"
+        built = build_granted_rule(
+            kind="command", tool="bash", action=action, granted_by="user")
+        assert len(built.rules) == 1
+        assert built.rules[0]["match"]["type"] == "exact"
+        assert "print(1)" in built.rules[0]["match"]["value"]
+
+    def test_heredoc_ignores_header_suggestion(self):
+        """建议规则只覆盖命令头（无正文）时不能落盘，只能整条 exact。"""
+        action = "python - <<'PY'\nprint(1)\nPY"
+        built = build_granted_rule(
+            kind="command", tool="bash", action=action,
+            suggested={"type": "exact", "value": "python - <<'PY'"},
+            granted_by="user")
+        assert [r["match"] for r in built.rules] == [
+            {"type": "exact", "value": "python - <<'PY'\nprint(1)\nPY"},
+        ]
+        strict = build_granted_rule(
+            kind="command", tool="bash", action=action,
+            suggested={"type": "exact", "value": "python - <<'PY'"},
+            granted_by="judge", strict=True)
+        assert strict.rule is None
+
+    def test_cp_mv_prefix_degrades_to_exact(self):
+        """cp/mv 的第二个 token 是源，前缀会放行任意目标。"""
+        for action in ("cp a.txt /tmp/x", "mv storage.json /etc/passwd"):
+            built = build_granted_rule(
+                kind="command", tool="bash", action=action, granted_by="user")
+            assert [r["match"] for r in built.rules] == [
+                {"type": "exact", "value": action}], action
+
+    def test_heredoc_header_rule_does_not_allow_other_body(self, tmp_path):
+        """历史落盘的 `exact "python - <<'PY'"` 不得放行同定界符的任意正文。"""
+        r = _rules(tmp_path, [_rule(match_type="exact", value="python - <<'PY'")])
+        assert r.evaluate_command("bash", "python - <<'PY'\nprint(1)\nPY")[0] is None
+        assert r.evaluate_command(
+            "bash", "python - <<'PY'\nimport os\nos.system('whoami')\nPY")[0] is None
+        # 但整条原文 exact 规则仍可用
+        whole = "python - <<'PY'\nprint(1)\nPY"
+        r2 = _rules(tmp_path, [_rule(match_type="exact", value=whole)])
+        assert r2.evaluate_command("bash", whole)[0] == "allow"
+        assert r2.evaluate_command("bash", whole + "\nprint(2)")[0] is None
+
+    def test_cp_prefix_rule_rejected_on_load(self, tmp_path):
+        """旧数据里已有的 `prefix "cp a"` 读取时降级为 exact，不再泛化放行。"""
+        r = _rules(tmp_path, [_rule(value="cp a.txt")])
+        assert r.evaluate_command("bash", "cp a.txt /etc/passwd")[0] is None
+        assert r.evaluate_command("bash", "cp a.txt")[0] == "allow"
+
+    def test_heredoc_exact_keeps_newlines_and_indent(self, tmp_path):
+        """here-doc 整条 exact 不能折叠换行/缩进：不同缩进的脚本不是同一条命令。"""
+        a = "python - <<'PY'\nif x:\n    a()\nb()\nPY"
+        b = "python - <<'PY'\nif x:\n    a()\n    b()\nPY"
+        assert canonical_text(a) == canonical_text(b)  # 空白折叠会撞
+        r = _rules(tmp_path, [_rule(match_type="exact", value=a)])
+        assert r.evaluate_command("bash", a)[0] == "allow"
+        assert r.evaluate_command("bash", b)[0] is None
+        built = build_granted_rule(kind="command", tool="bash", action=a, granted_by="user")
+        assert built.rules[0]["match"]["value"] == a
+        r2 = _rules(tmp_path, built.rules)
+        assert r2.evaluate_command("bash", a)[0] == "allow"
+        assert r2.evaluate_command("bash", b)[0] is None
 
 
 class TestLegacyApprovalFile:

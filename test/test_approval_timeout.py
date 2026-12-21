@@ -186,6 +186,22 @@ class TestApplyAnswer:
         assert apply_answer(session, "call_approval_001", decision=DECISION_APPROVE,
                             permission_store=store) == "not_found"
 
+    def test_approve_and_remember_approve_targets_including_inside_workspace(self, tmp_path):
+        """批准卡同时放行携带的路径目标：区内危险路径也按目标 decision_id 放行。"""
+        for decision in (DECISION_APPROVE, DECISION_REMEMBER):
+            session, store, permission = self._setup(tmp_path)
+            block = session.messages[1]["content"][0]
+            block["_meta"][APPROVAL_META_KEY]["targets"] = [{
+                "op": "delete", "raw": ".cili/runtime/web-tasks/x/storage.json",
+                "resolved": str(tmp_path / "storage.json"),
+                "inside_workspace": True, "decision_id": "target-inside",
+            }]
+            outcome = apply_answer(session, "call_approval_001", decision=decision,
+                                   permission_store=store)
+            assert outcome == "answered", decision
+            assert store.is_approved("target-inside"), decision
+            assert any(r["kind"] == "path:delete" for r in store.approved_path_rules()), decision
+
     def test_remember_with_scope_key_approves_session_scope(self, tmp_path):
         """MCP 无规则类型：记住 = 本会话放行整类动作，不落盘规则。"""
         session, store, permission = self._setup(tmp_path)

@@ -56,6 +56,13 @@ DESTRUCTIVE_HEADS = frozenset({
     "shutdown", "reboot", "stop-computer", "restart-computer", "stop-process",
 })
 
+# 前两个 token 约束不了危险参数的命令：`cp src dest` / `mv src dest` 的第二个
+# token 是源，前缀 `cp src` 会放行任意目标，allow/ask 前缀降级为 exact。
+_PREFIX_UNSAFE_HEADS = frozenset({
+    "cp", "mv", "ln", "install", "copy", "copy-item", "move", "move-item",
+    "xcopy", "robocopy", "scp", "rsync",
+})
+
 # 判定器自动落盘的规则质量门槛（strict=True 时生效）。
 _CONTROL_HEADS = frozenset({
     "for", "while", "until", "if", "case", "function", "time", "watch",
@@ -149,6 +156,28 @@ READONLY_GROUPS: dict[str, tuple[str, ...]] = {
 def canonical_text(text: str) -> str:
     """规范化匹配文本：折叠连续空白。"""
     return " ".join((text or "").split())
+
+
+def _heredoc_text(text: str) -> str:
+    """here-doc 整条 exact 的规范化：只统一换行与首尾空白，保留正文换行/缩进。
+
+    正文是代码，折叠空白会改变语义（缩进层级的 ``a()\\nb()`` 与
+    ``    a()\\n    b()`` 会被 canonical_text 变成同一条）。
+    """
+    return (text or "").replace("\r\n", "\n").replace("\r", "\n").strip()
+
+
+def _has_heredoc_value(value: str | None) -> bool:
+    """规则值本身是否是带正文的 here-doc 命令（只有 bash 有 here-doc）。"""
+    return _has_heredoc(str(value or ""), "bash")
+
+
+def _exact_match(rule_value: str | None, command: str) -> bool:
+    """exact 规则对整条命令的匹配：here-doc 保留换行/缩进，其余折叠空白。"""
+    value = str(rule_value or "")
+    if _has_heredoc_value(value) or _has_heredoc_value(command):
+        return _heredoc_text(value) == _heredoc_text(command)
+    return canonical_text(value) == canonical_text(command)
 
 
 def new_rule_id() -> str:
@@ -320,7 +349,7 @@ def _command_match_covers_action(match: dict, action: str) -> bool:
     mtype = match.get("type")
     value = match.get("value")
     if mtype == "exact":
-        return canonical_text(str(value or "")) == canon
+        return _exact_match(str(value or ""), action)
     if mtype == "prefix":
         prefix = canonical_text(str(value or ""))
         if canon == prefix or canon.startswith(prefix + " "):
@@ -335,6 +364,20 @@ def _split_command(command: str, mode: str) -> list[str]:
     """延迟导入 shell_targets，避免 permission_rules ↔ path_policy 循环依赖。"""
     from core.security.command_lexer import _split_segments
     return _split_segments(command, mode)
+
+
+def _split_segments_detail(command: str, mode: str):
+    """切段详情（含 here-doc 归属）；循环依赖同 ``_split_command``。"""
+    from core.security.command_lexer import split_segments_detail
+    return split_segments_detail(command, mode)
+
+
+def _has_heredoc(command: str, mode: str) -> bool:
+    """命令是否含 here-doc 正文。正文不是 shell 码，段级规则表达不了它。"""
+    if "<<" not in (command or ""):
+        return False
+    segments, _seps, _ok = _split_segments_detail(command, mode)
+    return any(seg.heredocs for seg in segments)
 
 
 # ─── 青少年模式：回退类命令（§2.2 连带效应） ────────────────────────────
@@ -863,6 +906,7 @@ def _segment_match(segment: str) -> dict | None:
         option_driven
         or head in BANNED_PREFIX_HEADS
         or head in DESTRUCTIVE_HEADS
+        or head in _PREFIX_UNSAFE_HEADS
         or head.startswith("mkfs")
         or len(tokens) < 2
         or tokens[1].startswith("-")
@@ -900,23 +944,33 @@ def build_granted_rule(
     match: dict = {}
 
     if kind == "command":
+        mode = "pwsh" if tool == "pwsh" else "bash"
+        heredoc = _has_heredoc(action, mode)
         stype = (suggested or {}).get("type")
         svalue = (suggested or {}).get("value")
-        if stype in _COMMAND_MATCH_TYPES and svalue:
+        # here-doc 命令只接受能覆盖整条的 exact 建议（判定器/用户给的命令头
+        # 建议不能落盘，会变成只匹配命令头的无效/泛化规则）。
+        if stype in _COMMAND_MATCH_TYPES and svalue and not heredoc:
             candidate = {"type": stype, "value": svalue}
             if stype == "argv_glob" and isinstance(svalue, list):
                 candidate = {"type": "argv_glob", "value": [str(v) for v in svalue]}
             if _valid_command_match(candidate, strict=strict):
                 match = candidate
+        elif heredoc and stype == "exact" and isinstance(svalue, str) \
+                and _heredoc_text(svalue) == _heredoc_text(action):
+            match = {"type": "exact", "value": _heredoc_text(action)}
         if not match:
             if strict:
                 return RuleBuildResult(None, "判定建议缺少可安全落盘的规则")
-            mode = "pwsh" if tool == "pwsh" else "bash"
-            whole = canonical_text(action)
+            # here-doc 正文保留换行/缩进：折叠空白会改变脚本语义，也会让
+            # 不同缩进层级的脚本共享同一条 exact 规则。
+            whole = _heredoc_text(action) if heredoc else canonical_text(action)
             segments = [s for s in _split_command(action, mode) if canonical_text(s)]
+            # here-doc 正文不是 shell 段（切段时被剥离），按段落的规则只能覆盖
+            # 命令头（`python - <<'PY'`），会放行同定界符的任意正文；只能整条 exact。
             # `evaluate_command` 只对 exact 规则放行含命令替换的命令（逐段 allow
             # 在替换存在时直接放弃）；能静态确认的段落才值得落盘。
-            if _has_substitution(action):
+            if _has_substitution(action) or heredoc:
                 matches = [{"seg": whole, "match": {"type": "exact", "value": whole}}]
             else:
                 matches = [
@@ -937,7 +991,7 @@ def build_granted_rule(
                 m = item["match"]
                 if m["type"] == "prefix" and decision in ("allow", "ask"):
                     head = _norm_head(m["value"])
-                    if head in DESTRUCTIVE_HEADS or head.startswith("mkfs"):
+                    if head in DESTRUCTIVE_HEADS or head in _PREFIX_UNSAFE_HEADS or head.startswith("mkfs"):
                         item["match"] = {"type": "exact", "value": item["seg"]}
         else:
             matches = [{"seg": canonical_text(action), "match": match}]
@@ -947,7 +1001,7 @@ def build_granted_rule(
                 if head in BANNED_PREFIX_HEADS:
                     logger.info(f"[permission-rules] 拒绝落盘入口前缀规则：{head!r}（{action[:60]}）")
                     return RuleBuildResult(None, "入口前缀命中黑名单")
-                if head in DESTRUCTIVE_HEADS or head.startswith("mkfs"):
+                if head in DESTRUCTIVE_HEADS or head in _PREFIX_UNSAFE_HEADS or head.startswith("mkfs"):
                     matches[0]["match"] = {"type": "exact", "value": matches[0]["seg"]}
         if strict and not all(
             _command_match_covers_action(item["match"], action) for item in matches
@@ -1241,7 +1295,7 @@ class PermissionRules:
             head = _norm_head(value)
             if head in BANNED_PREFIX_HEADS:
                 return None
-            if head in DESTRUCTIVE_HEADS or head.startswith("mkfs"):
+            if head in DESTRUCTIVE_HEADS or head in _PREFIX_UNSAFE_HEADS or head.startswith("mkfs"):
                 value_text = " ".join(str(v) for v in value) if isinstance(value, list) else str(value)
                 match = {"type": "exact", "value": canonical_text(value_text)}
                 if not match["value"]:
@@ -1433,7 +1487,11 @@ class PermissionRules:
             for decision in ("deny", "ask"):
                 candidates = self._candidates("command", tool, decision)
                 for rule in candidates:
-                    if self._match_segment(rule, canon, canon.split()):
+                    match = rule["match"]
+                    hit = (_exact_match(match["value"], command)
+                           if match["type"] == "exact"
+                           else self._match_segment(rule, canon, canon.split()))
+                    if hit:
                         self._bump(rule)
                         return decision, rule
                 if _has_substitution(command):
@@ -1448,12 +1506,17 @@ class PermissionRules:
             # allow：exact 整条，或每段都被 allow 规则覆盖
             allow_candidates = self._candidates("command", tool, "allow")
             for rule in allow_candidates:
-                if rule["match"]["type"] == "exact" and canonical_text(rule["match"]["value"]) == canon:
+                if rule["match"]["type"] == "exact" and _exact_match(rule["match"]["value"], command):
                     self._bump(rule)
                     return "allow", rule
             if _has_substitution(command):
                 return None, None
             mode = "pwsh" if tool == "pwsh" else "bash"
+            if _has_heredoc(command, mode):
+                # here-doc 正文被切段剥离，段级 allow 只覆盖命令头却会放行任意
+                # 正文（`exact "python - <<'PY'"` 命中所有同定界符脚本）；
+                # 只有整条命令 exact 规则能覆盖它。
+                return None, None
             segments = [canonical_text(s) for s in _split_command(command, mode) if canonical_text(s)]
             if not segments:
                 return None, None

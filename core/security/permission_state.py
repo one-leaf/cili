@@ -46,6 +46,26 @@ def append_permission_audit(session_dir, event: str, data: dict[str, Any]) -> No
         logger.debug("[permission-audit] 写审计事件失败", exc_info=True)
 
 
+def approve_targets(store, permission: dict[str, Any] | None) -> None:
+    """把审批载荷携带的路径目标 decision_id 一并记为会话批准。
+
+    路径门按目标自己的 decision_id 查会话批准（``PermissionResolver.path_verdict``）；
+    工作区内的危险路径（.cili 数据/.git 等）同样只认目标 decision_id，只批准命令的
+    decision_id 不够，重执行会再次弹卡。用户已在这张卡上看过整条命令，批准它就
+    等于批准其命中的目标；越界与区内危险目标一视同仁。
+    """
+    if store is None or not isinstance(permission, dict):
+        return
+    for t in permission.get("targets") or []:
+        if not isinstance(t, dict) or not t.get("decision_id"):
+            continue
+        op = t.get("op")
+        t_kind = "path:read" if op == "read" else (
+            "path:delete" if op == "delete" else "path:write"
+        )
+        store.approve(t["decision_id"], str(t.get("raw") or ""), kind=t_kind)
+
+
 class PermissionStore:
     """会话级批准存储：decision_id → {command, kind}，批准不消费；单槽 pending。"""
 

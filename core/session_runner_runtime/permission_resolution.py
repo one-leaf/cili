@@ -11,7 +11,11 @@ from core.kernel.turn_context import as_turn_context
 from core.security.judge_prompt import HARD_RULE_SLUGS
 from core.security.permission_context import build_judge_context
 from core.security.permission_judge import JudgeDecision
-from core.security.permission_state import append_permission_audit, audit_action_fields
+from core.security.permission_state import (
+    append_permission_audit,
+    approve_targets,
+    audit_action_fields,
+)
 from core.tools.permission import (
     META_KEY,
     denied_rule_text,
@@ -149,22 +153,9 @@ def resolve_permission_results(runner, results: list[dict], tool_calls: list,
                 store.approve(permission.get("decision_id", ""),
                               str(permission.get("command") or ""),
                               kind=permission.get("kind", "command"))
-                # 会话级放行越界目标：重执行时路径门用目标自己的 decision_id
-                # 查批准（与用户批准卡同口径），否则静态越界目标会把结论抬回 ai。
-                for target in permission.get("targets") or []:
-                    if (
-                        isinstance(target, dict)
-                        and target.get("decision_id")
-                        and not target.get("inside_workspace")
-                    ):
-                        t_kind = "path:read" if target.get("op") == "read" else (
-                            "path:delete" if target.get("op") == "delete" else "path:write"
-                        )
-                        store.approve(
-                            target["decision_id"],
-                            str(target.get("raw") or ""),
-                            kind=t_kind,
-                        )
+                # 会话级放行目标：重执行时路径门用目标自己的 decision_id 查批准
+                # （与用户批准卡同口径），否则静态目标会把结论抬回 ai/ask。
+                approve_targets(store, permission)
             # 原地重执行（规则/会话批准此时放行），结果替换占位
             tc = next((t for t in tool_calls if t.id == result.get("tool_use_id")), None)
             if tc is not None:
