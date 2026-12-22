@@ -16,15 +16,87 @@ from core.session.session import (
     SessionStore,
     is_ui_history_message,
 )
+from core.workflows.model import SECRET_MASK, input_fields
 
 logger = logging.getLogger(__name__)
 
 _UI_TOOL_RESULT_MAX_CHARS = 20_000
 _UI_TOOL_RESULT_TRUNCATED_TOKENS = 2_000
+
+
+def _workflow_secret_values(workspace_uuid: str, workflow_id: str) -> list[str]:
+    """当前/最近一次工作流运行的真实敏感输入值（供只读 UI 视图脱敏）。"""
+    from core.workflows import store as workflow_store
+    secrets_map = {}
+    try:
+        secrets_map = workflow_store.load_secrets(workspace_uuid, workflow_id)
+    except Exception:
+        secrets_map = {}
+    if not secrets_map:
+        # 旧数据兜底：未标 format: password 的历史运行，真实值还在 state.run_inputs
+        try:
+            workflow = workflow_store.load_workflow(workspace_uuid, workflow_id)
+            state = workflow_store.load_state(workspace_uuid, workflow_id)
+            if workflow is not None and state is not None:
+                keys = {f["key"] for f in input_fields(workflow.inputs)
+                        if f.get("kind") == "password"}
+                secrets_map = {
+                    k: v for k, v in (state.run_inputs or {}).items()
+                    if k in keys and isinstance(v, str) and v and v != SECRET_MASK
+                }
+        except Exception:
+            secrets_map = {}
+    out: list[str] = []
+    for value in (secrets_map or {}).values():
+        if isinstance(value, str) and value and value not in out:
+            out.append(value)
+    return out
+
+
+def _redact_secret_strings(obj, secrets: list[str]):
+    if isinstance(obj, str):
+        for secret in secrets:
+            if secret in obj:
+                obj = obj.replace(secret, SECRET_MASK)
+        return obj
+    if isinstance(obj, list):
+        return [_redact_secret_strings(item, secrets) for item in obj]
+    if isinstance(obj, dict):
+        return {key: _redact_secret_strings(value, secrets)
+                for key, value in obj.items()}
+    return obj
+
+
+def redact_workflow_secrets(obj, workspace_uuid: str, metadata: dict | None):
+    """按会话 metadata.workflow 绑定的工作流，把真实敏感值从 UI 视图抹成 ***。
+
+    步骤提示词必须把真实密码交给执行器（LLM 据此登录），步骤会话文件保留原值；
+    Web 历史 / 执行详情接口是只读展示面，只应出现掩码。
+    """
+    if not workspace_uuid or not isinstance(metadata, dict):
+        return obj
+    workflow = metadata.get("workflow")
+    workflow_id = str(workflow.get("workflow_id") or "") if isinstance(workflow, dict) else ""
+    if not workflow_id:
+        return obj
+    secrets = _workflow_secret_values(workspace_uuid, workflow_id)
+    if not secrets:
+        return obj
+    return _redact_secret_strings(obj, secrets)
+
+
 def _is_workflow_step_prompt(content) -> bool:
-    """工作流步骤的 user 提示词（由 WorkflowRunner 生成）；兼容旧版前缀。"""
-    from core.media.text_extract import message_text
-    text = message_text(content, strip=False).strip()
+    """工作流步骤的 user 提示词（由 WorkflowRunner 生成）；兼容旧版前缀。
+
+    ``content`` 可以是整条 user 消息（dict）：首条 user 里记忆/接口 baseline 等
+    注入 block 在前面，要走 ``real_user_text`` 跳过它们再判断前缀。
+    """
+    from core.media.text_extract import message_text, real_user_text
+    if isinstance(content, dict):
+        text = real_user_text(content)
+    else:
+        text = message_text(content, strip=False)
+    text = text.strip()
     return (text.startswith("# 工作流「") or text.startswith("# 工作流\"")
             or text.startswith("# 任务「") or text.startswith("# 任务\""))
 def _step_session_execution(exec_id: str, sessions_dir: Path) -> dict | None:
@@ -39,7 +111,7 @@ def _step_session_execution(exec_id: str, sessions_dir: Path) -> dict | None:
     messages = step_session.get_valid_messages()
     start = -1
     for index, message in enumerate(messages):
-        if message.get("role") == "user" and _is_workflow_step_prompt(message.get("content")):
+        if message.get("role") == "user" and _is_workflow_step_prompt(message):
             start = index
     if start < 0:
         return None
@@ -53,6 +125,7 @@ def _step_session_execution(exec_id: str, sessions_dir: Path) -> dict | None:
         "messages": messages[start:],
         "metadata": {
             "step_session_id": exec_id,
+            "workflow_id": str(step_meta.get("workflow_id") or ""),
             "workflow_step": True,
             "session_id": exec_id,
             "status": "completed",

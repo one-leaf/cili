@@ -16,7 +16,7 @@ class Conclude:
 class Await:
     """工具提议结束并等待外部输入。
 
-    ``kind``：ask_user（提问卡）/ approval（审批占位）/ agent_wait（预留）。
+    ``kind``：ask_user（提问卡）/ approval（审批占位）/ workflow_inputs（工作流运行表单）。
     """
 
     kind: str

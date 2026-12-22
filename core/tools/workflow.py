@@ -1,10 +1,8 @@
 """Workflow tool - 维护或运行工作流。
 
-只挂载在工作流面板会话（``metadata.workflow_panel``）：绑定一个已存在的工作流，
-编辑与运行共用；可 get/update/update_inputs/run/run_step/stop/status 等。
-普通 master/worker/lite 会话不加载该工具（由 SessionRunner 按会话元数据动态注入）。
-
-旧结果会话（``metadata.run_results``，已不再新建）仍可读；步骤执行器不挂载该工具。
+普通 master 会话把它作为 deferred 工具使用（运行类动作）；工作流面板会话
+（``metadata.workflow_panel``）直接激活并绑定当前工作流，可编辑与运行共用。
+步骤执行会话（``metadata.workflow``）始终不挂载该工具。
 """
 
 from __future__ import annotations
@@ -16,11 +14,12 @@ from typing import Any
 
 from core.session.session import session_key
 from core.tools.base import Tool
-from core.tools.result import ToolResult
+from core.tools.result import Await, ToolResult
 from core.workflows.model import (
     WorkflowInputRequiredError,
     WorkflowValidationError,
     input_fields,
+    validate_run_inputs,
 )
 
 logger = logging.getLogger(__name__)
@@ -41,14 +40,32 @@ def _compact_item(item: dict[str, Any]) -> dict[str, Any]:
 
 class WorkflowTool(Tool):
     name = "workflow"
+    prompt_snippet = (
+        "工作流：list 找已有工作流，get 看定义与参数；run 在工作流专属对话中后台运行；"
+        "status / stop / run_step / send_to_user / fork。"
+    )
+    prompt_guidelines = (
+        "Use `workflow` only when the user explicitly asks to run or check a workflow; call list/get first "
+        "to find the right workflow_id and read its inputs, and never invent input values.",
+        "On Web, `workflow(action='run')` opens an input form whenever the workflow has input fields "
+        "(do not retry `run` yourself after it opens); pass known values via `inputs` for prefill, never "
+        "passwords; `format: password` inputs must never be requested in plain chat — on non-Web channels "
+        "tell the user to run that workflow from the Web UI.",
+        "`workflow(action='run')` is asynchronous: it returns immediately in the workflow's own conversation; "
+        "do not poll status in a loop — the user is notified automatically when the run ends.",
+    )
     description = (
-        "Manage or run the workflow bound to this workflow conversation. "
-        "The session is already bound; workflow_id is optional for explicit targeting.\n\n"
+        "Find, run or manage workflows. In a workflow panel conversation the session is bound "
+        "to a workflow, so workflow_id is optional; in a normal chat session workflow_id is required "
+        "for every action except list (call list first to find the workflow and its input fields).\n\n"
         "Actions (required): list, get, run, run_step, stop, status, fork, send_to_user; "
         "update/update_inputs/delete are panel-only. A panel session is always bound to an "
         "existing workflow (freshly created panels are empty drafts); edit it with update.\n"
-        "- run: params workflow_id, inputs {key: value}; missing required inputs returns "
-        "{\"error\":\"missing_inputs\",\"missing\":[...]} — ask once and retry.\n"
+        "- run: params workflow_id, inputs {key: value}. On Web, if the workflow declares any inputs, "
+        "run opens a run form for the user instead of starting immediately — pass values you already "
+        "know (never passwords) to prefill, then wait for the user to submit; do not retry run yourself. "
+        "With no inputs it starts immediately. On other channels: missing required inputs return "
+        "{\"error\":\"missing_inputs\",\"missing\":[...]} — ask the user once and retry.\n"
         "- run_step: re-run one step (params step, workflow_id); requires a previous full run; "
         "downstream steps and summary are NOT re-run.\n"
         "- fork: copy the workflow to your own account; use it when you are not the creator.\n"
@@ -56,12 +73,21 @@ class WorkflowTool(Tool):
         "- get/status: pass compact=true to omit step requirements and summaries.\n"
         "Only the creator can update/update_inputs/delete; others can fork a copy.\n\n"
         "input_schema: JSON Schema form (type=\"object\", properties + required). "
-        "Field types: string (format \"textarea\" | \"date\" | \"date-time\", or enum for a dropdown), "
+        "Field types: string (format \"textarea\" | \"password\" | \"date\" | \"date-time\", or enum for a dropdown), "
         "array (items.enum for multi-select), boolean, integer, number. "
+        "format \"password\" marks a sensitive input: collected only through the Web run form, "
+        "masked (***) in run state/summary/announcements/UI history, and never returned to you — "
+        "always declare it explicitly on password/credential fields (keys like password/passwd/pwd/"
+        "token/secret/api_key or titles 密码/口令/密钥/令牌; matching string fields are also "
+        "auto-detected), and never ask the user to type a password in plain chat. "
         "Property keys: type/title/description/default/enum/format/items; default must match the type.\n"
         "steps: [{id?, name, requirement, sources: [index|step_id], executor?: \"worker\"|\"lite\", reads?: [path], outputs?: [path]}].\n"
         "- sources are 0-based earlier steps or step ids; each source must be earlier; they only select upstream artifacts (no shared conversation).\n"
         "- executor defaults to worker; lite for small read/summarize steps.\n"
+        "- for web automation (repeated filter/sort/paginate/extract, bulk form filling, downloads, "
+        "site smoke tests), prefer the `web_task` tool: search existing tasks first, otherwise "
+        "create/register one, and state it in the step requirement; do not rely on ad-hoc browser_* actions "
+        "(lite has no web_task, so keep such steps on executor=worker).\n"
         "- reads: leave empty to read each source step's result.md; only list concrete extra files.\n"
         "- outputs: concrete workspace-relative extra artifacts that must exist after the step "
         "(e.g. out/report.csv); never declare result.md or paths with {placeholders} — each step's "
@@ -112,7 +138,7 @@ class WorkflowTool(Tool):
                         "Input form definition (update/update_inputs): a JSON Schema "
                         "object with type=\"object\", properties and an optional required "
                         "array. Each property may set type/title/description/default/enum/"
-                        "format/items. string: format textarea/date/date-time, or enum for a "
+                        "format/items. string: format textarea/password/date/date-time, or enum for a "
                         "dropdown. array: items={type:\"string\", enum:[...]} for multi-select. "
                         "Also supports boolean/integer/number."
                     ),
@@ -314,12 +340,88 @@ class WorkflowTool(Tool):
             return teen
         values = inputs if isinstance(inputs, dict) else None
         origin = str(getattr(self.session, "session_id", "") or "")
-        state = service.run_workflow(self.workspace_uuid, workflow_id,
-                                     inputs=values, origin_session_id=origin)
+        if self._is_web_interface():
+            workflow = service.get_workflow(self.workspace_uuid, workflow_id)
+            if input_fields(workflow.inputs):
+                if service.is_workflow_running(self.workspace_uuid, workflow_id):
+                    return ToolResult(json.dumps({
+                        "error": "busy",
+                        "message": "工作流正在运行中，请等待当前运行结束",
+                    }, ensure_ascii=False), error=True)
+                # 与面板「运行」按钮一致：声明了输入项就弹运行表单请用户填写/确认，
+                # 模型提供的非密码值仅用于预填（不直接启动运行）
+                missing: list[str] = []
+                try:
+                    validate_run_inputs(workflow, values)
+                except WorkflowInputRequiredError as exc:
+                    missing = [m.get("key") for m in (exc.missing or [])
+                               if isinstance(m, dict) and m.get("key")]
+                return self._workflow_form_result(workflow, values, missing)
+        try:
+            state = service.run_workflow(self.workspace_uuid, workflow_id,
+                                         inputs=values, origin_session_id=origin)
+        except WorkflowInputRequiredError as exc:
+            return ToolResult(json.dumps({
+                "error": "missing_inputs",
+                "message": str(exc),
+                "missing": exc.missing,
+            }, ensure_ascii=False), error=True)
         return ToolResult(json.dumps({
             "ok": True, "status": "running",
+            "workflow_id": workflow_id,
             "conversation_session_id": state.panel_session_id,
-        }, ensure_ascii=False))
+            "note": "运行在独立的工作流对话中；不要轮询，完成后会自动通知。",
+        }, ensure_ascii=False), meta=self._link_meta(workflow_id, state.panel_session_id))
+
+    def _workflow_form_result(self, workflow, values: dict | None,
+                              missing: list[str]) -> ToolResult:
+        """Web 运行表单占位（Await kind=workflow_inputs）；密码不预填/不回显。"""
+        props = (workflow.inputs.get("properties")
+                 if isinstance(workflow.inputs, dict) else None)
+        props = props if isinstance(props, dict) else {}
+        initial: dict[str, Any] = {}
+        if isinstance(values, dict):
+            for field in input_fields(workflow.inputs):
+                key = field["key"]
+                # 密码不预填/不回显（模型若误传也不写进表单元数据）
+                if field.get("kind") == "password" or key not in values or key not in props:
+                    continue
+                initial[key] = values[key]
+        payload = {
+            "workflow_id": workflow.id,
+            "workflow_name": workflow.name,
+            "input_schema": workflow.inputs,
+            "values": initial,
+            "missing": missing,
+        }
+        return ToolResult(
+            output="Waiting for workflow inputs...",
+            conclusion=Await(kind="workflow_inputs"),
+            meta={"kind": "workflow_inputs", "workflow_inputs": payload},
+        )
+
+    def _is_web_interface(self) -> bool:
+        profile = getattr(self, "interface_profile", None)
+        return getattr(profile, "name", None) == "web"
+
+    def _link_meta(self, workflow_id: str, session_id: str) -> dict[str, Any] | None:
+        """普通会话触发时给结果挂「查看工作流对话」跳转信息（面板会话不需要）。"""
+        if not session_id:
+            return None
+        current = str(getattr(self.session, "session_id", "") or "")
+        if current and current == session_id:
+            return None
+        name = ""
+        try:
+            service, _store = _svc()
+            name = service.get_workflow(self.workspace_uuid, workflow_id).name
+        except Exception:  # noqa: BLE001 —— 链接信息只是展示增强
+            pass
+        return {"workflow_link": {
+            "workflow_id": workflow_id,
+            "workflow_name": name,
+            "session_id": session_id,
+        }}
 
     def _run_step(self, workflow_id: str, step: Any) -> ToolResult:
         service, _store = _svc()
@@ -328,12 +430,14 @@ class WorkflowTool(Tool):
         teen = self._teen_gate()
         if teen:
             return teen
-        state = service.run_workflow_step(self.workspace_uuid, workflow_id, step)
+        state = service.run_workflow_step(
+            self.workspace_uuid, workflow_id, step,
+            origin_session_id=str(getattr(self.session, "session_id", "") or ""))
         return ToolResult(json.dumps({
             "ok": True, "status": state.status,
             "conversation_session_id": state.panel_session_id,
             "note": "只重跑了该步骤，下游步骤与汇总未重跑",
-        }, ensure_ascii=False))
+        }, ensure_ascii=False), meta=self._link_meta(workflow_id, state.panel_session_id))
 
     def _stop(self, workflow_id: str) -> ToolResult:
         service, _store = _svc()
@@ -371,7 +475,7 @@ class WorkflowTool(Tool):
             "conversation_session_id": state.panel_session_id,
             "run_inputs": dict(state.run_inputs),
             "items": items,
-        }, ensure_ascii=False))
+        }, ensure_ascii=False), meta=self._link_meta(workflow_id, state.panel_session_id))
 
     def _send_to_user(self, workflow_id: str) -> ToolResult:
         service, _store = _svc()

@@ -5,6 +5,7 @@
 不拉进任何第三方依赖（stdlib ``imaplib`` / ``smtplib``）。
 """
 
+from core.channel_delivery import register_channel_deliverer
 from core.interfaces.email import profile as _profile  # noqa: F401  —— import 副作用：注册能力档案
 from core.interfaces.email.config import (
     EmailConfig,
@@ -12,11 +13,15 @@ from core.interfaces.email.config import (
     save_email_accounts,
 )
 from core.interfaces.email.service import (
+    deliver_email_text,
     email_interface_running,
     email_status_snapshot,
     start_email_interface,
     stop_email_interface,
 )
+
+# import 副作用：登记后台唤醒回合的文本推送函数（工作流终态唤醒等）
+register_channel_deliverer("email", deliver_email_text)
 
 __all__ = [
     "EmailConfig",

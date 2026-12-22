@@ -134,6 +134,28 @@ def email_interface_running(account_id: str | None = None) -> bool:
     return accounts_running(account_id=account_id, hosts=_hosts, lock=_lock)
 
 
+def deliver_email_text(account_id: str, sender: str, text: str) -> bool:
+    """后台唤醒回合向来源邮箱发一封通知邮件（无原信线程头，新主题）。"""
+    with _lock:
+        host = _hosts.get(account_id)
+    rt = getattr(host, "runtime", None) if host is not None else None
+    if rt is None or rt.client is None or rt.loop is None or rt.loop.is_closed():
+        return False
+    from core.interfaces.email.outbound import ReplyContext, send_reply
+
+    ctx = ReplyContext(sender=sender)
+
+    async def _send() -> bool:
+        return await send_reply(rt, ctx, text)
+
+    try:
+        return bool(
+            asyncio.run_coroutine_threadsafe(_send(), rt.loop).result(timeout=60))
+    except Exception as e:  # noqa: BLE001 —— 推送失败只记日志
+        logger.warning(f"[email/service] 主动推送失败（account={account_id}）：{e}")
+        return False
+
+
 def email_status_snapshot(account_id: str) -> dict:
     """一个账号的运行状态（供 ``GET /api/email/status``）。"""
     with _lock:

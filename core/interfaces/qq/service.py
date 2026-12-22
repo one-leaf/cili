@@ -132,3 +132,29 @@ def stop_qq_interface(account_id: str | None = None) -> None:
 def qq_interface_running(account_id: str | None = None) -> bool:
     """是否有账号在跑。account_id 为 None 时指「任一账号」。"""
     return accounts_running(account_id=account_id, hosts=_hosts, lock=_lock)
+
+
+def deliver_qq_text(account_id: str, openid: str, text: str) -> bool:
+    """后台唤醒回合向 QQ 私聊推送文本（无入站 msg_id，按主动消息发送）。"""
+    with _lock:
+        host = _hosts.get(account_id)
+    rt = getattr(host, "runtime", None) if host is not None else None
+    if rt is None or rt.api is None or rt.loop is None or rt.loop.is_closed():
+        return False
+    from core.text_chunk import chunk_markdown
+
+    chunks = chunk_markdown(text)
+    if not chunks:
+        return False
+
+    async def _send() -> None:
+        for piece in chunks:
+            await rt.api.send_text(
+                "c2c", openid, piece, markdown=rt.cfg.msg_format == "markdown")
+
+    try:
+        asyncio.run_coroutine_threadsafe(_send(), rt.loop).result(timeout=60)
+        return True
+    except Exception as e:  # noqa: BLE001 —— 推送失败只记日志
+        logger.warning(f"[qq/service] 主动推送失败（account={account_id}）：{e}")
+        return False

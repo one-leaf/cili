@@ -585,7 +585,12 @@ class TurnExecutor:
             and result.meta is not None
             and PERMISSION_META_KEY in result.meta
         )
-        if not permission_placeholder:
+        # 工作流运行表单占位由前端表单卡代表，不渲染成空的结果气泡
+        workflow_inputs_placeholder = (
+            isinstance(result.conclusion, Await)
+            and result.conclusion.kind == "workflow_inputs"
+        )
+        if not permission_placeholder and not workflow_inputs_placeholder:
             self.emit_tool_result(name, result.output, result.error, tool_use_id)
 
         # 图片归一化 / 重读去重 / 单批上限 / sidecar（委托 tool_result_images 提供者）

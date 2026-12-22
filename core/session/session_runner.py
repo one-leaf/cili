@@ -646,31 +646,32 @@ class SessionRunner(BaseSessionRunner):
             agent_tool.hook_bus = bus
 
     def _sync_workflow_tool(self) -> None:
-        """工作流工具只注入工作流面板会话；普通 master/worker/lite 不加载。
+        """按会话切换 workflow 工具的 deferred 级别。
 
-        面板会话沿用 master 角色（编辑与运行共用同一对话），因此不能在角色
-        白名单里静态声明 workflow 工具——否则普通会话也会带上完整 schema。
+        普通 master 会话使用 deferred 工具（tool_search 后激活，运行类动作）；
+        工作流面板 / 旧结果会话绑定当前工作流，直接激活（编辑与运行高频调用）。
+        工具实例由 master 角色白名单统一创建，这里不再增删实例。
         """
         if self.role != "master" or self._mode != "interactive":
             return
-        metadata = getattr(getattr(self, "session", None), "metadata", None)
-        want = isinstance(metadata, dict) and isinstance(metadata.get("workflow_panel"), dict)
-        current = get_tool_by_name(self.tools, "workflow") is not None
-        if want == current:
+        if get_tool_by_name(self.tools, "workflow") is None:
             return
-        if want:
-            from core.tools.workflow import WorkflowTool
-
-            tool = WorkflowTool(
-                cwd=self.cwd,
-                workspace_uuid=self.workspace_uuid,
-                session=self.session,
-            )
-            tool.agent_role = self.role
-            self.tools.append(tool)
-        else:
-            self.tools = [t for t in self.tools if t.name != "workflow"]
-        self._apply_tool_visibility()
+        metadata = getattr(getattr(self, "session", None), "metadata", None)
+        panel_bound = isinstance(metadata, dict) and (
+            isinstance(metadata.get("workflow_panel"), dict)
+            or isinstance(metadata.get("run_results"), dict)
+        )
+        changed = False
+        if panel_bound:
+            if "workflow" in self._deferred_names:
+                self._deferred_names.discard("workflow")
+                changed = True
+        elif "workflow" in self._base_deferred_names:
+            if "workflow" not in self._deferred_names:
+                self._deferred_names.add("workflow")
+                changed = True
+        if changed:
+            self._apply_tool_visibility()
 
     def _eligible_tools(self) -> list:
         """本回合可用的工具：接口专属工具只在自己的接口下出现；
@@ -1527,7 +1528,7 @@ class SessionRunner(BaseSessionRunner):
         self._ensure_current_turn_id()
         for tool in self.tools:
             tool.session = session_store
-        # 工作流面板会话才挂 workflow 工具；普通会话切换后移除
+        # 工作流面板会话直接激活 workflow 工具；普通会话恢复 deferred
         self._sync_workflow_tool()
         # 切换会话后清除 prompt section 缓存（不同会话可能有不同上下文）
         self._prompt_section_cache.clear()

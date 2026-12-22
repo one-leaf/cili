@@ -257,6 +257,7 @@
 }
 
 .wf-edit-field input[type="text"],
+.wf-edit-field input[type="password"],
 .wf-edit-field input[type="date"],
 .wf-edit-field input[type="datetime-local"],
 .wf-edit-field input[type="number"],
@@ -353,3 +354,21 @@
     font-size: 13px;
     color: var(--text-color);
 }
+
+/* 对话内工作流运行表单卡（复用运行表单字段样式） */
+.workflow-input-card .wf-run-form { margin: 8px 0 10px; }
+.workflow-input-card .wf-edit-field { margin-bottom: 10px; }
+.workflow-input-card .wf-edit-field input[type="text"],
+.workflow-input-card .wf-edit-field input[type="password"],
+.workflow-input-card .wf-edit-field input[type="date"],
+.workflow-input-card .wf-edit-field input[type="datetime-local"],
+.workflow-input-card .wf-edit-field input[type="number"],
+.workflow-input-card .wf-edit-field select,
+.workflow-input-card .wf-edit-field textarea {
+    background: var(--surface-option, var(--bg-color));
+    border-color: var(--border-card, var(--border-color));
+    color: var(--text-color);
+}
+.workflow-input-card .wf-run-actions { display: flex; align-items: center; gap: 8px; }
+.workflow-input-card .wf-edit-hint { color: var(--text-meta, var(--text-secondary, #888)); }
+.wf-open-conversation { margin-top: 6px; }

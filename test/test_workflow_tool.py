@@ -331,12 +331,13 @@ def test_run_step_dispatches_with_bound_workflow(monkeypatch):
     calls = []
     monkeypatch.setattr(
         service, "run_workflow_step",
-        lambda ws, wid, step: calls.append((ws, wid, step)) or SimpleNamespace(
+        lambda ws, wid, step, origin_session_id="": calls.append(
+            (ws, wid, step, origin_session_id)) or SimpleNamespace(
             status="running", panel_session_id="res2"))
 
     result = tool.execute(action="run_step", step="一")
     assert not result.is_error
-    assert calls == [(WS, workflow.id, "一")]
+    assert calls == [(WS, workflow.id, "一", "res1")]
 
 
 def test_results_session_gets_workflow_tool():
@@ -385,18 +386,182 @@ def test_update_forbidden_is_reported():
     assert "不能修改" in result.output
 
 
-def test_workflow_tool_only_mounted_in_panel_session(runner):
-    """普通 master 会话不挂 workflow 工具；面板会话才动态注入。"""
+def test_workflow_tool_deferred_in_normal_and_active_in_panel_session(config, tmp_path):
+    """普通 master 会话 workflow 工具默认 deferred；面板/结果会话自动激活。"""
     from core.session.session import SessionStore
+    from core.session.session_runner import SessionRunner
     from core.tools import get_tool_by_name
 
-    assert get_tool_by_name(runner.tools, "workflow") is None
+    sessions_dir = tmp_path / "sessions"
+    sessions_dir.mkdir()
+    normal = SessionStore("normal-test", sessions_dir)
+    runner = SessionRunner(config, role="master", cwd=str(tmp_path),
+                           workspace_uuid="test", initial_session=normal)
 
-    panel = SessionStore("panel-test", runner.sessions_dir)
+    assert get_tool_by_name(runner.tools, "workflow") is not None
+    assert "workflow" in runner._deferred_names
+    assert "workflow" not in {s["name"] for s in runner.tool_schemas}
+
+    panel = SessionStore("panel-test", sessions_dir)
     panel.metadata["workflow_panel"] = {"workflow_id": "x"}
     runner.attach_session(panel)
-    assert get_tool_by_name(runner.tools, "workflow") is not None
+    assert "workflow" not in runner._deferred_names
+    assert "workflow" in {s["name"] for s in runner.tool_schemas}
 
-    normal = SessionStore("normal-test", runner.sessions_dir)
-    runner.attach_session(normal)
-    assert get_tool_by_name(runner.tools, "workflow") is None
+    normal2 = SessionStore("normal-test-2", sessions_dir)
+    runner.attach_session(normal2)
+    assert "workflow" in runner._deferred_names
+    assert "workflow" not in {s["name"] for s in runner.tool_schemas}
+
+
+def test_web_missing_inputs_returns_await_form(monkeypatch):
+    """Web 接口缺必填参数时返回 Await(workflow_inputs) 表单元数据，密码不预填。"""
+    from core.tools.result import Await
+
+    schema = {
+        "type": "object",
+        "properties": {
+            "document_no": {"type": "string", "title": "单据号"},
+            "password": {"type": "string", "format": "password", "title": "密码"},
+            "token": {"type": "string", "title": "令牌"},
+        },
+        "required": ["document_no", "password", "token"],
+    }
+    workflow = store.create_workflow(WS, {
+        "name": "表单运行",
+        "inputs": schema,
+        "steps": [{"name": "一", "requirement": "做事", "sources": []}],
+    })
+    tool = make_tool(FakeSession({}, session_id="chat1"))
+    tool.set_interface_profile(SimpleNamespace(name="web"))
+
+    result = tool.execute(action="run", workflow_id=workflow.id,
+                          inputs={"document_no": "PO-1", "password": "s3cret"})
+    assert not result.is_error
+    assert isinstance(result.conclusion, Await)
+    assert result.conclusion.kind == "workflow_inputs"
+    assert result.meta["kind"] == "workflow_inputs"
+    payload = result.meta["workflow_inputs"]
+    assert payload["workflow_id"] == workflow.id
+    assert payload["missing"] == ["token"]
+    assert payload["values"] == {"document_no": "PO-1"}
+    assert "s3cret" not in json.dumps(result.meta, ensure_ascii=False)
+
+
+def test_web_run_with_optional_inputs_returns_form_without_starting(monkeypatch):
+    """Web 上只要声明了输入项（即使全部可选），run 也弹运行表单而不是直接启动。"""
+    from core.tools.result import Await
+    from core.workflows import service
+
+    def fail_run(*args, **kwargs):
+        raise AssertionError("有输入项时 Web 不应直接启动运行")
+
+    monkeypatch.setattr(service, "run_workflow", fail_run)
+    schema = {
+        "type": "object",
+        "properties": {
+            "url": {"type": "string", "title": "地址", "default": "https://example.com"},
+            "password": {"type": "string", "format": "password", "title": "密码"},
+            "note": {"type": "string", "title": "备注"},
+        },
+    }
+    workflow = store.create_workflow(WS, {
+        "name": "可选输入表单",
+        "inputs": schema,
+        "steps": [{"name": "一", "requirement": "做事", "sources": []}],
+    })
+    tool = make_tool(FakeSession({}, session_id="chat1"))
+    tool.set_interface_profile(SimpleNamespace(name="web"))
+
+    empty = tool.execute(action="run", workflow_id=workflow.id, inputs={})
+    assert not empty.is_error
+    assert isinstance(empty.conclusion, Await)
+    assert empty.conclusion.kind == "workflow_inputs"
+    payload = empty.meta["workflow_inputs"]
+    assert payload["workflow_id"] == workflow.id
+    assert payload["workflow_name"] == "可选输入表单"
+    assert payload["missing"] == []
+    assert payload["values"] == {}
+    assert payload["input_schema"] == workflow.inputs
+
+    filled = tool.execute(action="run", workflow_id=workflow.id,
+                          inputs={"url": "https://x.test", "password": "s3cret", "note": "备注"})
+    assert isinstance(filled.conclusion, Await)
+    assert filled.conclusion.kind == "workflow_inputs"
+    assert filled.meta["workflow_inputs"]["values"] == {
+        "url": "https://x.test", "note": "备注"}
+    assert "s3cret" not in json.dumps(filled.meta, ensure_ascii=False)
+
+
+def test_web_run_busy_returns_error_without_form(monkeypatch):
+    """工作流正在运行时 Web run 直接报 busy，不再弹出注定 409 的运行表单。"""
+    from core.workflows import service
+
+    workflow = store.create_workflow(WS, {
+        "name": "忙碌中",
+        "inputs": INPUT_SCHEMA,
+        "steps": [{"name": "一", "requirement": "做事", "sources": []}],
+    })
+    monkeypatch.setattr(service, "is_workflow_running", lambda *a, **k: True)
+    monkeypatch.setattr(
+        service, "run_workflow",
+        lambda *a, **k: (_ for _ in ()).throw(AssertionError("忙碌时不应启动")))
+    tool = make_tool(FakeSession({}, session_id="chat1"))
+    tool.set_interface_profile(SimpleNamespace(name="web"))
+    result = tool.execute(action="run", workflow_id=workflow.id, inputs={})
+    assert result.is_error
+    payload = json.loads(result.output)
+    assert payload["error"] == "busy"
+    assert result.conclusion is None
+
+
+def test_web_run_without_inputs_starts_directly(monkeypatch):
+    """没有声明输入项的工作流在 Web 上 run 仍直接启动。"""
+    from core.workflows import service
+
+    captured = {}
+
+    def fake_run(workspace_uuid, workflow_id, inputs=None, origin_session_id=""):
+        captured.update(inputs=inputs, origin=origin_session_id)
+        return SimpleNamespace(panel_session_id="wf-chat-2")
+
+    monkeypatch.setattr(service, "run_workflow", fake_run)
+    workflow = store.create_workflow(WS, {
+        "name": "无输入直接跑",
+        "steps": [{"name": "一", "requirement": "做事", "sources": []}],
+    })
+    tool = make_tool(FakeSession({}, session_id="chat1"))
+    tool.set_interface_profile(SimpleNamespace(name="web"))
+    result = tool.execute(action="run", workflow_id=workflow.id)
+    assert not result.is_error
+    assert captured == {"inputs": None, "origin": "chat1"}
+    assert result.meta["workflow_link"]["session_id"] == "wf-chat-2"
+
+
+def test_run_result_links_to_workflow_conversation(monkeypatch):
+    """普通会话运行成功后挂「查看工作流对话」跳转信息；面板会话不挂。"""
+    from core.workflows import service
+
+    workflow = store.create_workflow(WS, {
+        "name": "带跳转",
+        "steps": [{"name": "一", "requirement": "做事", "sources": []}],
+    })
+    monkeypatch.setattr(
+        service, "run_workflow",
+        lambda ws, wid, inputs=None, origin_session_id="": SimpleNamespace(
+            panel_session_id="wf-chat-1"))
+
+    chat = make_tool(FakeSession({}, session_id="chat1"))
+    result = chat.execute(action="run", workflow_id=workflow.id, inputs={})
+    assert not result.is_error
+    assert result.meta["workflow_link"] == {
+        "workflow_id": workflow.id,
+        "workflow_name": "带跳转",
+        "session_id": "wf-chat-1",
+    }
+
+    panel = make_tool(FakeSession({"workflow_panel": {"workflow_id": workflow.id}},
+                                  session_id="wf-chat-1"))
+    result = panel.execute(action="run", workflow_id=workflow.id, inputs={})
+    assert not result.is_error
+    assert result.meta is None

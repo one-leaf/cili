@@ -1,7 +1,10 @@
 """工作流编排器：业务无关监督者 + worker/lite 执行器 + 产物契约。"""
 
 import os
+import threading
+import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -38,7 +41,7 @@ class FakeRunner:
     result_path: Path | None = None
     roles: list[str] = []
 
-    def __init__(self, config=None, role="worker", initial_session=None, **kwargs):
+    def __init__(self, *, config=None, role="worker", initial_session=None, **kwargs):
         self.role = role
         FakeRunner.roles.append(role)
         self.session = initial_session or FakeSession()
@@ -495,6 +498,221 @@ def test_terminal_notification_prefers_origin_session(monkeypatch):
     runner._notify_maintenance("done")
     assert seen["session_id"] == "chat1"
     assert "done" in seen["content"]
+
+
+def test_password_input_goes_to_step_prompt_only(monkeypatch, tmp_path):
+    """密码真实值只进步骤提示词；状态/summary/公告只出现掩码。"""
+    workflow = Workflow.from_dict({
+        "name": "带密码",
+        "inputs": {"type": "object", "properties": {
+            "document_no": {"type": "string", "title": "单据号"},
+            "pwd": {"type": "string", "format": "password", "title": "密码"},
+        }, "required": ["document_no", "pwd"]},
+        "steps": [{"name": "a", "requirement": "处理单据", "sources": []}],
+    })
+    store.save_secrets(WS, workflow.id, {"pwd": "s3cret"})
+    state = WorkflowState(run_inputs={"document_no": "PO-1", "pwd": "***"})
+    runner = WorkflowRunner(WS, workflow, state,
+                            run_inputs={"document_no": "PO-1", "pwd": "***"})
+    monkeypatch.setattr(runner_mod, "workspace_cwd", lambda ws: str(tmp_path))
+
+    prompt = runner._build_step_prompt(0, workflow.steps[0])
+    assert "单据号：PO-1" in prompt
+    assert "密码：s3cret" in prompt
+    assert "s3cret" not in runner._run_announcement_text()
+    assert "***" in runner._run_announcement_text()
+
+    runner._prepare_results_dir()
+    runner._write_visible_summary()
+    summary = (runner._results_root() / "summary.md").read_text(encoding="utf-8")
+    assert "单据号：PO-1" in summary
+    assert "***" in summary
+    assert "s3cret" not in summary
+    saved = store.load_state(WS, workflow.id)
+    assert "s3cret" not in str(saved.to_dict())
+
+
+def test_notify_origin_sends_mailbox_and_wakes_idle_session(monkeypatch):
+    workflow = make_workflow()
+    state = WorkflowState(origin_session_id="chat1", panel_session_id="panel1")
+    runner = WorkflowRunner(WS, workflow, state)
+
+    sent = {}
+
+    class FakeMailbox:
+        def send(self, sender, target, content, message_type="text"):
+            sent.update(sender=sender, target=target, content=content,
+                        message_type=message_type)
+            return True
+
+    monkeypatch.setattr("core.agent_mailbox.get_agent_mailbox", lambda: FakeMailbox())
+    events = []
+    monkeypatch.setattr(runner_mod, "get_event_bus",
+                        lambda: SimpleNamespace(publish=events.append))
+
+    resumed = threading.Event()
+    origin = SimpleNamespace(_mode="interactive", session=FakeSession("chat1"))
+    origin.resume_from_notification = resumed.set
+    actions = []
+    key = runner_mod.session_key(WS, "chat1")
+
+    class WakeRegistry:
+        def get(self, k):
+            return origin if k == key else None
+
+        def claim(self, k):
+            actions.append(("claim", k))
+            return True
+
+        def release(self, k):
+            actions.append(("release", k))
+
+    monkeypatch.setattr(runner_mod, "registry", WakeRegistry())
+    runner._notify_origin("工作流运行结束：1/1 完成")
+
+    assert resumed.wait(2)
+    assert sent["target"] == "chat1"
+    assert sent["message_type"] == "notification"
+    assert "工作流运行通知" in sent["content"]
+    assert events[0]["type"] == "background_runner_resume"
+    assert events[0]["session_id"] == "chat1"
+    assert actions[0] == ("claim", key)
+    deadline = time.time() + 2
+    while time.time() < deadline and len(actions) < 2:
+        time.sleep(0.01)
+    assert actions[1] == ("release", key)
+
+
+def test_notify_origin_wakes_remote_channel_with_delivery_sink(monkeypatch):
+    """QQ/微信/邮件来源的会话被唤醒时注入通道 sink，回合末把回复推回来源聊天。"""
+    import core.channel_delivery as channel_delivery
+
+    workflow = make_workflow()
+    state = WorkflowState(origin_session_id="chat1", panel_session_id="panel1")
+    runner = WorkflowRunner(WS, workflow, state)
+
+    delivered = []
+    monkeypatch.setattr(channel_delivery, "_DELIVERERS", {
+        "qq": lambda acc, chat, text: delivered.append((acc, chat, text)) or True,
+    })
+    base_done = []
+    base = OutputSink(on_turn_complete=lambda: base_done.append(True))
+    origin = SimpleNamespace(
+        _mode="interactive",
+        session=SimpleNamespace(
+            session_id="chat1", messages=[],
+            metadata={"channel": "qq", "channel_account": "acc1", "channel_chat": "u1"}),
+        default_sink=base,
+    )
+    captured = {}
+    resumed = threading.Event()
+
+    def resume(**kwargs):
+        captured.update(kwargs)
+        resumed.set()
+
+    origin.resume_from_notification = resume
+    key = runner_mod.session_key(WS, "chat1")
+
+    class WakeRegistry:
+        def get(self, k):
+            return origin if k == key else None
+
+        def claim(self, k):
+            return True
+
+        def release(self, k):
+            pass
+
+    monkeypatch.setattr(runner_mod, "registry", WakeRegistry())
+    runner._wake_origin_session("chat1")
+    assert resumed.wait(2)
+    assert captured["interface"] == "qq"
+    sink = captured["sink"]
+    sink.on_text("工作流已完成")
+    sink.on_turn_complete()
+    assert delivered == [("acc1", "u1", "工作流已完成")]
+    assert base_done == [True]
+
+
+def test_notify_origin_web_session_uses_default_sink(monkeypatch):
+    """Web 会话唤醒保持原样：不传 sink/interface（沿用 default_sink 与最近接口）。"""
+    workflow = make_workflow()
+    state = WorkflowState(origin_session_id="chat1", panel_session_id="panel1")
+    runner = WorkflowRunner(WS, workflow, state)
+    origin = SimpleNamespace(
+        _mode="interactive",
+        session=SimpleNamespace(
+            session_id="chat1", messages=[],
+            metadata={"channel": "web", "channel_account": "", "channel_chat": ""}),
+        default_sink=OutputSink(),
+    )
+    called = []
+    resumed = threading.Event()
+
+    def resume(*args, **kwargs):
+        called.append((args, kwargs))
+        resumed.set()
+
+    origin.resume_from_notification = resume
+    key = runner_mod.session_key(WS, "chat1")
+
+    class WakeRegistry:
+        def get(self, k):
+            return origin if k == key else None
+
+        def claim(self, k):
+            return True
+
+        def release(self, k):
+            pass
+
+    monkeypatch.setattr(runner_mod, "registry", WakeRegistry())
+    runner._wake_origin_session("chat1")
+    assert resumed.wait(2)
+    assert called == [((), {})]
+
+
+def test_effective_run_inputs_drops_masked_password_when_secrets_missing(monkeypatch, tmp_path):
+    """secrets 丢失时不把 *** 当密码注入步骤；旧数据 state 明文可作为兜底。"""
+    workflow = Workflow.from_dict({
+        "name": "带密码",
+        "inputs": {"type": "object", "properties": {
+            "user": {"type": "string", "title": "账号"},
+            "pwd": {"type": "string", "format": "password", "title": "密码"},
+        }},
+        "steps": [{"name": "a", "requirement": "x", "sources": []}],
+    })
+    store.save_secrets(WS, workflow.id, {})
+    visible = {"user": "alice", "pwd": "***"}
+    state = WorkflowState(run_inputs=dict(visible))
+    runner = WorkflowRunner(WS, workflow, state, run_inputs=dict(visible))
+    monkeypatch.setattr(runner_mod, "workspace_cwd", lambda ws: str(tmp_path))
+
+    assert runner._effective_run_inputs() == {"user": "alice"}
+    prompt = runner._build_step_prompt(0, workflow.steps[0])
+    assert "alice" in prompt
+    assert "***" not in prompt
+
+    # 旧数据（state.run_inputs 仍是明文）兜底使用明文
+    state.run_inputs = {"user": "alice", "pwd": "legacy-secret"}
+    assert runner._effective_run_inputs()["pwd"] == "legacy-secret"
+
+
+def test_notify_origin_falls_back_to_disk_when_mailbox_unregistered(monkeypatch):
+    workflow = make_workflow()
+    state = WorkflowState(origin_session_id="chat1", panel_session_id="panel1")
+    runner = WorkflowRunner(WS, workflow, state)
+
+    class NoTargetMailbox:
+        def send(self, *args, **kwargs):
+            return False
+
+    monkeypatch.setattr("core.agent_mailbox.get_agent_mailbox", lambda: NoTargetMailbox())
+    fallback = []
+    monkeypatch.setattr(runner, "_notify_maintenance", fallback.append)
+    runner._notify_origin("done")
+    assert fallback == ["done"]
 
 
 def test_step_publishes_card_events_and_result_meta(monkeypatch, tmp_path):

@@ -402,7 +402,14 @@ def _gen_workflow_panel(runner) -> dict | None:
     lines.append("修改一律用 `workflow` 工具；禁止直接编辑 `.cili/workflows/` 下的文件"
                  "（不会同步面板与界面）。")
     lines.append("修改输入项：调用 `workflow.update_inputs`，input_schema 传完整 JSON Schema"
-                 "（type=object，properties + required；字段类型与格式见工具说明）。")
+                 "（type=object，properties + required；字段类型与格式见工具说明）。"
+                 "账号密码/口令/令牌/密钥类输入项必须声明 format: \"password\""
+                 "（表单密码框、落盘与摘要脱敏）。")
+    lines.append("网页自动化步骤：涉及网页自动化（反复的筛选/排序/翻页/抓取、批量填表、下载、"
+                 "站点冒烟测试）时优先使用 `web_task`——先 `web_task(action='search')` 查已有任务，"
+                 "命中就直接 run，没有则 create、写脚本并 register 后再 run；"
+                 "步骤要求里写明用 web_task，不要用 browser_* 逐步操作或临时脚本代替。"
+                 "（lite 没有该工具，这类步骤保持 executor=worker。）")
     return {"role": "user", "content": "\n".join(lines)}
 
 

@@ -85,7 +85,11 @@ const AgentCardStore = (() => {
             const blocks = typeof normalizeContent === 'function'
                 ? normalizeContent(message.content)
                 : [];
-            blocks.forEach(b => {
+            // 首条 user 里的记忆/接口 baseline 等注入 block 不进入卡片详情
+            // （与聊天区 renderMessages 同口径，避免把系统提示当正文展示）
+            const injected = new Set((message._meta && message._meta.injected_blocks) || []);
+            blocks.forEach((b, blockIdx) => {
+                if (injected.has(blockIdx)) return;
                 if (b.kind === 'text' && b.text) {
                     out.push({ kind: 'text', text: b.text, role, epoch });
                 } else if (b.kind === 'thinking' && b.text) {
@@ -575,9 +579,41 @@ const AgentCardStore = (() => {
         return model;
     }
 
+    // 接管先前的 tool_use 占位卡（无 tool_result 时渲染的「（等待执行）」卡）：
+    // 同一步骤编号的 pending 占位卡改挂到真实 exec_id 下，避免出现两张卡。
+    // 历史里可能残留多次运行的占位卡，倒序从最新的一张开始接管。
+    // 已有 exec_id 对应的实时模型时，丢弃占位卡并复用实时模型。
+    function _adoptPendingWorkflowCard(stepIndex, execId) {
+        const existing = execId ? MODELS.get(execId) : null;
+        if (!stepIndex) return existing;
+        for (const [key, candidate] of [...MODELS.entries()].reverse()) {
+            if (!candidate.workflowStep || !candidate.pending) continue;
+            if (candidate.stepIndex !== stepIndex) continue;
+            MODELS.delete(key);
+            candidate.pending = false;
+            if (existing && existing !== candidate) {
+                if (candidate.cardEl && candidate.cardEl.parentNode) candidate.cardEl.remove();
+                return existing;
+            }
+            if (execId) {
+                candidate.execId = execId;
+                if (candidate.cardEl) candidate.cardEl.dataset.execId = execId;
+                MODELS.set(execId, candidate);
+            } else {
+                MODELS.set(key, candidate);
+            }
+            return candidate;
+        }
+        return existing;
+    }
+
     function onStart(e) {
         let model = MODELS.get(e.exec_id);
+        if (!model && e.workflow_step) {
+            model = _adoptPendingWorkflowCard(Number(e.step_index) || 0, e.exec_id);
+        }
         if (model) {
+            model.pending = false;
             if (e.task_summary) model.taskSummary = e.task_summary;
             if (e.workflow_step !== undefined) model.workflowStep = !!e.workflow_step;
             if (e.step_index !== undefined) model.stepIndex = Number(e.step_index) || 0;
@@ -640,7 +676,12 @@ const AgentCardStore = (() => {
     }
 
     function onComplete(e) {
-        const model = MODELS.get(e.exec_id) || _createModel(e.exec_id, {});
+        let model = MODELS.get(e.exec_id);
+        if (!model && e.workflow_step) {
+            model = _adoptPendingWorkflowCard(Number(e.step_index) || 0, e.exec_id);
+        }
+        if (!model) model = _createModel(e.exec_id, {});
+        model.pending = false;
         if (e.duration_ms !== undefined) model.durationMs = Number(e.duration_ms) || 0;
         if (e.workflow_step !== undefined) model.workflowStep = !!e.workflow_step;
         if (e.step_index !== undefined) model.stepIndex = Number(e.step_index) || 0;
@@ -774,30 +815,17 @@ const AgentCardStore = (() => {
                             const item = (st.items || {})[step.id];
                             if (!item || item.status === 'pending') return;
                             const status = item.status === 'done' ? 'completed' : item.status;
+                            // 步骤尚无会话：刚启动时保留提示占位卡，等 SSE session_start
+                            // 带 session_id 来接管；启动前就失败（没有执行记录）也不补
+                            // 伪卡片，避免点击后请求执行详情 404
+                            if (!item.session_id) return;
+                            // 先前的 tool_use 占位卡（无 tool_result）直接接管/清理，避免出现两张卡
+                            let model = _adoptPendingWorkflowCard(index + 1, item.session_id);
                             // 历史已经渲染过同一会话的步骤卡：不要再补一张
-                            if (item.session_id && _seen.has(item.session_id)) return;
-                            let model = item.session_id ? MODELS.get(item.session_id) : null;
+                            if (_seen.has(item.session_id)) return;
+                            model = model || MODELS.get(item.session_id);
                             if (!model) {
-                                // 先前的 tool_use 占位卡（无 tool_result）直接接管，避免重复
-                                for (const [key, candidate] of [...MODELS.entries()]) {
-                                    if (candidate.workflowStep && candidate.pending
-                                            && candidate.stepIndex === index + 1) {
-                                        MODELS.delete(key);
-                                        if (item.session_id) {
-                                            candidate.execId = item.session_id;
-                                            if (candidate.cardEl) candidate.cardEl.dataset.execId = item.session_id;
-                                            MODELS.set(item.session_id, candidate);
-                                        } else {
-                                            MODELS.set(key, candidate);
-                                        }
-                                        model = candidate;
-                                        break;
-                                    }
-                                }
-                            }
-                            if (!model) {
-                                const key = item.session_id || `workflow_step_${step.id}`;
-                                model = _createModel(key, {
+                                model = _createModel(item.session_id, {
                                     task_summary: `第 ${index + 1} 步：${step.name}`,
                                     status,
                                     workflow_step: true,

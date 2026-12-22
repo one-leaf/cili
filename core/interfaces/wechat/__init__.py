@@ -12,6 +12,7 @@
 必填 ``account_id``；启停函数的 ``account_id`` 为 None 时作用于全部账号。
 """
 
+from core.channel_delivery import register_channel_deliverer
 from core.interfaces.wechat import profile as _profile  # noqa: F401  —— import 副作用：注册微信能力档案
 from core.interfaces.wechat.account import (
     WechatAccount,
@@ -26,10 +27,14 @@ from core.interfaces.wechat.config import (
     save_wechat_accounts,
 )
 from core.interfaces.wechat.service import (
+    deliver_wechat_text,
     start_wechat_interface,
     stop_wechat_interface,
     wechat_interface_running,
 )
+
+# import 副作用：登记后台唤醒回合的文本推送函数（工作流终态唤醒等）
+register_channel_deliverer("wechat", deliver_wechat_text)
 
 __all__ = [
     "WechatAccount",

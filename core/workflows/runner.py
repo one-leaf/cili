@@ -25,6 +25,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from core.approval.approval_cards import apply_answer, classify_pending
+from core.channel_delivery import build_channel_sink, has_channel_deliverer
+from core.channels import session_marker
 from core.config import load_config
 from core.event_bus import get_event_bus
 from core.fs_utils import keyed_lock
@@ -39,12 +41,14 @@ from core.tools.result import ToolResult
 from core.tools.workflow_agent import WorkflowAgentTool
 from core.workflows import store
 from core.workflows.model import (
+    SECRET_MASK,
     StepState,
     Workflow,
     WorkflowState,
     WorkflowStep,
     format_input_value,
     input_fields,
+    merge_run_inputs,
 )
 from core.workflows.sessions import (
     ensure_panel_session,
@@ -179,6 +183,37 @@ class WorkflowRunner:
 
     def _step_announcement_text(self, index: int, step_def: WorkflowStep) -> str:
         return f"▶ 重跑第 {index + 1} 步「{step_def.name}」"
+
+    def _effective_run_inputs(self) -> dict[str, Any]:
+        """执行期运行参数：可见值 + runtime secrets.json 中的真实敏感值。
+
+        secrets 缺失时：旧数据（state.run_inputs 仍是明文）兜底使用明文；
+        仍拿不到真实值的密码字段直接不注入——不能把掩码 ``***`` 当成密码。
+        """
+        if not self._run_inputs:
+            return {}
+        try:
+            secrets_map = store.load_secrets(self.workspace_uuid, self.workflow.id)
+        except Exception:  # noqa: BLE001 —— 读不到 secrets 按无敏感值处理
+            logger.warning("[workflow] 读取 secrets 失败: %s", self.workflow.id, exc_info=True)
+            secrets_map = {}
+        merged = merge_run_inputs(self.workflow, self._run_inputs, secrets_map)
+        state_inputs = self.state.run_inputs or {}
+        for spec in input_fields(self.workflow.inputs):
+            key = spec["key"]
+            if spec.get("kind") != "password" or key not in merged:
+                continue
+            if merged[key] != SECRET_MASK:
+                continue  # secrets.json 里有真实值
+            legacy = state_inputs.get(key)
+            if isinstance(legacy, str) and legacy and legacy != SECRET_MASK:
+                merged[key] = legacy
+                continue
+            logger.warning(
+                "[workflow] 敏感输入缺失（secrets.json 丢失），未注入步骤：%s/%s",
+                self.workflow.id, key)
+            merged.pop(key, None)
+        return merged
 
     # ── 主流程 ─────────────────────────────────────────────
 
@@ -434,7 +469,7 @@ class WorkflowRunner:
         try:
             config = load_config()
             runner = new_runner(
-                config, role="workflow", cwd=workspace_cwd(self.workspace_uuid),
+                config=config, role="workflow", cwd=workspace_cwd(self.workspace_uuid),
                 workspace_uuid=self.workspace_uuid, initial_session=conversation,
             )
             tool = WorkflowAgentTool(
@@ -530,7 +565,7 @@ class WorkflowRunner:
         try:
             config = load_config()
             runner = new_runner(
-                config,
+                config=config,
                 role=step_def.executor,
                 cwd=workspace_cwd(self.workspace_uuid),
                 workspace_uuid=self.workspace_uuid,
@@ -833,10 +868,11 @@ class WorkflowRunner:
             step_def.requirement,
             "",
         ]
-        if self._run_inputs:
+        run_inputs = self._effective_run_inputs()
+        if run_inputs:
             lines.append("## 运行参数（用户提供）")
             for field in input_fields(self.workflow.inputs):
-                value = self._run_inputs.get(field["key"])
+                value = run_inputs.get(field["key"])
                 if value is None or value == "" or value == []:
                     continue
                 lines.append(f"- {field['label']}：{format_input_value(value)}")
@@ -957,7 +993,7 @@ class WorkflowRunner:
             self._write_visible_summary()
             self._save_state()
             self._notify_inbox_terminal()
-            self._notify_maintenance(self._final_summary_text or self._summary_text())
+            self._notify_origin(self._final_summary_text or self._summary_text())
         except Exception as exc:  # noqa: BLE001 —— 收口失败不影响终态落盘
             logger.warning("[workflow] 终态收口失败: %s", exc, exc_info=True)
 
@@ -1040,6 +1076,96 @@ class WorkflowRunner:
             )
         except Exception:  # noqa: BLE001 —— 通知失败不影响工作流终态
             logger.warning("[workflow] 写收件箱失败: %s", self.workflow.id, exc_info=True)
+
+    def _notify_origin(self, text: str) -> None:
+        """从其它会话触发运行时，把终态通知发回发起会话并唤醒其 master。
+
+        mailbox 通知由源会话空闲时的恢复回合自动排空（模型据此向用户汇报终态）；
+        源会话不在注册表/邮箱未注册（如服务已重启）时退回直接落盘，保证下一轮可见。
+        对话内触发（origin == panel）不重复通知。
+        """
+        sid = self.state.origin_session_id or self.state.panel_session_id
+        if not sid or sid == self.state.panel_session_id:
+            return
+        body = f"[工作流运行通知] 工作流「{self.workflow.name}」{text}"
+        if self.state.results_dir:
+            body += f"\n结果目录：{self.state.results_dir}"
+        sent = False
+        try:
+            from core.agent_mailbox import get_agent_mailbox
+            sender = (self._conversation_session_id or self.state.panel_session_id
+                      or f"workflow:{self.workflow.id}")
+            sent = get_agent_mailbox().send(
+                sender, sid, body, message_type="notification")
+        except Exception as exc:  # noqa: BLE001 —— 通知失败不影响终态落盘
+            logger.warning("[workflow] 写 mailbox 通知失败: %s", exc)
+        if not sent:
+            self._notify_maintenance(text)
+            return
+        try:
+            get_event_bus().publish({
+                "type": "background_runner_resume",
+                "workspace_uuid": self.workspace_uuid,
+                "session_id": sid,
+                "workflow_id": self.workflow.id,
+                "status": self.state.status,
+            })
+        except Exception:  # noqa: BLE001
+            logger.debug("[workflow] 发布唤醒事件失败", exc_info=True)
+        self._wake_origin_session(sid)
+
+    def _wake_origin_session(self, sid: str) -> None:
+        """源会话空闲时后台恢复其 master 循环，处理邮箱里的终态通知。"""
+        key = session_key(self.workspace_uuid, sid)
+        try:
+            origin = registry.get(key)
+        except Exception:  # noqa: BLE001
+            origin = None
+        if origin is None or getattr(origin, "_mode", "") != "interactive":
+            return
+        try:
+            from core.approval.approval_cards import find_pending_ask_user
+            if find_pending_ask_user(getattr(origin, "session", None)):
+                return  # 有待答卡片：等用户先处理
+        except Exception:  # noqa: BLE001
+            logger.debug("[workflow] 源会话待答检查失败", exc_info=True)
+            return
+        try:
+            if not registry.claim(key):
+                return  # 正在运行：下一轮 pre-step 会自然排空邮箱
+        except Exception:  # noqa: BLE001
+            return
+
+        # 远程通道（QQ/微信/邮件）来源的会话：后台恢复回合的输出没有入站消息可
+        # 回复，改用通道 sink 在回合末把回复推回来源聊天；Web 保持 default_sink。
+        metadata = getattr(getattr(origin, "session", None), "metadata", None)
+        channel, account, chat = session_marker(metadata)
+        channel_sink = None
+        if (channel and channel not in ("web", "cron") and account and chat
+                and has_channel_deliverer(channel)):
+            channel_sink = build_channel_sink(
+                channel, account, chat, base=getattr(origin, "default_sink", None))
+
+        def _resume() -> None:
+            try:
+                resume = getattr(origin, "resume_from_notification", None)
+                if callable(resume):
+                    logger.info("[workflow] 唤醒源会话: session=%s workflow=%s",
+                                sid, self.workflow.id)
+                    if channel_sink is not None:
+                        resume(sink=channel_sink, interface=channel)
+                    else:
+                        resume()
+            except Exception:  # noqa: BLE001
+                logger.exception("[workflow] 唤醒源会话失败: %s", sid)
+            finally:
+                try:
+                    registry.release(key)
+                except Exception:  # noqa: BLE001
+                    pass
+
+        threading.Thread(
+            target=_resume, name=f"workflow-wake-{sid}", daemon=True).start()
 
     def _notify_maintenance(self, text: str) -> None:
         """从其它会话触发运行时，把终态通知发回发起会话；对话内触发不必重复。"""

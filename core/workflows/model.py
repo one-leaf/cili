@@ -34,10 +34,17 @@ MAX_INPUT_DESC = 500
 MAX_INPUT_ENUM = 50
 MAX_INPUT_ENUM_LEN = 200
 # 工作流 inputs 使用 JSON Schema 表单子集（对齐 MCP elicitation 的字段类型）：
-#   string（format: textarea/date/date-time，或 enum 下拉）、array（items.enum 多选）、
-#   boolean、integer、number；required 为顶层 key 数组。
+#   string（format: textarea/password/date/date-time，或 enum 下拉）、
+#   array（items.enum 多选）、boolean、integer、number；required 为顶层 key 数组。
+# password 字段为敏感输入：落盘/公告/summary 显示掩码，真实值只存 runtime secrets.json。
 INPUT_SCHEMA_TYPES = {"string", "integer", "number", "boolean", "array"}
-STRING_FORMATS = {"textarea", "date", "date-time"}
+STRING_FORMATS = {"textarea", "password", "date", "date-time"}
+SECRET_MASK = "***"
+# 未显式声明 format 时按字段名/标题兜底识别密码类敏感输入（模型写的 schema 常漏标）
+_SECRET_KEY_WORDS = {"password", "passwd", "pwd", "secret", "token",
+                     "credential", "credentials"}
+_SECRET_KEY_PREFIX_WORDS = {"api", "secret", "access", "private"}
+_SECRET_TITLE_WORDS = ("密码", "口令", "密钥", "令牌")
 _PROPERTY_KEYS = {"type", "title", "description", "default", "enum", "format", "items"}
 _ITEMS_KEYS = {"type", "enum"}
 _INPUT_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
@@ -173,6 +180,23 @@ def _check_date_value(value: str, *, field_name: str, with_time: bool) -> None:
         raise WorkflowValidationError(f"{field_name} 不是合法日期") from exc
 
 
+def _looks_like_secret_field(key: str, title: str) -> bool:
+    """按字段名/标题判断是否密码类敏感输入（仅在未显式声明 format/enum 时使用）。"""
+    parts = [p for p in re.split(r"[^a-z0-9]+", key.lower()) if p]
+    if parts:
+        last = parts[-1]
+        if last in _SECRET_KEY_WORDS:
+            return True
+        if last == "key" and len(parts) >= 2 and parts[-2] in _SECRET_KEY_PREFIX_WORDS:
+            return True
+    if any(word in title for word in _SECRET_TITLE_WORDS):
+        return True
+    for word in re.split(r"[^a-z0-9]+", f"{key} {title}".lower()):
+        if word in ("password", "passwd", "pwd"):
+            return True
+    return False
+
+
 def _parse_input_property(key: str, raw: Any) -> dict[str, Any]:
     field_name = f"输入项 {key}"
     if not isinstance(raw, dict):
@@ -199,12 +223,15 @@ def _parse_input_property(key: str, raw: Any) -> dict[str, Any]:
 
     if ptype == "string":
         fmt = raw.get("format")
+        enum_raw = raw.get("enum")
+        # 未显式声明 format/enum 的密码类字段自动按 password 处理（兼容漏标）
+        if fmt is None and enum_raw is None and _looks_like_secret_field(key, title):
+            fmt = "password"
         if fmt is not None:
             if fmt not in STRING_FORMATS:
                 raise WorkflowValidationError(
                     f"{field_name} 的 format 必须是 {'/'.join(sorted(STRING_FORMATS))}")
             out["format"] = fmt
-        enum_raw = raw.get("enum")
         if enum_raw is not None:
             if fmt is not None:
                 raise WorkflowValidationError(f"{field_name} 不能同时声明 enum 和 format")
@@ -212,6 +239,10 @@ def _parse_input_property(key: str, raw: Any) -> dict[str, Any]:
         if raw.get("items") is not None:
             raise WorkflowValidationError(f"{field_name} 是 string，不支持 items")
         if default is not None:
+            if fmt == "password":
+                raise WorkflowValidationError(
+                    f"{field_name} 是密码类字段，不能声明 default"
+                    "（默认值会以明文写入工作流定义）")
             if not isinstance(default, str):
                 raise WorkflowValidationError(f"{field_name} 的 default 必须是字符串")
             if len(default) > MAX_INPUT_VALUE:
@@ -332,6 +363,8 @@ def _field_kind(prop: dict[str, Any]) -> str:
         fmt = prop.get("format")
         if fmt == "textarea":
             return "textarea"
+        if fmt == "password":
+            return "password"
         if fmt == "date":
             return "date"
         if fmt == "date-time":
@@ -377,6 +410,34 @@ def format_input_value(value: Any) -> str:
     if isinstance(value, list):
         return "、".join(str(item) for item in value)
     return str(value)
+
+
+def split_secret_inputs(workflow: "Workflow",
+                        values: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    """按 inputs schema 拆分运行参数：password 字段进 secrets，可见值替换为掩码。"""
+    secret_keys = {field["key"] for field in input_fields(workflow.inputs)
+                   if field.get("kind") == "password"}
+    visible: dict[str, Any] = {}
+    secrets_out: dict[str, Any] = {}
+    for key, value in (values or {}).items():
+        if key in secret_keys:
+            visible[key] = SECRET_MASK
+            secrets_out[key] = value
+        else:
+            visible[key] = value
+    return visible, secrets_out
+
+
+def merge_run_inputs(workflow: "Workflow", visible: dict[str, Any] | None,
+                     secrets_map: dict[str, Any] | None) -> dict[str, Any]:
+    """把可见运行参数与 secrets.json 中的真实敏感值合并成执行期参数。"""
+    merged = dict(visible or {})
+    secrets_map = secrets_map or {}
+    for spec in input_fields(workflow.inputs):
+        key = spec["key"]
+        if spec.get("kind") == "password" and key in secrets_map:
+            merged[key] = secrets_map[key]
+    return merged
 
 
 class WorkflowInputRequiredError(WorkflowValidationError):

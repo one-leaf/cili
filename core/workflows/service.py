@@ -18,6 +18,7 @@ from core.workflows.model import (
     WorkflowState,
     WorkflowValidationError,
     resolve_step_index,
+    split_secret_inputs,
     validate_run_inputs,
 )
 from core.ws.workspaces import get_workspace_cwd
@@ -231,10 +232,13 @@ def run_workflow(workspace_uuid: str, workflow_id: str,
     if runner_mod.is_workflow_running(workspace_uuid, workflow_id):
         raise WorkflowBusyError("工作流正在运行")
     values = validate_run_inputs(workflow, inputs)
+    # password 字段：真实值只存 runtime secrets.json；state/summary/公告用掩码
+    visible_inputs, secrets_map = split_secret_inputs(workflow, values)
     state.origin_session_id = origin_session_id or state.panel_session_id
     store.save_state(workspace_uuid, workflow_id, state)
+    store.save_secrets(workspace_uuid, workflow_id, secrets_map)
     started = runner_mod.start_workflow_runner(
-        workspace_uuid, workflow, state, inputs=values,
+        workspace_uuid, workflow, state, inputs=visible_inputs,
         origin_session_id=state.origin_session_id)
     if started is None:
         raise WorkflowBusyError("工作流正在运行或启动失败")
@@ -244,8 +248,13 @@ def run_workflow(workspace_uuid: str, workflow_id: str,
 
 
 
+def is_workflow_running(workspace_uuid: str, workflow_id: str) -> bool:
+    """工作流当前是否有运行中的任务（供运行表单等调用方预检）。"""
+    return runner_mod.is_workflow_running(workspace_uuid, workflow_id)
+
+
 def run_workflow_step(workspace_uuid: str, workflow_id: str,
-                      step: Any) -> WorkflowState:
+                      step: Any, origin_session_id: str = "") -> WorkflowState:
     """只重跑某一步：复用工作流主目录与上游产物，下游步骤不重跑。"""
     workflow = get_workflow(workspace_uuid, workflow_id)
     if not workflow.steps:
@@ -256,6 +265,10 @@ def run_workflow_step(workspace_uuid: str, workflow_id: str,
     if not state.items or not state.results_dir:
         raise WorkflowValidationError("还没有运行过：请先完整运行一次工作流，再按步重跑")
     index = resolve_step_index(workflow, step)
+    # 单步重跑的终态唤醒发给本次调用方（未指定时沿用上次来源/面板会话）
+    state.origin_session_id = (
+        origin_session_id or state.origin_session_id or state.panel_session_id)
+    store.save_state(workspace_uuid, workflow_id, state)
     started = runner_mod.start_workflow_step_runner(
         workspace_uuid, workflow, state, index)
     if started is None:

@@ -90,6 +90,8 @@ INTERNAL_META_FIELDS = frozenset({
     "replacements", "num_results", "num_hits", "num_sessions", "pages",
     # 审批等待中：工具结果气泡由审批卡代替，前端据此隐藏
     "awaiting_approval",
+    # 工作流运行表单占位/跳转链接（前端交互卡用，不下发模型）
+    "workflow_inputs", "workflow_link",
     # 权限占位解析标记（批循环补发结果后即消费）
     "permission_resolved",
     # 工具结论（Conclude / Await）：派发层 → 循环的控制流信号。

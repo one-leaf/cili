@@ -491,6 +491,7 @@
             let options = [];
             if (prop.type === 'string') {
                 if (prop.format === 'textarea') kind = 'textarea';
+                else if (prop.format === 'password') kind = 'password';
                 else if (prop.format === 'date') kind = 'date';
                 else if (prop.format === 'date-time') kind = 'datetime';
                 else if (Array.isArray(prop.enum)) { kind = 'select'; options = prop.enum; }
@@ -518,6 +519,8 @@
     }
 
     function runFieldValue(field, last) {
+        // 密码字段从不预填：上次 state 里只有掩码 ***，回填会把掩码当密码提交
+        if (field.kind === 'password') return '';
         if (last && Object.prototype.hasOwnProperty.call(last, field.key)) {
             return last[field.key];
         }
@@ -535,6 +538,8 @@
         let input = '';
         if (field.kind === 'textarea') {
             input = `<textarea class="wf-run-input" data-key="${esc(field.key)}" rows="3">${esc(value)}</textarea>`;
+        } else if (field.kind === 'password') {
+            input = `<input type="password" class="wf-run-input" data-key="${esc(field.key)}" value="" maxlength="4000" autocomplete="new-password">`;
         } else if (field.kind === 'date') {
             input = `<input type="date" class="wf-run-input" data-key="${esc(field.key)}" value="${esc(value)}">`;
         } else if (field.kind === 'datetime') {
@@ -573,7 +578,9 @@
             return !!(box && box.checked);
         }
         const input = modal.querySelector(`.wf-run-input[data-key="${CSS.escape(field.key)}"]`);
-        const raw = input ? String(input.value).trim() : '';
+        const raw = input
+            ? (field.kind === 'password' ? String(input.value) : String(input.value).trim())
+            : '';
         if (!raw) return '';
         // datetime-local 只能显示到分钟；未改动时沿用原始完整值（保留秒/时区）。
         if (field.kind === 'datetime' && input
@@ -1215,5 +1222,10 @@
         exportWorkflow,
         removeWorkflow: deleteWorkflow,
         onTurnComplete,
+        // 运行表单字段渲染/读取（对话内工作流表单卡复用）
+        inputFields,
+        renderRunField,
+        readRunField,
+        runFieldValue,
     };
 })();

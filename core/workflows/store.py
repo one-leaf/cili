@@ -62,6 +62,31 @@ def state_path(workspace_uuid: str, workflow_id: str) -> Path:
     return runtime_dir(workspace_uuid, workflow_id) / "state.json"
 
 
+def secrets_path(workspace_uuid: str, workflow_id: str) -> Path:
+    return runtime_dir(workspace_uuid, workflow_id) / "secrets.json"
+
+
+def save_secrets(workspace_uuid: str, workflow_id: str, secrets_map: dict[str, Any]) -> None:
+    """保存本次运行的敏感输入（password 字段真实值）；无敏感项时清掉旧文件。"""
+    path = secrets_path(workspace_uuid, workflow_id)
+    if not secrets_map:
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            logger.warning("[workflows] 清理 secrets.json 失败: %s", workflow_id)
+        return
+    atomic_write_json(path, dict(secrets_map))
+
+
+def load_secrets(workspace_uuid: str, workflow_id: str) -> dict[str, Any]:
+    """读取当前运行的敏感输入；不存在或损坏时返回空 dict。"""
+    path = secrets_path(workspace_uuid, workflow_id)
+    if not path.exists():
+        return {}
+    data = load_json_or_backup(path, {})
+    return {str(k): v for k, v in data.items()} if isinstance(data, dict) else {}
+
+
 # ─── 工作流与状态 ────────────────────────────────────────────
 
 

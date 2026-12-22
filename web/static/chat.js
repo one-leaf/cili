@@ -5,6 +5,21 @@ function _isPendingPlaceholder(meta) {
     return meta.completed === false;
 }
 
+/** 工作流运行结果/回执上的「查看工作流对话」跳转按钮。 */
+function appendWorkflowLink(contentDiv, link) {
+    if (!link || !link.session_id) return;
+    if (link.session_id === currentSession?.session_id) return;
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'btn btn-small wf-open-conversation';
+    btn.textContent = '查看工作流对话';
+    if (link.workflow_name) btn.title = `打开工作流「${link.workflow_name}」对话`;
+    btn.addEventListener('click', () => {
+        if (typeof loadSession === 'function') loadSession(link.session_id);
+    });
+    contentDiv.appendChild(btn);
+}
+
 // ── 思考卡：与工具结果卡一致，标题 + 正文常显（高度由 CSS 限制、内部滚动） ──
 function thinkDurationText(ms) {
     return (window.ToolDisplay && typeof ToolDisplay.fmtDuration === 'function')
@@ -465,7 +480,7 @@ function renderMessages(messages) {
                     callActions.set(b.id, (b.input || {}).action || 'spawn');
                 }
             }
-            if (b.kind === 'tool_result' && b.tool_use_id && b._meta && b._meta.exec_id) {
+            if (b.kind === 'tool_result' && b.tool_use_id && b._meta) {
                 callMeta.set(b.tool_use_id, b._meta);
             }
         });
@@ -572,8 +587,9 @@ function renderMessages(messages) {
                     renderAgentRef(saMsg, idx, msgId);
                     return;
                 }
-                // ask_user 等待中：跳过渲染
+                // ask_user 等待中 / 工作流运行表单：跳过渲染
                 if (block._meta && _isPendingPlaceholder(block._meta)) return;
+                if (block._meta && (block._meta.kind === 'workflow_inputs' || block._meta.workflow_inputs)) return;
                 const text = typeof block.content === 'string' ? block.content : JSON.stringify(block.content, null, 2);
                 // 审批等待中的结果由审批卡代替，不渲染成失败气泡
                 if (ToolDisplay.isPendingApproval(text, block._meta)) return;
@@ -592,6 +608,9 @@ function renderMessages(messages) {
                     block._meta,
                     block.is_error,
                 );
+                if (block._meta && block._meta.workflow_link) {
+                    appendWorkflowLink(contentDiv, block._meta.workflow_link);
+                }
             });
 
             return;
@@ -631,6 +650,9 @@ function renderMessages(messages) {
                     // 卡片直接依附在 tool_use 上：完成态用 tool_result meta，
                     // 运行态由 mountRunning 补挂；这里不再生成调用工具气泡。
                     const meta = callMeta.get(block.id);
+                    // 已有 tool_result 但没有执行 meta（如调用报错）：这次调用已经结束，
+                    // 不能再挂「等待执行」占位卡，错误由 tool_result 气泡展示
+                    if (meta && !meta.exec_id) return;
                     const stepNo = Number(input.step) + 1;
                     const seed = (meta && meta.exec_id)
                         ? {
@@ -670,7 +692,15 @@ function renderMessages(messages) {
                 const div = addMessage('assistant', '', msgId, msg._meta?.created_at);
                 div.classList.add('tool');
                 const contentDiv = div.querySelector('.message-content');
-                if (block.name === 'ask_user' && (!block._meta || !block._meta.answered)) {
+                const wfMeta = callMeta.get(block.id);
+                if (block.name === 'workflow' && wfMeta
+                        && (wfMeta.kind === 'workflow_inputs' || wfMeta.workflow_inputs)) {
+                    if (wfMeta.ask_user_completed === true) {
+                        renderWorkflowFormSettled(contentDiv, wfMeta);
+                    } else {
+                        renderWorkflowInputForm(contentDiv, wfMeta.workflow_inputs || {}, block.id);
+                    }
+                } else if (block.name === 'ask_user' && (!block._meta || !block._meta.answered)) {
                     // Render interactive question/approval card only if unanswered
                     if (isApprovalInput(block.input)) {
                         renderApprovalCard(contentDiv, block.input, block.id);
@@ -695,8 +725,9 @@ function renderMessages(messages) {
                     ToolDisplay.renderCall(contentDiv, block.name, block.input);
                 }
             } else if (block.kind === 'tool_result') {
-                // Skip placeholder tool_result for ask_user
+                // Skip placeholder tool_result for ask_user / workflow run form
                 if (block._meta && _isPendingPlaceholder(block._meta)) return;
+                if (block._meta && (block._meta.kind === 'workflow_inputs' || block._meta.workflow_inputs)) return;
                 const text = typeof block.content === 'string' ? block.content : JSON.stringify(block.content, null, 2);
                 if (ToolDisplay.isPendingApproval(text, block._meta)) return;
                 const div = addMessage('assistant', '', msgId, msg._meta?.created_at);
@@ -714,6 +745,9 @@ function renderMessages(messages) {
                     block._meta,
                     block.is_error,
                 );
+                if (block._meta && block._meta.workflow_link) {
+                    appendWorkflowLink(contentDiv, block._meta.workflow_link);
+                }
             }
         });
     });
@@ -768,6 +802,7 @@ function prependMessages(messages) {
     // tool_use_id → 工具名：本批里没有 tool_use 时靠 tool_result 的 _meta 兜底
     const callNames = new Map();
     const callActions = new Map();
+    const callMeta = new Map();
     messages.forEach((msg) => {
         normalizeContent(msg.content).forEach((b) => {
             if (b.kind === 'tool_call' && b.id) {
@@ -775,6 +810,9 @@ function prependMessages(messages) {
                 if (b.name === 'agent') {
                     callActions.set(b.id, (b.input || {}).action || 'spawn');
                 }
+            }
+            if (b.kind === 'tool_result' && b.tool_use_id && b._meta) {
+                callMeta.set(b.tool_use_id, b._meta);
             }
         });
     });
@@ -867,6 +905,7 @@ function prependMessages(messages) {
                     return;
                 }
                 if (block._meta && _isPendingPlaceholder(block._meta)) return;
+                if (block._meta && (block._meta.kind === 'workflow_inputs' || block._meta.workflow_inputs)) return;
                 const text = typeof block.content === 'string' ? block.content : JSON.stringify(block.content, null, 2);
                 if (ToolDisplay.isPendingApproval(text, block._meta)) return;
                 const div = addMessage('assistant', '', msgId, msg._meta?.created_at, null);
@@ -884,6 +923,9 @@ function prependMessages(messages) {
                     block._meta,
                     block.is_error,
                 );
+                if (block._meta && block._meta.workflow_link) {
+                    appendWorkflowLink(contentDiv, block._meta.workflow_link);
+                }
                 fragment.appendChild(div);
             });
 
@@ -915,10 +957,21 @@ function prependMessages(messages) {
                 const div = addMessage('assistant', '', msgId, msg._meta?.created_at, null);
                 div.classList.add('tool');
                 const contentDiv = div.querySelector('.message-content');
-                ToolDisplay.renderCall(contentDiv, block.name, block.input);
+                const wfMeta = callMeta.get(block.id);
+                if (block.name === 'workflow' && wfMeta
+                        && (wfMeta.kind === 'workflow_inputs' || wfMeta.workflow_inputs)) {
+                    if (wfMeta.ask_user_completed === true) {
+                        renderWorkflowFormSettled(contentDiv, wfMeta);
+                    } else {
+                        renderWorkflowInputForm(contentDiv, wfMeta.workflow_inputs || {}, block.id);
+                    }
+                } else {
+                    ToolDisplay.renderCall(contentDiv, block.name, block.input);
+                }
                 fragment.appendChild(div);
             } else if (block.kind === 'tool_result') {
                 if (block._meta && _isPendingPlaceholder(block._meta)) return;
+                if (block._meta && (block._meta.kind === 'workflow_inputs' || block._meta.workflow_inputs)) return;
                 const text = typeof block.content === 'string' ? block.content : JSON.stringify(block.content, null, 2);
                 if (ToolDisplay.isPendingApproval(text, block._meta)) return;
                 const div = addMessage('assistant', '', msgId, msg._meta?.created_at, null);
@@ -936,6 +989,9 @@ function prependMessages(messages) {
                     block._meta,
                     block.is_error,
                 );
+                if (block._meta && block._meta.workflow_link) {
+                    appendWorkflowLink(contentDiv, block._meta.workflow_link);
+                }
                 fragment.appendChild(div);
             }
         });

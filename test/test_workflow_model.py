@@ -287,3 +287,78 @@ def test_invalid_inputs_rejected():
     with pytest.raises(WorkflowValidationError):
         Workflow.from_dict(payload(inputs={"type": "object", "properties": {
             "a": {"type": "number", "default": 10 ** 400}}}, steps=steps))
+
+
+def test_password_input_kind_and_secret_split():
+    from core.workflows.model import (
+        SECRET_MASK,
+        input_fields,
+        merge_run_inputs,
+        split_secret_inputs,
+        validate_run_inputs,
+    )
+
+    schema = {
+        "type": "object",
+        "properties": {
+            "user": {"type": "string", "title": "账号"},
+            "pwd": {"type": "string", "format": "password", "title": "密码"},
+        },
+        "required": ["user", "pwd"],
+    }
+    workflow = Workflow.from_dict(payload(
+        inputs=schema, steps=[{"name": "x", "requirement": "y"}]))
+    fields = input_fields(workflow.inputs)
+    assert [f["kind"] for f in fields] == ["text", "password"]
+    values = validate_run_inputs(workflow, {"user": "alice", "pwd": "s3cret"})
+    assert values == {"user": "alice", "pwd": "s3cret"}
+
+    visible, secrets = split_secret_inputs(workflow, values)
+    assert visible == {"user": "alice", "pwd": SECRET_MASK}
+    assert secrets == {"pwd": "s3cret"}
+    merged = merge_run_inputs(workflow, visible, secrets)
+    assert merged == {"user": "alice", "pwd": "s3cret"}
+    # 没有 secrets 时保留可见掩码
+    assert merge_run_inputs(workflow, visible, {}) == visible
+
+
+def test_password_like_fields_auto_marked():
+    """未声明 format 的密码类字段自动按 password 处理（兼容模型漏标）。"""
+    from core.workflows.model import input_fields
+
+    schema = {
+        "type": "object",
+        "properties": {
+            "password": {"type": "string", "title": "登录密码"},
+            "access_token": {"type": "string"},
+            "api_key": {"type": "string"},
+            "note": {"type": "string", "title": "备注"},
+            "token_type": {"type": "string", "enum": ["bearer", "basic"]},
+            "body": {"type": "string", "format": "textarea"},
+        },
+    }
+    workflow = Workflow.from_dict(payload(
+        inputs=schema, steps=[{"name": "x", "requirement": "y"}]))
+    props = workflow.inputs["properties"]
+    assert props["password"]["format"] == "password"
+    assert props["access_token"]["format"] == "password"
+    assert props["api_key"]["format"] == "password"
+    assert "format" not in props["note"]
+    assert "format" not in props["token_type"]
+    assert props["body"]["format"] == "textarea"
+    assert [f["kind"] for f in input_fields(workflow.inputs)] == [
+        "password", "password", "password", "text", "select", "textarea"]
+
+
+def test_password_field_rejects_default():
+    """密码类字段不能声明 default（默认值会明文写进工作流定义）。"""
+    from core.workflows.model import WorkflowValidationError
+
+    with pytest.raises(WorkflowValidationError, match="不能声明 default"):
+        Workflow.from_dict(payload(inputs={"type": "object", "properties": {
+            "password": {"type": "string", "title": "密码", "default": "s3cret"},
+        }}, steps=[{"name": "x", "requirement": "y"}]))
+    with pytest.raises(WorkflowValidationError, match="不能声明 default"):
+        Workflow.from_dict(payload(inputs={"type": "object", "properties": {
+            "api_key": {"type": "string", "format": "password", "default": "k"},
+        }}, steps=[{"name": "x", "requirement": "y"}]))

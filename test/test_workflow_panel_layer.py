@@ -48,6 +48,8 @@ def test_bound_panel_renders_workflow():
     assert "1. 收集数据" in content
     assert "来源：1" in content  # 第二个步骤来源显示序号
     assert "运行状态：idle" in content
+    # 编写约定：网页自动化步骤优先 web_task
+    assert "web_task" in content
 
 
 def test_other_sessions_get_no_layer():

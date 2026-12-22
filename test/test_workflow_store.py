@@ -83,3 +83,20 @@ def test_create_sets_owner_and_update_preserves():
         "name": "改名", "steps": [{"name": "一", "requirement": "做", "sources": []}],
     })
     assert updated.owner["owner_node_id"] == "other-node"
+
+
+def test_secrets_save_load_and_cleanup():
+    workflow = store.create_workflow(WS, sample_payload())
+    assert store.load_secrets(WS, workflow.id) == {}
+
+    store.save_secrets(WS, workflow.id, {"pwd": "s3cret"})
+    assert store.secrets_path(WS, workflow.id).exists()
+    assert store.load_secrets(WS, workflow.id) == {"pwd": "s3cret"}
+
+    # 空敏感项清掉文件；删除工作流一并清 runtime/secrets.json
+    store.save_secrets(WS, workflow.id, {})
+    assert not store.secrets_path(WS, workflow.id).exists()
+
+    store.save_secrets(WS, workflow.id, {"pwd": "s3cret"})
+    assert store.delete_workflow(WS, workflow.id) is True
+    assert not store.secrets_path(WS, workflow.id).exists()

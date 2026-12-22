@@ -949,3 +949,141 @@ class TestAnswerReachesModel:
         tool_use_id = self._ask(runner, TWO_QUESTIONS)
         answer = build_other_answer(runner.session, tool_use_id, "都听你的")
         assert answer == "你喜欢的颜色？ 都听你的\n接受的方案？ 都听你的"
+
+
+# ── 工作流运行表单卡（Await kind=workflow_inputs） ─────────────────────
+
+WORKFLOW_FORM_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "document_no": {"type": "string", "title": "单据号"},
+        "pwd": {"type": "string", "format": "password", "title": "密码"},
+    },
+    "required": ["document_no", "pwd"],
+}
+
+
+def _workflow_form_session(tmp_path, workflow, tool_use_id="tu_wf1", session_id="chat1"):
+    """构造带工作流运行表单占位符的最小 session 替身。"""
+    from types import SimpleNamespace
+
+    payload = {
+        "workflow_id": workflow.id,
+        "workflow_name": workflow.name,
+        "input_schema": workflow.inputs,
+        "values": {},
+        "missing": ["pwd"],
+    }
+    messages = [
+        {"role": "assistant", "content": [{
+            "type": "tool_use", "id": tool_use_id, "name": "workflow",
+            "input": {"action": "run", "workflow_id": workflow.id},
+        }]},
+        {"role": "user", "content": [{
+            "type": "tool_result", "tool_use_id": tool_use_id,
+            "content": "Waiting for workflow inputs...", "is_error": False,
+            "_meta": {
+                "tool_name": "workflow", "kind": "workflow_inputs",
+                "workflow_inputs": payload, "ask_user_completed": False,
+            },
+        }]},
+    ]
+    session_dir = tmp_path / "sessions" / "sess-wf"
+    session_dir.mkdir(parents=True, exist_ok=True)
+    sm = SimpleNamespace(messages=messages, session_dir=session_dir,
+                         session_id=session_id)
+    sm.saved = []
+    sm.save = lambda: sm.saved.append(True)
+    sm.mark_dirty = lambda: None
+    return sm, tool_use_id
+
+
+def _make_form_workflow():
+    from core.workflows import store
+
+    return store.create_workflow("test", {
+        "name": "表单工作流",
+        "inputs": WORKFLOW_FORM_SCHEMA,
+        "steps": [{"name": "一", "requirement": "做事", "sources": []}],
+    })
+
+
+class TestWorkflowInputFormCard:
+    def test_classify_and_find_pending(self, tmp_path):
+        from core.approval.approval_cards import classify_pending, find_pending_ask_user
+
+        workflow = _make_form_workflow()
+        sm, tu = _workflow_form_session(tmp_path, workflow)
+        assert classify_pending(sm) == ("workflow_inputs", tu)
+        assert find_pending_ask_user(sm) == tu
+
+    def test_submit_inputs_starts_workflow_and_redacts_password(self, tmp_path, monkeypatch):
+        from types import SimpleNamespace
+
+        from core.approval.approval_cards import apply_answer, classify_pending
+        from core.workflows import service
+
+        workflow = _make_form_workflow()
+        sm, tu = _workflow_form_session(tmp_path, workflow)
+        captured = {}
+
+        def fake_run(ws, wid, inputs=None, origin_session_id=""):
+            captured.update(workspace=ws, workflow=wid, inputs=inputs,
+                            origin=origin_session_id)
+            return SimpleNamespace(panel_session_id="wfres1")
+
+        monkeypatch.setattr(service, "run_workflow", fake_run)
+        outcome = apply_answer(
+            sm, tu, inputs={"document_no": "PO-1", "pwd": "s3cret"},
+            workspace_uuid="test")
+        assert outcome == "answered"
+        assert captured == {
+            "workspace": "test", "workflow": workflow.id,
+            "inputs": {"document_no": "PO-1", "pwd": "s3cret"},
+            "origin": "chat1",
+        }
+
+        block = sm.messages[1]["content"][0]
+        text = block["content"]
+        assert "PO-1" in text and "***" in text
+        assert "s3cret" not in text
+        meta = block["_meta"]
+        assert meta["ask_user_completed"] is True
+        assert meta["outcome"] == "answered"
+        assert meta["workflow_link"] == {
+            "workflow_id": workflow.id,
+            "workflow_name": workflow.name,
+            "session_id": "wfres1",
+        }
+        assert sm.messages[0]["content"][0]["_meta"]["answered"] is True
+        answer_file = sm.session_dir / meta["output_path"]
+        assert "s3cret" not in answer_file.read_text(encoding="utf-8")
+        assert classify_pending(sm) is None
+
+    def test_text_answer_settles_without_starting_workflow(self, tmp_path, monkeypatch):
+        from core.approval.approval_cards import apply_answer
+        from core.workflows import service
+
+        workflow = _make_form_workflow()
+        sm, tu = _workflow_form_session(tmp_path, workflow)
+
+        def _fail(*args, **kwargs):
+            raise AssertionError("自由文本答复不应启动工作流")
+
+        monkeypatch.setattr(service, "run_workflow", _fail)
+        assert apply_answer(sm, tu, text="先不运行", workspace_uuid="test") == "answered"
+        block = sm.messages[1]["content"][0]
+        assert block["content"] == "先不运行"
+        assert block["_meta"]["ask_user_completed"] is True
+
+    def test_missing_required_inputs_raise_validation_error(self, tmp_path):
+        from core.approval.approval_cards import apply_answer, classify_pending
+        from core.workflows.model import WorkflowValidationError
+
+        workflow = _make_form_workflow()
+        sm, tu = _workflow_form_session(tmp_path, workflow)
+        with pytest.raises(WorkflowValidationError):
+            apply_answer(sm, tu, inputs={"document_no": "PO-1"},
+                         workspace_uuid="test")
+        # 校验失败不结算占位符，用户可修正后重试
+        assert classify_pending(sm) == ("workflow_inputs", tu)

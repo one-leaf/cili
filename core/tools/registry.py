@@ -226,19 +226,15 @@ def _ensure_external_tools() -> None:
 
 
 def _workflow_tool_allowed(session) -> bool:
-    """工作流工具：只允许工作流面板会话与旧结果会话；普通会话不挂载。
+    """工作流工具：master 会话可用（普通会话 deferred，面板会话直接激活）。
 
-    面板会话由 SessionRunner 按 metadata 动态注入；这里兜住未来把 workflow
-    加回角色白名单的情况。步骤会话（metadata.workflow）始终不可用。
+    真正的角色边界是角色白名单（只有 master 声明了 workflow）；这里只兜底拦截
+    步骤执行会话（metadata.workflow）——步骤会话绝不能递归启动工作流。
     """
     metadata = getattr(session, "metadata", None)
     if not isinstance(metadata, dict):
         return False
-    if isinstance(metadata.get("workflow"), dict):
-        return False
-    return isinstance(metadata.get("workflow_panel"), dict) or isinstance(
-        metadata.get("run_results"), dict
-    )
+    return not isinstance(metadata.get("workflow"), dict)
 
 
 def create_tools(

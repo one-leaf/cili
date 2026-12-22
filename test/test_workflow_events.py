@@ -148,6 +148,36 @@ def test_run_step_publishes_and_resolves_by_name(monkeypatch):
         get_event_bus().unsubscribe(q)
 
 
+def test_run_step_updates_origin_session_to_caller(monkeypatch):
+    """单步重跑把终态唤醒来源更新为本次调用方并落盘。"""
+    wf = service.create_workflow(WS, _payload())
+    from core.workflows.model import StepState
+
+    state = store.load_state(WS, wf.id)
+    state.panel_session_id = "panel1"
+    state.origin_session_id = "old-origin"
+    state.items[wf.steps[0].id] = StepState(status="done")
+    state.results_dir = f"workflows/x-{wf.id}"
+    store.save_state(WS, wf.id, state)
+
+    monkeypatch.setattr(service.runner_mod, "is_workflow_running",
+                        lambda *a, **k: False)
+    seen = {}
+
+    def fake_start(ws, workflow, st, index):
+        seen["origin"] = st.origin_session_id
+        return object()
+
+    monkeypatch.setattr(service.runner_mod, "start_workflow_step_runner", fake_start)
+    service.run_workflow_step(WS, wf.id, 0, origin_session_id="caller1")
+    assert seen["origin"] == "caller1"
+    assert store.load_state(WS, wf.id).origin_session_id == "caller1"
+
+    # 不传调用方时沿用上次来源
+    service.run_workflow_step(WS, wf.id, 0)
+    assert seen["origin"] == "caller1"
+
+
 def test_resolve_step_index_rejects_unknown():
     import pytest
 

@@ -190,6 +190,77 @@ def test_step_execution_fallback_slices_step_prompt():
     assert _step_session_execution(normal.session_id, sessions_dir) is None
 
 
+def test_step_execution_fallback_skips_injected_blocks():
+    """步骤会话首条 user 前面会有记忆/接口注入 block：仍要识别出步骤提示词。"""
+    from core.session.session import SessionStore
+    from web.session_history import _step_session_execution
+    sessions_dir = get_workspace_data_dir(WS) / "sessions"
+    sessions_dir.mkdir(parents=True, exist_ok=True)
+    step = SessionStore.create_new_session(
+        sessions_dir, "[工作流] 步骤", metadata={"hidden": True,
+                                              "workflow": {"workflow_id": "x", "step_id": "s1"}})
+    step.add_message("user", [
+        {"type": "text", "text": "<system-reminder>memory</system-reminder>"},
+        {"type": "text", "text": "# 工作流「示例」· 第 1/2 步：收集数据\n\n## 本步要求\n做事"},
+    ], meta={"injected_blocks": [0], "real_input_block": 1})
+    step.add_message("assistant", "完成")
+    step.save(force=True)
+
+    payload = _step_session_execution(step.session_id, sessions_dir)
+    assert payload is not None
+    assert payload["metadata"]["step_session_id"] == step.session_id
+    assert len(payload["messages"]) == 2
+
+
+def test_step_execution_redacts_password_for_ui():
+    """步骤会话原始轨迹保留真实密码（执行器需要），返回给 UI 前替换为 ***。"""
+    import json
+
+    from core.session.session import SessionStore
+    from web.session_history import _step_session_execution, redact_workflow_secrets
+
+    workflow = store.create_workflow(WS, {
+        "name": "脱敏",
+        "inputs": {"type": "object", "properties": {
+            "password": {"type": "string", "title": "登录密码"}}},
+        "steps": [{"name": "登录", "requirement": "登录", "sources": []}],
+    })
+    assert workflow.inputs["properties"]["password"]["format"] == "password"
+    store.save_secrets(WS, workflow.id, {"password": "s3cret"})
+    sessions_dir = get_workspace_data_dir(WS) / "sessions"
+    sessions_dir.mkdir(parents=True, exist_ok=True)
+    step = SessionStore.create_new_session(
+        sessions_dir, "[工作流] 步骤",
+        metadata={"hidden": True,
+                  "workflow": {"workflow_id": workflow.id, "step_id": "s1"}})
+    step.add_message(
+        "user",
+        "# 工作流「脱敏」· 第 1/1 步：登录\n\n## 运行参数（用户提供）\n- 登录密码：s3cret")
+    step.add_message("assistant", [{
+        "type": "tool_use", "id": "call1", "name": "browser_fill_form",
+        "input": {"fields": {"password": "s3cret"}},
+    }])
+    step.save(force=True)
+
+    payload = _step_session_execution(step.session_id, sessions_dir)
+    assert payload is not None
+    assert payload["metadata"]["workflow_id"] == workflow.id
+    assert "s3cret" in json.dumps(payload["messages"], ensure_ascii=False)
+    metadata = {"workflow": {"workflow_id": workflow.id}}
+    redacted = redact_workflow_secrets(payload["messages"], WS, metadata)
+    dumped = json.dumps(redacted, ensure_ascii=False)
+    assert "s3cret" not in dumped
+    assert "***" in dumped
+
+    # 旧数据兜底：secrets.json 不存在时从 state.run_inputs 取已标 password 字段的值
+    store.save_secrets(WS, workflow.id, {})
+    state = store.load_state(WS, workflow.id)
+    state.run_inputs = {"password": "s3cret"}
+    store.save_state(WS, workflow.id, state)
+    redacted_old = redact_workflow_secrets(payload["messages"], WS, metadata)
+    assert "s3cret" not in json.dumps(redacted_old, ensure_ascii=False)
+
+
 def test_panel_session_is_reused_across_runs():
     from core.workflows.sessions import ensure_panel_session
     workflow = service.create_workflow(WS, {

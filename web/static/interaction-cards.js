@@ -391,3 +391,148 @@ async function submitApprovalDecision(toolUseId, decision, card) {
         }
     }
 }
+
+// ── 工作流运行表单卡（AskUser 占位管道，kind=workflow_inputs） ──
+
+function renderWorkflowInputForm(container, info, toolUseId) {
+    const pane = window.WorkflowPane;
+    if (!info || !info.workflow_id || !pane) return;
+    const fields = pane.inputFields(info.input_schema || {});
+    if (!fields.length) return;
+
+    const card = document.createElement('div');
+    card.className = 'ask-user-card workflow-input-card';
+    card.dataset.askPending = '1';
+    if (toolUseId) card.dataset.toolUseId = toolUseId;
+
+    const title = document.createElement('div');
+    title.className = 'ask-title';
+    title.textContent = `▶ 运行工作流「${info.workflow_name || info.workflow_id}」`;
+    card.appendChild(title);
+
+    const hint = document.createElement('div');
+    hint.className = 'wf-edit-hint';
+    hint.textContent = '请填写运行参数；密码类参数只用于本次运行，不会写入对话记录。';
+    card.appendChild(hint);
+
+    const form = document.createElement('div');
+    form.className = 'wf-run-form';
+    form.innerHTML = fields.map((f) => pane.renderRunField(f, info.values || {})).join('');
+    card.appendChild(form);
+
+    const status = document.createElement('span');
+    status.className = 'wf-edit-status';
+    const actions = document.createElement('div');
+    actions.className = 'wf-run-actions';
+    const submitBtn = document.createElement('button');
+    submitBtn.type = 'button';
+    submitBtn.className = 'btn btn-primary ask-submit';
+    submitBtn.textContent = '开始运行';
+    actions.appendChild(status);
+    actions.appendChild(submitBtn);
+    card.appendChild(actions);
+
+    submitBtn.addEventListener('click', async () => {
+        if (isSending || !currentSession) return;
+        const workspaceUuid = currentWorkspace.uuid;
+        const sessionId = currentSession.session_id;
+        const values = {};
+        for (const field of fields) {
+            let value;
+            try {
+                value = pane.readRunField(card, field);
+            } catch (error) {
+                status.textContent = error.message;
+                return;
+            }
+            const empty = value === '' || value === null
+                || (Array.isArray(value) && value.length === 0);
+            if (empty) {
+                if (field.required) {
+                    status.textContent = `「${field.label}」不能为空`;
+                    return;
+                }
+                continue;
+            }
+            values[field.key] = value;
+        }
+
+        status.textContent = '';
+        submitBtn.textContent = '提交中...';
+        submitBtn.disabled = true;
+        isSending = true;
+        updateComposerButtons();
+
+        try {
+            const response = await fetch(
+                `/api/workspaces/${workspaceUuid}/sessions/${sessionId}/ask-user/answers`,
+                {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ tool_use_id: toolUseId, inputs: values }),
+                }
+            );
+            const data = await response.json().catch(() => ({}));
+            if (!response.ok || data.accepted === false) {
+                const detail = data.detail;
+                const code = detail && detail.code;
+                if (code === 'busy' || code === 'already_handled' || code === 'expired') {
+                    submitBtn.textContent = code === 'expired' ? '已超时'
+                        : (code === 'busy' ? '其他页面处理中' : '已被其他页面处理');
+                    submitBtn.disabled = true;
+                    settleAskUserCard(card);
+                    card.querySelectorAll('input,select,textarea').forEach(el => { el.disabled = true; });
+                    if (isActiveSession(sessionId)) {
+                        showToast(code === 'busy' ? '会话正在处理其他操作'
+                            : (code === 'expired' ? '该运行表单已超时' : '该运行表单已被其他页面提交'));
+                        await loadSession(sessionId);
+                    }
+                    return;
+                }
+                throw new Error((detail && (detail.message || detail)) || `HTTP ${response.status}`);
+            }
+
+            submitBtn.textContent = '✓ 已提交';
+            submitBtn.classList.add('ask-submitted');
+            submitBtn.disabled = true;
+            settleAskUserCard(card);
+            card.querySelectorAll('input,select,textarea').forEach(el => { el.disabled = true; });
+            if (isActiveSession(sessionId)) {
+                sessionRunning = true;
+                updateComposerButtons();
+                // 刷新失败不能落进 catch 把已成功的提交显示成失败
+                refreshSessionStatus(sessionId).catch(() => {});
+            }
+        } catch (error) {
+            console.error('Failed to submit workflow inputs:', error);
+            status.textContent = error.message;
+            submitBtn.textContent = '开始运行';
+            submitBtn.disabled = false;
+            if (isActiveSession(sessionId)) {
+                showToast('提交运行参数失败: ' + error.message);
+            }
+        } finally {
+            if (isActiveSession(sessionId)) {
+                isSending = false;
+                isStopping = false;
+                updateComposerButtons();
+            }
+        }
+    });
+
+    container.appendChild(card);
+    if (chatMessages.contains(container)) scrollChatIfNearBottom(true);
+    if (typeof updateComposerButtons === 'function') updateComposerButtons();
+}
+
+function renderWorkflowFormSettled(container, meta) {
+    const info = (meta && meta.workflow_inputs) || {};
+    const settled = document.createElement('div');
+    settled.className = 'approval-settled';
+    const started = !!(meta && meta.workflow_link);
+    settled.textContent = started
+        ? `▶ 已提交运行参数（工作流「${info.workflow_name || info.workflow_id || ''}」已开始运行）`
+        : '▶ 已提交答复';
+    container.appendChild(settled);
+    if (started) appendWorkflowLink(container, meta.workflow_link);
+}

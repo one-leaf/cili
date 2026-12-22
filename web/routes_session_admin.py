@@ -68,6 +68,7 @@ from web.session_history import (
     _resolve_tool_results_for_session,
     _step_session_execution,
     _ui_history_from_runner,
+    redact_workflow_secrets,
 )
 
 router = APIRouter()
@@ -264,6 +265,12 @@ async def get_session(
         # 同步读多文件，放线程池避免阻塞事件循环（审查 P2）
         await asyncio.to_thread(
             _resolve_tool_results_for_session, messages, session_dir, workspace_uuid)
+        # 步骤会话提示词/turn_user_intent 含真实密码（执行器需要），只读展示面前脱敏
+        metadata = meta.get("metadata", {}) or {}
+        messages = await asyncio.to_thread(
+            redact_workflow_secrets, messages, workspace_uuid, metadata)
+        metadata_view = await asyncio.to_thread(
+            redact_workflow_secrets, metadata, workspace_uuid, metadata)
 
         # 任务清单存放在独立的 todo 文件里（不随会话 metadata 落盘）：
         # 切换会话/刷新页面后前端要从这里恢复，不能只靠 metadata.todos（旧格式）
@@ -273,12 +280,12 @@ async def get_session(
         return {
             "session_id": meta.get("session_id", session_id),
             "name": meta.get("name", "New Session"),
-            "metadata": meta.get("metadata", {}),
+            "metadata": metadata_view,
             "todos": todos,
             "messages": messages,
             "total_count": total_count,
             "has_more": has_more,
-            **owner_fields(meta.get("metadata", {})),
+            **owner_fields(metadata),
         }
     except Exception as e:
         logger.error(f"Failed to read session {session_id}: {e}")
@@ -296,6 +303,9 @@ async def export_session(workspace_uuid: str, session_id: str,
         # 导出要求完整内容，不套 UI 显示截断
         await asyncio.to_thread(
             _resolve_tool_results_for_session, messages, session_dir, workspace_uuid, True)
+        messages = await asyncio.to_thread(
+            redact_workflow_secrets, messages, workspace_uuid,
+            meta.get("metadata") or {})
     except Exception as e:
         logger.error(f"Failed to export session {session_id}: {e}")
         raise HTTPException(status_code=500, detail="导出会话失败")
@@ -584,6 +594,11 @@ async def get_execution(workspace_uuid: str, session_id: str, exec_id: str, ws_d
         _resolve_tool_results_for_session, payload["messages"], exec_dir, workspace_uuid,
         True,  # 执行记录详情：完整内容，不做 UI 显示截断
     )
+    workflow_id = str(meta.get("workflow_id") or "")
+    if workflow_id:
+        payload["messages"] = await asyncio.to_thread(
+            redact_workflow_secrets, payload["messages"], workspace_uuid,
+            {"workflow": {"workflow_id": workflow_id}})
 
     return payload
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from typing import Any
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
@@ -24,10 +25,11 @@ logger = logging.getLogger(__name__)
 
 
 class AnswerAskUserRequest(BaseModel):
-    tool_use_id: str  # ask_user / 审批卡工具调用的 ID
+    tool_use_id: str  # ask_user / 审批卡 / 工作流运行表单工具调用的 ID
     answer: str | None = None  # 旧客户端：自由文本答案
     decision: str | None = None  # 审批决策：approve | remember | deny | abort
     answers: list[dict] | None = None  # 提问卡结构化答案
+    inputs: dict[str, Any] | None = None  # 工作流运行表单参数
 
 
 @router.post("/api/workspaces/{workspace_uuid}/sessions/{session_id}/ask-user/answers")
@@ -59,11 +61,13 @@ async def answer_ask_user(workspace_uuid: str, session_id: str, request: AnswerA
         ask_user_tool_use_id = request.tool_use_id
         logger.info(
             f"[ask-user] 提交答案: tool_use_id={ask_user_tool_use_id} "
-            f"decision={request.decision!r} answers={bool(request.answers)}"
+            f"decision={request.decision!r} answers={bool(request.answers)} "
+            f"inputs={request.inputs is not None}"
         )
 
-        if request.decision is None and request.answer is None and request.answers is None:
-            raise HTTPException(400, "缺少答案：需要 decision / answers / answer 之一")
+        if (request.decision is None and request.answer is None
+                and request.answers is None and request.inputs is None):
+            raise HTTPException(400, "缺少答案：需要 decision / answers / inputs / answer 之一")
 
         classified = classify_pending(runner.session, runner.permission_store)
         if classified is None:
@@ -76,15 +80,34 @@ async def answer_ask_user(workspace_uuid: str, session_id: str, request: AnswerA
             raise HTTPException(400, "当前待决卡片不是审批卡，不接受 decision")
         if request.answers is not None and classified[0] != "question":
             raise HTTPException(400, "当前待决卡片不是提问卡，不接受 answers")
+        if request.inputs is not None and classified[0] != "workflow_inputs":
+            raise HTTPException(400, "当前待决卡片不是工作流运行表单，不接受 inputs")
 
-        outcome = apply_answer(
-            runner.session, ask_user_tool_use_id,
-            text=request.answer,
-            decision=request.decision,
-            answers=request.answers,
-            permission_store=runner.permission_store,
-            permission_rules=getattr(runner, "permission_rules", None),
-        )
+        try:
+            outcome = apply_answer(
+                runner.session, ask_user_tool_use_id,
+                text=request.answer,
+                decision=request.decision,
+                answers=request.answers,
+                inputs=request.inputs,
+                permission_store=runner.permission_store,
+                permission_rules=getattr(runner, "permission_rules", None),
+                workspace_uuid=workspace_uuid,
+            )
+        except Exception as exc:
+            from core.workflows import service as workflow_service
+            from core.workflows.model import WorkflowValidationError
+            if isinstance(exc, WorkflowValidationError):
+                raise HTTPException(400, str(exc)) from exc
+            if isinstance(exc, workflow_service.WorkflowBusyError):
+                raise HTTPException(409, str(exc)) from exc
+            if isinstance(exc, workflow_service.WorkflowNotFoundError):
+                raise HTTPException(404, str(exc)) from exc
+            if isinstance(exc, workflow_service.WorkflowForbiddenError):
+                raise HTTPException(403, str(exc)) from exc
+            if isinstance(exc, ValueError):
+                raise HTTPException(400, str(exc)) from exc
+            raise
 
         if outcome == "not_found":
             raise HTTPException(
@@ -103,7 +126,8 @@ async def answer_ask_user(workspace_uuid: str, session_id: str, request: AnswerA
             runner=runner,
             mode="aborted" if outcome == "aborted" else "resume",
             pending_ask_user_id=ask_user_tool_use_id,
-            answer=request.answer or request.decision or "",
+            answer=request.answer or request.decision or (
+                "已提交运行参数" if request.inputs is not None else ""),
         )
         start_turn(runner, prepared, key)
     except Exception:

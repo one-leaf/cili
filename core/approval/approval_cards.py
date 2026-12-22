@@ -165,7 +165,7 @@ def _is_legacy_approval_card(questions: list[dict]) -> bool:
 
 
 def classify_pending(session, permission_store=None) -> tuple[str, str] | None:
-    """返回 ("approval"|"question", tool_use_id)；无待决占位符时返回 None。
+    """返回 ("approval"|"question"|"workflow_inputs", tool_use_id)；无待决占位符时返回 None。
 
     审批判定优先级：显式 `_meta.kind=="approval"` / `pending_approval` 载荷 →
     旧审批卡（header + 审批标签）→ 卡片自身类型 → PermissionStore 残留兜底。
@@ -182,6 +182,8 @@ def classify_pending(session, permission_store=None) -> tuple[str, str] | None:
         return "approval", tool_use_id
     # 卡片自身先定类型，再看 store 残留：单槽 pending 可能因竞态没清掉，不能让一张
     # 提问卡被残留 pending 劫持成审批——那会把用户答案按「未知文本=拒绝」处理掉。
+    if meta.get("kind") == "workflow_inputs" or "workflow_inputs" in meta:
+        return "workflow_inputs", tool_use_id
     if meta.get("kind") == "question" or meta.get("tool_name") == "ask_user":
         return "question", tool_use_id
     if permission_store is not None and getattr(permission_store, "pending", None):
@@ -190,17 +192,19 @@ def classify_pending(session, permission_store=None) -> tuple[str, str] | None:
 
 
 def find_pending_ask_user(session) -> str | None:
-    """查找最后一个待回答的 ask_user/审批占位 tool_result，返回其 tool_use_id。
+    """查找最后一个待回答的 ask_user / 审批 / 工作流运行表单占位 tool_result。
 
     占位符由 _execute_tool 生成：user 消息中的 tool_result 块带
     ``_meta.ask_user_completed=False`` 且 ``_meta.tool_name="ask_user"``
-    （旧会话回退读 ``_meta.completed=False``）。
+    （旧会话回退读 ``_meta.completed=False``）；工作流表单占位带
+    ``_meta.kind="workflow_inputs"``。
     """
     block = _find_pending_block(session)
     if block is None:
         return None
     meta = block.get("_meta") or {}
-    if meta.get("tool_name") != "ask_user" and meta.get("kind") != "approval":
+    if meta.get("tool_name") != "ask_user" and meta.get("kind") not in (
+            "approval", "workflow_inputs"):
         return None
     return _block_tool_id(block) or None
 
@@ -540,6 +544,51 @@ def _apply_permission_side_effects(
     return False, "", ""
 
 
+def _answer_workflow_form(session, tool_use_id: str, meta: dict,
+                          *, text: str | None, inputs: dict | None,
+                          workspace_uuid: str) -> str:
+    """结算工作流运行表单占位：结构化 inputs 直接启动运行，否则按自由文本答复。"""
+    if inputs is None:
+        settle_placeholder(session, tool_use_id, text or "", outcome="answered")
+        return "answered"
+    payload = meta.get("workflow_inputs") or {}
+    workflow_id = str(payload.get("workflow_id") or "")
+    if not workspace_uuid or not workflow_id:
+        raise ValueError("工作流运行表单缺少工作区或工作流信息")
+    from core.workflows import service as workflow_service
+    from core.workflows.model import (
+        format_input_value,
+        input_fields,
+        split_secret_inputs,
+        validate_run_inputs,
+    )
+    workflow = workflow_service.get_workflow(workspace_uuid, workflow_id)
+    values = validate_run_inputs(workflow, inputs)
+    state = workflow_service.run_workflow(
+        workspace_uuid, workflow_id, inputs=values,
+        origin_session_id=str(getattr(session, "session_id", "") or ""),
+    )
+    visible, _secrets = split_secret_inputs(workflow, values)
+    lines = [
+        f"用户已通过运行表单提交参数，工作流「{workflow.name}」已开始运行"
+        f"（工作流对话：{state.panel_session_id}）。",
+    ]
+    for field in input_fields(workflow.inputs):
+        value = visible.get(field["key"])
+        if value is None or value == "" or value == []:
+            continue
+        lines.append(f"- {field['label']}：{format_input_value(value)}")
+    lines.append("不要再次调用 workflow run；用一句话告知用户已开始运行，完成后会自动通知。")
+    extra = {"workflow_link": {
+        "workflow_id": workflow_id,
+        "workflow_name": workflow.name,
+        "session_id": state.panel_session_id,
+    }}
+    settle_placeholder(session, tool_use_id, "\n".join(lines),
+                       outcome="answered", extra_meta=extra)
+    return "answered"
+
+
 def apply_answer(
     session,
     tool_use_id: str,
@@ -547,14 +596,17 @@ def apply_answer(
     text: str | None = None,
     decision: str | None = None,
     answers: list[dict] | None = None,
+    inputs: dict | None = None,
     permission_store=None,
     permission_rules=None,
+    workspace_uuid: str = "",
 ) -> str:
     """结算一次待答占位符。
 
     返回 ``answered`` / ``aborted`` / ``expired`` / ``not_found``。
     - 审批卡：decision 优先；只有 text 时按 label 映射（未知文本 = 拒绝）。
     - 提问卡：answers 优先，否则用 text。
+    - 工作流运行表单：inputs（结构化运行参数）直接启动运行；否则用 text。
     """
     block = _find_tool_result_block(session, tool_use_id)
     if block is None:
@@ -566,6 +618,11 @@ def apply_answer(
         # 已结算（用户先答、看门狗先结算、或重复提交）：不再改写历史
         logger.info(f"[ask-user] 占位符已结算，忽略重复提交: tool_use_id={tool_use_id}")
         return "expired" if meta.get("outcome") == "expired" else "not_found"
+    if meta.get("kind") == "workflow_inputs" or "workflow_inputs" in meta:
+        return _answer_workflow_form(
+            session, tool_use_id, meta, text=text, inputs=inputs,
+            workspace_uuid=workspace_uuid,
+        )
     permission = meta.get(APPROVAL_META_KEY)
     questions = _questions_of(session, tool_use_id)
     legacy_approval = _is_legacy_approval_card(questions)

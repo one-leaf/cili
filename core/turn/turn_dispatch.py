@@ -67,7 +67,7 @@ def prepare_turn(
     content: str,
     user_input: Any = None,
 ) -> PreparedTurn:
-    """判定这一轮是「普通消息」「ask_user 的答案」还是「审批决策」。
+    """判定这一轮是「普通消息」「ask_user 的答案」「审批决策」还是「工作流表单答复」。
 
     与既有行为一致：会话里若有待答占位符，就把用户这次输入视为答复注入，
     **不追加新 user message**（避免 LLM 双重处理），然后恢复循环。
@@ -136,6 +136,21 @@ def prepare_turn(
         logger.info("[turn_dispatch] 审批占位符已消失，回退为普通消息")
         return PreparedTurn(runner=runner, mode="run",
                             user_input=resolved_input)
+
+    if pending_id and kind == "workflow_inputs":
+        outcome = apply_answer(
+            runner.session, pending_id, text=content,
+            permission_store=permission_store,
+            permission_rules=permission_rules,
+        )
+        if outcome == "answered":
+            return PreparedTurn(
+                runner=runner,
+                mode="resume",
+                pending_ask_user_id=pending_id,
+                answer=content,
+            )
+        logger.info("[turn_dispatch] 工作流运行表单占位符已消失，回退为普通消息")
 
     if pending_id and kind == "question":
         answer = build_other_answer(runner.session, pending_id, content)

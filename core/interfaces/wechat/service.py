@@ -195,3 +195,32 @@ def stop_wechat_interface(account_id: str | None = None) -> None:
 def wechat_interface_running(account_id: str | None = None) -> bool:
     """是否有账号在跑。account_id 为 None 时指「任一账号」。"""
     return accounts_running(account_id=account_id, hosts=_hosts, lock=_lock)
+
+
+def deliver_wechat_text(account_id: str, user_id: str, text: str) -> bool:
+    """后台唤醒回合向微信私聊推送文本（复用 context_token 与 defer 队列）。"""
+    with _lock:
+        host = _hosts.get(account_id)
+    rt = getattr(host, "runtime", None) if host is not None else None
+    if rt is None or rt.outbound is None or rt.loop is None or rt.loop.is_closed():
+        return False
+    from core.interfaces.wechat.sanitize import sanitize_wechat_text
+    from core.text_chunk import chunk_markdown
+
+    clean = sanitize_wechat_text(text)
+    chunks = chunk_markdown(clean, limit=rt.cfg.text_chunk_limit)
+    if not chunks:
+        return False
+
+    async def _send() -> bool:
+        for chunk in chunks:
+            if not await rt.outbound.send_text(user_id, chunk, reserve=0):
+                return False
+        return True
+
+    try:
+        return bool(
+            asyncio.run_coroutine_threadsafe(_send(), rt.loop).result(timeout=60))
+    except Exception as e:  # noqa: BLE001 —— 推送失败只记日志
+        logger.warning(f"[wechat/service] 主动推送失败（account={account_id}）：{e}")
+        return False

@@ -951,3 +951,119 @@ class TestAnswerAskUserQuestionRoute:
 
         assert len(runner.resume_calls) == 1
         assert self._placeholder(sm, tool_use_id)["content"] == answer
+
+
+class TestAnswerWorkflowFormRoute:
+    """工作流运行表单向 ``/ask-user/answers`` 提交结构化 ``inputs``。"""
+
+    @staticmethod
+    def _session(tmp_path):
+        from core.workflows.model import Workflow
+
+        workflow = Workflow.from_dict({
+            "name": "表单路由工作流",
+            "inputs": {
+                "type": "object",
+                "properties": {
+                    "document_no": {"type": "string", "title": "单据号"},
+                    "pwd": {"type": "string", "format": "password", "title": "密码"},
+                },
+                "required": ["document_no", "pwd"],
+            },
+            "steps": [{"name": "一", "requirement": "做事", "sources": []}],
+        })
+        tool_use_id = "call_wf_form"
+        payload = {
+            "workflow_id": workflow.id,
+            "workflow_name": workflow.name,
+            "input_schema": workflow.inputs,
+            "values": {},
+            "missing": ["document_no", "pwd"],
+        }
+        messages = [
+            {"role": "assistant", "content": [{
+                "type": "tool_use", "id": tool_use_id, "name": "workflow",
+                "input": {"action": "run", "workflow_id": workflow.id},
+            }], "_meta": {"id": "m1"}},
+            {"role": "user", "content": [{
+                "type": "tool_result", "tool_use_id": tool_use_id,
+                "content": "Waiting for workflow inputs...", "is_error": False,
+                "_meta": {
+                    "tool_name": "workflow", "kind": "workflow_inputs",
+                    "workflow_inputs": payload, "ask_user_completed": False,
+                },
+            }], "_meta": {"id": "m2"}},
+        ]
+        session_dir = tmp_path / "sessions" / "sess-approval"
+        session_dir.mkdir(parents=True, exist_ok=True)
+        sm = SimpleNamespace(messages=messages, session_dir=session_dir,
+                             session_id="sess-approval", metadata={})
+        sm.saved = []
+        sm.save = lambda: sm.saved.append(True)
+        sm.mark_dirty = lambda: None
+        return sm, tool_use_id, workflow
+
+    def test_submit_inputs_starts_workflow_and_resumes(self, tmp_path, monkeypatch):
+        from core.workflows import service
+        from web import routes_ask_user as routes
+
+        sm, tool_use_id, workflow = self._session(tmp_path)
+        helper = TestAnswerAskUserApprovalRoute
+        runner, _store = helper._runner(sm, None)
+        helper._patch(monkeypatch, runner)
+        calls = {}
+
+        monkeypatch.setattr(service, "get_workflow", lambda ws, wid: workflow)
+
+        def fake_run(ws, wid, inputs=None, origin_session_id=""):
+            calls.update(ws=ws, wid=wid, inputs=inputs, origin=origin_session_id)
+            return SimpleNamespace(panel_session_id="wfres1")
+
+        monkeypatch.setattr(service, "run_workflow", fake_run)
+
+        resp = helper._post(routes, routes.AnswerAskUserRequest(
+            tool_use_id=tool_use_id,
+            inputs={"document_no": "PO-1", "pwd": "s3cret"}))
+        assert resp["accepted"] is True
+        assert calls == {
+            "ws": "ws-approval", "wid": workflow.id,
+            "inputs": {"document_no": "PO-1", "pwd": "s3cret"},
+            "origin": "sess-approval",
+        }
+        assert len(runner.resume_calls) == 1
+        block = sm.messages[1]["content"][0]
+        assert "PO-1" in block["content"]
+        assert "s3cret" not in block["content"]
+        assert block["_meta"]["workflow_link"]["session_id"] == "wfres1"
+
+    def test_missing_required_inputs_rejected_400(self, tmp_path, monkeypatch):
+        from fastapi import HTTPException
+
+        from web import routes_ask_user as routes
+
+        sm, tool_use_id, workflow = self._session(tmp_path)
+        helper = TestAnswerAskUserApprovalRoute
+        runner, _store = helper._runner(sm, None)
+        helper._patch(monkeypatch, runner)
+
+        monkeypatch.setattr("core.workflows.service.get_workflow",
+                            lambda ws, wid: workflow)
+        with pytest.raises(HTTPException) as exc:
+            helper._post(routes, routes.AnswerAskUserRequest(
+                tool_use_id=tool_use_id, inputs={"document_no": "PO-1"}))
+        assert exc.value.status_code == 400
+        assert runner.resume_calls == []
+
+    def test_inputs_on_question_card_rejected(self, tmp_path, monkeypatch):
+        from fastapi import HTTPException
+
+        from web import routes_ask_user as routes
+
+        sm, tool_use_id = TestAskUserDirectInput._placeholder_session(tmp_path)
+        helper = TestAnswerAskUserApprovalRoute
+        runner, _store = helper._runner(sm, None)
+        helper._patch(monkeypatch, runner)
+        with pytest.raises(HTTPException) as exc:
+            helper._post(routes, routes.AnswerAskUserRequest(
+                tool_use_id=tool_use_id, inputs={"a": "b"}))
+        assert exc.value.status_code == 400
