@@ -138,9 +138,10 @@ def test_workflow_interrupted_recovery_notifies(inbox_store):
     workflow = store.create_workflow(
         "test",
         {
+            "version": 3,
             "name": "中断测试",
             "description": "",
-            "steps": [{"name": "步骤", "requirement": "做", "sources": []}],
+            "steps": [{"name": "步骤", "requirement": "做", "executor": "worker", "sources": []}],
         },
     )
     state = store.load_state("test", workflow.id)

@@ -741,7 +741,7 @@ function renderProviders(providers) {
     fillAgentSelects(collectAllRefs(providers));
 }
 
-// 收集页面上全部模型引用（含未保存的新卡片），填充 agents 三个下拉
+// 收集页面上全部模型引用（含未保存的新卡片），填充角色模型下拉
 function collectAllRefs(providersArg) {
     const refs = [];
     document.querySelectorAll('.provider-card').forEach(function (card) {
@@ -766,9 +766,8 @@ function fillAgentSelects(refs) {
     const master = document.getElementById('agent-master-model');
     const worker = document.getElementById('agent-worker-model');
     const lite = document.getElementById('agent-lite-model');
-    const workflow = document.getElementById('agent-workflow-model');
     const options = refs.map(function (r) { return '<option value="' + r + '">' + r + '</option>'; }).join('');
-    [master, worker, lite, workflow].forEach(function (sel) {
+    [master, worker, lite].forEach(function (sel) {
         if (!sel) return;
         const current = sel.value;
         let fallback = '';
@@ -786,8 +785,6 @@ function restoreAgentSelection(agents) {
     if (a.master && a.master.model) document.getElementById('agent-master-model').value = a.master.model;
     if (a.worker && a.worker.model) document.getElementById('agent-worker-model').value = a.worker.model;
     if (a.lite && a.lite.model) document.getElementById('agent-lite-model').value = a.lite.model;
-    const workflowSel = document.getElementById('agent-workflow-model');
-    if (workflowSel) workflowSel.value = (a.workflow && a.workflow.model) || '';
     updateAgentEffective();
 }
 
@@ -806,11 +803,9 @@ function updateAgentEffective() {
     const workerRef = (worker && worker.value) || masterRef;
     set('agent-worker-effective', workerRef);
     set('agent-lite-effective', (lite && lite.value) || masterRef);
-    const workflow = document.getElementById('agent-workflow-model');
-    set('agent-workflow-effective', (workflow && workflow.value) || masterRef);
 }
 
-['agent-master-model', 'agent-worker-model', 'agent-lite-model', 'agent-workflow-model'].forEach(function (id) {
+['agent-master-model', 'agent-worker-model', 'agent-lite-model'].forEach(function (id) {
     const el = document.getElementById(id);
     if (el) el.addEventListener('change', updateAgentEffective);
 });

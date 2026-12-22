@@ -645,24 +645,21 @@ function renderMessages(messages) {
                 const input = block.input || {};
                 const agentSpawn = block.name === 'agent'
                     && (input.action || 'spawn') === 'spawn';
-                const workflowCall = block.name === 'workflow_agent';
-                if (agentSpawn || workflowCall) {
+                if (agentSpawn) {
                     // 卡片直接依附在 tool_use 上：完成态用 tool_result meta，
                     // 运行态由 mountRunning 补挂；这里不再生成调用工具气泡。
                     const meta = callMeta.get(block.id);
                     // 已有 tool_result 但没有执行 meta（如调用报错）：这次调用已经结束，
                     // 不能再挂「等待执行」占位卡，错误由 tool_result 气泡展示
                     if (meta && !meta.exec_id) return;
-                    const stepNo = Number(input.step) + 1;
                     const seed = (meta && meta.exec_id)
                         ? {
                             ...meta,
                             exec_id: meta.exec_id,
-                            task_summary: meta.task_summary
-                                || (workflowCall ? `第 ${stepNo} 步` : (input.task || '')),
+                            task_summary: meta.task_summary || input.task || '',
                             status: meta.status || 'running',
-                            workflow_step: workflowCall ? true : !!meta.workflow_step,
-                            step_index: meta.step_index || (workflowCall ? stepNo : 0),
+                            workflow_step: !!meta.workflow_step,
+                            step_index: meta.step_index || 0,
                             step_name: meta.step_name || '',
                             executor: meta.executor || '',
                             duration_ms: meta.duration_ms || 0,
@@ -673,11 +670,11 @@ function renderMessages(messages) {
                             // 运行中的卡随后由 mountRunning/SSE 绑定 exec_id。
                             exec_id: block.id,
                             pending: true,
-                            task_summary: workflowCall ? '（等待执行）' : (input.task || '子代理任务'),
+                            task_summary: input.task || '子代理任务',
                             status: 'running',
-                            workflow_step: workflowCall,
-                            step_index: workflowCall ? stepNo : 0,
-                            step_name: workflowCall ? '（等待执行）' : '',
+                            workflow_step: false,
+                            step_index: 0,
+                            step_name: '',
                             executor: '',
                             background: false,
                         };
@@ -1155,11 +1152,7 @@ function createTurnStreamRenderer({ sessionId, turnContainer, addTurnMessage, sc
             }
         } else if (event.type === 'tool_use') {
             finalizeThinkBlock();
-            // workflow_agent / agent spawn 由子代理卡展示，不显示调用工具气泡
-            if (event.tool === 'workflow_agent') {
-                finalizeAssistantBlock();
-                return;
-            }
+            // agent spawn 由子代理卡展示，不显示调用工具气泡
             if (event.tool === 'agent') {
                 const input = event.input || {};
                 const action = input.action || 'spawn';

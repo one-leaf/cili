@@ -174,11 +174,8 @@ async function saveSettings() {
     payload.agents = { master: { model: masterRef } };
     const workerRef = document.getElementById('agent-worker-model').value;
     const liteRef = document.getElementById('agent-lite-model').value;
-    const workflowEl = document.getElementById('agent-workflow-model');
-    const workflowRef = workflowEl ? workflowEl.value : '';
     if (workerRef) payload.agents.worker = { model: workerRef };
     if (liteRef) payload.agents.lite = { model: liteRef };
-    if (workflowRef) payload.agents.workflow = { model: workflowRef };
 
     // ── System parameters ──
     const pipMirror = document.getElementById('system-pip-mirror').value.trim();

@@ -1,12 +1,14 @@
-"""工作流模型：校验、id 生成与来源解析。"""
+"""工作流模型 v3：version/executor/outputs/timeout、来源解析与状态结构。"""
 
 import re
 
 import pytest
 
 from core.workflows.model import (
+    DEFAULT_STEP_TIMEOUT_SECONDS,
     MAX_REQ,
     MAX_STEPS,
+    WORKFLOW_VERSION,
     Workflow,
     WorkflowState,
     WorkflowValidationError,
@@ -17,6 +19,7 @@ from core.workflows.model import (
 
 def payload(**overrides):
     data = {
+        "version": WORKFLOW_VERSION,
         "name": "季度财报分析",
         "description": "读取原始财报，清洗后产出报告。",
         "steps": [
@@ -37,6 +40,19 @@ def test_valid_workflow_and_positions_mapped_to_ids():
     assert len(set(ids)) == 3
     assert workflow.steps[1].sources == [ids[0]]
     assert workflow.steps[2].sources == [ids[0], ids[1]]
+    assert workflow.version == 3
+    assert workflow.to_dict()["version"] == 3
+
+
+@pytest.mark.parametrize("version", [None, 1, 2, 4])
+def test_version_3_required(version):
+    data = payload()
+    if version is None:
+        data.pop("version")
+    else:
+        data["version"] = version
+    with pytest.raises(WorkflowValidationError, match="version: 3"):
+        Workflow.from_dict(data)
 
 
 def test_explicit_ids_are_preserved():
@@ -119,47 +135,39 @@ def test_state_roundtrip_keeps_unknown_status_as_idle():
 def test_step_executor_and_io_contract_roundtrip():
     workflow = Workflow.from_dict(payload(steps=[{
         "name": "轻量步骤", "requirement": "读文件", "executor": "lite",
-        "reads": ["a.md"], "outputs": ["b.md"],
+        "reads": ["a.md"], "outputs": ["result_summary", "items"],
+        "timeout_seconds": 120,
     }]))
     step = workflow.steps[0]
     assert step.executor == "lite"
-    assert step.reads == ["a.md"] and step.outputs == ["b.md"]
+    assert step.reads == ["a.md"]
+    assert step.outputs == ["result_summary", "items"]
+    assert step.timeout_seconds == 120
     again = Workflow.from_dict(workflow.to_dict())
     assert again.steps[0].executor == "lite"
-    assert again.steps[0].outputs == ["b.md"]
+    assert again.steps[0].outputs == ["result_summary", "items"]
+    assert again.steps[0].timeout_seconds == 120
 
 
-def test_step_io_paths_drop_result_contract_and_placeholders():
+def test_reads_drop_placeholders():
     workflow = Workflow.from_dict(payload(steps=[{
         "name": "审查", "requirement": "输出报告",
         "reads": [
-            "steps/1/result.md",
-            "runs/{run_id}/steps/0/result.md",
-            "steps\\2\\result.md",
-            "./result.md",
-            "steps/./1/result.md",
+            "runs/{run_id}/report.md",
             "data/input.csv",
             ".research/assets/<YYYY-MM-DD>.png",
         ],
-        "outputs": [
-            "runs/{run_id}/steps/0/result.md",
-            "result.md",
-            "./result.md",
-            "workflows/x-1234/20260101_000000_abcd/steps/1/result.md",
-            "out/report.md",
-        ],
     }]))
-    step = workflow.steps[0]
-    assert step.reads == ["data/input.csv"]
-    assert step.outputs == ["out/report.md"]
+    assert workflow.steps[0].reads == ["data/input.csv"]
 
 
-def test_step_executor_defaults_to_worker():
+def test_step_executor_defaults_to_script():
     workflow = Workflow.from_dict(payload(steps=[
         {"name": "x", "requirement": "y"},
     ]))
-    assert workflow.steps[0].executor == "worker"
+    assert workflow.steps[0].executor == "script"
     assert workflow.steps[0].reads == []
+    assert workflow.steps[0].timeout_seconds == DEFAULT_STEP_TIMEOUT_SECONDS
 
 
 def test_invalid_executor_rejected():
@@ -167,18 +175,107 @@ def test_invalid_executor_rejected():
         Workflow.from_dict(payload(steps=[
             {"name": "x", "requirement": "y", "executor": "master"},
         ]))
+    with pytest.raises(WorkflowValidationError):
+        Workflow.from_dict(payload(steps=[
+            {"name": "x", "requirement": "y", "executor": "workflow"},
+        ]))
 
 
-def test_step_state_keeps_executor_and_artifact():
+def test_outputs_are_result_key_names():
+    workflow = Workflow.from_dict(payload(steps=[
+        {"name": "x", "requirement": "y", "outputs": ["articles", "article_count"]},
+        {"name": "z", "requirement": "w", "outputs": []},
+    ]))
+    assert workflow.steps[0].outputs == ["articles", "article_count"]
+    assert workflow.steps[1].outputs == []
+    assert workflow.to_dict()["steps"][0]["outputs"] == ["articles", "article_count"]
+
+
+@pytest.mark.parametrize("bad_outputs", [
+    ["report.md"],
+    ["out/report.md"],
+    ["foo-bar"],
+    ["1abc"],
+    ["", "ok"],
+    "articles",
+    ["a", "a"],
+    ["status"],
+    ["summary"],
+    ["artifacts"],
+    ["blocked_reason"],
+    ["generated_at"],
+])
+def test_invalid_outputs_rejected(bad_outputs):
+    with pytest.raises(WorkflowValidationError):
+        Workflow.from_dict(payload(steps=[
+            {"name": "x", "requirement": "y", "outputs": bad_outputs},
+        ]))
+
+
+@pytest.mark.parametrize("timeout", [4, 14401, 0, -1, True, "900", 12.5])
+def test_timeout_range_and_type(timeout):
+    with pytest.raises(WorkflowValidationError):
+        Workflow.from_dict(payload(steps=[
+            {"name": "x", "requirement": "y", "timeout_seconds": timeout},
+        ]))
+
+
+def test_timeout_bounds_accepted():
+    for value in (5, 900, 14400):
+        wf = Workflow.from_dict(payload(steps=[
+            {"name": "x", "requirement": "y", "timeout_seconds": value},
+        ]))
+        assert wf.steps[0].timeout_seconds == value
+
+
+def test_step_state_v3_fields_roundtrip():
+    from core.workflows.model import StepState
+
+    item = StepState(
+        status="blocked", run_id="run_0002", result_path=".cili/runtime/x/result.json",
+        session_id="s1", executor="script", started_at="2026-12-22 10:00:00",
+        finished_at="2026-12-22 10:00:01", duration_ms=1000,
+        summary="缺数据", error="", blocked_reason="缺 key",
+        exec_id="wfstep-r1-step-run_0002", outdated=True,
+        phase="done", current_tool="", iterations=0,
+    )
+    data = item.to_dict()
+    again = StepState.from_dict(data)
+    assert again == item
+    # 旧字段（如 artifact/attempt）不再读取/写出
+    assert "artifact" not in data and "attempt" not in data
+
+
+def test_workflow_state_outcome_and_reset_run():
     state = WorkflowState.from_dict({
-        "items": {"1a2b3c4d": {
-            "status": "done", "executor": "lite", "artifact": "steps/1/result.md",
-        }}
+        "status": "completed",
+        "outcome": "partial",
+        "workflow_run_id": "20261222_100000_ab12",
+        "current_index": 2,
+        "panel_session_id": "panel-1",
+        "origin_session_id": "origin-1",
+        "results_dir": "workflows/demo-12345678",
+        "run_inputs": {"url": "https://x"},
+        "items": {"1a2b3c4d": {"status": "outdated", "outdated": True}},
     })
-    item = state.items["1a2b3c4d"]
-    assert item.executor == "lite"
-    assert item.artifact == "steps/1/result.md"
-    assert WorkflowState.from_dict(state.to_dict()).items["1a2b3c4d"].artifact == "steps/1/result.md"
+    # outdated 不是合法步骤状态，回落 pending；bool 标记自身仍可保存
+    assert state.items["1a2b3c4d"].status == "pending"
+    assert state.items["1a2b3c4d"].outdated is True
+    assert state.outcome == "partial"
+    assert state.workflow_run_id == "20261222_100000_ab12"
+    assert state.results_dir == "workflows/demo-12345678"
+    again = WorkflowState.from_dict(state.to_dict())
+    assert again.outcome == "partial"
+    assert again.run_inputs == {"url": "https://x"}
+    state.reset_run()
+    assert state.status == "running"
+    assert state.outcome == ""
+    assert state.workflow_run_id == ""
+    assert state.items == {}
+    assert state.run_inputs == {}
+    assert state.current_index == 0
+    assert state.panel_session_id == "panel-1"
+    assert state.results_dir == "workflows/demo-12345678"
 
 
 INPUT_SCHEMA = {
@@ -309,13 +406,15 @@ def test_password_input_kind_and_secret_split():
     workflow = Workflow.from_dict(payload(
         inputs=schema, steps=[{"name": "x", "requirement": "y"}]))
     fields = input_fields(workflow.inputs)
-    assert [f["kind"] for f in fields] == ["text", "password"]
+    # password 字段存在时，账号/用户名类字段自动成对标记 secret（渲染同为 password 框）
+    assert [f["kind"] for f in fields] == ["password", "password"]
+    assert [f["secret"] for f in fields] == [True, True]
     values = validate_run_inputs(workflow, {"user": "alice", "pwd": "s3cret"})
     assert values == {"user": "alice", "pwd": "s3cret"}
 
     visible, secrets = split_secret_inputs(workflow, values)
-    assert visible == {"user": "alice", "pwd": SECRET_MASK}
-    assert secrets == {"pwd": "s3cret"}
+    assert visible == {"user": SECRET_MASK, "pwd": SECRET_MASK}
+    assert secrets == {"user": "alice", "pwd": "s3cret"}
     merged = merge_run_inputs(workflow, visible, secrets)
     assert merged == {"user": "alice", "pwd": "s3cret"}
     # 没有 secrets 时保留可见掩码

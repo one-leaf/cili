@@ -7,7 +7,7 @@ function onBlankWorkflowSession() {
 // 当前会话是否属于工作流（面板会话 / 运行结果会话）
 function onWorkflowRelatedSession() {
     const metadata = (currentSession && currentSession.metadata) || {};
-    return !!(metadata.workflow_panel || metadata.run_results);
+    return !!metadata.workflow_panel;
 }
 
 // 当前聊天区是否是工作流模式的「新建工作流」空状态（此时 currentSession 仍是旧会话，

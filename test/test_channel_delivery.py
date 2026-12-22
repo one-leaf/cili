@@ -24,6 +24,7 @@ def test_register_and_deliver():
     seen = []
     old = dict(cd._DELIVERERS)
     try:
+        cd._DELIVERERS.clear()  # 隔离其他测试模块导入接入端时已注册的投递器
         cd.register_channel_deliverer("qq", lambda a, c, t: seen.append((a, c, t)) or True)
         assert cd.has_channel_deliverer("qq")
         assert cd.has_channel_deliverer("wechat") is False

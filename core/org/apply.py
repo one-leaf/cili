@@ -78,7 +78,7 @@ def apply_config(
         role_map = {}
     if bind_roles is None:
         selected = [
-            r for r in role_map if r in {"master", "worker", "lite", "workflow"}
+            r for r in role_map if r in {"master", "worker", "lite"}
         ]
     else:
         selected = [r for r in bind_roles if r in role_map]

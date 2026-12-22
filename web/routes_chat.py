@@ -1066,7 +1066,7 @@ async def resume_queue(workspace_uuid: str, session_id: str, ws_dir: Path = Depe
     validate_session_id(session_id)
     key = session_key(workspace_uuid, session_id)
     turn_queue.resume(key)
-    # 工作流运行结束后会话可能已从注册表移除（监督者已清理）：
+    # 工作流运行结束后会话可能已从注册表移除（运行器已释放）：
     # 先确保 master runner 存在，后台泵才有执行者。
     try:
         await _get_or_create_runner(workspace_uuid, session_id)

@@ -21,6 +21,7 @@ from datetime import datetime as _datetime
 from typing import Any
 
 from core.time_utils import now_str
+from core.workflows.result_contract import validate_output_names
 
 MAX_STEPS = 20
 MAX_WORKFLOW_NAME = 50
@@ -38,13 +39,18 @@ MAX_INPUT_ENUM_LEN = 200
 #   array（items.enum 多选）、boolean、integer、number；required 为顶层 key 数组。
 # password 字段为敏感输入：落盘/公告/summary 显示掩码，真实值只存 runtime secrets.json。
 INPUT_SCHEMA_TYPES = {"string", "integer", "number", "boolean", "array"}
-STRING_FORMATS = {"textarea", "password", "date", "date-time"}
+STRING_FORMATS = {"textarea", "password", "secret", "date", "date-time"}
 SECRET_MASK = "***"
+MIN_SENSITIVE_LEN = 4
+SENSITIVE_FORMATS = frozenset({"password", "secret"})
 # 未显式声明 format 时按字段名/标题兜底识别密码类敏感输入（模型写的 schema 常漏标）
 _SECRET_KEY_WORDS = {"password", "passwd", "pwd", "secret", "token",
                      "credential", "credentials"}
 _SECRET_KEY_PREFIX_WORDS = {"api", "secret", "access", "private"}
 _SECRET_TITLE_WORDS = ("密码", "口令", "密钥", "令牌")
+# 账号/用户名类字段：仅当同一工作流存在 password 类字段时自动成对标 secret
+_ACCOUNT_KEY_WORDS = {"account", "username", "user", "login", "uid"}
+_ACCOUNT_TITLE_WORDS = ("账号", "帐号", "用户名", "登录名")
 _PROPERTY_KEYS = {"type", "title", "description", "default", "enum", "format", "items"}
 _ITEMS_KEYS = {"type", "enum"}
 _INPUT_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
@@ -53,12 +59,12 @@ _DATETIME_RE = re.compile(
     r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2})?(Z|[+-]\d{2}:\d{2})?$")
 
 WORKFLOW_STATUSES = {"idle", "running", "completed", "failed", "stopped", "interrupted"}
-STEP_STATUSES = {"pending", "running", "done", "failed", "stopped", "interrupted"}
+WORKFLOW_OUTCOMES = {"", "done", "blocked", "failed", "stopped", "partial", "interrupted"}
+STEP_STATUSES = {
+    "pending", "running", "done", "blocked", "failed", "stopped", "interrupted",
+}
 
 _ID_RE = re.compile(r"^[0-9a-f]{8}$")
-# 步骤结果文件路径（如 steps/0/result.md），由 runner 生成，
-# 不属于步骤定义里可声明的额外产物。
-_STEP_RESULT_RE = re.compile(r"(?:^|/)steps/\d+/result\.md$", re.IGNORECASE)
 # 未解析的占位符（{run_id}、<YYYY-MM-DD> 等）无法做存在性检查。
 _PLACEHOLDER_RE = re.compile(r"\{[^{}]*\}|<[^<>]*>")
 
@@ -87,16 +93,16 @@ def _text(value: Any, *, field_name: str, max_len: int, required: bool) -> str:
     return text
 
 
-EXECUTOR_ROLES = {"worker", "lite"}
+EXECUTOR_ROLES = {"script", "worker", "lite"}
+DEFAULT_STEP_TIMEOUT_SECONDS = 900
+MIN_STEP_TIMEOUT_SECONDS = 5
+MAX_STEP_TIMEOUT_SECONDS = 14400
+WORKFLOW_VERSION = 3
 
 
 def _is_concrete_path(value: str) -> bool:
-    """reads/outputs 只接受具体路径：排除步骤 result.md 与未解析占位符。"""
+    """reads 只接受具体路径：排除未解析占位符。"""
     path = posixpath.normpath(value.replace("\\", "/").strip())
-    if path.lower() == "result.md":
-        return False
-    if _STEP_RESULT_RE.search(path):
-        return False
     return not _PLACEHOLDER_RE.search(path)
 
 
@@ -127,9 +133,10 @@ class WorkflowStep:
     name: str
     requirement: str
     sources: list[str] = field(default_factory=list)
-    executor: str = "worker"
+    executor: str = "script"
     reads: list[str] = field(default_factory=list)
     outputs: list[str] = field(default_factory=list)
+    timeout_seconds: int = DEFAULT_STEP_TIMEOUT_SECONDS
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -140,6 +147,7 @@ class WorkflowStep:
             "executor": self.executor,
             "reads": list(self.reads),
             "outputs": list(self.outputs),
+            "timeout_seconds": self.timeout_seconds,
         }
 
 
@@ -197,7 +205,31 @@ def _looks_like_secret_field(key: str, title: str) -> bool:
     return False
 
 
-def _parse_input_property(key: str, raw: Any) -> dict[str, Any]:
+def _looks_like_account_field(key: str, title: str) -> bool:
+    """按字段名/标题判断是否账号/用户名字段（与 password 同时存在时成对保护）。"""
+    parts = [p for p in re.split(r"[^a-z0-9]+", key.lower()) if p]
+    if any(part in _ACCOUNT_KEY_WORDS for part in parts):
+        return True
+    if title and any(word in title for word in _ACCOUNT_TITLE_WORDS):
+        return True
+    return False
+
+
+def _raw_is_password_prop(key: str, raw: Any) -> bool:
+    """原始 schema 判定：该 string 字段是否 password 类（用于账号配对检测）。"""
+    if not isinstance(raw, dict) or raw.get("type") != "string":
+        return False
+    fmt = raw.get("format")
+    if fmt in SENSITIVE_FORMATS:
+        return True
+    if fmt is None and raw.get("enum") is None:
+        title = raw.get("title")
+        title_text = str(title or "").strip()
+        return _looks_like_secret_field(key, title_text)
+    return False
+
+
+def _parse_input_property(key: str, raw: Any, *, account_pair: bool = False) -> dict[str, Any]:
     field_name = f"输入项 {key}"
     if not isinstance(raw, dict):
         raise WorkflowValidationError(f"{field_name} 必须是对象")
@@ -224,9 +256,13 @@ def _parse_input_property(key: str, raw: Any) -> dict[str, Any]:
     if ptype == "string":
         fmt = raw.get("format")
         enum_raw = raw.get("enum")
-        # 未显式声明 format/enum 的密码类字段自动按 password 处理（兼容漏标）
-        if fmt is None and enum_raw is None and _looks_like_secret_field(key, title):
-            fmt = "password"
+        # 未显式声明 format/enum 的敏感字段自动识别（兼容模型漏标）：
+        # password 类优先；账号类仅在同工作流存在 password 字段时成对保护
+        if fmt is None and enum_raw is None:
+            if _looks_like_secret_field(key, title):
+                fmt = "password"
+            elif account_pair and _looks_like_account_field(key, title):
+                fmt = "secret"
         if fmt is not None:
             if fmt not in STRING_FORMATS:
                 raise WorkflowValidationError(
@@ -239,9 +275,9 @@ def _parse_input_property(key: str, raw: Any) -> dict[str, Any]:
         if raw.get("items") is not None:
             raise WorkflowValidationError(f"{field_name} 是 string，不支持 items")
         if default is not None:
-            if fmt == "password":
+            if fmt in SENSITIVE_FORMATS:
                 raise WorkflowValidationError(
-                    f"{field_name} 是密码类字段，不能声明 default"
+                    f"{field_name} 是敏感字段（密码/账号），不能声明 default"
                     "（默认值会以明文写入工作流定义）")
             if not isinstance(default, str):
                 raise WorkflowValidationError(f"{field_name} 的 default 必须是字符串")
@@ -334,11 +370,13 @@ def _parse_inputs(value: Any) -> dict[str, Any]:
     if len(raw_props) > MAX_WORKFLOW_INPUTS:
         raise WorkflowValidationError(f"输入项最多 {MAX_WORKFLOW_INPUTS} 个")
     properties: dict[str, Any] = {}
+    account_pair = any(_raw_is_password_prop(k, v) for k, v in raw_props.items()
+                       if isinstance(k, str))
     for key, raw in raw_props.items():
         if not isinstance(key, str) or not _INPUT_KEY_RE.match(key) or len(key) > 40:
             raise WorkflowValidationError(
                 f"输入项 key 非法：{key!r}（字母/下划线开头，仅字母数字下划线，≤40 字）")
-        properties[key] = _parse_input_property(key, raw)
+        properties[key] = _parse_input_property(key, raw, account_pair=account_pair)
     raw_required = value.get("required")
     if raw_required is None:
         raw_required = []
@@ -363,7 +401,7 @@ def _field_kind(prop: dict[str, Any]) -> str:
         fmt = prop.get("format")
         if fmt == "textarea":
             return "textarea"
-        if fmt == "password":
+        if fmt in SENSITIVE_FORMATS:
             return "password"
         if fmt == "date":
             return "date"
@@ -391,10 +429,12 @@ def input_fields(schema: dict[str, Any] | None) -> list[dict[str, Any]]:
         options = prop.get("enum")
         if options is None and isinstance(prop.get("items"), dict):
             options = prop["items"].get("enum")
+        kind = _field_kind(prop)
         out.append({
             "key": key,
             "label": prop.get("title") or key,
-            "kind": _field_kind(prop),
+            "kind": kind,
+            "secret": kind == "password" or prop.get("format") in SENSITIVE_FORMATS,
             "required": key in required,
             "description": prop.get("description") or "",
             "default": prop.get("default"),
@@ -412,11 +452,23 @@ def format_input_value(value: Any) -> str:
     return str(value)
 
 
+def sensitive_keys(workflow: "Workflow") -> set[str]:
+    """运行输入中的敏感字段 key（format=password/secret，含自动识别）。"""
+    props = workflow.inputs.get("properties") if isinstance(workflow.inputs, dict) else None
+    if not isinstance(props, dict):
+        return set()
+    return {
+        key for key, prop in props.items()
+        if isinstance(prop, dict)
+        and (prop.get("format") in SENSITIVE_FORMATS
+             or _field_kind(prop) == "password")
+    }
+
+
 def split_secret_inputs(workflow: "Workflow",
                         values: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
-    """按 inputs schema 拆分运行参数：password 字段进 secrets，可见值替换为掩码。"""
-    secret_keys = {field["key"] for field in input_fields(workflow.inputs)
-                   if field.get("kind") == "password"}
+    """按 inputs schema 拆分运行参数：敏感字段进 secrets，可见值替换为掩码。"""
+    secret_keys = sensitive_keys(workflow)
     visible: dict[str, Any] = {}
     secrets_out: dict[str, Any] = {}
     for key, value in (values or {}).items():
@@ -433,9 +485,9 @@ def merge_run_inputs(workflow: "Workflow", visible: dict[str, Any] | None,
     """把可见运行参数与 secrets.json 中的真实敏感值合并成执行期参数。"""
     merged = dict(visible or {})
     secrets_map = secrets_map or {}
-    for spec in input_fields(workflow.inputs):
-        key = spec["key"]
-        if spec.get("kind") == "password" and key in secrets_map:
+    secret_keys = sensitive_keys(workflow)
+    for key in secret_keys:
+        if key in secrets_map:
             merged[key] = secrets_map[key]
     return merged
 
@@ -462,6 +514,12 @@ def _normalize_input_value(field: dict[str, Any], prop: dict[str, Any], raw: Any
         text = str(raw).strip()
         if len(text) > MAX_INPUT_VALUE:
             raise WorkflowValidationError(f"{label}不能超过 {MAX_INPUT_VALUE} 字")
+        if prop.get("format") in SENSITIVE_FORMATS:
+            if text == SECRET_MASK:
+                raise WorkflowValidationError(f"{label}不能提交掩码占位（***）")
+            if len(text) < MIN_SENSITIVE_LEN:
+                raise WorkflowValidationError(
+                    f"{label}至少需要 {MIN_SENSITIVE_LEN} 个字符")
         if "enum" in prop and text not in prop["enum"]:
             raise WorkflowValidationError(f"{label}必须是以下之一：{'、'.join(prop['enum'])}")
         if prop.get("format") == "date":
@@ -545,6 +603,87 @@ def validate_run_inputs(workflow: "Workflow", raw: Any) -> dict[str, Any]:
     return values
 
 
+def merge_form_input_values(
+    workflow: "Workflow",
+    existing_secrets: dict[str, Any] | None,
+    inputs: dict[str, Any] | None,
+    clear_secrets: list[str] | None = None,
+) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
+    """合并一次运行表单提交，返回 ``(visible_inputs, merged_secrets, effective_inputs)``。
+
+    语义：敏感字段留空/缺省=沿用已保存值，非空=覆盖，``clear_secrets``=删除；
+    同一敏感 key 同时给新值与清除视为校验错误；合并后必填敏感值缺失抛
+    :class:`WorkflowInputRequiredError`。不写盘，由调用方在静态门通过后原子保存。
+    """
+    if inputs is None:
+        inputs = {}
+    if not isinstance(inputs, dict):
+        raise WorkflowValidationError("inputs 必须是对象")
+    if clear_secrets is None:
+        clears: list[str] = []
+    elif isinstance(clear_secrets, list):
+        clears = []
+        for item in clear_secrets:
+            if not isinstance(item, str) or not item.strip():
+                raise WorkflowValidationError("clear_secrets 只能是非空字符串数组")
+            if item not in clears:
+                clears.append(item)
+    else:
+        raise WorkflowValidationError("clear_secrets 必须是数组")
+    props = workflow.inputs.get("properties") if isinstance(workflow.inputs, dict) else None
+    props = props if isinstance(props, dict) else {}
+    secret_keys = sensitive_keys(workflow)
+    for key in clears:
+        if key not in secret_keys:
+            raise WorkflowValidationError(f"clear_secrets 只能清除敏感输入项：{key!r}")
+    clear_set = set(clears)
+    existing = {
+        str(key): value for key, value in (existing_secrets or {}).items()
+        if str(key) in secret_keys
+        and isinstance(value, str)
+        and len(value) >= MIN_SENSITIVE_LEN
+        and value != SECRET_MASK
+    }
+    visible: dict[str, Any] = {}
+    merged: dict[str, Any] = dict(existing)
+    effective: dict[str, Any] = {}
+    missing: list[dict[str, Any]] = []
+    for spec in input_fields(workflow.inputs):
+        key = spec["key"]
+        prop = props.get(key)
+        if not isinstance(prop, dict):
+            continue
+        is_secret = key in secret_keys
+        raw_value = inputs.get(key)
+        if not _is_empty_input(raw_value):
+            if is_secret and key in clear_set:
+                raise WorkflowValidationError(
+                    f"输入项「{spec['label']}」不能同时提交新值与清除请求")
+            value = _normalize_input_value(spec, prop, raw_value)
+            effective[key] = value
+            if is_secret:
+                visible[key] = SECRET_MASK
+                merged[key] = value
+            else:
+                visible[key] = value
+        elif is_secret:
+            if key in clear_set:
+                merged.pop(key, None)
+                if spec["required"]:
+                    missing.append(spec)
+                continue
+            if key in existing:
+                effective[key] = existing[key]
+                visible[key] = SECRET_MASK
+            elif spec["required"]:
+                missing.append(spec)
+        elif spec["required"]:
+            missing.append(spec)
+    if missing:
+        raise WorkflowInputRequiredError(missing)
+    return visible, merged, effective
+
+
 @dataclass
 class Workflow:
     id: str
@@ -554,7 +693,7 @@ class Workflow:
     steps: list[WorkflowStep] = field(default_factory=list)
     created_at: str = ""
     updated_at: str = ""
-    version: int = 1
+    version: int = WORKFLOW_VERSION
     # 侧栏隐藏（与会话 hidden 同一语义）；更新工作流时未携带该字段则沿用原值
     hidden: bool = False
     # 创建者归属（与会话 owner 同一模型：node_id/name + user_id/label）
@@ -564,9 +703,10 @@ class Workflow:
     def from_dict(cls, data: dict[str, Any], *, workflow_id: str | None = None) -> "Workflow":
         if not isinstance(data, dict):
             raise WorkflowValidationError("工作流必须是对象")
+        if data.get("version") != WORKFLOW_VERSION:
+            raise WorkflowValidationError(
+                "旧版工作流定义已停止支持（需要 version: 3），请删除后重建")
         raw_steps = data.get("steps")
-        if raw_steps is None and isinstance(data.get("subtasks"), list):
-            raw_steps = data.get("subtasks")  # 旧版字段
         if not isinstance(raw_steps, list):
             raise WorkflowValidationError("steps 必须是数组")
         if len(raw_steps) > MAX_STEPS:
@@ -598,10 +738,27 @@ class Workflow:
                 raw_sources = []
             if not isinstance(raw_sources, list):
                 raise WorkflowValidationError(f"步骤 {sid} 的 sources 必须是数组")
-            executor = str(item.get("executor") or "worker").strip().lower()
+            executor = str(item.get("executor") or "script").strip().lower()
             if executor not in EXECUTOR_ROLES:
                 raise WorkflowValidationError(
-                    f"步骤 {sid} 的 executor 必须是 worker 或 lite")
+                    f"步骤 {sid} 的 executor 必须是 script / worker / lite")
+            try:
+                outputs = validate_output_names(
+                    item.get("outputs"), field_name=f"步骤 {sid} 的 outputs")
+            except ValueError as exc:
+                raise WorkflowValidationError(str(exc)) from exc
+            raw_timeout = item.get("timeout_seconds")
+            if raw_timeout is None:
+                timeout = DEFAULT_STEP_TIMEOUT_SECONDS
+            else:
+                if isinstance(raw_timeout, bool) or not isinstance(raw_timeout, int):
+                    raise WorkflowValidationError(
+                        f"步骤 {sid} 的 timeout_seconds 必须是整数")
+                if not (MIN_STEP_TIMEOUT_SECONDS <= raw_timeout <= MAX_STEP_TIMEOUT_SECONDS):
+                    raise WorkflowValidationError(
+                        f"步骤 {sid} 的 timeout_seconds 必须在 "
+                        f"{MIN_STEP_TIMEOUT_SECONDS}–{MAX_STEP_TIMEOUT_SECONDS} 秒之间")
+                timeout = raw_timeout
             pending.append((
                 WorkflowStep(
                     id=sid,
@@ -611,7 +768,8 @@ class Workflow:
                                       max_len=MAX_REQ, required=True),
                     executor=executor,
                     reads=_str_list(item.get("reads"), field_name=f"步骤 {sid} 的 reads"),
-                    outputs=_str_list(item.get("outputs"), field_name=f"步骤 {sid} 的 outputs"),
+                    outputs=outputs,
+                    timeout_seconds=timeout,
                 ),
                 raw_sources,
             ))
@@ -658,7 +816,7 @@ class Workflow:
             steps=[step for step, _raw in pending],
             created_at=str(data.get("created_at") or now),
             updated_at=str(data.get("updated_at") or now),
-            version=int(data.get("version") or 1),
+            version=WORKFLOW_VERSION,
             hidden=bool(data.get("hidden", False)),
             owner={
                 str(key): str((data.get("owner") or {}).get(key) or "")
@@ -696,25 +854,25 @@ class Workflow:
 
 @dataclass
 class StepState:
-    """单个步骤的运行状态。"""
+    """单个步骤的运行状态（v3 精简字段）。"""
 
     status: str = "pending"
+    run_id: str = ""
+    run_dir: str = ""
+    result_path: str = ""
     session_id: str = ""
-    executor: str = "worker"
-    artifact: str = ""
+    executor: str = ""
     started_at: str = ""
     finished_at: str = ""
-    attempt: str = ""
     duration_ms: int = 0
     summary: str = ""
     error: str = ""
-    truncated: bool = False
-    completion_declared: bool = False
-    declared_status: str = ""
+    blocked_reason: str = ""
+    exec_id: str = ""
+    outdated: bool = False
     phase: str = ""
     current_tool: str = ""
     iterations: int = 0
-    stats: dict[str, Any] = field(default_factory=dict)
 
     @classmethod
     def from_dict(cls, data: dict[str, Any] | None) -> "StepState":
@@ -722,64 +880,67 @@ class StepState:
         status = str(data.get("status") or "pending")
         if status not in STEP_STATUSES:
             status = "pending"
-        executor = str(data.get("executor") or "worker")
+        executor = str(data.get("executor") or "")
         if executor not in EXECUTOR_ROLES:
-            executor = "worker"
+            executor = ""
         return cls(
             status=status,
+            run_id=str(data.get("run_id") or ""),
+            run_dir=str(data.get("run_dir") or ""),
+            result_path=str(data.get("result_path") or ""),
             session_id=str(data.get("session_id") or ""),
             executor=executor,
-            artifact=str(data.get("artifact") or ""),
             started_at=str(data.get("started_at") or ""),
             finished_at=str(data.get("finished_at") or ""),
-            attempt=str(data.get("attempt") or ""),
             duration_ms=int(data.get("duration_ms") or 0),
             summary=str(data.get("summary") or ""),
             error=str(data.get("error") or ""),
-            truncated=bool(data.get("truncated")),
-            completion_declared=bool(data.get("completion_declared")),
-            declared_status=str(data.get("declared_status") or ""),
+            blocked_reason=str(data.get("blocked_reason") or ""),
+            exec_id=str(data.get("exec_id") or ""),
+            outdated=bool(data.get("outdated", False)),
             phase=str(data.get("phase") or ""),
             current_tool=str(data.get("current_tool") or ""),
             iterations=int(data.get("iterations") or 0),
-            stats=dict(data.get("stats") or {}),
         )
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "status": self.status,
+            "run_id": self.run_id,
+            "run_dir": self.run_dir,
+            "result_path": self.result_path,
             "session_id": self.session_id,
             "executor": self.executor,
-            "artifact": self.artifact,
             "started_at": self.started_at,
             "finished_at": self.finished_at,
-            "attempt": self.attempt,
             "duration_ms": self.duration_ms,
             "summary": self.summary,
             "error": self.error,
-            "truncated": self.truncated,
-            "completion_declared": self.completion_declared,
-            "declared_status": self.declared_status,
+            "blocked_reason": self.blocked_reason,
+            "exec_id": self.exec_id,
+            "outdated": self.outdated,
             "phase": self.phase,
             "current_tool": self.current_tool,
             "iterations": self.iterations,
-            "stats": dict(self.stats),
         }
 
 
 @dataclass
 class WorkflowState:
     status: str = "idle"
+    outcome: str = ""
+    workflow_run_id: str = ""
     started_at: str = ""
     finished_at: str = ""
+    duration_ms: int = 0
     current_index: int = 0
     panel_session_id: str = ""
     origin_session_id: str = ""
-    # 工作流主目录（工作区相对路径）：每次运行复用，summary.md 与步骤产物都在这里
+    # 工作流主目录（工作区相对路径）：summary.md 与运行级 artifacts 在这里
     results_dir: str = ""
     run_inputs: dict[str, Any] = field(default_factory=dict)
     items: dict[str, StepState] = field(default_factory=dict)
-    version: int = 1
+    version: int = WORKFLOW_VERSION
 
     @classmethod
     def from_dict(cls, data: dict[str, Any] | None) -> "WorkflowState":
@@ -787,6 +948,9 @@ class WorkflowState:
         status = str(data.get("status") or "idle")
         if status not in WORKFLOW_STATUSES:
             status = "idle"
+        outcome = str(data.get("outcome") or "")
+        if outcome not in WORKFLOW_OUTCOMES:
+            outcome = ""
         raw_items = data.get("items")
         items: dict[str, StepState] = {}
         if isinstance(raw_items, dict):
@@ -794,8 +958,11 @@ class WorkflowState:
                 items[str(key)] = StepState.from_dict(value)
         return cls(
             status=status,
+            outcome=outcome,
+            workflow_run_id=str(data.get("workflow_run_id") or ""),
             started_at=str(data.get("started_at") or ""),
             finished_at=str(data.get("finished_at") or ""),
+            duration_ms=int(data.get("duration_ms") or 0),
             current_index=int(data.get("current_index") or 0),
             panel_session_id=str(data.get("panel_session_id") or ""),
             origin_session_id=str(data.get("origin_session_id") or ""),
@@ -803,15 +970,18 @@ class WorkflowState:
             run_inputs={str(k): v for k, v in (data.get("run_inputs") or {}).items()}
             if isinstance(data.get("run_inputs"), dict) else {},
             items=items,
-            version=int(data.get("version") or 1),
+            version=WORKFLOW_VERSION,
         )
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "version": self.version,
             "status": self.status,
+            "outcome": self.outcome,
+            "workflow_run_id": self.workflow_run_id,
             "started_at": self.started_at,
             "finished_at": self.finished_at,
+            "duration_ms": self.duration_ms,
             "current_index": self.current_index,
             "panel_session_id": self.panel_session_id,
             "origin_session_id": self.origin_session_id,
@@ -823,8 +993,11 @@ class WorkflowState:
     def reset_run(self) -> None:
         """开始新一次运行：清空步骤状态，保留会话 id 与结果目录。"""
         self.status = "running"
+        self.outcome = ""
+        self.workflow_run_id = ""
         self.started_at = now_str()
         self.finished_at = ""
+        self.duration_ms = 0
         self.current_index = 0
         self.run_inputs = {}
         self.items = {}

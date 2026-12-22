@@ -22,7 +22,7 @@ LOOP_REPEAT_EXEMPT_ACTIONS: dict[str, frozenset[str]] = {
     "clock": frozenset({"sleep"}),
     "agent": frozenset({"status", "list"}),
     "message_bus": frozenset({"check", "receive"}),
-    "workflow": frozenset({"status", "runs", "get_run"}),
+    "workflow": frozenset({"status", "list", "get"}),
     "cron": frozenset({"history"}),
 }
 _BASH_SLEEP_RE = re.compile(r"^\s*sleep\s+\d+(?:\.\d+)?\s*$")

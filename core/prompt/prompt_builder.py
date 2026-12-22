@@ -381,35 +381,59 @@ def _gen_workflow_panel(runner) -> dict | None:
             lines.append(f"- {field['label']}（{field['key']}{suffix}）{hint}")
     else:
         lines.append("- （无）")
-    lines.append("步骤（序号 / 名称 / 来源 / 要求摘要）：")
+    lines.append("步骤（序号 / 名称 / 执行器 / 来源 / 输出键 / 状态 / 要求摘要）：")
     if not workflow.steps:
         lines.append("（空草稿：还没有步骤）")
         lines.append("请根据用户描述，用 `workflow.update` 设置 name、description 与 steps；"
                      "名称要概括目标，不要调用 create（已移除）。")
     by_id = {step.id: i + 1 for i, step in enumerate(workflow.steps)}
+    from core.workflows import script_runtime as rt
     for index, step in enumerate(workflow.steps, 1):
         sources = "、".join(f"{by_id.get(s, '?')}" for s in step.sources) or "无"
         requirement = step.requirement.replace("\n", " ")[:120]
-        lines.append(f"{index}. {step.name} ｜ 来源：{sources} ｜ {requirement}")
+        extra = ""
+        if step.executor == "script":
+            status_info = rt.summarize_stats(runner.workspace_uuid, workflow, step)
+            extra = (f" ｜ 脚本状态：{status_info.get('status', 'unregistered')}"
+                     f"（{step.id}）")
+        outputs = "、".join(step.outputs) or "无"
+        lines.append(
+            f"{index}. {step.name} ｜ 执行器：{step.executor} ｜ 来源：{sources}"
+            f" ｜ 输出键：{outputs} ｜ 超时：{step.timeout_seconds}s"
+            f"{extra} ｜ {requirement}")
     status = state.status
     if status == "running":
         total = len(workflow.steps)
         lines.append(f"运行状态：运行中 {state.current_index}/{total}")
     else:
         lines.append(f"运行状态：{status}")
+        if state.outcome:
+            lines.append(f"最近结果：{state.outcome}")
     lines.append("")
     lines.append("修改要求：只改用户指定的部分，其余保持原样；修改后简述变更。")
-    lines.append("修改一律用 `workflow` 工具；禁止直接编辑 `.cili/workflows/` 下的文件"
-                 "（不会同步面板与界面）。")
+    lines.append("修改一律用 `workflow` 工具；禁止用 write/edit/bash 直接写 `.cili/workflows/` "
+                 "下的文件（包括步骤脚本；不会同步面板与界面）。")
+    lines.append("脚本步骤编写流程：`workflow.update` 新建 script 步骤会自动生成 blocked/TODO 骨架；"
+                 "用 read 查看 `.cili/workflows/{id}/steps/{step_id}/script.py`，"
+                 "再用 `workflow.update_script(step=…, content=…)` 整文件写入（语法错误会被拒绝）；"
+                 "然后 `workflow.register`（可传 step 只注册单步），再 `workflow.run_step` / "
+                 "`workflow.run` 冒烟。脚本或步骤定义改动后必须重新 register；"
+                 "连续失败或 manual mark_stale 会进入 stale，同样需修复后重新 register。"
+                 "脚本在本机以用户权限直接运行、无沙箱隔离。")
+    lines.append("脚本契约：stdin 读取 JSON 上下文（workflow/step/workspace/inputs/upstream），"
+                 "环境变量含 CILI_RUN_DIR 与 CILI_ARTIFACTS_DIR；把扁平 result.json 写到 "
+                 "CILI_RUN_DIR（status=done/blocked、summary、声明输出键、artifacts、"
+                 "blocked_reason）；大产物写入 CILI_ARTIFACTS_DIR 并在 artifacts 填工作区相对 "
+                 "POSIX 路径；不得把密码/敏感输入写入日志、结果或产物。"
+                 "详细说明见 core/templates/workflows/guide.md。")
     lines.append("修改输入项：调用 `workflow.update_inputs`，input_schema 传完整 JSON Schema"
                  "（type=object，properties + required；字段类型与格式见工具说明）。"
-                 "账号密码/口令/令牌/密钥类输入项必须声明 format: \"password\""
-                 "（表单密码框、落盘与摘要脱敏）。")
-    lines.append("网页自动化步骤：涉及网页自动化（反复的筛选/排序/翻页/抓取、批量填表、下载、"
-                 "站点冒烟测试）时优先使用 `web_task`——先 `web_task(action='search')` 查已有任务，"
-                 "命中就直接 run，没有则 create、写脚本并 register 后再 run；"
-                 "步骤要求里写明用 web_task，不要用 browser_* 逐步操作或临时脚本代替。"
-                 "（lite 没有该工具，这类步骤保持 executor=worker。）")
+                 "账号密码/口令/令牌/密钥类输入项必须声明 format: \"password\" 或 \"secret\""
+                 "（同工作流存在 password 字段时账号类字段会自动成对保护；敏感字段不能设 default、"
+                 "值至少 4 字符；仅 Web 运行表单收集，真实值只存 runtime secrets.json，"
+                 "不会进入模型上下文）。")
+    lines.append("worker/lite 步骤由独立代理会话执行，必须调用 submit_step_result 提交结果；"
+                 "它们按需自行选择已有工具。")
     return {"role": "user", "content": "\n".join(lines)}
 
 

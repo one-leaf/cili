@@ -2,6 +2,8 @@
 
 import time
 
+import pytest
+
 from core.workflows import store
 from core.workflows.model import StepState
 
@@ -10,6 +12,7 @@ WS = "test"
 
 def sample_payload():
     return {
+        "version": 3,
         "name": "测试工作流",
         "description": "desc",
         "steps": [
@@ -34,14 +37,41 @@ def test_create_load_list_and_delete():
     assert store.load_workflow(WS, workflow.id) is None
 
 
-def test_create_normalizes_step_io_paths():
+def test_create_normalizes_outputs_as_result_keys():
     payload = sample_payload()
-    payload["steps"][0]["outputs"] = [
-        "runs/{run_id}/steps/0/result.md", "out/report.md"]
+    payload["steps"][0]["outputs"] = ["articles", "article_count"]
     workflow = store.create_workflow(WS, payload)
     loaded = store.load_workflow(WS, workflow.id)
     assert loaded is not None
-    assert loaded.steps[0].outputs == ["out/report.md"]
+    assert loaded.steps[0].outputs == ["articles", "article_count"]
+
+
+def test_step_script_and_runtime_paths():
+    workflow = store.create_workflow(WS, sample_payload())
+    step_id = workflow.steps[0].id
+    assert store.script_path(WS, workflow.id, step_id) == (
+        store.workflow_dir(WS, workflow.id) / "steps" / step_id / "script.py"
+    )
+    assert store.step_runs_dir(WS, workflow.id, step_id) == (
+        store.runtime_dir(WS, workflow.id) / "steps" / step_id / "runs"
+    )
+    assert store.step_stats_path(WS, workflow.id, step_id) == (
+        store.runtime_dir(WS, workflow.id) / "steps" / step_id / "stats.json"
+    )
+
+
+def test_update_rejects_legacy_definition():
+    workflow = store.create_workflow(WS, sample_payload())
+    with pytest.raises(Exception):
+        store.update_workflow(WS, workflow.id, {
+            "name": "旧版", "steps": [{"name": "一", "requirement": "做"}],
+        })
+    # 磁盘上旧版定义加载为 None（定义损坏/不再支持）
+    store.workflow_path(WS, workflow.id).write_text(
+        '{"name": "旧版", "steps": [{"name": "一", "requirement": "做"}]}',
+        encoding="utf-8",
+    )
+    assert store.load_workflow(WS, workflow.id) is None
 
 
 def test_update_preserves_created_at():
@@ -80,7 +110,8 @@ def test_create_sets_owner_and_update_preserves():
     store.save_workflow(WS, workflow)
 
     updated = store.update_workflow(WS, workflow.id, {
-        "name": "改名", "steps": [{"name": "一", "requirement": "做", "sources": []}],
+        "version": 3, "name": "改名",
+        "steps": [{"name": "一", "requirement": "做", "sources": []}],
     })
     assert updated.owner["owner_node_id"] == "other-node"
 

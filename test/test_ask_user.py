@@ -1002,9 +1002,10 @@ def _make_form_workflow():
     from core.workflows import store
 
     return store.create_workflow("test", {
+        "version": 3,
         "name": "表单工作流",
         "inputs": WORKFLOW_FORM_SCHEMA,
-        "steps": [{"name": "一", "requirement": "做事", "sources": []}],
+        "steps": [{"name": "一", "requirement": "做事", "executor": "worker", "sources": []}],
     })
 
 
@@ -1087,3 +1088,86 @@ class TestWorkflowInputFormCard:
                          workspace_uuid="test")
         # 校验失败不结算占位符，用户可修正后重试
         assert classify_pending(sm) == ("workflow_inputs", tu)
+
+    def test_reuse_saved_secret_and_clear_conflicts(self, tmp_path, monkeypatch):
+        from types import SimpleNamespace
+
+        from core.approval.approval_cards import apply_answer, classify_pending
+        from core.workflows import service, store
+        from core.workflows.model import WorkflowValidationError
+
+        workflow = _make_form_workflow()
+        store.save_secrets("test", workflow.id, {"pwd": "S3CR3T-old"})
+        sm, tu = _workflow_form_session(tmp_path, workflow)
+        captured = {}
+
+        def fake_run(ws, wid, inputs=None, origin_session_id=""):
+            captured.update(inputs=inputs, origin=origin_session_id)
+            return SimpleNamespace(panel_session_id="wfres2")
+
+        monkeypatch.setattr(service, "run_workflow", fake_run)
+        # 表单留空密码 → 沿用已保存值
+        assert apply_answer(sm, tu, inputs={"document_no": "PO-1"},
+                            workspace_uuid="test") == "answered"
+        assert captured["inputs"] == {"document_no": "PO-1", "pwd": "S3CR3T-old"}
+        block = sm.messages[1]["content"][0]
+        assert "PO-1" in block["content"] and "***" in block["content"]
+        assert "S3CR3T-old" not in block["content"]
+        assert classify_pending(sm) is None
+
+        # 清除必填密码且无新值 → 校验失败，占位符不结算
+        sm2, tu2 = _workflow_form_session(tmp_path, workflow, tool_use_id="tu_wf2")
+        with pytest.raises(WorkflowValidationError):
+            apply_answer(sm2, tu2, inputs={"document_no": "PO-1"},
+                         clear_secrets=["pwd"], workspace_uuid="test")
+        assert classify_pending(sm2) == ("workflow_inputs", tu2)
+        # 同时给新值与清除 → 错误不回显值
+        with pytest.raises(WorkflowValidationError) as exc:
+            apply_answer(sm2, tu2,
+                         inputs={"document_no": "PO-1", "pwd": "S3CR3T-new"},
+                         clear_secrets=["pwd"], workspace_uuid="test")
+        assert "S3CR3T-new" not in str(exc.value)
+
+    def test_clear_optional_secret_persists_through_form_answer(self, tmp_path, monkeypatch):
+        from types import SimpleNamespace
+
+        from core.approval.approval_cards import apply_answer
+        from core.workflows import service, store
+
+        workflow = store.create_workflow("test", {
+            "version": 3,
+            "name": "可选敏感表单",
+            "inputs": {
+                "type": "object",
+                "properties": {
+                    "document_no": {"type": "string", "title": "单据号"},
+                    "pwd": {"type": "string", "format": "password", "title": "密码"},
+                },
+                "required": ["document_no"],
+            },
+            "steps": [{"name": "一", "requirement": "做事", "executor": "worker", "sources": []}],
+        })
+        store.save_secrets("test", workflow.id, {"pwd": "S3CR3T-old"})
+        sm, tu = _workflow_form_session(tmp_path, workflow)
+        captured = {}
+
+        def fake_start(ws, wf, state, inputs=None, origin_session_id=""):
+            captured.update(ws=ws, wid=wf.id, inputs=inputs, origin=origin_session_id)
+            return SimpleNamespace(workflow_id=wf.id)
+
+        monkeypatch.setattr(service.runner_mod, "is_workflow_running", lambda *a, **k: False)
+        monkeypatch.setattr(service.runner_mod, "start_workflow_runner", fake_start)
+
+        outcome = apply_answer(
+            sm, tu, inputs={"document_no": "PO-1"},
+            clear_secrets=["pwd"], workspace_uuid="test")
+        assert outcome == "answered"
+        assert store.load_secrets("test", workflow.id) == {}
+        assert captured == {
+            "ws": "test", "wid": workflow.id,
+            "inputs": {"document_no": "PO-1"}, "origin": "chat1",
+        }
+        block = sm.messages[1]["content"][0]
+        assert "PO-1" in block["content"]
+        assert "S3CR3T-old" not in block["content"]
+        assert "- 密码" not in block["content"]

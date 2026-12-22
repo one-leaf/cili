@@ -384,9 +384,6 @@
         workflow(i = {}) {
             return { icon: '◈', label: '工作流', detail: join(text(i.action), text(i.name) || text(i.workflow_id)) };
         },
-        workflow_agent(i = {}) {
-            return { icon: '◈', label: '工作流步骤', detail: clip(text(i.task)) };
-        },
         todo_write(i = {}) {
             const n = Array.isArray(i.todos) ? i.todos.length : 0;
             return { icon: '#', label: '更新任务清单', detail: n ? `${n} 项` : '' };

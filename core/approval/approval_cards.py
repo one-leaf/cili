@@ -546,6 +546,7 @@ def _apply_permission_side_effects(
 
 def _answer_workflow_form(session, tool_use_id: str, meta: dict,
                           *, text: str | None, inputs: dict | None,
+                          clear_secrets: list[str] | None,
                           workspace_uuid: str) -> str:
     """结算工作流运行表单占位：结构化 inputs 直接启动运行，否则按自由文本答复。"""
     if inputs is None:
@@ -556,19 +557,24 @@ def _answer_workflow_form(session, tool_use_id: str, meta: dict,
     if not workspace_uuid or not workflow_id:
         raise ValueError("工作流运行表单缺少工作区或工作流信息")
     from core.workflows import service as workflow_service
+    from core.workflows import store as workflow_store
     from core.workflows.model import (
         format_input_value,
         input_fields,
-        split_secret_inputs,
-        validate_run_inputs,
+        merge_form_input_values,
     )
     workflow = workflow_service.get_workflow(workspace_uuid, workflow_id)
-    values = validate_run_inputs(workflow, inputs)
+    existing = workflow_store.load_secrets(workspace_uuid, workflow_id)
+    visible, _merged_secrets, effective = merge_form_input_values(
+        workflow, existing, inputs, clear_secrets)
+    run_kwargs = {
+        "inputs": effective,
+        "origin_session_id": str(getattr(session, "session_id", "") or ""),
+    }
+    if clear_secrets is not None:
+        run_kwargs["clear_secrets"] = clear_secrets
     state = workflow_service.run_workflow(
-        workspace_uuid, workflow_id, inputs=values,
-        origin_session_id=str(getattr(session, "session_id", "") or ""),
-    )
-    visible, _secrets = split_secret_inputs(workflow, values)
+        workspace_uuid, workflow_id, **run_kwargs)
     lines = [
         f"用户已通过运行表单提交参数，工作流「{workflow.name}」已开始运行"
         f"（工作流对话：{state.panel_session_id}）。",
@@ -597,6 +603,7 @@ def apply_answer(
     decision: str | None = None,
     answers: list[dict] | None = None,
     inputs: dict | None = None,
+    clear_secrets: list[str] | None = None,
     permission_store=None,
     permission_rules=None,
     workspace_uuid: str = "",
@@ -621,7 +628,7 @@ def apply_answer(
     if meta.get("kind") == "workflow_inputs" or "workflow_inputs" in meta:
         return _answer_workflow_form(
             session, tool_use_id, meta, text=text, inputs=inputs,
-            workspace_uuid=workspace_uuid,
+            clear_secrets=clear_secrets, workspace_uuid=workspace_uuid,
         )
     permission = meta.get(APPROVAL_META_KEY)
     questions = _questions_of(session, tool_use_id)

@@ -40,9 +40,6 @@ def store_lock() -> threading.RLock:
 
 
 def root(workspace_uuid: str = "") -> Path:
-    from core.workflows.migration import migrate_legacy
-
-    migrate_legacy(workspace_uuid)
     return get_workspace_data_dir(workspace_uuid) / "workflows"
 
 
@@ -56,6 +53,30 @@ def workflow_path(workspace_uuid: str, workflow_id: str) -> Path:
 
 def runtime_dir(workspace_uuid: str, workflow_id: str) -> Path:
     return workspace_runtime_dir(workspace_uuid) / "workflows" / workflow_id
+
+
+def steps_dir(workspace_uuid: str, workflow_id: str) -> Path:
+    return workflow_dir(workspace_uuid, workflow_id) / "steps"
+
+
+def script_path(workspace_uuid: str, workflow_id: str, step_id: str) -> Path:
+    return steps_dir(workspace_uuid, workflow_id) / step_id / "script.py"
+
+
+def runtime_steps_dir(workspace_uuid: str, workflow_id: str) -> Path:
+    return runtime_dir(workspace_uuid, workflow_id) / "steps"
+
+
+def step_runtime_dir(workspace_uuid: str, workflow_id: str, step_id: str) -> Path:
+    return runtime_steps_dir(workspace_uuid, workflow_id) / step_id
+
+
+def step_runs_dir(workspace_uuid: str, workflow_id: str, step_id: str) -> Path:
+    return step_runtime_dir(workspace_uuid, workflow_id, step_id) / "runs"
+
+
+def step_stats_path(workspace_uuid: str, workflow_id: str, step_id: str) -> Path:
+    return step_runtime_dir(workspace_uuid, workflow_id, step_id) / "stats.json"
 
 
 def state_path(workspace_uuid: str, workflow_id: str) -> Path:
@@ -87,6 +108,30 @@ def load_secrets(workspace_uuid: str, workflow_id: str) -> dict[str, Any]:
     return {str(k): v for k, v in data.items()} if isinstance(data, dict) else {}
 
 
+def update_secrets(workspace_uuid: str, workflow_id: str,
+                   updates: dict[str, Any] | None = None,
+                   clears: list[str] | None = None) -> dict[str, Any]:
+    """原子合并敏感值：updates 覆盖/新增，clears 删除；返回合并后的映射。"""
+    current = load_secrets(workspace_uuid, workflow_id)
+    for key in clears or []:
+        current.pop(str(key), None)
+    for key, value in (updates or {}).items():
+        current[str(key)] = value
+    save_secrets(workspace_uuid, workflow_id, current)
+    return current
+
+
+def prune_secrets(workspace_uuid: str, workflow_id: str,
+                  valid_keys: set[str] | list[str]) -> dict[str, Any]:
+    """只保留当前 schema 仍声明为敏感的键；无剩余时删除文件。"""
+    valid = {str(key) for key in (valid_keys or [])}
+    current = load_secrets(workspace_uuid, workflow_id)
+    kept = {key: value for key, value in current.items() if key in valid}
+    if kept != current:
+        save_secrets(workspace_uuid, workflow_id, kept)
+    return kept
+
+
 # ─── 工作流与状态 ────────────────────────────────────────────
 
 
@@ -102,13 +147,7 @@ def load_workflow(workspace_uuid: str, workflow_id: str) -> Workflow | None:
     if not is_short_id(workflow_id):
         return None
     path = workflow_path(workspace_uuid, workflow_id)
-    if not path.exists():
-        legacy = workflow_dir(workspace_uuid, workflow_id) / "task.json"
-        if legacy.is_file():
-            path = legacy
     data = load_json_or_backup(path, {})
-    if isinstance(data, dict) and "subtasks" in data and "steps" not in data:
-        data["steps"] = data.pop("subtasks")
     if not isinstance(data, dict) or not data:
         return None
     try:
@@ -164,8 +203,6 @@ def set_hidden(workspace_uuid: str, workflow_id: str, hidden: bool) -> Workflow:
 
 def load_state(workspace_uuid: str, workflow_id: str) -> WorkflowState:
     path = state_path(workspace_uuid, workflow_id)
-    if not path.exists():
-        path = workflow_dir(workspace_uuid, workflow_id) / "state.json"
     data = load_json_or_backup(path, {})
     return WorkflowState.from_dict(data)
 

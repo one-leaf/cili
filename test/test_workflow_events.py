@@ -8,9 +8,12 @@
 import queue
 from types import SimpleNamespace
 
+import pytest
+
 from core.default_sink import bind_default_sink
 from core.event_bus import get_event_bus
 from core.workflows import service, store
+from core.workflows.model import StepState, WorkflowValidationError
 from core.workflows.sessions import ensure_panel_session
 
 WS = "test-workflow-events"
@@ -18,8 +21,10 @@ WS = "test-workflow-events"
 
 def _payload():
     return {
+        "version": 3,
         "name": "事件工作流",
-        "steps": [{"name": "一", "requirement": "做事", "sources": []}],
+        "steps": [{"name": "一", "requirement": "做事", "executor": "worker",
+                   "sources": []}],
     }
 
 
@@ -113,23 +118,34 @@ def test_file_tool_publishes_files_changed():
         get_event_bus().unsubscribe(q)
 
 
-def test_run_step_requires_previous_run():
-    import pytest
+def test_run_step_requires_done_upstream_result():
+    wf = service.create_workflow(WS, {
+        "version": 3,
+        "name": "上游检查",
+        "steps": [
+            {"name": "一", "requirement": "做事", "executor": "worker", "sources": []},
+            {"name": "二", "requirement": "接着做", "executor": "worker", "sources": [0]},
+        ],
+    })
+    with pytest.raises(WorkflowValidationError, match="上游步骤"):
+        service.run_workflow_step(WS, wf.id, 1)
 
-    from core.workflows.model import WorkflowValidationError
 
-    wf = service.create_workflow(WS, _payload())
-    with pytest.raises(WorkflowValidationError):
+def test_run_step_static_gate_rejects_unregistered_script():
+    wf = service.create_workflow(WS, {
+        "version": 3,
+        "name": "脚本门",
+        "steps": [{"name": "一", "requirement": "做事", "executor": "script",
+                   "outputs": ["a"], "sources": []}],
+    })
+    with pytest.raises(WorkflowValidationError, match="尚未注册"):
         service.run_workflow_step(WS, wf.id, 0)
 
 
 def test_run_step_publishes_and_resolves_by_name(monkeypatch):
     wf = service.create_workflow(WS, _payload())
-    from core.workflows.model import StepState
-
     state = store.load_state(WS, wf.id)
     state.items[wf.steps[0].id] = StepState(status="done")
-    state.results_dir = f"workflows/x-{wf.id}"
     store.save_state(WS, wf.id, state)
 
     monkeypatch.setattr(service.runner_mod, "is_workflow_running",
@@ -151,13 +167,10 @@ def test_run_step_publishes_and_resolves_by_name(monkeypatch):
 def test_run_step_updates_origin_session_to_caller(monkeypatch):
     """单步重跑把终态唤醒来源更新为本次调用方并落盘。"""
     wf = service.create_workflow(WS, _payload())
-    from core.workflows.model import StepState
-
     state = store.load_state(WS, wf.id)
     state.panel_session_id = "panel1"
     state.origin_session_id = "old-origin"
     state.items[wf.steps[0].id] = StepState(status="done")
-    state.results_dir = f"workflows/x-{wf.id}"
     store.save_state(WS, wf.id, state)
 
     monkeypatch.setattr(service.runner_mod, "is_workflow_running",
@@ -179,10 +192,6 @@ def test_run_step_updates_origin_session_to_caller(monkeypatch):
 
 
 def test_resolve_step_index_rejects_unknown():
-    import pytest
-
-    from core.workflows.model import WorkflowValidationError
-
     wf = service.create_workflow(WS, _payload())
     assert service.resolve_step_index(wf, 0) == 0
     assert service.resolve_step_index(wf, wf.steps[0].name) == 0

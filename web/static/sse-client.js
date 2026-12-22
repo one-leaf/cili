@@ -215,9 +215,6 @@ function scheduleActivityRefresh() {
 
 function handleBusEvent(e) {
     if (!e || typeof e !== 'object') return;
-    // workflow_agent 的工具结果由子代理信息条表示（历史同样如此），不再渲染普通工具结果气泡
-    if (e.type === 'tool_result' && e.tool === 'workflow_agent') return;
-
     // 工作区级变更：必须在会话路由之前处理（与当前打开哪个会话无关）
     if (e.type === 'inbox_changed') {
         if (window.Inbox) Inbox.onBusEvent(e);

@@ -436,7 +436,7 @@
                 <!-- Agents Tab: role → model reference -->
                 <div class="tab-content" id="tab-agents">
                     <div class="settings-pane">
-                        <div class="pane-desc"><strong>角色模型分配</strong> — Master 必选；Workflow / Worker / Lite 默认与 Master 一致（改 Master 自动跟随），也可显式指定其他模型。</div>
+                        <div class="pane-desc"><strong>角色模型分配</strong> — Master 必选；Worker / Lite 默认与 Master 一致（改 Master 自动跟随），也可显式指定其他模型。</div>
                         <div class="agent-grid">
                             <div class="agent-card">
                                 <div class="head">
@@ -446,15 +446,6 @@
                                 <div class="desc">日常对话与任务执行的主模型</div>
                                 <select id="agent-master-model"></select>
                                 <div class="effective">生效：<code id="agent-master-effective">-</code></div>
-                            </div>
-                            <div class="agent-card">
-                                <div class="head">
-                                    <span class="name">Workflow</span>
-                                    <span class="role">工作流监督者</span>
-                                </div>
-                                <div class="desc">工作流运行的调度与一致性检查（不参与业务）；留空跟随 Master</div>
-                                <select id="agent-workflow-model"></select>
-                                <div class="effective">生效：<code id="agent-workflow-effective">-</code></div>
                             </div>
                             <div class="agent-card">
                                 <div class="head">

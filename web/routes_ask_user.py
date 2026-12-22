@@ -15,8 +15,8 @@ from core.teen.teen_mode import get_teen_mode
 from core.turn.turn_dispatch import PreparedTurn
 from web.deps import (
     _claim_session_run,
+    _get_or_create_runner,
     _release_session_run,
-    registry,
 )
 from web.turn_runner import start_turn
 
@@ -30,6 +30,7 @@ class AnswerAskUserRequest(BaseModel):
     decision: str | None = None  # 审批决策：approve | remember | deny | abort
     answers: list[dict] | None = None  # 提问卡结构化答案
     inputs: dict[str, Any] | None = None  # 工作流运行表单参数
+    clear_secrets: list[str] | None = None  # 工作流运行表单：显式清除已保存敏感值
 
 
 @router.post("/api/workspaces/{workspace_uuid}/sessions/{session_id}/ask-user/answers")
@@ -37,9 +38,9 @@ async def answer_ask_user(workspace_uuid: str, session_id: str, request: AnswerA
     """提交 ask_user 答案：结算占位符后立即返回 ack，resume 在后台执行。"""
     get_teen_mode().guard_workspace(workspace_uuid, source="web")
     key = session_key(workspace_uuid, session_id)
-    runner = registry.get(key)
-    if not runner:
-        raise HTTPException(404, "Session runner not found")
+    # 与 send_message 一致：懒加载 runner。重启后 runner 池为空，待答卡片仍在
+    # 磁盘会话里，直接 registry.get 会 404（输入框能答是因为发送走了懒加载）。
+    runner = await _get_or_create_runner(workspace_uuid, session_id)
     # 与 send_message / enqueue_message 同一套归属校验：作答会推进该会话的
     # 回合并改写消息，等于向他人会话写入
     meta = getattr(runner.session, "metadata", {}) or {}
@@ -66,7 +67,8 @@ async def answer_ask_user(workspace_uuid: str, session_id: str, request: AnswerA
         )
 
         if (request.decision is None and request.answer is None
-                and request.answers is None and request.inputs is None):
+                and request.answers is None and request.inputs is None
+                and request.clear_secrets is None):
             raise HTTPException(400, "缺少答案：需要 decision / answers / inputs / answer 之一")
 
         classified = classify_pending(runner.session, runner.permission_store)
@@ -82,6 +84,12 @@ async def answer_ask_user(workspace_uuid: str, session_id: str, request: AnswerA
             raise HTTPException(400, "当前待决卡片不是提问卡，不接受 answers")
         if request.inputs is not None and classified[0] != "workflow_inputs":
             raise HTTPException(400, "当前待决卡片不是工作流运行表单，不接受 inputs")
+        if (request.clear_secrets is not None
+                and classified[0] != "workflow_inputs"):
+            raise HTTPException(
+                400, "当前待决卡片不是工作流运行表单，不接受 clear_secrets")
+        if request.clear_secrets is not None and request.inputs is None:
+            raise HTTPException(400, "clear_secrets 需要同时提交 inputs")
 
         try:
             outcome = apply_answer(
@@ -90,6 +98,7 @@ async def answer_ask_user(workspace_uuid: str, session_id: str, request: AnswerA
                 decision=request.decision,
                 answers=request.answers,
                 inputs=request.inputs,
+                clear_secrets=request.clear_secrets,
                 permission_store=runner.permission_store,
                 permission_rules=getattr(runner, "permission_rules", None),
                 workspace_uuid=workspace_uuid,

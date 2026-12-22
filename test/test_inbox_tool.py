@@ -82,7 +82,7 @@ def test_rate_limit_is_per_session(tmp_path, inbox_store, monkeypatch):
     assert _tool(tmp_path, session_id="a").execute("a2").is_error
 
 
-@pytest.mark.parametrize("role", ["master", "worker", "workflow"])
+@pytest.mark.parametrize("role", ["master", "worker"])
 def test_notification_tool_visible_to_roles(tmp_path, role):
     tools = create_tools(role=role, cwd=str(tmp_path), workspace_uuid="test-uuid")
     matches = [tool for tool in tools if tool.name == "send_notification"]

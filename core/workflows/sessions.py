@@ -86,9 +86,8 @@ def ensure_panel_session(workspace_uuid: str, workflow, state) -> SessionStore:
 
 
 def find_workflow_by_panel_session(workspace_uuid: str, session: SessionStore) -> str:
-    """会话绑定的 workflow_id（工作流对话；旧结果会话仍可识别）。"""
-    for key in ("workflow_panel", "run_results"):
-        panel = session.metadata.get(key)
-        if isinstance(panel, dict) and panel.get("workflow_id"):
-            return str(panel["workflow_id"])
+    """会话绑定的 workflow_id（工作流对话）。"""
+    panel = session.metadata.get("workflow_panel")
+    if isinstance(panel, dict) and panel.get("workflow_id"):
+        return str(panel["workflow_id"])
     return ""

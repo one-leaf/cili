@@ -399,6 +399,8 @@ function renderWorkflowInputForm(container, info, toolUseId) {
     if (!info || !info.workflow_id || !pane) return;
     const fields = pane.inputFields(info.input_schema || {});
     if (!fields.length) return;
+    const savedSecretKeys = Array.isArray(info.saved_secret_keys)
+        ? info.saved_secret_keys : [];
 
     const card = document.createElement('div');
     card.className = 'ask-user-card workflow-input-card';
@@ -412,12 +414,13 @@ function renderWorkflowInputForm(container, info, toolUseId) {
 
     const hint = document.createElement('div');
     hint.className = 'wf-edit-hint';
-    hint.textContent = '请填写运行参数；密码类参数只用于本次运行，不会写入对话记录。';
+    hint.textContent = '请填写运行参数；敏感参数只保存在本机工作流运行配置，不会写入对话记录。';
     card.appendChild(hint);
 
     const form = document.createElement('div');
     form.className = 'wf-run-form';
-    form.innerHTML = fields.map((f) => pane.renderRunField(f, info.values || {})).join('');
+    form.innerHTML = fields.map((f) => pane.renderRunField(
+        f, info.values || {}, savedSecretKeys)).join('');
     card.appendChild(form);
 
     const status = document.createElement('span');
@@ -436,25 +439,16 @@ function renderWorkflowInputForm(container, info, toolUseId) {
         if (isSending || !currentSession) return;
         const workspaceUuid = currentWorkspace.uuid;
         const sessionId = currentSession.session_id;
-        const values = {};
-        for (const field of fields) {
-            let value;
-            try {
-                value = pane.readRunField(card, field);
-            } catch (error) {
-                status.textContent = error.message;
-                return;
-            }
-            const empty = value === '' || value === null
-                || (Array.isArray(value) && value.length === 0);
-            if (empty) {
-                if (field.required) {
-                    status.textContent = `「${field.label}」不能为空`;
-                    return;
-                }
-                continue;
-            }
-            values[field.key] = value;
+        let collected;
+        try {
+            collected = pane.collectRunForm(card, fields, savedSecretKeys);
+        } catch (error) {
+            status.textContent = error.message;
+            return;
+        }
+        const payload = { tool_use_id: toolUseId, inputs: collected.values };
+        if (collected.clearSecrets.length) {
+            payload.clear_secrets = collected.clearSecrets;
         }
 
         status.textContent = '';
@@ -469,7 +463,7 @@ function renderWorkflowInputForm(container, info, toolUseId) {
                 {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ tool_use_id: toolUseId, inputs: values }),
+                    body: JSON.stringify(payload),
                 }
             );
             const data = await response.json().catch(() => ({}));

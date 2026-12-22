@@ -38,6 +38,10 @@
         }[c]));
     }
 
+    function fileViewUrl(path) {
+        return `/v/${encodeURIComponent(state.workspaceUuid)}?path=${encodeURIComponent(path)}`;
+    }
+
 
     function toast(text) {
         if (typeof showToast === 'function') showToast(text);
@@ -53,6 +57,7 @@
     const ICONS = {
         idle: '○', running: '●', done: '✓', completed: '✓',
         failed: '✕', stopped: '◼', interrupted: '⚠', pending: '○',
+        blocked: '⚠',
     };
 
     function icon(status) { return ICONS[status] || '○'; }
@@ -235,9 +240,10 @@
             const wf = data.workflow || {};
             const portable = {
                 format: 'cili-workflow',
-                version: 1,
+                version: 3,
                 exported_at: new Date().toISOString(),
                 workflow: {
+                    version: 3,
                     name: wf.name || 'workflow',
                     description: wf.description || '',
                     inputs: wf.inputs || {},
@@ -273,6 +279,7 @@
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
+                    version: 3,
                     name: src.name,
                     description: src.description || '',
                     inputs: src.inputs || {},
@@ -344,11 +351,6 @@
             else openNew();
             return;
         }
-        if (metadata.run_results && metadata.run_results.workflow_id) {
-            // 旧结果会话（历史数据）：只展示对应工作流面板，不再新建
-            open(String(metadata.run_results.workflow_id));
-            return;
-        }
         close();
     }
 
@@ -367,8 +369,7 @@
             try {
                 const meta = (typeof currentSession !== 'undefined'
                     && currentSession && currentSession.metadata) || {};
-                const boundId = (meta.run_results && meta.run_results.workflow_id)
-                    || (meta.workflow_panel && meta.workflow_panel.workflow_id) || '';
+                const boundId = (meta.workflow_panel && meta.workflow_panel.workflow_id) || '';
                 if (boundId === workflowId && typeof newSessionWelcomeHtml === 'function'
                         && typeof chatMessages !== 'undefined'
                         && chatMessages.querySelector('.welcome-message')) {
@@ -447,12 +448,16 @@
 
     // ── 运行 / 停止 ────────────────────────────────────────
 
-    async function launchRun(workflowId, inputs) {
+    async function launchRun(workflowId, inputs, clearSecrets) {
         // 编辑与运行共用同一个对话：运行开始时由后端插入一条 user 消息
+        const body = { inputs: inputs || {} };
+        if (Array.isArray(clearSecrets) && clearSecrets.length) {
+            body.clear_secrets = clearSecrets;
+        }
         await apiFetch(`/api/workspaces/${ws()}/workflows/${workflowId}/run`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ inputs: inputs || {} }),
+            body: JSON.stringify(body),
         });
         toast('已开始运行');
         await loadWorkflows();
@@ -463,22 +468,43 @@
 
     async function startRunFor(workflowId) {
         if (!workflowId) return;
-        const item = state.workflows.find((entry) => entry.workflow.id === workflowId);
-        const workflow = item ? item.workflow : null;
+        let detail;
+        try {
+            detail = await apiFetch(`/api/workspaces/${ws()}/workflows/${workflowId}`);
+        } catch (error) {
+            toast('运行失败：' + error.message);
+            return;
+        }
+        const workflow = detail.workflow || null;
         if (!workflow) {
             toast('工作流不存在或尚未加载');
+            return;
+        }
+        if (state.currentWorkflowId === workflowId) {
+            state.currentWorkflow = workflow;
+            state.currentState = detail.state || state.currentState;
+            renderPanel();
+        }
+        const st = detail.state || {};
+        if (detail.is_running || st.status === 'running') {
+            toast('工作流正在运行');
             return;
         }
         if (!(workflow.steps || []).length) {
             toast('工作流还没有步骤，请先在对话里描述需求');
             return;
         }
+        const staticErrors = Array.isArray(detail.static_errors) ? detail.static_errors : [];
+        if (staticErrors.length) {
+            toast('无法运行：' + staticErrors.join('；'));
+            return;
+        }
         if (!inputFields(workflow.inputs).length) {
-            try { await launchRun(workflowId, {}); }
+            try { await launchRun(workflowId, {}, []); }
             catch (error) { toast('运行失败：' + error.message); }
             return;
         }
-        openRunForm(workflow, workflowId, item);
+        openRunForm(workflow, workflowId, { state: st }, detail.saved_secret_keys || []);
     }
 
     // 把 JSON Schema 表单定义展开成渲染用字段（与后端 input_fields 对应）。
@@ -491,7 +517,7 @@
             let options = [];
             if (prop.type === 'string') {
                 if (prop.format === 'textarea') kind = 'textarea';
-                else if (prop.format === 'password') kind = 'password';
+                else if (prop.format === 'password' || prop.format === 'secret') kind = 'password';
                 else if (prop.format === 'date') kind = 'date';
                 else if (prop.format === 'date-time') kind = 'datetime';
                 else if (Array.isArray(prop.enum)) { kind = 'select'; options = prop.enum; }
@@ -530,16 +556,25 @@
         return '';
     }
 
-    function renderRunField(field, last) {
+    function renderRunField(field, last, savedSecretKeys) {
         const value = runFieldValue(field, last);
+        const saved = new Set(savedSecretKeys || []);
+        const isSaved = field.kind === 'password' && saved.has(field.key);
         const label = `${esc(field.label)}${field.required ? ' *' : ''}`;
-        const hint = field.description
+        let hint = field.description
             ? `<div class="wf-edit-hint">${esc(field.description)}</div>` : '';
+        if (isSaved) {
+            hint += '<div class="wf-edit-hint wf-saved-hint">已保存，留空沿用已保存值</div>';
+        }
         let input = '';
         if (field.kind === 'textarea') {
             input = `<textarea class="wf-run-input" data-key="${esc(field.key)}" rows="3">${esc(value)}</textarea>`;
         } else if (field.kind === 'password') {
-            input = `<input type="password" class="wf-run-input" data-key="${esc(field.key)}" value="" maxlength="4000" autocomplete="new-password">`;
+            const placeholder = isSaved ? ' placeholder="已保存（留空沿用）"' : '';
+            input = `<input type="password" class="wf-run-input" data-key="${esc(field.key)}" value="" maxlength="4000" autocomplete="new-password"${placeholder}>`;
+            if (isSaved) {
+                input += `<label class="wf-run-check wf-run-clear-row"><input type="checkbox" class="wf-run-clear" data-key="${esc(field.key)}"> 清除已保存值</label>`;
+            }
         } else if (field.kind === 'date') {
             input = `<input type="date" class="wf-run-input" data-key="${esc(field.key)}" value="${esc(value)}">`;
         } else if (field.kind === 'datetime') {
@@ -598,11 +633,54 @@
         return raw;
     }
 
-    function openRunForm(workflow, workflowId, item) {
+    function collectRunForm(container, fields, savedSecretKeys) {
+        const saved = new Set(savedSecretKeys || []);
+        const values = Object.create(null);
+        const clearSecrets = [];
+        for (const field of fields) {
+            const value = readRunField(container, field);
+            const empty = value === '' || value === null
+                || (Array.isArray(value) && value.length === 0);
+            const clearBox = field.kind === 'password' && saved.has(field.key)
+                ? container.querySelector(`.wf-run-clear[data-key="${CSS.escape(field.key)}"]`)
+                : null;
+            const clear = !!(clearBox && clearBox.checked);
+            if (clear && !empty) {
+                throw new Error(`「${field.label}」不能同时填写新值与清除`);
+            }
+            if (clear && field.required) {
+                throw new Error(`「${field.label}」为必填项，不能清除，请填写新值`);
+            }
+            if (!empty) {
+                if (field.kind === 'password') {
+                    const raw = String(value);
+                    if (raw === '***') {
+                        throw new Error(`「${field.label}」不能提交掩码占位`);
+                    }
+                    if (raw.length < 4) {
+                        throw new Error(`「${field.label}」至少需要 4 个字符`);
+                    }
+                }
+                values[field.key] = value;
+                continue;
+            }
+            if (clear) {
+                clearSecrets.push(field.key);
+                continue;
+            }
+            if (field.required && !(field.kind === 'password' && saved.has(field.key))) {
+                throw new Error(`「${field.label}」不能为空`);
+            }
+        }
+        return { values, clearSecrets };
+    }
+
+    function openRunForm(workflow, workflowId, item, savedSecretKeys) {
         const last = (state.currentWorkflowId === workflowId
             ? (state.currentState || {}).run_inputs
             : (item && item.state && item.state.run_inputs)) || {};
         const fields = inputFields(workflow.inputs);
+        const saved = Array.isArray(savedSecretKeys) ? savedSecretKeys : [];
         const modal = document.createElement('div');
         modal.className = 'modal';
         modal.innerHTML = `
@@ -613,8 +691,8 @@
                     <button type="button" class="modal-close" aria-label="关闭">×</button>
                 </div>
                 <div class="modal-body">
-                    <div class="wf-edit-hint">「${esc(workflow.name)}」需要以下运行参数。</div>
-                    <div class="wf-run-form">${fields.map((f) => renderRunField(f, last)).join('')}</div>
+                    <div class="wf-edit-hint">「${esc(workflow.name)}」需要以下运行参数。敏感参数只保存在本机工作流运行配置，不会写入对话记录。</div>
+                    <div class="wf-run-form">${fields.map((f) => renderRunField(f, last, saved)).join('')}</div>
                 </div>
                 <div class="modal-footer">
                     <span class="wf-edit-status"></span>
@@ -635,30 +713,18 @@
         modal.querySelector('.wf-run-cancel').addEventListener('click', close);
         modal.querySelector('.wf-run-start').addEventListener('click', async () => {
             const status = modal.querySelector('.wf-edit-status');
-            const values = Object.create(null);
-            for (const field of fields) {
-                let value;
-                try { value = readRunField(modal, field); }
-                catch (error) {
-                    status.textContent = error.message;
-                    return;
-                }
-                const empty = value === '' || value === null
-                    || (Array.isArray(value) && value.length === 0);
-                if (empty) {
-                    if (field.required) {
-                        status.textContent = `「${field.label}」不能为空`;
-                        return;
-                    }
-                    continue;
-                }
-                values[field.key] = value;
+            let collected;
+            try {
+                collected = collectRunForm(modal, fields, saved);
+            } catch (error) {
+                status.textContent = error.message;
+                return;
             }
             const btn = modal.querySelector('.wf-run-start');
             btn.disabled = true;
             status.textContent = '启动中…';
             try {
-                await launchRun(workflowId, values);
+                await launchRun(workflowId, collected.values, collected.clearSecrets);
                 close();
             } catch (error) {
                 btn.disabled = false;
@@ -686,7 +752,8 @@
         return {
             idle: '未运行', running: '运行中', completed: '已完成',
             pending: '等待', done: '完成', failed: '失败',
-            stopped: '已停止', interrupted: '已中断',
+            stopped: '已停止', interrupted: '已中断', blocked: '受阻',
+            outdated: '已过期',
         }[status] || status || '未运行';
     }
 
@@ -707,8 +774,25 @@
         const badge = $('wf-workflow-badge');
         if (badge) {
             badge.hidden = false;
-            badge.textContent = statusLabel(st.status);
-            badge.className = 'wf-badge ' + badgeClass(st.status);
+            let badgeText = statusLabel(st.status);
+            let cls = badgeClass(st.status);
+            if (st.status === 'completed') {
+                if (st.outcome === 'blocked') {
+                    badgeText = '受阻';
+                    cls = 'interrupted';
+                } else if (st.outcome === 'partial') {
+                    badgeText = '部分完成';
+                    cls = 'interrupted';
+                } else if (st.outcome === 'failed') {
+                    badgeText = '失败';
+                    cls = 'failed';
+                } else if (st.outcome === 'stopped') {
+                    badgeText = '已停止';
+                    cls = '';
+                }
+            }
+            badge.textContent = badgeText;
+            badge.className = 'wf-badge ' + cls;
         }
         const progress = $('wf-progress-text');
         if (progress) {
@@ -771,9 +855,12 @@
         const items = st.items || {};
         const byId = indexMap(workflow);
         const canEdit = ownerMine(workflow);
+        const execLabels = { script: '脚本', worker: 'worker', lite: 'lite' };
         container.innerHTML = workflow.steps.map((stepDef, index) => {
             const run = items[stepDef.id] || { status: 'pending' };
             const status = run.status || 'pending';
+            const executor = stepDef.executor || run.executor || 'script';
+            const execLabel = execLabels[executor] || executor;
             const sources = (stepDef.sources || []).map((sid) => {
                 const i = byId[sid];
                 const name = i === undefined ? sid : workflow.steps[i].name;
@@ -783,7 +870,58 @@
                 ? `<span>${Math.round(run.duration_ms / 1000)}s</span>` : '';
             const currentTool = status === 'running' && run.current_tool
                 ? `<div class="wf-card-tool">当前：${esc(run.current_tool)}</div>` : '';
-            const openBtn = run.session_id
+            const result = run.result || null;
+            const stats = (run.stats && run.stats.status) ? run.stats : (stepDef.stats || {});
+            let scriptLine = '';
+            if (executor === 'script') {
+                const statText = {
+                    ok: '已注册',
+                    unregistered: '未注册（需在对话中编写脚本并 register）',
+                    unverified: '未验证（脚本或定义已改动，需重新 register）',
+                    stale: '已失效（' + (stats.stale_reason || '需修复后重新 register') + '）',
+                }[stats.status || 'unregistered'] || String(stats.status || '');
+                scriptLine = `<div class="wf-card-meta">脚本：${esc(statText)}</div>`;
+                if (stepDef.script_path) {
+                    scriptLine += `<div class="wf-card-path" title="${esc(stepDef.script_path)}">${esc(stepDef.script_path)}</div>`;
+                }
+            }
+            const outputs = Array.isArray(stepDef.outputs) ? stepDef.outputs : [];
+            const outputsLine = outputs.length
+                ? `<div class="wf-card-meta">输出键：${esc(outputs.join('、'))}</div>` : '';
+            const timeoutLine = stepDef.timeout_seconds
+                ? `<div class="wf-card-meta">超时：${Math.round(Number(stepDef.timeout_seconds))}s</div>` : '';
+            const summaryText = run.summary || (result && result.summary) || '';
+            const summaryLine = summaryText
+                ? `<div class="wf-card-summary">${esc(summaryText)}</div>` : '';
+            const blockedLine = run.blocked_reason
+                ? `<div class="wf-card-error">受阻：${esc(run.blocked_reason)}</div>` : '';
+            const errorLine = run.error
+                ? `<div class="wf-card-error">错误：${esc(run.error)}</div>` : '';
+            const outputValues = (result && result.outputs && Object.keys(result.outputs).length)
+                ? `<div class="wf-card-meta">输出值：${esc(JSON.stringify(result.outputs).slice(0, 300))}</div>`
+                : '';
+            const artifacts = (result && Array.isArray(result.artifacts) ? result.artifacts : [])
+                .filter(Boolean);
+            const artifactLine = artifacts.length
+                ? `<div class="wf-card-links">产物：${artifacts.map((p) =>
+                    `<a class="wf-card-link" href="${fileViewUrl(p)}" target="_blank" rel="noopener" title="${esc(p)}">${esc(String(p).split('/').pop() || p)}</a>`
+                ).join(' ')}</div>` : '';
+            const evidenceLinks = [];
+            const resultPath = run.result_path || (result && result.result_path) || '';
+            if (resultPath) {
+                evidenceLinks.push(`<a class="wf-card-link" href="${fileViewUrl(resultPath)}" target="_blank" rel="noopener">结果</a>`);
+            }
+            if (run.log_path) {
+                evidenceLinks.push(`<a class="wf-card-link" href="${fileViewUrl(run.log_path)}" target="_blank" rel="noopener">日志</a>`);
+            }
+            if (run.meta_path) {
+                evidenceLinks.push(`<a class="wf-card-link" href="${fileViewUrl(run.meta_path)}" target="_blank" rel="noopener">证据</a>`);
+            }
+            const evidenceLine = evidenceLinks.length
+                ? `<div class="wf-card-links">证据：${evidenceLinks.join(' ')}</div>` : '';
+            const outdatedChip = run.outdated
+                ? '<span class="wf-chip wf-outdated" title="上游步骤已更新，此步结果已过期">结果已过期</span>' : '';
+            const openBtn = (executor !== 'script' && run.session_id)
                 ? `<button data-act="open" data-session="${esc(run.session_id)}" title="打开会话">会话</button>` : '';
             const repairBtn = status === 'failed' && canEdit
                 ? `<button data-act="repair">修复</button>` : '';
@@ -799,9 +937,19 @@
                     <span class="wf-card-status ${iconClass(status)}">${icon(status)}</span>
                 </div>
                 ${currentTool}
+                ${summaryLine}
+                ${blockedLine}
+                ${errorLine}
                 <div class="wf-card-req">${esc(stepDef.requirement)}</div>
+                ${scriptLine}
+                ${outputsLine}
+                ${outputValues}
+                ${timeoutLine}
+                ${artifactLine}
+                ${evidenceLine}
                 <div class="wf-card-foot">
-                    ${sources}${duration}
+                    <span class="wf-chip wf-exec-chip">${esc(execLabel)}</span>
+                    ${sources}${duration}${outdatedChip}
                     <span class="wf-card-actions">
                         ${repairBtn}
                         ${editBtns}
@@ -813,6 +961,7 @@
         container.querySelectorAll('.wf-card').forEach((card) => {
             const index = Number(card.dataset.index);
             card.addEventListener('click', (event) => {
+                if (event.target.closest('a')) return;
                 const button = event.target.closest('button[data-act]');
                 if (button) {
                     event.stopPropagation();
@@ -895,7 +1044,13 @@
             await apiFetch(`/api/workspaces/${ws()}/workflows/${workflow.id}`, {
                 method: 'PUT',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ name: workflow.name, description: workflow.description, inputs: workflow.inputs || {}, steps }),
+                body: JSON.stringify({
+                version: 3,
+                name: workflow.name,
+                description: workflow.description,
+                inputs: workflow.inputs || {},
+                steps,
+            }),
             });
             await open(workflow.id);
             toast('步骤顺序已更新');
@@ -926,8 +1081,7 @@
             return;
         }
         const rel = `${st.results_dir}/summary.md`;
-        const url = `/v/${encodeURIComponent(state.workspaceUuid)}?path=${encodeURIComponent(rel)}`;
-        window.open(url, '_blank', 'noopener,noreferrer');
+        window.open(fileViewUrl(rel), '_blank', 'noopener,noreferrer');
     }
 
     function openWorkflowEdit(workflow) {
@@ -953,7 +1107,8 @@
                     </label>
                     <label class="wf-edit-field">运行参数（JSON Schema）
                         <div class="wf-edit-hint">type=object，properties 定义字段，required 为必填 key 数组；
-                            支持 string（format: textarea/date/date-time 或 enum）、array（items.enum 多选）、boolean、integer、number。</div>
+                            支持 string（format: textarea/password/secret/date/date-time 或 enum）、array（items.enum 多选）、boolean、integer、number。
+                            敏感字段（密码/账号/令牌等）用 format: password 或 secret，不能设 default，值至少 4 字符；真实值只保存在本机运行配置，不进对话记录。</div>
                         <textarea class="wf-wf-inputs-json" rows="12" spellcheck="false">${esc(JSON.stringify(workflow.inputs || { type: 'object', properties: {} }, null, 2))}</textarea>
                     </label>
                 </div>
@@ -993,6 +1148,7 @@
                     method: 'PUT',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({
+                        version: 3,
                         name,
                         description: modal.querySelector('.wf-wf-desc').value.trim(),
                         inputs: inputSchema,
@@ -1021,6 +1177,11 @@
         }
         const stepDef = workflow.steps[index];
         const earlier = workflow.steps.slice(0, index);
+        const executor = stepDef.executor || 'script';
+        const outputs = Array.isArray(stepDef.outputs) ? stepDef.outputs : [];
+        const timeout = stepDef.timeout_seconds || 900;
+        const scriptPath = stepDef.script_path
+            || `.cili/workflows/${workflow.id}/steps/${stepDef.id}/script.py`;
         const modal = document.createElement('div');
         modal.className = 'modal';
         const sourceRows = earlier.length
@@ -1030,6 +1191,11 @@
                     <span>${i + 1}. ${esc(s.name)}</span>
                 </label>`).join('')
             : '<div class="wf-edit-hint">这是第一步，没有可选的更早步骤。</div>';
+        const scriptHint = executor === 'script'
+            ? `<div class="wf-edit-hint">脚本文件：<code>${esc(scriptPath)}</code><br>
+                脚本内容不能在面板里直接编辑，请在对话中让 AI 用 <code>workflow.update_script</code> 整文件写入，
+                然后调用 <code>workflow.register</code> 重新注册；脚本或本步定义改动后需重新注册才能运行。</div>`
+            : '<div class="wf-edit-hint">worker/lite 步骤由独立代理会话执行，需调用 submit_step_result 提交结果。</div>';
         modal.innerHTML = `
             <div class="modal-backdrop"></div>
             <div class="modal-content wf-edit-modal">
@@ -1044,6 +1210,22 @@
                     <label class="wf-edit-field">内容
                         <textarea class="wf-edit-req" rows="7" maxlength="8000">${esc(stepDef.requirement)}</textarea>
                     </label>
+                    <div class="wf-edit-row">
+                        <label class="wf-edit-field">执行器
+                            <select class="wf-edit-executor">
+                                <option value="script"${executor === 'script' ? ' selected' : ''}>script（本地脚本）</option>
+                                <option value="worker"${executor === 'worker' ? ' selected' : ''}>worker（代理）</option>
+                                <option value="lite"${executor === 'lite' ? ' selected' : ''}>lite（轻量代理）</option>
+                            </select>
+                        </label>
+                        <label class="wf-edit-field">超时（秒）
+                            <input type="number" class="wf-edit-timeout" min="5" max="14400" step="1" value="${esc(timeout)}">
+                        </label>
+                    </div>
+                    <label class="wf-edit-field">输出键（结果 JSON 顶层键，逗号/空格分隔）
+                        <input type="text" class="wf-edit-outputs" value="${esc(outputs.join(', '))}" placeholder="例如：rows, report_path">
+                    </label>
+                    ${scriptHint}
                     <div class="wf-edit-field">前置选择
                         <div class="wf-edit-hint">可多选；只能选择本步之前的步骤。</div>
                         <div class="wf-edit-sources">${sourceRows}</div>
@@ -1074,11 +1256,24 @@
                 status.textContent = '标题和内容不能为空';
                 return;
             }
+            const newExecutor = modal.querySelector('.wf-edit-executor').value;
+            const outputsRaw = modal.querySelector('.wf-edit-outputs').value.trim();
+            const newOutputs = outputsRaw
+                ? outputsRaw.split(/[\s,，、]+/).map((item) => item.trim()).filter(Boolean)
+                : [];
+            const timeoutRaw = Number(modal.querySelector('.wf-edit-timeout').value);
+            if (!Number.isInteger(timeoutRaw) || timeoutRaw < 5 || timeoutRaw > 14400) {
+                status.textContent = '超时必须是 5–14400 之间的整数秒';
+                return;
+            }
             const sources = Array.from(
                 modal.querySelectorAll('.wf-edit-sources input[type="checkbox"]:checked'))
                 .map((cb) => cb.value);
             const steps = workflow.steps.map((s, i) => (i === index
-                ? { ...s, name, requirement, sources }
+                ? {
+                    ...s, name, requirement, sources,
+                    executor: newExecutor, outputs: newOutputs, timeout_seconds: timeoutRaw,
+                }
                 : s));
             const btn = modal.querySelector('.wf-edit-save');
             btn.disabled = true;
@@ -1087,7 +1282,13 @@
                 await apiFetch(`/api/workspaces/${ws()}/workflows/${workflow.id}`, {
                     method: 'PUT',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ name: workflow.name, description: workflow.description, inputs: workflow.inputs || {}, steps }),
+                    body: JSON.stringify({
+                    version: 3,
+                    name: workflow.name,
+                    description: workflow.description,
+                    inputs: workflow.inputs || {},
+                    steps,
+                }),
                 });
                 close();
                 await open(workflow.id);
@@ -1123,20 +1324,31 @@
         state.polling = null;
     }
 
+    async function refreshCurrent() {
+        if (!state.currentWorkflowId) return;
+        try {
+            const data = await apiFetch(`/api/workspaces/${ws()}/workflows/${state.currentWorkflowId}`);
+            state.currentWorkflow = data.workflow;
+            state.currentState = data.state;
+            renderPanel();
+            if (data.is_running || state.currentState?.status === 'running') startPolling();
+        } catch (e) { /* 下一轮重试 */ }
+    }
+
     async function tick() {
         if (!state.workspaceUuid) { stopPolling(); return; }
         try {
             await loadWorkflowsQuiet();
-            if (state.currentWorkflowId) {
-                const data = await apiFetch(`/api/workspaces/${ws()}/workflows/${state.currentWorkflowId}`);
-                state.currentWorkflow = data.workflow;
-                state.currentState = data.state;
-                renderPanel();
-            }
+            await refreshCurrent();
         } catch (error) { /* 下一轮重试 */ }
         const running = state.workflows.some((item) => workflowStatus(item) === 'running')
             || state.currentState?.status === 'running';
         if (!running) stopPolling();
+    }
+
+    async function refresh() {
+        await loadWorkflows();
+        await refreshCurrent();
     }
 
     async function loadWorkflowsQuiet() {
@@ -1161,10 +1373,7 @@
             return;
         }
         try {
-            const data = await apiFetch(`/api/workspaces/${ws()}/workflows/${state.currentWorkflowId}`);
-            state.currentWorkflow = data.workflow;
-            state.currentState = data.state;
-            renderPanel();
+            await refreshCurrent();
             loadWorkflowsQuiet();
         } catch (e) { /* ignore */ }
     }
@@ -1207,12 +1416,13 @@
         openNew,
         openForSession,
         openWorkflowById,
+        openSessionInNewWindow,
         newWorkflow: newWorkflow,
         forkWorkflow,
         onBusEvent,
         startRun: () => startRunFor(state.currentWorkflowId),
         close,
-        refresh: () => loadWorkflows(),
+        refresh,
         getSidebarEntries,
         getCurrentWorkflowId: () => state.currentWorkflowId,
         getCurrentWorkflow: () => state.currentWorkflow,
@@ -1227,5 +1437,6 @@
         renderRunField,
         readRunField,
         runFieldValue,
+        collectRunForm,
     };
 })();

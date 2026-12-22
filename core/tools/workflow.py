@@ -1,8 +1,8 @@
-"""Workflow tool - 维护或运行工作流。
+"""Workflow tool - 维护或运行 v3 工作流（脚本/代理步骤、严格注册门、表单输入）。
 
 普通 master 会话把它作为 deferred 工具使用（运行类动作）；工作流面板会话
-（``metadata.workflow_panel``）直接激活并绑定当前工作流，可编辑与运行共用。
-步骤执行会话（``metadata.workflow``）始终不挂载该工具。
+（``metadata.workflow_panel``）直接激活并绑定当前工作流，可编辑、写脚本、
+注册与运行。步骤执行会话（``metadata.workflow``）始终不挂载该工具。
 """
 
 from __future__ import annotations
@@ -16,10 +16,12 @@ from core.session.session import session_key
 from core.tools.base import Tool
 from core.tools.result import Await, ToolResult
 from core.workflows.model import (
+    WORKFLOW_VERSION,
     WorkflowInputRequiredError,
     WorkflowValidationError,
     input_fields,
-    validate_run_inputs,
+    merge_form_input_values,
+    sensitive_keys,
 )
 
 logger = logging.getLogger(__name__)
@@ -32,70 +34,90 @@ def _svc():
 
 
 def _compact_item(item: dict[str, Any]) -> dict[str, Any]:
-    """compact 输出：去掉整段 summary，只留定位与状态字段。"""
-    return {k: item[k] for k in
-            ("status", "artifact", "duration_ms", "error", "session_id", "truncated")
-            if k in item}
+    """compact 输出：去掉长文本，只留定位与状态字段。"""
+    keys = ("status", "run_id", "run_dir", "result_path", "duration_ms",
+            "error", "blocked_reason", "session_id", "exec_id", "outdated",
+            "result")
+    return {k: item[k] for k in keys if k in item}
 
 
 class WorkflowTool(Tool):
     name = "workflow"
     prompt_snippet = (
-        "工作流：list 找已有工作流，get 看定义与参数；run 在工作流专属对话中后台运行；"
-        "status / stop / run_step / send_to_user / fork。"
+        "工作流：list 找已有工作流，get 看定义/脚本状态/输入；run / run_step 运行；"
+        "status / stop / send_to_user / fork；面板会话可 update / update_script / "
+        "register / mark_stale / delete。"
     )
     prompt_guidelines = (
-        "Use `workflow` only when the user explicitly asks to run or check a workflow; call list/get first "
-        "to find the right workflow_id and read its inputs, and never invent input values.",
-        "On Web, `workflow(action='run')` opens an input form whenever the workflow has input fields "
-        "(do not retry `run` yourself after it opens); pass known values via `inputs` for prefill, never "
-        "passwords; `format: password` inputs must never be requested in plain chat — on non-Web channels "
-        "tell the user to run that workflow from the Web UI.",
-        "`workflow(action='run')` is asynchronous: it returns immediately in the workflow's own conversation; "
-        "do not poll status in a loop — the user is notified automatically when the run ends.",
+        "Use `workflow` only when the user explicitly asks to run, check, edit or debug a workflow; "
+        "call list/get first to find the right workflow_id and read its input schema, never invent inputs.",
+        "On Web, `workflow(action='run')` opens an input form whenever the workflow declares input fields "
+        "(do not retry `run` yourself after it opens); pass known non-sensitive values via `inputs` for "
+        "prefill. Never pass sensitive inputs (format password/secret or auto-detected) in `inputs` and "
+        "never ask for passwords in plain chat — on non-Web channels missing sensitive inputs return "
+        "need_secure_input; tell the user to run it from the Web UI.",
+        "`workflow(action='run')` and run_step are asynchronous: they return immediately in the workflow's "
+        "own conversation; do not poll status in a loop — the user is notified automatically when the run ends.",
     )
     description = (
-        "Find, run or manage workflows. In a workflow panel conversation the session is bound "
-        "to a workflow, so workflow_id is optional; in a normal chat session workflow_id is required "
-        "for every action except list (call list first to find the workflow and its input fields).\n\n"
+        "Find, run, edit or debug workflows. In a workflow panel conversation the session is bound "
+        "to a workflow, so workflow_id is optional. Edit/script actions (update, update_inputs, "
+        "update_script, register, mark_stale, delete) are ONLY available in a workflow panel session "
+        "and only for the workflow creator; other sessions can only run/check/fork.\n\n"
         "Actions (required): list, get, run, run_step, stop, status, fork, send_to_user; "
-        "update/update_inputs/delete are panel-only. A panel session is always bound to an "
-        "existing workflow (freshly created panels are empty drafts); edit it with update.\n"
-        "- run: params workflow_id, inputs {key: value}. On Web, if the workflow declares any inputs, "
-        "run opens a run form for the user instead of starting immediately — pass values you already "
-        "know (never passwords) to prefill, then wait for the user to submit; do not retry run yourself. "
-        "With no inputs it starts immediately. On other channels: missing required inputs return "
-        "{\"error\":\"missing_inputs\",\"missing\":[...]} — ask the user once and retry.\n"
-        "- run_step: re-run one step (params step, workflow_id); requires a previous full run; "
-        "downstream steps and summary are NOT re-run.\n"
-        "- fork: copy the workflow to your own account; use it when you are not the creator.\n"
-        "- send_to_user: send the run summary (summary.md) to the current chat.\n"
-        "- get/status: pass compact=true to omit step requirements and summaries.\n"
-        "Only the creator can update/update_inputs/delete; others can fork a copy.\n\n"
-        "input_schema: JSON Schema form (type=\"object\", properties + required). "
-        "Field types: string (format \"textarea\" | \"password\" | \"date\" | \"date-time\", or enum for a dropdown), "
-        "array (items.enum for multi-select), boolean, integer, number. "
-        "format \"password\" marks a sensitive input: collected only through the Web run form, "
-        "masked (***) in run state/summary/announcements/UI history, and never returned to you — "
-        "always declare it explicitly on password/credential fields (keys like password/passwd/pwd/"
-        "token/secret/api_key or titles 密码/口令/密钥/令牌; matching string fields are also "
-        "auto-detected), and never ask the user to type a password in plain chat. "
-        "Property keys: type/title/description/default/enum/format/items; default must match the type.\n"
-        "steps: [{id?, name, requirement, sources: [index|step_id], executor?: \"worker\"|\"lite\", reads?: [path], outputs?: [path]}].\n"
-        "- sources are 0-based earlier steps or step ids; each source must be earlier; they only select upstream artifacts (no shared conversation).\n"
-        "- executor defaults to worker; lite for small read/summarize steps.\n"
-        "- for web automation (repeated filter/sort/paginate/extract, bulk form filling, downloads, "
-        "site smoke tests), prefer the `web_task` tool: search existing tasks first, otherwise "
-        "create/register one, and state it in the step requirement; do not rely on ad-hoc browser_* actions "
-        "(lite has no web_task, so keep such steps on executor=worker).\n"
-        "- reads: leave empty to read each source step's result.md; only list concrete extra files.\n"
-        "- outputs: concrete workspace-relative extra artifacts that must exist after the step "
-        "(e.g. out/report.csv); never declare result.md or paths with {placeholders} — each step's "
-        "result.md is required automatically at a runner-generated path.\n"
-        "- ids are 8-hex; omit to generate, include to preserve existing steps.\n\n"
-        "Rules: never write .cili/workflows/ directly (bypasses validation/panel/UI); changes apply immediately, "
-        "change only what the user asked; run/update reject while running; delete only after explicit user confirmation; "
-        "run only on explicit request and never invent inputs."
+        "panel-only: update, update_inputs, update_script, register, mark_stale, delete.\n"
+        "- update: change definition (name/description/input_schema/steps). Steps: "
+        "executor \"script\" (default) | \"worker\" | \"lite\"; outputs = result JSON key names "
+        "(not file paths); timeout_seconds 5-14400 (default 900). New script steps automatically "
+        "get a blocked/TODO skeleton at .cili/workflows/{workflow_id}/steps/{step_id}/script.py; "
+        "the response lists script paths and effective stats status.\n"
+        "- update_script: params step, content. Writes the whole script.py after ast.parse syntax "
+        "check (atomic). Scripts are local Python (unsandboxed); editing invalidates the script's "
+        "registration (unverified) and requires register before running.\n"
+        "- register: params step optional (omit = all script steps). Validates definitions + script "
+        "syntax and writes hash baseline; clears stale/fail_count. register is the trust boundary: "
+        "scripts only run when effective status is ok (unregistered/unverified/stale are refused).\n"
+        "- mark_stale: params step, reason optional. Marks a script step stale (sticky until register).\n"
+        "- get/status: return executor, effective stats (ok/unregistered/unverified/stale + "
+        "stale_reason/fail_count/last_run), script_path, latest result/artifacts/run_dir, outdated. "
+        "Pass compact=true to omit long text where supported.\n"
+        "- run: params workflow_id, inputs {key: value} (non-sensitive only). Static gate runs first: "
+        "if it fails (unregistered/unverified/stale script, syntax error, old definition, busy) returns "
+        "a structured error without opening a form. On Web, if the workflow declares any inputs, run "
+        "opens the run form (Await kind=workflow_inputs) for the user to fill/reuse saved secrets; "
+        "do not retry run yourself. Non-Web: missing required non-sensitive inputs return "
+        "missing_inputs; missing required sensitive inputs without saved values return "
+        "need_secure_input (never ask for passwords in chat).\n"
+        "- run_step: params step (index/name/id), workflow_id. Requires upstream sources done with "
+        "readable results and required sensitive inputs available; allocates a new workflow_run_id/"
+        "run_N/artifacts, re-runs only that step, marks downstream results outdated (outcome=partial). "
+        "On Web missing required inputs are not collected by run_step (use run form first).\n"
+        "- stop: request stop; running script process trees and step agents are stopped; stop does "
+        "not count as failure.\n"
+        "- fork: copy the workflow + scripts to your own account (runtime stats/secrets/runs are NOT "
+        "copied; scripts are unregistered in the fork until you register).\n"
+        "- send_to_user: send the deterministic summary.md to the current chat.\n\n"
+        "Script contract (for update_script): script runs with cwd=workspace and context JSON on "
+        "stdin {workflow:{id,name,run_id}, step:{id,name,run_id,timeout_seconds,run_dir}, workspace, "
+        "inputs (typed + real sensitive values only here), upstream {step_id:{status,summary,result,"
+        "run_dir,result_path,artifacts}}}; env CILI_WORKFLOW_ID/CILI_STEP_ID/CILI_RUN_ID/"
+        "CILI_WORKFLOW_RUN_ID/CILI_RUN_DIR/CILI_ARTIFACTS_DIR/CILI_WORKSPACE. Write a flat "
+        "result.json to CILI_RUN_DIR: required status (done|blocked) and summary; artifacts "
+        "(workspace-relative POSIX paths to existing files, never .cili/runtime/); blocked_reason "
+        "required when blocked; status=done must include every declared output key at top level. "
+        "Never write passwords/sensitive values to logs/results/artifacts. Large outputs go to "
+        "artifacts/ in CILI_ARTIFACTS_DIR. Script logs are redacted before persistence.\n\n"
+        "input_schema: JSON Schema form (type=\"object\", properties + required). Field types: "
+        "string (format \"textarea\" | \"password\" | \"secret\" | \"date\" | \"date-time\", or enum), "
+        "array (items.enum multi-select), boolean, integer, number. Sensitive inputs (format password/"
+        "secret; password-like keys/titles and paired account fields are auto-detected) are collected "
+        "ONLY through the Web run form, stored only in runtime secrets.json, masked (***) everywhere "
+        "else, and never returned to you or to agent steps; they cannot declare default and require "
+        ">= 4 characters. Agent steps never receive their values (use script steps for credential work).\n\n"
+        "Rules: never write .cili/workflows/ directly with file tools (use update/update_script); "
+        "script steps run as local unsandboxed Python — only register scripts you intend to run; "
+        "run/update/update_script/register/mark_stale/delete reject while running; delete only after "
+        "explicit user confirmation; run only on explicit request and never invent inputs."
     )
 
     @property
@@ -106,19 +128,27 @@ class WorkflowTool(Tool):
                 "action": {
                     "type": "string",
                     "enum": ["list", "get", "run", "run_step", "stop", "status",
-                             "update", "update_inputs",
+                             "update", "update_inputs", "update_script",
+                             "register", "mark_stale",
                              "delete", "fork", "send_to_user"],
                     "description": "Action to perform. REQUIRED.",
                 },
                 "step": {
                     "type": ["integer", "string"],
-                    "description": "run_step: 0-based step index or the step name.",
+                    "description": "Step locator (0-based index, name, or step id) for "
+                                   "run_step/update_script/register/mark_stale.",
+                },
+                "content": {
+                    "type": "string",
+                    "description": "update_script: full Python source of the step script.",
+                },
+                "reason": {
+                    "type": "string",
+                    "description": "mark_stale: optional reason.",
                 },
                 "compact": {
                     "type": "boolean",
-                    "description": "get/status: omit step requirements and summaries "
-                                   "(keeps status/artifact/duration/error). Use for a "
-                                   "quick check of a long workflow.",
+                    "description": "get/status: omit step requirements/summaries for a quick check.",
                     "default": False,
                 },
                 "workflow_id": {
@@ -127,20 +157,20 @@ class WorkflowTool(Tool):
                 },
                 "inputs": {
                     "type": "object",
-                    "description": "run: {key: value}; value types follow input_schema "
-                                   "(string/number/boolean/array).",
+                    "description": "run: {key: value} for non-sensitive inputs only; "
+                                   "sensitive input keys are rejected.",
                 },
                 "name": {"type": "string", "description": "Workflow name (update)."},
                 "description": {"type": "string", "description": "Workflow description (update)."},
                 "input_schema": {
                     "type": "object",
                     "description": (
-                        "Input form definition (update/update_inputs): a JSON Schema "
-                        "object with type=\"object\", properties and an optional required "
-                        "array. Each property may set type/title/description/default/enum/"
-                        "format/items. string: format textarea/password/date/date-time, or enum for a "
-                        "dropdown. array: items={type:\"string\", enum:[...]} for multi-select. "
-                        "Also supports boolean/integer/number."
+                        "Input form definition (update/update_inputs): JSON Schema object "
+                        "with type=\"object\", properties and optional required. Property fields: "
+                        "type/title/description/default/enum/format/items. string format: "
+                        "textarea/password/secret/date/date-time; password-like fields and paired "
+                        "account fields are auto-detected as sensitive (no default, min 4 chars). "
+                        "array: items={type:\"string\", enum:[...]}. Also boolean/integer/number."
                     ),
                 },
                 "steps": {
@@ -158,7 +188,7 @@ class WorkflowTool(Tool):
                             },
                             "executor": {
                                 "type": "string",
-                                "enum": ["worker", "lite"],
+                                "enum": ["script", "worker", "lite"],
                             },
                             "reads": {
                                 "type": "array",
@@ -167,6 +197,12 @@ class WorkflowTool(Tool):
                             "outputs": {
                                 "type": "array",
                                 "items": {"type": "string"},
+                                "description": "Result JSON output key names (identifiers).",
+                            },
+                            "timeout_seconds": {
+                                "type": "integer",
+                                "minimum": 5,
+                                "maximum": 14400,
                             },
                         },
                         "required": ["name", "requirement"],
@@ -185,6 +221,8 @@ class WorkflowTool(Tool):
                 inputs: Any = None,
                 input_schema: dict[str, Any] | None = None,
                 step: Any = None,
+                content: str | None = None,
+                reason: str | None = None,
                 compact: bool = False,
                 **kwargs) -> ToolResult:
         action = str(action or "").strip()
@@ -193,11 +231,9 @@ class WorkflowTool(Tool):
         if isinstance(compact, str):
             compact = compact.strip().lower() not in ("false", "0", "no", "off")
         panel = self._panel_meta()
-        results = self._results_meta()
         service, _store = _svc()
         panel_id = str((panel or {}).get("workflow_id") or "")
-        results_id = str((results or {}).get("workflow_id") or "")
-        workflow_id = str(workflow_id or panel_id or results_id or "")
+        workflow_id = str(workflow_id or panel_id or "")
         try:
             if action == "list":
                 return self._list()
@@ -215,6 +251,18 @@ class WorkflowTool(Tool):
                 if input_schema is None:
                     return ToolResult("Error: update_inputs 需要 input_schema 对象", error=True)
                 return self._update(workflow_id, None, None, None, input_schema)
+            if action == "update_script":
+                if panel is None:
+                    return ToolResult("Error: update_script 仅在工作流面板会话可用", error=True)
+                return self._update_script(workflow_id, step, content)
+            if action == "register":
+                if panel is None:
+                    return ToolResult("Error: register 仅在工作流面板会话可用", error=True)
+                return self._register(workflow_id, step)
+            if action == "mark_stale":
+                if panel is None:
+                    return ToolResult("Error: mark_stale 仅在工作流面板会话可用", error=True)
+                return self._mark_stale(workflow_id, step, reason)
             if action == "run":
                 return self._run(workflow_id, inputs)
             if action == "run_step":
@@ -232,11 +280,7 @@ class WorkflowTool(Tool):
                     return ToolResult("Error: delete 仅在工作流面板会话可用", error=True)
                 return self._delete(workflow_id)
         except WorkflowInputRequiredError as exc:
-            return ToolResult(json.dumps({
-                "error": "missing_inputs",
-                "message": str(exc),
-                "missing": exc.missing,
-            }, ensure_ascii=False), error=True)
+            return self._missing_inputs_error(exc)
         except (
             WorkflowValidationError,
             service.WorkflowBusyError,
@@ -260,33 +304,114 @@ class WorkflowTool(Tool):
                 "name": wf.get("name"),
                 "description": wf.get("description") or "",
                 "status": st.get("status"),
+                "outcome": st.get("outcome", ""),
+                "workflow_run_id": st.get("workflow_run_id", ""),
                 "input_fields": input_fields(wf.get("inputs")),
                 "steps": len(wf.get("steps") or []),
                 "owner_mine": (wf.get("owner") or {}).get("owner_mine"),
             })
         return ToolResult(json.dumps({"workflows": out}, ensure_ascii=False))
 
+    def _script_rel_path(self, workflow_id: str, step_id: str) -> str:
+        return f".cili/workflows/{workflow_id}/steps/{step_id}/script.py"
+
+    def _step_meta(self, workflow_id: str, workflow, step_def) -> dict[str, Any]:
+        from core.workflows import script_runtime as rt
+        meta: dict[str, Any] = {
+            "id": step_def.id,
+            "executor": step_def.executor,
+            "outputs": list(step_def.outputs),
+            "timeout_seconds": step_def.timeout_seconds,
+            "stats": rt.summarize_stats(self.workspace_uuid, workflow, step_def),
+        }
+        if step_def.executor == "script":
+            meta["script_path"] = self._script_rel_path(workflow_id, step_def.id)
+        return meta
+
+    def _result_info(self, state_step) -> dict[str, Any] | None:
+        if state_step is None or not state_step.result_path:
+            return None
+        from pathlib import Path
+
+        from core.workflows.result_contract import (
+            RESULT_FILE_MAX_BYTES,
+            parse_result_payload,
+        )
+        from core.ws.workspaces import get_workspace_cwd
+        cwd = get_workspace_cwd(self.workspace_uuid)
+        p = Path(state_step.result_path)
+        if not p.is_absolute():
+            p = Path(cwd) / p
+        try:
+            raw = p.read_bytes()[: RESULT_FILE_MAX_BYTES + 1]
+            if len(raw) > RESULT_FILE_MAX_BYTES:
+                return None
+            data = parse_result_payload(raw)
+        except Exception:  # noqa: BLE001
+            return None
+        if not isinstance(data, dict) or data.get("status") not in ("done", "blocked"):
+            return None
+        return {
+            "status": data.get("status"),
+            "summary": str(data.get("summary") or ""),
+            "artifacts": list(data.get("artifacts") or []),
+            "run_dir": state_step.run_dir,
+            "result_path": state_step.result_path,
+        }
+
+    def _enriched_item(self, workflow, step_def, state_step, *,
+                       compact: bool) -> dict[str, Any]:
+        from core.workflows import script_runtime as rt
+        item = state_step.to_dict() if state_step is not None else {
+            "status": "pending", "run_id": "", "run_dir": "", "result_path": "",
+            "session_id": "", "executor": step_def.executor, "started_at": "",
+            "finished_at": "", "duration_ms": 0, "summary": "", "error": "",
+            "blocked_reason": "", "exec_id": "", "outdated": False,
+            "phase": "", "current_tool": "", "iterations": 0,
+        }
+        item["executor"] = step_def.executor
+        if state_step is not None:
+            item["stats"] = rt.summarize_stats(
+                self.workspace_uuid, workflow, step_def)
+            result_info = self._result_info(state_step)
+            if result_info is not None:
+                item["result"] = result_info
+        if compact:
+            return _compact_item(item)
+        return item
+
     def _get(self, workflow_id: str, compact: bool = False) -> ToolResult:
         service, store = _svc()
         workflow = service.get_workflow(self.workspace_uuid, workflow_id)
-        state = store.load_state(self.workspace_uuid, workflow_id)
+        state = service.get_state(self.workspace_uuid, workflow_id)
+        definition = service.public_dict(workflow)
         if compact:
-            definition = service.public_dict(workflow)
             definition["steps"] = [
-                {"id": s.id, "index": i, "name": s.name,
-                 "executor": s.executor, "outputs": list(s.outputs)}
+                {
+                    "id": s.id, "index": i, "name": s.name,
+                    "executor": s.executor, "outputs": list(s.outputs),
+                    "timeout_seconds": s.timeout_seconds,
+                    **self._step_meta(workflow_id, workflow, s),
+                }
                 for i, s in enumerate(workflow.steps)
             ]
-            items = {sid: _compact_item(st.to_dict())
-                     for sid, st in state.items.items()}
         else:
-            definition = service.public_dict(workflow)
-            items = {sid: st.to_dict() for sid, st in state.items.items()}
+            definition["steps"] = [
+                {**step_dict, **self._step_meta(workflow_id, workflow, step_def)}
+                for step_dict, step_def in zip(definition.get("steps") or [], workflow.steps)
+            ]
+        items = {
+            step_def.id: self._enriched_item(
+                workflow, step_def, state.items.get(step_def.id), compact=compact)
+            for step_def in workflow.steps
+        }
         return ToolResult(json.dumps({
             "workflow": definition,
             "index": {s.id: i for i, s in enumerate(workflow.steps)},
             "state": {
                 "status": state.status,
+                "outcome": state.outcome,
+                "workflow_run_id": state.workflow_run_id,
                 "started_at": state.started_at,
                 "finished_at": state.finished_at,
                 "current_index": state.current_index,
@@ -305,9 +430,13 @@ class WorkflowTool(Tool):
         if teen:
             return teen
         old = service.get_workflow(self.workspace_uuid, workflow_id)
-        payload = {"name": old.name, "description": old.description,
-                   "inputs": old.inputs,
-                   "steps": [s.to_dict() for s in old.steps]}
+        payload: dict[str, Any] = {
+            "version": WORKFLOW_VERSION,
+            "name": old.name,
+            "description": old.description,
+            "inputs": old.inputs,
+            "steps": [s.to_dict() for s in old.steps],
+        }
         if name is not None:
             payload["name"] = name
         if description is not None:
@@ -317,7 +446,6 @@ class WorkflowTool(Tool):
         if steps is not None:
             payload["steps"] = steps
         workflow = service.update_workflow(self.workspace_uuid, workflow_id, payload)
-        # 改名同步维护会话名
         if name and name != old.name:
             session = self.session
             if session is not None and hasattr(session, "rename"):
@@ -327,55 +455,166 @@ class WorkflowTool(Tool):
                         session.save()
                 except Exception as exc:  # noqa: BLE001
                     logger.warning("[workflow] 同步会话名失败: %s", exc)
+        scripts = []
+        from core.workflows import script_runtime as rt
+        for step_def in workflow.steps:
+            if step_def.executor != "script":
+                continue
+            status, _stats = rt.effective_status(
+                self.workspace_uuid, workflow, step_def)
+            scripts.append({
+                "step_id": step_def.id,
+                "step_name": step_def.name,
+                "script_path": self._script_rel_path(workflow.id, step_def.id),
+                "stats_status": status,
+            })
         return ToolResult(json.dumps({
             "ok": True,
             "workflow": workflow.to_dict(),
             "diff": _diff(old, workflow),
+            "scripts": scripts,
         }, ensure_ascii=False))
 
-    def _run(self, workflow_id: str, inputs: Any = None) -> ToolResult:
+    def _update_script(self, workflow_id: str, step: Any, content: Any) -> ToolResult:
         service, _store = _svc()
         teen = self._teen_gate()
         if teen:
             return teen
+        if step is None or step == "":
+            return ToolResult("Error: update_script 需要 step（步骤序号/名称/id）", error=True)
+        if not isinstance(content, str):
+            return ToolResult("Error: update_script 需要 content 字符串（脚本全文）", error=True)
+        _workflow, step_def, status = service.update_workflow_script(
+            self.workspace_uuid, workflow_id, step, content)
+        return ToolResult(json.dumps({
+            "ok": True,
+            "step_id": step_def.id,
+            "step_name": step_def.name,
+            "script_path": self._script_rel_path(workflow_id, step_def.id),
+            "stats_status": status,
+            "note": "脚本已保存；运行前需调用 workflow register（若为 stale 需先修复）",
+        }, ensure_ascii=False))
+
+    def _register(self, workflow_id: str, step: Any) -> ToolResult:
+        service, _store = _svc()
+        teen = self._teen_gate()
+        if teen:
+            return teen
+        registered = service.register_workflow_scripts(
+            self.workspace_uuid, workflow_id,
+            None if step in (None, "") else step)
+        return ToolResult(json.dumps({
+            "ok": True,
+            "registered": registered,
+        }, ensure_ascii=False))
+
+    def _mark_stale(self, workflow_id: str, step: Any, reason: Any = None) -> ToolResult:
+        service, _store = _svc()
+        teen = self._teen_gate()
+        if teen:
+            return teen
+        if step is None or step == "":
+            return ToolResult("Error: mark_stale 需要 step（步骤序号/名称/id）", error=True)
+        workflow = service.get_workflow(self.workspace_uuid, workflow_id)
+        index = service.resolve_step_index(workflow, step)
+        step_def = workflow.steps[index]
+        stats = service.mark_workflow_step_stale(
+            self.workspace_uuid, workflow_id, step,
+            str(reason or "") if reason is not None else "",
+        )
+        return ToolResult(json.dumps({
+            "ok": True,
+            "step_id": step_def.id,
+            "step_name": step_def.name,
+            "stale_reason": stats.get("stale_reason", ""),
+            "note": "已标记 stale；修复并重新 register 前拒绝运行",
+        }, ensure_ascii=False))
+
+    def _run(self, workflow_id: str, inputs: Any = None) -> ToolResult:
+        service, store = _svc()
+        teen = self._teen_gate()
+        if teen:
+            return teen
+        workflow = service.get_workflow(self.workspace_uuid, workflow_id)
         values = inputs if isinstance(inputs, dict) else None
+        # 敏感输入绝不接受经由模型工具参数传递（不回显值）
+        if isinstance(values, dict):
+            secret_keys = sensitive_keys(workflow)
+            bad = sorted(str(k) for k in values if str(k) in secret_keys)
+            if bad:
+                return ToolResult(json.dumps({
+                    "error": "sensitive_input_rejected",
+                    "message": "inputs 不能包含敏感输入项：" + "、".join(bad)
+                               + "；请在 Web 运行表单中填写",
+                    "fields": bad,
+                }, ensure_ascii=False), error=True)
+        try:
+            workflow = service.precheck_for_run(self.workspace_uuid, workflow_id)
+        except service.WorkflowBusyError as exc:
+            return ToolResult(json.dumps({
+                "error": "busy", "message": str(exc),
+            }, ensure_ascii=False), error=True)
+        except WorkflowValidationError as exc:
+            return ToolResult(json.dumps({
+                "error": "static_gate", "message": str(exc),
+            }, ensure_ascii=False), error=True)
         origin = str(getattr(self.session, "session_id", "") or "")
-        if self._is_web_interface():
-            workflow = service.get_workflow(self.workspace_uuid, workflow_id)
-            if input_fields(workflow.inputs):
-                if service.is_workflow_running(self.workspace_uuid, workflow_id):
-                    return ToolResult(json.dumps({
-                        "error": "busy",
-                        "message": "工作流正在运行中，请等待当前运行结束",
-                    }, ensure_ascii=False), error=True)
-                # 与面板「运行」按钮一致：声明了输入项就弹运行表单请用户填写/确认，
-                # 模型提供的非密码值仅用于预填（不直接启动运行）
-                missing: list[str] = []
-                try:
-                    validate_run_inputs(workflow, values)
-                except WorkflowInputRequiredError as exc:
-                    missing = [m.get("key") for m in (exc.missing or [])
-                               if isinstance(m, dict) and m.get("key")]
-                return self._workflow_form_result(workflow, values, missing)
+        if self._is_web_interface() and input_fields(workflow.inputs):
+            existing = store.load_secrets(self.workspace_uuid, workflow_id)
+            missing: list[str] = []
+            try:
+                merge_form_input_values(workflow, existing, values or {})
+            except WorkflowInputRequiredError as exc:
+                missing = [m.get("key") for m in (exc.missing or [])
+                           if isinstance(m, dict) and m.get("key")]
+            except WorkflowValidationError as exc:
+                return ToolResult(f"Error: {exc}", error=True)
+            return self._workflow_form_result(workflow, values, missing)
         try:
             state = service.run_workflow(self.workspace_uuid, workflow_id,
                                          inputs=values, origin_session_id=origin)
         except WorkflowInputRequiredError as exc:
+            return self._missing_inputs_error(exc)
+        except service.WorkflowBusyError as exc:
             return ToolResult(json.dumps({
-                "error": "missing_inputs",
-                "message": str(exc),
-                "missing": exc.missing,
+                "error": "busy", "message": str(exc),
             }, ensure_ascii=False), error=True)
         return ToolResult(json.dumps({
             "ok": True, "status": "running",
             "workflow_id": workflow_id,
+            "workflow_run_id": state.workflow_run_id,
             "conversation_session_id": state.panel_session_id,
             "note": "运行在独立的工作流对话中；不要轮询，完成后会自动通知。",
         }, ensure_ascii=False), meta=self._link_meta(workflow_id, state.panel_session_id))
 
+    def _missing_inputs_error(self, exc: WorkflowInputRequiredError) -> ToolResult:
+        missing = list(exc.missing or [])
+        secret_missing = [
+            item for item in missing
+            if isinstance(item, dict)
+            and (item.get("secret") or item.get("kind") == "password")
+        ]
+        if secret_missing:
+            return ToolResult(json.dumps({
+                "error": "need_secure_input",
+                "message": "缺少必填敏感输入，请在 Web 界面打开该工作流运行表单填写"
+                           "（不会在聊天中收集密码）",
+                "secret_fields": [
+                    {"key": item.get("key"), "label": item.get("label")}
+                    for item in secret_missing
+                ],
+                "missing": missing,
+            }, ensure_ascii=False), error=True)
+        return ToolResult(json.dumps({
+            "error": "missing_inputs",
+            "message": str(exc),
+            "missing": missing,
+        }, ensure_ascii=False), error=True)
+
     def _workflow_form_result(self, workflow, values: dict | None,
                               missing: list[str]) -> ToolResult:
-        """Web 运行表单占位（Await kind=workflow_inputs）；密码不预填/不回显。"""
+        """Web 运行表单占位（Await kind=workflow_inputs）；敏感值不预填/不回显。"""
+        service, _store = _svc()
         props = (workflow.inputs.get("properties")
                  if isinstance(workflow.inputs, dict) else None)
         props = props if isinstance(props, dict) else {}
@@ -383,16 +622,30 @@ class WorkflowTool(Tool):
         if isinstance(values, dict):
             for field in input_fields(workflow.inputs):
                 key = field["key"]
-                # 密码不预填/不回显（模型若误传也不写进表单元数据）
-                if field.get("kind") == "password" or key not in values or key not in props:
+                if field.get("secret") or field.get("kind") == "password":
+                    continue
+                if key not in values or key not in props:
                     continue
                 initial[key] = values[key]
+        saved_keys = service.saved_secret_keys(self.workspace_uuid, workflow)
         payload = {
             "workflow_id": workflow.id,
             "workflow_name": workflow.name,
             "input_schema": workflow.inputs,
             "values": initial,
+            "saved_secret_keys": saved_keys,
             "missing": missing,
+            "steps": [
+                {
+                    "index": i,
+                    "name": step.name,
+                    "executor": step.executor,
+                    "requirement": step.requirement,
+                    "outputs": list(step.outputs),
+                    "timeout_seconds": step.timeout_seconds,
+                }
+                for i, step in enumerate(workflow.steps)
+            ],
         }
         return ToolResult(
             output="Waiting for workflow inputs...",
@@ -426,7 +679,7 @@ class WorkflowTool(Tool):
     def _run_step(self, workflow_id: str, step: Any) -> ToolResult:
         service, _store = _svc()
         if step is None or step == "":
-            return ToolResult("Error: run_step 需要 step（步骤序号或名称）", error=True)
+            return ToolResult("Error: run_step 需要 step（步骤序号/名称/id）", error=True)
         teen = self._teen_gate()
         if teen:
             return teen
@@ -435,8 +688,10 @@ class WorkflowTool(Tool):
             origin_session_id=str(getattr(self.session, "session_id", "") or ""))
         return ToolResult(json.dumps({
             "ok": True, "status": state.status,
+            "outcome": state.outcome,
+            "workflow_run_id": state.workflow_run_id,
             "conversation_session_id": state.panel_session_id,
-            "note": "只重跑了该步骤，下游步骤与汇总未重跑",
+            "note": "只重跑了该步骤，下游已有结果标为过期（outcome=partial 时需按需重跑）",
         }, ensure_ascii=False), meta=self._link_meta(workflow_id, state.panel_session_id))
 
     def _stop(self, workflow_id: str) -> ToolResult:
@@ -448,31 +703,44 @@ class WorkflowTool(Tool):
         return ToolResult(json.dumps({"ok": True, "stopped": stopped}, ensure_ascii=False))
 
     def _status(self, workflow_id: str, compact: bool = False) -> ToolResult:
-        service, store = _svc()
+        service, _store = _svc()
         workflow = service.get_workflow(self.workspace_uuid, workflow_id)
-        state = store.load_state(self.workspace_uuid, workflow_id)
+        state = service.get_state(self.workspace_uuid, workflow_id)
         items = []
         for index, step_def in enumerate(workflow.steps):
             state_step = state.items.get(step_def.id)
             item = {
                 "index": index,
+                "id": step_def.id,
                 "name": step_def.name,
                 "executor": step_def.executor,
+                **self._step_meta(workflow_id, workflow, step_def),
+                "outdated": bool(state_step.outdated) if state_step else False,
+                "run_id": state_step.run_id if state_step else "",
+                "run_dir": state_step.run_dir if state_step else "",
+                "result_path": state_step.result_path if state_step else "",
                 "status": state_step.status if state_step else "pending",
-                "artifact": state_step.artifact if state_step else "",
                 "duration_ms": state_step.duration_ms if state_step else 0,
                 "summary": (state_step.summary[:500] if state_step else ""),
                 "error": (state_step.error[:500] if state_step else ""),
+                "blocked_reason": (state_step.blocked_reason[:500] if state_step else ""),
             }
+            if state_step is not None:
+                result_info = self._result_info(state_step)
+                if result_info is not None:
+                    item["result"] = result_info
             if compact:
-                item.pop("summary")
+                item.pop("summary", None)
             items.append(item)
         return ToolResult(json.dumps({
             "status": state.status,
+            "outcome": state.outcome,
+            "workflow_run_id": state.workflow_run_id,
             "started_at": state.started_at,
             "finished_at": state.finished_at,
             "current_index": state.current_index,
             "conversation_session_id": state.panel_session_id,
+            "results_dir": state.results_dir,
             "run_inputs": dict(state.run_inputs),
             "items": items,
         }, ensure_ascii=False), meta=self._link_meta(workflow_id, state.panel_session_id))
@@ -516,7 +784,7 @@ class WorkflowTool(Tool):
             "ok": True,
             "workflow_id": workflow.id,
             "name": workflow.name,
-            "note": "已复制到你名下；后续修改请针对新工作流 id。",
+            "note": "已复制到你名下（脚本已复制但未注册，需重新 register；敏感输入需重新填写）。",
         }, ensure_ascii=False))
 
     def _delete(self, workflow_id: str) -> ToolResult:
@@ -527,7 +795,6 @@ class WorkflowTool(Tool):
         panel = self._panel_meta() or {}
         bound = str(panel.get("workflow_id") or "")
         service.delete_workflow(self.workspace_uuid, workflow_id)
-        # 只有删除的是当前面板绑定的工作流时才解绑，删除别的工作流不能弄丢当前会话。
         if bound and bound == workflow_id:
             session = self.session
             if session is not None and hasattr(session, "metadata"):
@@ -555,14 +822,9 @@ class WorkflowTool(Tool):
     def _panel_meta(self) -> dict | None:
         return self._meta_dict("workflow_panel")
 
-    def _results_meta(self) -> dict | None:
-        """旧结果会话绑定（已不再新建）：只开放运行类动作。"""
-        return self._meta_dict("run_results")
-
     def _teen_gate(self) -> ToolResult | None:
         """青少年模式写操作门（未开启或已解锁返回 None）。"""
         return self._gate().teen_workflow()
-
 
 
 def _diff(old, new) -> str:
@@ -587,4 +849,10 @@ def _diff(old, new) -> str:
         parts.append("要求已更新")
     if [s.sources for s in old.steps] != [s.sources for s in new.steps]:
         parts.append("数据来源已更新")
+    if [s.executor for s in old.steps] != [s.executor for s in new.steps]:
+        parts.append("执行器已更新")
+    if [s.outputs for s in old.steps] != [s.outputs for s in new.steps]:
+        parts.append("输出键已更新")
+    if [s.timeout_seconds for s in old.steps] != [s.timeout_seconds for s in new.steps]:
+        parts.append("超时已更新")
     return "；".join(parts) or "无变化"

@@ -960,7 +960,7 @@ async function loadSession(sessionId) {
         // 记录普通会话，切回「会话」模式时用于恢复
         {
             const metadata = session.metadata || {};
-            if (!metadata.workflow_panel && !metadata.run_results) {
+            if (!metadata.workflow_panel) {
                 _lastSessionModeSessionId = session.session_id;
             }
         }

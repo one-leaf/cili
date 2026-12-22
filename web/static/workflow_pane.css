@@ -39,6 +39,7 @@
 .wf-status-failed { color: var(--ms-danger, #dc2626); }
 .wf-status-stopped, .wf-status-pending { color: var(--text-secondary, #9ca3af); }
 .wf-status-interrupted { color: #d97706; }
+.wf-status-blocked { color: #d97706; }
 
 @keyframes wf-pulse {
     0%, 100% { opacity: 1; }
@@ -196,6 +197,81 @@
     flex-wrap: wrap;
     font-size: 11px;
     color: var(--text-secondary, #888);
+}
+
+.wf-card-summary {
+    margin-top: 4px;
+    font-size: 12px;
+    line-height: 1.45;
+    color: var(--text-color, inherit);
+    word-break: break-word;
+}
+
+.wf-card-error {
+    margin-top: 4px;
+    font-size: 12px;
+    line-height: 1.45;
+    color: var(--ms-danger, #dc2626);
+    word-break: break-word;
+}
+
+.wf-card-meta {
+    margin-top: 3px;
+    font-size: 11px;
+    color: var(--text-secondary, #777);
+    word-break: break-word;
+}
+
+.wf-card-path {
+    margin-top: 1px;
+    font-size: 10px;
+    color: var(--text-secondary, #999);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.wf-card-links {
+    margin-top: 3px;
+    font-size: 11px;
+    color: var(--text-secondary, #777);
+    word-break: break-word;
+}
+
+.wf-card-link {
+    color: var(--primary-color, #007bff);
+    text-decoration: none;
+    margin-right: 4px;
+}
+
+.wf-card-link:hover { text-decoration: underline; }
+
+.wf-exec-chip {
+    background: rgba(74, 144, 217, .14);
+    color: var(--primary-color, #007bff);
+}
+
+.wf-outdated {
+    background: rgba(217, 119, 6, .14);
+    color: #d97706;
+}
+
+.wf-saved-hint {
+    color: var(--ms-ok-fg, #15803d);
+}
+
+.wf-run-clear-row {
+    margin-top: 4px;
+}
+
+.wf-edit-row {
+    display: flex;
+    gap: 12px;
+}
+
+.wf-edit-row .wf-edit-field {
+    flex: 1;
+    min-width: 0;
 }
 
 .wf-chip {

@@ -44,6 +44,20 @@ class TestFileTools:
         assert not os.path.exists(
             os.path.join(test_workspace, ".cili/workflows/abcd1234/workflow.json"))
 
+    def test_write_blocks_workflow_script(self, tools, test_workspace):
+        """步骤脚本也必须走 workflow.update_script：直接写 script.py 被拒绝"""
+        from core.tools import get_tool_by_name
+
+        write_tool = get_tool_by_name(tools, "write")
+        result = write_tool.execute(
+            file_path=".cili/workflows/abcd1234/steps/s1/script.py",
+            content="print('x')",
+        )
+        assert result.error
+        assert "update_script" in result.output
+        assert not os.path.exists(
+            os.path.join(test_workspace, ".cili/workflows/abcd1234/steps/s1/script.py"))
+
     def test_edit_blocks_workflow_definition(self, tools):
         """edit 同样不允许改工作流定义文件"""
         from core.tools import get_tool_by_name
@@ -208,6 +222,7 @@ class TestPowerShellScriptEncoding:
 
     def test_write_ps1_adds_utf8_bom(self, tools, test_workspace):
         from pathlib import Path
+
         from core.tools import get_tool_by_name
 
         write_tool = get_tool_by_name(tools, "write")
@@ -221,6 +236,7 @@ class TestPowerShellScriptEncoding:
 
     def test_write_ps1_strips_leading_bom(self, tools, test_workspace):
         from pathlib import Path
+
         from core.tools import get_tool_by_name
 
         write_tool = get_tool_by_name(tools, "write")
@@ -236,6 +252,7 @@ class TestPowerShellScriptEncoding:
 
     def test_write_txt_keeps_no_bom(self, tools, test_workspace):
         from pathlib import Path
+
         from core.tools import get_tool_by_name
 
         write_tool = get_tool_by_name(tools, "write")
@@ -248,6 +265,7 @@ class TestPowerShellScriptEncoding:
 
     def test_edit_ps1_adds_bom(self, tools, test_workspace):
         from pathlib import Path
+
         from core.tools import get_tool_by_name
 
         path = Path(test_workspace) / "edit_script.ps1"
@@ -266,6 +284,7 @@ class TestPowerShellScriptEncoding:
 
     def test_edit_ps1_keeps_single_bom(self, tools, test_workspace):
         from pathlib import Path
+
         from core.tools import get_tool_by_name
 
         path = Path(test_workspace) / "edit_script_bom.ps1"

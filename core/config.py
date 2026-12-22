@@ -544,16 +544,14 @@ class Config:
         return (self.agents.get(role) or AgentConfig()).model or None
 
     def role_refs(self) -> dict[str, str]:
-        """角色名 → 模型引用；worker/lite/workflow 未配置时继承 master。"""
+        """角色名 → 模型引用；worker/lite 未配置时继承 master。"""
         master_ref = self.master_ref()
         worker_ref = self.explicit_role_model("worker") or master_ref
         lite_ref = self.explicit_role_model("lite") or master_ref
-        workflow_ref = self.explicit_role_model("workflow") or master_ref
         return {
             "master": master_ref,
             "worker": worker_ref if self._ref_enabled(worker_ref) else master_ref,
             "lite": lite_ref if self._ref_enabled(lite_ref) else master_ref,
-            "workflow": workflow_ref if self._ref_enabled(workflow_ref) else master_ref,
         }
 
     @property

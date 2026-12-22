@@ -3171,6 +3171,84 @@ html:not([data-theme="dark"]) .message.thinking {
     background-color: #ffffff;
 }
 
+.sa-wf-brief {
+    max-width: 260px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: #6b7280;
+    font-size: 11px;
+}
+
+[data-theme="dark"] .sa-wf-brief { color: #a1a1aa; }
+
+.sa-workflow-footer {
+    margin-top: 8px;
+}
+
+.sa-workflow-section {
+    font-size: 12px;
+    line-height: 1.5;
+    margin-bottom: 6px;
+    color: #374151;
+    word-break: break-word;
+}
+
+[data-theme="dark"] .sa-workflow-section { color: #d4d4d8; }
+
+.sa-workflow-section-title {
+    font-size: 11px;
+    color: #6b7280;
+    margin-bottom: 2px;
+}
+
+[data-theme="dark"] .sa-workflow-section-title { color: #a1a1aa; }
+
+.sa-wf-links,
+.sa-wf-artifacts {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.sa-wf-link {
+    color: #2563eb;
+    font-size: 12px;
+    text-decoration: none;
+    cursor: pointer;
+}
+
+.sa-wf-link:hover { text-decoration: underline; }
+
+.sa-wf-link-btn {
+    border: none;
+    background: transparent;
+    padding: 0;
+    font: inherit;
+}
+
+.sa-log,
+.sa-wf-outputs {
+    margin: 4px 0 0;
+    padding: 6px 8px;
+    max-height: 260px;
+    overflow: auto;
+    white-space: pre-wrap;
+    word-break: break-word;
+    background: #f8f9fa;
+    border: 1px solid #e1e4e8;
+    border-radius: 4px;
+    font-size: 11px;
+    line-height: 1.45;
+}
+
+[data-theme="dark"] .sa-log,
+[data-theme="dark"] .sa-wf-outputs {
+    background: #18181b;
+    border-color: #3f3f46;
+    color: #d4d4d8;
+}
+
 [data-theme="dark"] .sa-messages {
     background-color: #18181b;
     border-color: #3f3f46;

@@ -78,16 +78,6 @@ def test_worker_and_lite_prompt_shape():
     assert "## Budget Awareness" not in lite
 
 
-def test_workflow_does_not_name_unavailable_tools():
-    """workflow 只使用本会话可见的工具，不再点名 write/edit/bash 等。"""
-    prompt = _prompt("workflow")
-    assert "write/edit/bash" not in prompt
-    cfg = load_role("workflow")
-    for name in ("write", "edit", "bash", "python", "browser", "agent"):
-        assert name not in cfg.tools
-    assert "workflow_agent(step=N)" in prompt
-
-
 def test_prompt_budgets():
     """规则文本与工具/技能段保持在预算内。"""
     master = _prompt("master")
@@ -95,7 +85,7 @@ def test_prompt_budgets():
     assert "## Available Skills" in master
     assert "## Tools" in master
 
-    for role, limit in (("master", 4_000), ("worker", 3_500), ("lite", 1_500), ("workflow", 1_500)):
+    for role, limit in (("master", 4_000), ("worker", 3_500), ("lite", 1_500)):
         cfg = load_role(role)
         block = next(
             b for b in cfg.system_prompt["blocks"]

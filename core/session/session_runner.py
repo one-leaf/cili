@@ -649,7 +649,7 @@ class SessionRunner(BaseSessionRunner):
         """按会话切换 workflow 工具的 deferred 级别。
 
         普通 master 会话使用 deferred 工具（tool_search 后激活，运行类动作）；
-        工作流面板 / 旧结果会话绑定当前工作流，直接激活（编辑与运行高频调用）。
+        工作流面板会话绑定当前工作流，直接激活（编辑与运行高频调用）。
         工具实例由 master 角色白名单统一创建，这里不再增删实例。
         """
         if self.role != "master" or self._mode != "interactive":
@@ -657,10 +657,8 @@ class SessionRunner(BaseSessionRunner):
         if get_tool_by_name(self.tools, "workflow") is None:
             return
         metadata = getattr(getattr(self, "session", None), "metadata", None)
-        panel_bound = isinstance(metadata, dict) and (
-            isinstance(metadata.get("workflow_panel"), dict)
-            or isinstance(metadata.get("run_results"), dict)
-        )
+        panel_bound = isinstance(metadata, dict) and isinstance(
+            metadata.get("workflow_panel"), dict)
         changed = False
         if panel_bound:
             if "workflow" in self._deferred_names:

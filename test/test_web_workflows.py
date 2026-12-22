@@ -23,10 +23,10 @@ def call(coro):
 
 def test_crud_endpoints():
     created = call(routes_workflows.create_workflow(WS, {
-        "name": "路由工作流",
+        "version": 3, "name": "路由工作流",
         "steps": [
-            {"name": "一", "requirement": "做事", "sources": []},
-            {"name": "二", "requirement": "接着做", "sources": [0]},
+            {"name": "一", "requirement": "做事", "executor": "worker", "sources": []},
+            {"name": "二", "requirement": "接着做", "executor": "worker", "sources": [0]},
         ],
     }, ws_dir=ws_dir()))
     workflow_id = created["workflow"]["id"]
@@ -36,9 +36,9 @@ def test_crud_endpoints():
     assert detail["state"]["status"] == "idle"
 
     updated = call(routes_workflows.update_workflow(WS, workflow_id, {
-        "name": "改名",
+        "version": 3, "name": "改名",
         "steps": [
-            {"name": "一", "requirement": "做事", "sources": []},
+            {"name": "一", "requirement": "做事", "executor": "worker", "sources": []},
         ],
     }, ws_dir=ws_dir()))
     assert updated["workflow"]["name"] == "改名"
@@ -52,8 +52,8 @@ def test_crud_endpoints():
 
 def test_panel_session_is_the_only_conversation():
     workflow = service.create_workflow(WS, {
-        "name": "会话工作流",
-        "steps": [{"name": "一", "requirement": "做事", "sources": []}],
+        "version": 3, "name": "会话工作流",
+        "steps": [{"name": "一", "requirement": "做事", "executor": "worker", "sources": []}],
     })
     panel = call(routes_workflows.panel_session(WS, {"workflow_id": workflow.id}, ws_dir=ws_dir()))
     assert panel["session_id"]
@@ -70,8 +70,8 @@ def test_update_workflow_keeps_last_run_state():
     from core.workflows.model import StepState
 
     workflow = service.create_workflow(WS, {
-        "name": "保留状态",
-        "steps": [{"name": "一", "requirement": "做事", "sources": []}],
+        "version": 3, "name": "保留状态",
+        "steps": [{"name": "一", "requirement": "做事", "executor": "worker", "sources": []}],
     })
     state = store.load_state(WS, workflow.id)
     state.status = "failed"
@@ -83,10 +83,10 @@ def test_update_workflow_keeps_last_run_state():
     store.save_state(WS, workflow.id, state)
 
     service.update_workflow(WS, workflow.id, {
-        "name": "保留状态改",
+        "version": 3, "name": "保留状态改",
         "steps": [{
             "id": workflow.steps[0].id, "name": "一改",
-            "requirement": "做事 2", "sources": [],
+            "requirement": "做事 2", "executor": "worker", "sources": [],
         }],
     })
 
@@ -120,7 +120,7 @@ def test_legacy_unbound_panel_session_is_adopted():
         sessions_dir, "[工作流面板] 新建工作流",
         metadata={"hidden": True, "workflow_panel": {"workflow_id": ""}})
 
-    workflow = service.create_workflow(WS, {"name": "草稿", "steps": []})
+    workflow = service.create_workflow(WS, {"version": 3, "name": "草稿", "steps": []})
     state = store.load_state(WS, workflow.id)
     state.panel_session_id = ""
     store.save_state(WS, workflow.id, state)
@@ -131,7 +131,7 @@ def test_legacy_unbound_panel_session_is_adopted():
 
 
 def test_named_empty_workflow_is_not_reused_as_draft():
-    named = service.create_workflow(WS, {"name": "我的草稿", "steps": []})
+    named = service.create_workflow(WS, {"version": 3, "name": "我的草稿", "steps": []})
     draft = service.get_or_create_draft(WS)
     assert draft.id != named.id
 
@@ -140,8 +140,8 @@ def test_panel_session_of_deleted_workflow_is_reused():
     from core.workflows.sessions import ensure_panel_session
 
     workflow = service.create_workflow(WS, {
-        "name": "将被删除",
-        "steps": [{"name": "一", "requirement": "做事", "sources": []}],
+        "version": 3, "name": "将被删除",
+        "steps": [{"name": "一", "requirement": "做事", "executor": "worker", "sources": []}],
     })
     state = store.load_state(WS, workflow.id)
     state.panel_session_id = ""
@@ -150,7 +150,7 @@ def test_panel_session_of_deleted_workflow_is_reused():
     old_session_id = session.session_id
 
     service.delete_workflow(WS, workflow.id)
-    draft = service.create_workflow(WS, {"name": "未命名工作流", "steps": []})
+    draft = service.create_workflow(WS, {"version": 3, "name": "未命名工作流", "steps": []})
     draft_state = store.load_state(WS, draft.id)
     draft_state.panel_session_id = ""
     store.save_state(WS, draft.id, draft_state)
@@ -160,7 +160,7 @@ def test_panel_session_of_deleted_workflow_is_reused():
 
 
 def test_empty_draft_cannot_run():
-    workflow = service.create_workflow(WS, {"name": "未命名工作流", "steps": []})
+    workflow = service.create_workflow(WS, {"version": 3, "name": "未命名工作流", "steps": []})
     with pytest.raises(WorkflowValidationError):
         service.run_workflow(WS, workflow.id, {})
 
@@ -220,10 +220,10 @@ def test_step_execution_redacts_password_for_ui():
     from web.session_history import _step_session_execution, redact_workflow_secrets
 
     workflow = store.create_workflow(WS, {
-        "name": "脱敏",
+        "version": 3, "name": "脱敏",
         "inputs": {"type": "object", "properties": {
             "password": {"type": "string", "title": "登录密码"}}},
-        "steps": [{"name": "登录", "requirement": "登录", "sources": []}],
+        "steps": [{"name": "登录", "requirement": "登录", "executor": "worker", "sources": []}],
     })
     assert workflow.inputs["properties"]["password"]["format"] == "password"
     store.save_secrets(WS, workflow.id, {"password": "s3cret"})
@@ -252,20 +252,20 @@ def test_step_execution_redacts_password_for_ui():
     assert "s3cret" not in dumped
     assert "***" in dumped
 
-    # 旧数据兜底：secrets.json 不存在时从 state.run_inputs 取已标 password 字段的值
+    # secrets.json 为空时不再回退 state.run_inputs（v3 无旧明文兼容）
     store.save_secrets(WS, workflow.id, {})
     state = store.load_state(WS, workflow.id)
     state.run_inputs = {"password": "s3cret"}
     store.save_state(WS, workflow.id, state)
     redacted_old = redact_workflow_secrets(payload["messages"], WS, metadata)
-    assert "s3cret" not in json.dumps(redacted_old, ensure_ascii=False)
+    assert "s3cret" in json.dumps(redacted_old, ensure_ascii=False)
 
 
 def test_panel_session_is_reused_across_runs():
     from core.workflows.sessions import ensure_panel_session
     workflow = service.create_workflow(WS, {
-        "name": "唯一对话",
-        "steps": [{"name": "一", "requirement": "做事", "sources": []}],
+        "version": 3, "name": "唯一对话",
+        "steps": [{"name": "一", "requirement": "做事", "executor": "worker", "sources": []}],
     })
     first = ensure_panel_session(WS, workflow, store.load_state(WS, workflow.id))
     first.add_message("user", "第一次运行")
@@ -278,10 +278,10 @@ def test_panel_session_is_reused_across_runs():
 def test_run_requires_declared_inputs():
     from fastapi import HTTPException
     workflow = service.create_workflow(WS, {
-        "name": "需要单据号",
+        "version": 3, "name": "需要单据号",
         "inputs": {"type": "object", "properties": {
             "document_no": {"type": "string", "title": "单据号"}}, "required": ["document_no"]},
-        "steps": [{"name": "一", "requirement": "做事", "sources": []}],
+        "steps": [{"name": "一", "requirement": "做事", "executor": "worker", "sources": []}],
     })
     with pytest.raises(HTTPException) as exc:
         call(routes_workflows.run_workflow(
@@ -296,10 +296,10 @@ def test_service_run_validates_and_passes_inputs(monkeypatch):
     from core.workflows import runner as runner_mod
 
     workflow = service.create_workflow(WS, {
-        "name": "运行参数",
+        "version": 3, "name": "运行参数",
         "inputs": {"type": "object", "properties": {
             "document_no": {"type": "string", "title": "单据号"}}, "required": ["document_no"]},
-        "steps": [{"name": "一", "requirement": "做事", "sources": []}],
+        "steps": [{"name": "一", "requirement": "做事", "executor": "worker", "sources": []}],
     })
     captured = {}
 
@@ -318,8 +318,8 @@ def test_service_run_validates_and_passes_inputs(monkeypatch):
 
 def test_hidden_flag_roundtrip_and_update_preserves():
     created = call(routes_workflows.create_workflow(WS, {
-        "name": "隐藏工作流",
-        "steps": [{"name": "一", "requirement": "做事", "sources": []}],
+        "version": 3, "name": "隐藏工作流",
+        "steps": [{"name": "一", "requirement": "做事", "executor": "worker", "sources": []}],
     }, ws_dir=ws_dir()))
     workflow_id = created["workflow"]["id"]
     assert created["workflow"]["hidden"] is False
@@ -334,8 +334,8 @@ def test_hidden_flag_roundtrip_and_update_preserves():
 
     # 面板编辑（只提交定义字段，不带 hidden）不应重置隐藏状态
     call(routes_workflows.update_workflow(WS, workflow_id, {
-        "name": "隐藏工作流改",
-        "steps": [{"name": "一", "requirement": "做事", "sources": []}],
+        "version": 3, "name": "隐藏工作流改",
+        "steps": [{"name": "一", "requirement": "做事", "executor": "worker", "sources": []}],
     }, ws_dir=ws_dir()))
     detail = call(routes_workflows.get_workflow(WS, workflow_id, ws_dir=ws_dir()))
     assert detail["workflow"]["hidden"] is True
@@ -355,8 +355,8 @@ def test_owner_only_can_modify_and_others_can_fork():
     from core.workflows import service
 
     workflow = service.create_workflow(WS, {
-        "name": "归属工作流",
-        "steps": [{"name": "一", "requirement": "做事", "sources": []}],
+        "version": 3, "name": "归属工作流",
+        "steps": [{"name": "一", "requirement": "做事", "executor": "worker", "sources": []}],
     })
     assert is_mine(workflow.owner) is True
 
@@ -369,7 +369,7 @@ def test_owner_only_can_modify_and_others_can_fork():
 
     with pytest.raises(service.WorkflowForbiddenError):
         service.update_workflow(WS, workflow.id, {
-            "name": "改名", "steps": [],
+            "version": 3, "name": "改名", "steps": [],
         })
     with pytest.raises(service.WorkflowForbiddenError):
         service.delete_workflow(WS, workflow.id)
@@ -383,7 +383,7 @@ def test_owner_only_can_modify_and_others_can_fork():
     # 路由层把禁止修改映射成 403
     with pytest.raises(HTTPException) as excinfo:
         call(routes_workflows.update_workflow(WS, workflow.id, {
-            "name": "改名", "steps": [],
+            "version": 3, "name": "改名", "steps": [],
         }, ws_dir=ws_dir()))
     assert excinfo.value.status_code == 403
 
@@ -396,7 +396,7 @@ def test_draft_does_not_reuse_other_users_draft():
     from core.workflows import service
 
     draft = service.create_workflow(WS, {
-        "name": service.DRAFT_WORKFLOW_NAME, "description": "", "steps": [],
+        "version": 3, "name": service.DRAFT_WORKFLOW_NAME, "description": "", "steps": [],
     })
     draft.owner = {
         "owner_node_id": "other-node", "owner_node_name": "Other",
@@ -414,8 +414,8 @@ def test_create_ignores_spoofed_owner_and_copies_are_unique():
     from core.workflows import service
 
     workflow = service.create_workflow(WS, {
-        "name": "伪造归属",
-        "steps": [{"name": "一", "requirement": "做事", "sources": []}],
+        "version": 3, "name": "伪造归属",
+        "steps": [{"name": "一", "requirement": "做事", "executor": "worker", "sources": []}],
         "owner": {"owner_node_id": "other-node", "owner_user_id": "other-user"},
     })
     assert is_mine(workflow.owner) is True
@@ -425,3 +425,200 @@ def test_create_ignores_spoofed_owner_and_copies_are_unique():
     assert first.name.endswith("（副本）")
     assert second.name.endswith("（副本 2）")
     assert first.id != second.id
+
+
+def _script_detail_workflow():
+    workflow = service.create_workflow(WS, {
+        "version": 3, "name": "脚本详情",
+        "inputs": {
+            "type": "object",
+            "properties": {
+                "url": {"type": "string", "title": "网址"},
+                "pwd": {"type": "string", "format": "password", "title": "密码"},
+            },
+            "required": ["url"],
+        },
+        "steps": [{
+            "name": "采集", "requirement": "r", "executor": "script",
+            "outputs": ["answer"], "timeout_seconds": 30,
+        }],
+    })
+    return workflow
+
+
+def test_detail_exposes_script_fields_stats_result_and_saved_keys():
+    import json
+
+    from core.workflows.model import StepState
+    from core.ws.workspaces import get_workspace_cwd
+
+    workflow = _script_detail_workflow()
+    step = workflow.steps[0]
+    detail = call(routes_workflows.get_workflow(WS, workflow.id, ws_dir=ws_dir()))
+    wf_step = detail["workflow"]["steps"][0]
+    assert wf_step["script_path"] == (
+        f".cili/workflows/{workflow.id}/steps/{step.id}/script.py")
+    assert wf_step["stats"]["status"] == "unregistered"
+    assert [f["key"] for f in detail["input_fields"]] == ["url", "pwd"]
+    assert detail["input_fields"][1]["kind"] == "password"
+    assert detail["saved_secret_keys"] == []
+    assert detail["static_errors"]
+    assert detail["is_running"] is False
+
+    service.update_workflow_script(WS, workflow.id, 0, "print('ok')\n")
+    registered = service.register_workflow_scripts(WS, workflow.id)
+    assert registered[0]["status"] == "ok"
+    detail = call(routes_workflows.get_workflow(WS, workflow.id, ws_dir=ws_dir()))
+    assert detail["workflow"]["steps"][0]["stats"]["status"] == "ok"
+    assert detail["static_errors"] == []
+
+    store.save_secrets(WS, workflow.id, {"pwd": "S3CR3T-keep"})
+    detail = call(routes_workflows.get_workflow(WS, workflow.id, ws_dir=ws_dir()))
+    assert detail["saved_secret_keys"] == ["pwd"]
+
+    # 伪造一份含敏感值的步骤结果，验证详情/状态/列表接口都会脱敏
+    ws_root = Path(get_workspace_cwd(WS))
+    run_rel = f".cili/runtime/workflows/{workflow.id}/steps/{step.id}/runs/run_0001"
+    run_dir = ws_root / run_rel
+    run_dir.mkdir(parents=True, exist_ok=True)
+    artifact_rel = f"workflows/x-{workflow.id}/artifacts/rid1/out.txt"
+    (ws_root / artifact_rel).parent.mkdir(parents=True, exist_ok=True)
+    (ws_root / artifact_rel).write_text("ok", encoding="utf-8")
+    (run_dir / "result.json").write_text(json.dumps({
+        "status": "done",
+        "summary": "含敏感 S3CR3T-keep",
+        "answer": "答案 S3CR3T-keep",
+        "artifacts": [artifact_rel],
+    }, ensure_ascii=False), encoding="utf-8")
+    state = store.load_state(WS, workflow.id)
+    state.status = "completed"
+    state.outcome = "done"
+    state.workflow_run_id = "20260101_000000_abcd"
+    state.items[step.id] = StepState(
+        status="done", executor="script", run_id="run_0001", run_dir=run_rel,
+        result_path=f"{run_rel}/result.json", summary="含敏感 S3CR3T-keep",
+    )
+    store.save_state(WS, workflow.id, state)
+
+    detail = call(routes_workflows.get_workflow(WS, workflow.id, ws_dir=ws_dir()))
+    item = detail["state"]["items"][step.id]
+    assert item["executor"] == "script"
+    assert item["log_path"] == f"{run_rel}/log.txt"
+    assert item["meta_path"] == f"{run_rel}/meta.json"
+    assert item["result"]["outputs"] == {"answer": "答案 ***"}
+    assert item["result"]["artifacts"] == [artifact_rel]
+    assert item["result"]["summary"] == "含敏感 ***"
+    assert "S3CR3T-keep" not in json.dumps(detail, ensure_ascii=False)
+
+    state_payload = call(routes_workflows.get_state(WS, workflow.id, ws_dir=ws_dir()))
+    assert state_payload["state"]["items"][step.id]["result"]["summary"] == "含敏感 ***"
+    assert "S3CR3T-keep" not in json.dumps(state_payload, ensure_ascii=False)
+
+    listed = call(routes_workflows.list_workflows(WS, ws_dir=ws_dir()))
+    entry = next(i for i in listed["workflows"] if i["workflow"]["id"] == workflow.id)
+    assert entry["workflow"]["steps"][0]["script_path"].endswith("/script.py")
+    assert entry["workflow"]["steps"][0]["stats"]["status"] == "ok"
+    assert entry["saved_secret_keys"] == ["pwd"]
+    assert entry["state"]["outcome"] == "done"
+    assert entry["state"]["workflow_run_id"] == "20260101_000000_abcd"
+    assert entry["state"]["items"][step.id]["result"]["summary"] == "含敏感 ***"
+    assert "S3CR3T-keep" not in json.dumps(listed, ensure_ascii=False)
+
+
+def test_failed_step_hides_stale_result_file():
+    import json
+
+    from core.workflows.model import StepState
+    from core.ws.workspaces import get_workspace_cwd
+
+    workflow = _script_detail_workflow()
+    step = workflow.steps[0]
+    ws_root = Path(get_workspace_cwd(WS))
+    run_rel = f".cili/runtime/workflows/{workflow.id}/steps/{step.id}/runs/run_0001"
+    run_dir = ws_root / run_rel
+    run_dir.mkdir(parents=True, exist_ok=True)
+    (run_dir / "result.json").write_text(json.dumps({
+        "status": "done", "summary": "假成功", "answer": "x",
+    }, ensure_ascii=False), encoding="utf-8")
+    state = store.load_state(WS, workflow.id)
+    state.status = "failed"
+    state.outcome = "failed"
+    state.items[step.id] = StepState(
+        status="failed", executor="script", run_id="run_0001", run_dir=run_rel,
+        result_path=f"{run_rel}/result.json", error="脚本退出码 1",
+    )
+    store.save_state(WS, workflow.id, state)
+
+    detail = call(routes_workflows.get_workflow(
+        WS, workflow.id, ws_dir=ws_dir()))
+    item = detail["state"]["items"][step.id]
+    assert item["status"] == "failed"
+    assert "result" not in item
+
+
+def test_agent_step_stats_restore_iterations():
+    from core.workflows.model import StepState
+
+    workflow = service.create_workflow(WS, {
+        "version": 3, "name": "代理统计恢复",
+        "steps": [{"name": "一", "requirement": "r", "executor": "worker"}],
+    })
+    step = workflow.steps[0]
+    state = store.load_state(WS, workflow.id)
+    state.status = "completed"
+    state.outcome = "done"
+    state.items[step.id] = StepState(
+        status="done", executor="worker", run_id="run_0001",
+        iterations=4, summary="ok",
+    )
+    store.save_state(WS, workflow.id, state)
+    detail = call(routes_workflows.get_workflow(
+        WS, workflow.id, ws_dir=ws_dir()))
+    item = detail["state"]["items"][step.id]
+    assert item["stats"]["iterations"] == 4
+
+
+def test_run_endpoint_forwards_clear_secrets_and_maps_gate_errors(monkeypatch):
+    from types import SimpleNamespace
+
+    from fastapi import HTTPException
+
+    from core.workflows import runner as runner_mod
+    from core.workflows import service as service_mod
+
+    workflow = _script_detail_workflow()
+    captured = {}
+
+    def fake_run(ws, wid, inputs=None, origin_session_id="", clear_secrets=None):
+        captured.update(ws=ws, wid=wid, inputs=inputs,
+                        origin=origin_session_id, clear_secrets=clear_secrets)
+        return SimpleNamespace(status="running", outcome="partial",
+                               workflow_run_id="rid-1")
+
+    monkeypatch.setattr(service_mod, "run_workflow", fake_run)
+    result = call(routes_workflows.run_workflow(WS, workflow.id, {
+        "inputs": {"url": "https://x"},
+        "clear_secrets": ["pwd"],
+        "origin_session_id": "chat1",
+    }, ws_dir=ws_dir()))
+    assert result == {"ok": True, "status": "running", "outcome": "partial",
+                      "workflow_run_id": "rid-1"}
+    assert captured == {
+        "ws": WS, "wid": workflow.id, "inputs": {"url": "https://x"},
+        "origin": "chat1", "clear_secrets": ["pwd"],
+    }
+
+    # 静态门（未注册脚本）→ 400
+    monkeypatch.undo()
+    with pytest.raises(HTTPException) as exc:
+        call(routes_workflows.run_workflow(
+            WS, workflow.id, {"inputs": {"url": "https://x"}}, ws_dir=ws_dir()))
+    assert exc.value.status_code == 400
+    assert "register" in exc.value.detail
+
+    # 运行中 → 409
+    monkeypatch.setattr(runner_mod, "is_workflow_running", lambda *a, **k: True)
+    with pytest.raises(HTTPException) as exc:
+        call(routes_workflows.run_workflow(
+            WS, workflow.id, {"inputs": {"url": "https://x"}}, ws_dir=ws_dir()))
+    assert exc.value.status_code == 409

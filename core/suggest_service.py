@@ -51,7 +51,7 @@ class SuggestError(Exception):
     """建议生成失败（路由层转 503）。"""
 
 
-# ─── 工作流上下文（面板 / 运行结果会话）─────────────────────────────
+# ─── 工作流上下文（工作流面板会话）──────────────────────────────────
 
 
 def _workflow_context(runner) -> dict | None:
@@ -60,13 +60,9 @@ def _workflow_context(runner) -> dict | None:
     if not isinstance(meta, dict):
         return None
     panel = meta.get("workflow_panel")
-    results = meta.get("run_results")
-    if isinstance(panel, dict) and panel.get("workflow_id"):
-        kind, workflow_id = "panel", str(panel["workflow_id"])
-    elif isinstance(results, dict) and results.get("workflow_id"):
-        kind, workflow_id = "results", str(results["workflow_id"])
-    else:
+    if not isinstance(panel, dict) or not panel.get("workflow_id"):
         return None
+    workflow_id = str(panel["workflow_id"])
     try:
         from core.workflows import store
         workspace_uuid = getattr(runner, "workspace_uuid", "") or ""
@@ -77,22 +73,14 @@ def _workflow_context(runner) -> dict | None:
     except Exception:  # noqa: BLE001 —— 建议生成不因上下文读取失败而中断
         logger.debug("[suggest] 读取工作流上下文失败", exc_info=True)
         return None
-    return {"kind": kind, "workflow": workflow, "state": state}
+    return {"workflow": workflow, "state": state}
 
 
 def _workflow_fallback(ctx: dict) -> list[str]:
     """工作流会话的确定性兜底建议（LLM 生成失败时使用）。"""
-    workflow, state, kind = ctx["workflow"], ctx["state"], ctx["kind"]
+    workflow = ctx["workflow"]
     items: list[str] = []
-    if kind == "results":
-        items.append("重新运行整个工作流")
-        for index, step in enumerate(workflow.steps, 1):
-            item = state.items.get(step.id)
-            if item is not None and item.status == "failed":
-                items.append(f"只重跑第 {index} 步：{step.name}"[:_MAX_ITEM_CHARS])
-                break
-        items += ["把这次运行的结果文件发给我", "总结这次运行的问题"]
-    elif not workflow.steps:
+    if not workflow.steps:
         items += ["描述这个工作流要解决的问题", "把目标拆成 3–5 个步骤",
                   "说明每一步的输入和产物"]
     else:
@@ -369,18 +357,11 @@ def _instruction(is_empty: bool, exclude: list[str] | None = None,
         for index, step in enumerate(wf.steps, 1):
             item = st.items.get(step.id)
             steps.append(f"{index}.{step.name}（{item.status if item else 'pending'}）")
-        where = "运行结果" if workflow_ctx["kind"] == "results" else "工作流"
         lines.append(
-            f"当前是工作流「{wf.name}」的{where}对话（编辑与运行共用；运行状态：{st.status}）。"
+            f"当前是工作流「{wf.name}」的对话（编辑与运行共用；运行状态：{st.status}）。"
             + ("步骤：" + "；".join(steps) if steps else "")
         )
-        if workflow_ctx["kind"] == "results":
-            lines.append(
-                "建议围绕这次运行的可执行操作：重新运行整个工作流；只重跑某个步骤"
-                "（调用 workflow 的 run_step，结合步骤名，如「只重跑第 3 步：编排行程」）；"
-                "把结果文件发给我；总结失败原因或各步耗时。"
-            )
-        elif not wf.steps:
+        if not wf.steps:
             lines.append(
                 "这是空的工作流草稿：建议围绕描述目标、拆分 3–5 个步骤、"
                 "写明每一步的输入与产物；不要建议运行。"
@@ -388,7 +369,7 @@ def _instruction(is_empty: bool, exclude: list[str] | None = None,
         else:
             lines.append(
                 "建议围绕维护当前工作流：调整某步要求或执行器、增删步骤、"
-                "修改运行输入项、运行工作流。"
+                "修改运行输入项、运行工作流或只重跑某步（run_step）。"
             )
     if exclude:
         previous = "；".join(f"“{x}”" for x in exclude[:4])

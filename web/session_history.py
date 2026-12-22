@@ -16,7 +16,7 @@ from core.session.session import (
     SessionStore,
     is_ui_history_message,
 )
-from core.workflows.model import SECRET_MASK, input_fields
+from core.workflows.model import SECRET_MASK
 
 logger = logging.getLogger(__name__)
 
@@ -25,27 +25,12 @@ _UI_TOOL_RESULT_TRUNCATED_TOKENS = 2_000
 
 
 def _workflow_secret_values(workspace_uuid: str, workflow_id: str) -> list[str]:
-    """当前/最近一次工作流运行的真实敏感输入值（供只读 UI 视图脱敏）。"""
+    """当前工作流已保存的真实敏感输入值（供只读 UI 视图脱敏）。"""
     from core.workflows import store as workflow_store
-    secrets_map = {}
     try:
         secrets_map = workflow_store.load_secrets(workspace_uuid, workflow_id)
     except Exception:
         secrets_map = {}
-    if not secrets_map:
-        # 旧数据兜底：未标 format: password 的历史运行，真实值还在 state.run_inputs
-        try:
-            workflow = workflow_store.load_workflow(workspace_uuid, workflow_id)
-            state = workflow_store.load_state(workspace_uuid, workflow_id)
-            if workflow is not None and state is not None:
-                keys = {f["key"] for f in input_fields(workflow.inputs)
-                        if f.get("kind") == "password"}
-                secrets_map = {
-                    k: v for k, v in (state.run_inputs or {}).items()
-                    if k in keys and isinstance(v, str) and v and v != SECRET_MASK
-                }
-        except Exception:
-            secrets_map = {}
     out: list[str] = []
     for value in (secrets_map or {}).values():
         if isinstance(value, str) and value and value not in out:
@@ -70,8 +55,8 @@ def _redact_secret_strings(obj, secrets: list[str]):
 def redact_workflow_secrets(obj, workspace_uuid: str, metadata: dict | None):
     """按会话 metadata.workflow 绑定的工作流，把真实敏感值从 UI 视图抹成 ***。
 
-    步骤提示词必须把真实密码交给执行器（LLM 据此登录），步骤会话文件保留原值；
-    Web 历史 / 执行详情接口是只读展示面，只应出现掩码。
+    v3 起敏感输入值只注入脚本步骤的 stdin，不进入代理步骤/主会话；
+    Web 历史 / 执行详情 / 工作流接口仍按 secrets.json 做纵深脱敏。
     """
     if not workspace_uuid or not isinstance(metadata, dict):
         return obj

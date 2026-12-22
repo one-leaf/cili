@@ -736,15 +736,13 @@ class TestAnswerAskUserApprovalRoute:
 
         from web import routes_ask_user as routes
 
-        class _Registry:
-            @staticmethod
-            def get(key):
-                return runner
+        async def _fake_get_or_create(workspace_uuid, session_id):
+            return runner
 
         released = []
         from web.turn_runner import _run_turn_sync
 
-        monkeypatch.setattr(routes, "registry", _Registry())
+        monkeypatch.setattr(routes, "_get_or_create_runner", _fake_get_or_create)
         monkeypatch.setattr(routes, "_claim_session_run", lambda key: True)
         monkeypatch.setattr(routes, "_release_session_run", lambda key: released.append(key))
         # start_turn 被换成同步的 _run_turn_sync，认领释放发生在 turn_runner 内
@@ -961,6 +959,7 @@ class TestAnswerWorkflowFormRoute:
         from core.workflows.model import Workflow
 
         workflow = Workflow.from_dict({
+            "version": 3,
             "name": "表单路由工作流",
             "inputs": {
                 "type": "object",
@@ -970,7 +969,7 @@ class TestAnswerWorkflowFormRoute:
                 },
                 "required": ["document_no", "pwd"],
             },
-            "steps": [{"name": "一", "requirement": "做事", "sources": []}],
+            "steps": [{"name": "一", "requirement": "做事", "executor": "worker", "sources": []}],
         })
         tool_use_id = "call_wf_form"
         payload = {
@@ -1067,3 +1066,85 @@ class TestAnswerWorkflowFormRoute:
             helper._post(routes, routes.AnswerAskUserRequest(
                 tool_use_id=tool_use_id, inputs={"a": "b"}))
         assert exc.value.status_code == 400
+
+    def test_clear_secrets_without_inputs_rejected(self, tmp_path, monkeypatch):
+        from fastapi import HTTPException
+
+        from web import routes_ask_user as routes
+
+        sm, tool_use_id, workflow = self._session(tmp_path)
+        helper = TestAnswerAskUserApprovalRoute
+        runner, _store = helper._runner(sm, None)
+        helper._patch(monkeypatch, runner)
+        monkeypatch.setattr("core.workflows.service.get_workflow",
+                            lambda ws, wid: workflow)
+        with pytest.raises(HTTPException) as exc:
+            helper._post(routes, routes.AnswerAskUserRequest(
+                tool_use_id=tool_use_id, clear_secrets=["pwd"]))
+        assert exc.value.status_code == 400
+        assert runner.resume_calls == []
+
+    def test_clear_secrets_forwarded_on_submit(self, tmp_path, monkeypatch):
+        from types import SimpleNamespace
+
+        from core.workflows import service, store
+        from web import routes_ask_user as routes
+
+        sm, tool_use_id, workflow = self._session(tmp_path)
+        # 把密码改为可选，便于验证清除后不触发必填校验
+        workflow.inputs = {
+            **workflow.inputs,
+            "required": ["document_no"],
+        }
+        helper = TestAnswerAskUserApprovalRoute
+        runner, _store = helper._runner(sm, None)
+        helper._patch(monkeypatch, runner)
+        monkeypatch.setattr(service, "get_workflow", lambda ws, wid: workflow)
+        monkeypatch.setattr(store, "load_secrets",
+                            lambda ws, wid: {"pwd": "S3CR3T-old"})
+        calls = {}
+
+        def fake_run(ws, wid, inputs=None, origin_session_id="", clear_secrets=None):
+            calls.update(inputs=inputs, origin=origin_session_id,
+                         clear_secrets=clear_secrets)
+            return SimpleNamespace(panel_session_id="wfres-cleared")
+
+        monkeypatch.setattr(service, "run_workflow", fake_run)
+        resp = helper._post(routes, routes.AnswerAskUserRequest(
+            tool_use_id=tool_use_id, inputs={"document_no": "PO-1"},
+            clear_secrets=["pwd"]))
+        assert resp["accepted"] is True
+        assert calls == {
+            "inputs": {"document_no": "PO-1"},
+            "origin": "sess-approval",
+            "clear_secrets": ["pwd"],
+        }
+        block = sm.messages[1]["content"][0]
+        assert "PO-1" in block["content"]
+        assert "S3CR3T-old" not in block["content"]
+
+    def test_saved_secret_reused_on_submit(self, tmp_path, monkeypatch):
+        from core.workflows import service, store
+        from web import routes_ask_user as routes
+
+        sm, tool_use_id, workflow = self._session(tmp_path)
+        helper = TestAnswerAskUserApprovalRoute
+        runner, _store = helper._runner(sm, None)
+        helper._patch(monkeypatch, runner)
+        monkeypatch.setattr(service, "get_workflow", lambda ws, wid: workflow)
+        monkeypatch.setattr(store, "load_secrets",
+                            lambda ws, wid: {"pwd": "S3CR3T-old"})
+        calls = {}
+
+        def fake_run(ws, wid, inputs=None, origin_session_id=""):
+            calls.update(inputs=inputs, origin=origin_session_id)
+            return SimpleNamespace(panel_session_id="wfres2")
+
+        monkeypatch.setattr(service, "run_workflow", fake_run)
+        resp = helper._post(routes, routes.AnswerAskUserRequest(
+            tool_use_id=tool_use_id, inputs={"document_no": "PO-1"}))
+        assert resp["accepted"] is True
+        assert calls["inputs"] == {"document_no": "PO-1", "pwd": "S3CR3T-old"}
+        block = sm.messages[1]["content"][0]
+        assert "PO-1" in block["content"] and "***" in block["content"]
+        assert "S3CR3T-old" not in block["content"]
