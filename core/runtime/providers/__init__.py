@@ -22,6 +22,7 @@ def register_all(bus: HookBus) -> None:
         budget_phase,
         loop_guard,
         notifications,
+        time_context,
         user_queue,
     )
 
@@ -29,3 +30,4 @@ def register_all(bus: HookBus) -> None:
     budget_phase.register(bus)
     notifications.register(bus)
     user_queue.register(bus)
+    time_context.register(bus)

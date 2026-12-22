@@ -222,6 +222,8 @@ class ConversationStore:
                 continue
             if meta.get("summary") or meta.get("dynamic_context"):
                 continue
+            if meta.get("time_context"):
+                continue
             if msg.get("role") != "user":
                 continue
             content = msg.get("content", "")

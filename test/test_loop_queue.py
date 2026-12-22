@@ -54,7 +54,9 @@ class TestQueueDeliveryBoundaries:
 
         user_msgs = [
             m for m in runner.messages
-            if m["role"] == "user" and not (m.get("_meta") or {}).get("attachment")
+            if m["role"] == "user"
+            and not (m.get("_meta") or {}).get("attachment")
+            and not (m.get("_meta") or {}).get("time_context")
         ]
         assert [real_user_text(m) for m in user_msgs] == ["开始", "排队一\n\n排队二"]
         merged = user_msgs[-1]
@@ -82,7 +84,9 @@ class TestQueueDeliveryBoundaries:
 
         roles_contents = [
             (m["role"], real_user_text(m) if m["role"] == "user" else m["content"])
-            for m in runner.messages if m["role"] != "system"
+            for m in runner.messages
+            if m["role"] != "system"
+            and not (m.get("_meta") or {}).get("time_context")
         ]
         assert roles_contents == [
             ("user", "开始"),
@@ -102,7 +106,11 @@ class TestQueueDeliveryBoundaries:
         finally:
             turn_queue.remove_session(key)
 
-        assert [m["role"] for m in runner.messages if m["role"] != "system"] == ["user", "assistant"]
+        assert [
+            m["role"] for m in runner.messages
+            if m["role"] != "system"
+            and not (m.get("_meta") or {}).get("time_context")
+        ] == ["user", "assistant"]
 
     def test_on_user_message_sink_gets_batch_payload(self, runner):
         key = _key(runner)

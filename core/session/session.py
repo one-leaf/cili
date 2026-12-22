@@ -153,7 +153,7 @@ USER_TEXT_SKIP_META = (
     "summary", "error_notice", "background_notification",
     "loop_warning", "context_warning", "budget",
     "attachment", "separate", "dynamic_context", "agent_wrapup",
-    "mode_change", "approval_change", "todo_stale",
+    "mode_change", "approval_change", "todo_stale", "time_context",
 )
 
 # 权限/轮次判定额外排除的锚点类消息（pinned 任务、fork/handoff 交接）。
@@ -664,6 +664,8 @@ def is_ui_history_message(msg: dict) -> bool:
     if meta.get("summary") or meta.get("compaction_event"):
         return False
     if meta.get("dynamic_context") or meta.get("agent_wrapup"):
+        return False
+    if meta.get("time_context"):
         return False
     return True
 

@@ -93,7 +93,10 @@ def _step_session_execution(exec_id: str, sessions_dir: Path) -> dict | None:
     step_meta = meta.get("workflow") or meta.get("task")
     if not isinstance(step_meta, dict):
         return None
-    messages = step_session.get_valid_messages()
+    messages = [
+        m for m in step_session.get_valid_messages()
+        if not (m.get("_meta") or {}).get("time_context")
+    ]
     start = -1
     for index, message in enumerate(messages):
         if message.get("role") == "user" and _is_workflow_step_prompt(message):

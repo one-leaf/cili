@@ -91,6 +91,7 @@ PRE_STEP_LOOP_GUARD = 10       # 循环重复检测：先于一切注入
 PRE_STEP_BUDGET = 20           # 额度预警
 PRE_STEP_NOTIFICATIONS = 30    # 跨会话后台通知
 PRE_STEP_USER_QUEUE = 40       # 排队用户消息投递
+PRE_STEP_TIME_CONTEXT = 45     # 时间上下文读数（在通知/排队消息之后）
 PRE_STEP_DEFAULT = 50
 
 

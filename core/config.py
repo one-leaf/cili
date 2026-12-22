@@ -264,6 +264,7 @@ class SystemConfig:
     max_concurrent_agents: int = 2  # 同时运行的后台子代理上限（范围 1-10）
     access_token: str = ""  # 访问令牌：非 localhost 绑定且未配置时拒绝启动；配置后 Web 请求需携带
     parallel_tools: bool = True  # 工具批内并行：无依赖的纯读工具（concurrency_safe）同一回合并行执行
+    time_context_interval_seconds: int = 600  # 时间上下文读数最小间隔（秒）；0 = 每个符合条件的步都注入
 
     @classmethod
     def from_dict(cls, data: dict) -> "SystemConfig":
@@ -281,6 +282,9 @@ class SystemConfig:
             max_concurrent_agents=max_concurrent_agents,
             access_token=data.get("access_token", ""),
             parallel_tools=bool(data.get("parallel_tools", True)),
+            time_context_interval_seconds=coerce_int(
+                data.get("time_context_interval_seconds"), 600, minimum=0
+            ),
         )
 
     def to_dict(self) -> dict:
@@ -295,6 +299,7 @@ class SystemConfig:
             "max_concurrent_agents": self.max_concurrent_agents,
             "access_token": self.access_token,
             "parallel_tools": self.parallel_tools,
+            "time_context_interval_seconds": self.time_context_interval_seconds,
         }
 
 

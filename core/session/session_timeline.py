@@ -177,7 +177,7 @@ def build_timeline(session_dir: Path | str) -> dict[str, Any]:
         if role == "user":
             # 动态注入 / 附件 / 收尾提示不是用户输入，不出节点
             if any(msg_meta.get(key) for key in
-                   ("dynamic_context", "attachment", "separate", "agent_wrapup")):
+                   ("dynamic_context", "attachment", "separate", "agent_wrapup", "time_context")):
                 continue
             # 首条 user 里的 baseline / 项目指令 block 不算用户输入
             text = real_user_text(msg)

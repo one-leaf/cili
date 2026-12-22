@@ -36,7 +36,7 @@ LINE_META_KEYS = (
     "injected_blocks", "user_layer_blocks", "real_input_block", "summary_block",
     "attachment", "separate", "agent_wrapup", "context_warning",
     "loop_warning", "budget", "mode_change", "approval_change", "todo_stale",
-    "background_notification",
+    "background_notification", "time_context",
 )
 
 
