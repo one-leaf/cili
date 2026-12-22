@@ -5168,6 +5168,143 @@ details.p-headers-panel .p-headers {
     color: var(--error-color);
 }
 
+/* ─── 关于工作流 ─────────────────────────────────────────── */
+.workflow-about-modal {
+    width: min(700px, 92vw);
+    max-height: 82vh;
+}
+.workflow-about-body {
+    padding: 16px 20px 20px;
+}
+.wf-about-section {
+    padding: 12px 0 2px;
+}
+.wf-about-section + .wf-about-section {
+    border-top: 1px solid var(--border-color);
+    margin-top: 12px;
+}
+.wf-about-section h3 {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text-light);
+    margin: 0 0 8px;
+}
+.wf-about-grid {
+    display: grid;
+    grid-template-columns: max-content minmax(0, 1fr);
+    gap: 6px 14px;
+    align-items: start;
+    font-size: 13px;
+}
+.wf-about-k {
+    color: var(--text-light);
+    font-size: 12px;
+    white-space: nowrap;
+    padding-top: 1px;
+}
+.wf-about-v {
+    min-width: 0;
+    overflow-wrap: anywhere;
+    line-height: 1.5;
+}
+.wf-about-v code,
+.wf-about-step-meta code {
+    font-size: 12px;
+    padding: 1px 5px;
+    border-radius: 4px;
+    background: var(--code-bg);
+}
+.wf-about-muted {
+    color: var(--text-light);
+    font-size: 12px;
+}
+.wf-about-saved {
+    margin-top: 4px;
+}
+.wf-about-ok {
+    color: #15803d;
+    font-size: 12px;
+}
+.wf-about-errors {
+    margin: 0;
+    padding-left: 18px;
+    color: var(--error-color);
+    font-size: 12px;
+    line-height: 1.5;
+}
+.wf-about-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+.wf-about-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    border: 1px solid var(--border-color);
+    border-radius: 10px;
+    padding: 1px 8px;
+    font-size: 12px;
+    color: var(--text-secondary);
+    width: auto;
+}
+.wf-about-chip code {
+    border: 0;
+    background: transparent;
+    padding: 0;
+    color: var(--text-light);
+}
+.wf-about-steps {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+.wf-about-step {
+    border: 1px solid var(--border-color);
+    border-radius: 6px;
+    padding: 6px 10px;
+}
+.wf-about-step-head {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    font-size: 13px;
+}
+.wf-about-step-idx {
+    color: var(--text-light);
+    font-size: 12px;
+    min-width: 16px;
+}
+.wf-about-step-name {
+    font-weight: 600;
+}
+.wf-about-tag {
+    font-size: 11px;
+    border: 1px solid var(--border-color);
+    border-radius: 8px;
+    padding: 0 6px;
+    color: var(--text-light);
+}
+.wf-about-step-state {
+    margin-left: auto;
+    font-size: 12px;
+    color: var(--text-light);
+}
+.wf-about-step-meta {
+    margin-top: 3px;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    font-size: 11px;
+    color: var(--text-light);
+}
+.wf-about-copy {
+    padding: 1px 7px;
+    font-size: 11px;
+}
+[data-theme="dark"] .wf-about-ok { color: #4ade80; }
+
 /* ═══════════════════════════════════════════════════════════════════
    设置弹窗统一改造（模型列表 / Agents / 系统参数 / 权限 / MCP /
    QQ / 微信 / 青少年模式 / 关于）

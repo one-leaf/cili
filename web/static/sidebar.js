@@ -519,6 +519,8 @@ function toggleWorkflowItemMenu(entry, btn) {
         : `<div class="session-dropdown-item" data-wf-action="hide">${entry.hidden ? MENU_ICONS.show : MENU_ICONS.hide}<span>${hideLabel}</span></div>
            <div class="session-dropdown-item" data-wf-action="delete">${MENU_ICONS.delete}<span>删除工作流</span></div>`;
     dropdown.innerHTML = `
+        <div class="session-dropdown-item" data-wf-action="about">${MENU_ICONS.about}<span>关于工作流</span></div>
+        <div class="session-dropdown-sep" role="separator"></div>
         ${ownItems}
         <div class="session-dropdown-item" data-wf-action="fork">${MENU_ICONS.fork}<span>复制工作流</span></div>
         <div class="session-dropdown-item" data-wf-action="export">${MENU_ICONS.export}<span>导出工作流</span></div>
@@ -529,6 +531,10 @@ function toggleWorkflowItemMenu(entry, btn) {
             e.stopPropagation();
             const action = item.dataset.wfAction;
             dropdown.remove();
+            if (action === 'about') {
+                if (window.WorkflowAbout) window.WorkflowAbout.open(entry.id);
+                return;
+            }
             if (!window.WorkflowPane) return;
             if (action === 'hide') WorkflowPane.setHidden(entry.id, !entry.hidden);
             else if (action === 'fork') WorkflowPane.forkWorkflow(entry.id);
