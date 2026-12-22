@@ -238,7 +238,7 @@ class BrowserSelectOptionTool(BrowserActionTool):
         "label": {"type": "string", "description": "Visible option label."},
         "tab_index": TAB,
         "frame": FRAME,
-    }, ("target", "values"))
+    }, ("target",))
 
     def execute(self, target: str, values: list[str] | None = None,
                 element: str | None = None, value: str | None = None,

@@ -130,6 +130,12 @@ class TestWrapperMapping:
             label=None, tab_index=1, frame=None,
         )
         tool._actions.reset_mock()
+        tool.execute(target="e1", label="Two")
+        tool._actions.execute.assert_called_once_with(
+            action="select_option", ref="e1", value=None,
+            label="Two", tab_index=None, frame=None,
+        )
+        tool._actions.reset_mock()
         assert tool.execute(target="e1").error
         tool._actions.execute.assert_not_called()
 
@@ -482,7 +488,7 @@ class TestToolSchemas:
         assert BrowserNavigateTool.parameters["required"] == ["url"]
         assert BrowserTypeTool.parameters["required"] == ["target", "text"]
         assert BrowserObserveTool.parameters["required"] == ["kind"]
-        assert BrowserSelectOptionTool.parameters["required"] == ["target", "values"]
+        assert BrowserSelectOptionTool.parameters["required"] == ["target"]
         assert BrowserDragTool.parameters["required"] == ["startTarget", "endTarget"]
         assert BrowserHandleDialogTool.parameters["required"] == ["accept"]
         assert BrowserResizeTool.parameters["required"] == ["width", "height"]

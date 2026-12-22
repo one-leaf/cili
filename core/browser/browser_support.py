@@ -219,6 +219,22 @@ def _capture_failed_request(buf: deque, req) -> None:
         pass
 
 
+def _capture_finished_request(buf: deque, req) -> None:
+    """requestfinished 时补写该请求条目的完整 timing（responseEnd 完成后才有值）。"""
+    try:
+        timing = dict(req.timing)
+    except Exception:  # noqa: BLE001
+        return
+    try:
+        for entry in reversed(buf):
+            if entry.get("_req") is req:
+                entry["timing"] = timing
+                entry.pop("_req", None)
+                break
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def _url_matches(url: str, pattern: str) -> bool:
     try:
         return re.search(pattern, url, re.IGNORECASE) is not None

@@ -35,6 +35,7 @@ from .browser_support import (
     WS_BUFFER_MAXLEN,
     RefNotActionable,
     _capture_failed_request,
+    _capture_finished_request,
     _int_or_zero,
     _on_ws_frame,
     _redirect_chain,
@@ -140,6 +141,7 @@ class BrowserPageOpsMixin:
             page.on("console", _on_console)
             page.on("pageerror", _on_page_error)
             page.on("response", lambda resp: self._capture_response(request_buf, resp))
+            page.on("requestfinished", lambda req: _capture_finished_request(request_buf, req))
             page.on("requestfailed", lambda req: _capture_failed_request(request_buf, req))
             page.on("websocket", _on_websocket)
             page.on("dialog", lambda dlg: self._handle_dialog(tab_index, dlg))
@@ -212,6 +214,8 @@ class BrowserPageOpsMixin:
                 entry["timing"] = dict(req.timing)
             except Exception:
                 pass
+            # response 事件时 responseEnd 还是 -1，留引用等 requestfinished 补写。
+            entry["_req"] = req
             try:
                 entry["redirect_chain"] = _redirect_chain(req)
             except Exception:

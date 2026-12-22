@@ -8,6 +8,7 @@ from unittest.mock import MagicMock, patch
 
 from core.browser.browser_service import (
     _capture_failed_request,
+    _capture_finished_request,
     _log_route,
     _route_logged,
 )
@@ -125,6 +126,24 @@ class TestNetworkCapture:
         assert "body_text" not in entry
         assert entry["_resp"] is resp
         assert entry["ts"] > 0
+
+    def test_capture_finished_request_updates_timing(self):
+        """response 事件时 responseEnd 是 -1，requestfinished 时补写完整 timing。"""
+        service = _service()
+        buf = deque()
+        resp = MagicMock()
+        req = resp.request
+        req.timing = {"startTime": 0, "responseStart": 1.0, "responseEnd": -1}
+        resp.url = "https://x/api"
+        resp.status = 200
+        resp.headers = {}
+        service._capture_response(buf, resp)
+        assert buf[0]["timing"]["responseEnd"] == -1
+        assert buf[0]["_req"] is req
+        req.timing = {"startTime": 0, "responseStart": 1.0, "responseEnd": 42.0}
+        _capture_finished_request(buf, req)
+        assert buf[0]["timing"]["responseEnd"] == 42.0
+        assert "_req" not in buf[0]
 
     def test_capture_failed_request(self):
         buf = deque()
@@ -255,6 +274,18 @@ class TestListenersRegistration:
         page.route.assert_not_called()
         assert "filechooser" in handlers
         assert "framenavigated" in handlers
+        assert "requestfinished" in handlers
+        # 回调接线：response 入缓冲，requestfinished 补写 timing
+        resp = MagicMock()
+        resp.request.timing = {"responseStart": 1.0, "responseEnd": -1}
+        resp.url = "https://x/api"
+        resp.status = 200
+        resp.headers = {}
+        handlers["response"][0](resp)
+        resp.request.timing = {"responseStart": 1.0, "responseEnd": 9.0}
+        handlers["requestfinished"][0](resp.request)
+        entry = service._request_buffers[1][0]
+        assert entry["timing"]["responseEnd"] == 9.0
 
     def test_dialog_response_queue_is_consumed(self):
         service = _service()
