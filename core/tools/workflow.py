@@ -331,6 +331,8 @@ class WorkflowTool(Tool):
     def _result_info(self, state_step) -> dict[str, Any] | None:
         if state_step is None or not state_step.result_path:
             return None
+        if str(getattr(state_step, "status", "") or "") not in ("done", "blocked"):
+            return None
         from pathlib import Path
 
         from core.workflows.result_contract import (
@@ -371,8 +373,11 @@ class WorkflowTool(Tool):
         }
         item["executor"] = step_def.executor
         if state_step is not None:
-            item["stats"] = rt.summarize_stats(
+            stats = rt.summarize_stats(
                 self.workspace_uuid, workflow, step_def)
+            if step_def.executor != "script":
+                stats["iterations"] = int(state_step.iterations or 0)
+            item["stats"] = stats
             result_info = self._result_info(state_step)
             if result_info is not None:
                 item["result"] = result_info

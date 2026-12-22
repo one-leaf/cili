@@ -284,6 +284,36 @@ def test_register_requires_scripts_exist_and_valid_syntax():
     assert bad.is_error and "语法错误" in bad.output
 
 
+def test_get_and_status_hide_result_for_failed_step():
+    wf = _script_workflow()
+    tool = make_tool(panel_session(wf.id))
+    step = wf.steps[0]
+    ws_root = store.workflow_dir(WS, wf.id).parents[2]
+    run_id, run_dir = rt.allocate_run_dir(WS, wf.id, step.id)
+    result_path = run_dir / "result.json"
+    result_path.write_text(json.dumps({
+        "status": "done", "summary": "假成功", "answer": 1, "artifacts": [],
+        "generated_at": "2026-12-22 10:00:00",
+    }, ensure_ascii=False), encoding="utf-8")
+    state = store.load_state(WS, wf.id)
+    state.status = "failed"
+    state.outcome = "failed"
+    state.items[step.id] = StepState(
+        status="failed", run_id=run_id,
+        run_dir=run_dir.relative_to(ws_root).as_posix(),
+        result_path=result_path.relative_to(ws_root).as_posix(),
+        executor="script", error="脚本退出码 1",
+    )
+    store.save_state(WS, wf.id, state)
+
+    payload = json.loads(tool.execute(action="get", workflow_id=wf.id).output)
+    item = payload["state"]["items"][step.id]
+    assert item["status"] == "failed"
+    assert "result" not in item
+    status = json.loads(tool.execute(action="status", workflow_id=wf.id).output)
+    assert "result" not in status["items"][0]
+
+
 def test_get_and_status_report_stats_result_and_outdated():
     wf = _script_workflow()
     tool = make_tool(panel_session(wf.id))
