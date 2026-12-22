@@ -13,6 +13,10 @@ from core.session.session import session_key
 from core.session.session_owner import is_mine, owner_label
 from core.teen.teen_mode import get_teen_mode
 from core.turn.turn_dispatch import PreparedTurn
+from core.workflows.sessions import (
+    PANEL_WORKFLOW_MISSING_MESSAGE,
+    panel_workflow_missing,
+)
 from web.deps import (
     _claim_session_run,
     _get_or_create_runner,
@@ -48,6 +52,10 @@ async def answer_ask_user(workspace_uuid: str, session_id: str, request: AnswerA
         raise HTTPException(
             status_code=403,
             detail=f"这是 {owner_label(meta) or '其他节点'} 的会话；请先创建副本再操作",
+        )
+    if panel_workflow_missing(workspace_uuid, meta):
+        raise HTTPException(
+            status_code=409, detail=PANEL_WORKFLOW_MISSING_MESSAGE,
         )
 
     # 与 send_message 相同的原子认领，防止两个请求并发 resume 同一 runner

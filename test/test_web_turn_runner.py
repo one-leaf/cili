@@ -113,6 +113,35 @@ def test_error_publishes_error_and_turn_complete(monkeypatch):
     assert any(e["type"] == "turn_complete" for e in events)
 
 
+def test_stale_panel_turn_is_blocked_before_execute(monkeypatch):
+    """面板会话绑定的工作流不存在时不进入 LLM 回合，只发错误并收尾。"""
+    key = "ws-stale:sess-stale"
+    runner = _runner(workspace_uuid="ws-stale", session_id="sess-stale")
+    runner.session.metadata = {"workflow_panel": {"workflow_id": "deadbeef"}}
+    executed, released = [], []
+    monkeypatch.setattr(turn_runner, "execute_turn",
+                        lambda *a, **k: executed.append(1))
+    monkeypatch.setattr(turn_runner, "_release_session_run", released.append)
+    bus = get_event_bus()
+    q: queue.Queue = queue.Queue()
+    bus.subscribe(q, "ws-stale", "sess-stale")
+    try:
+        async def run():
+            task = turn_runner.start_turn(
+                runner, SimpleNamespace(runner=runner), key)
+            await task
+        asyncio.run(run())
+        events = _drain(q)
+    finally:
+        bus.unsubscribe(q)
+
+    assert executed == []
+    assert any(e["type"] == "error"
+               and "请点击新建工作流" in e["content"] for e in events)
+    assert any(e["type"] == "turn_complete" for e in events)
+    assert released == [key]
+
+
 def test_pump_runs_queued_batch_and_releases_claim(monkeypatch):
     """泵队列：取批、执行、释放认领，并把投递事件发给 default_sink。"""
     key = "ws-pump:sess-pump"

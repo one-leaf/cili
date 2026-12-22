@@ -965,7 +965,7 @@ async function loadSession(sessionId) {
             }
         }
         if (window.WorkflowPane && typeof WorkflowPane.openForSession === 'function') {
-            try { WorkflowPane.openForSession(session); } catch (e) { console.warn('WorkflowPane open failed', e); }
+            try { await WorkflowPane.openForSession(session); } catch (e) { console.warn('WorkflowPane open failed', e); }
         }
         // 记录已加载的消息偏移量（从末尾算起）
         currentSessionLoadedOffset = session.messages.length;
@@ -981,10 +981,9 @@ async function loadSession(sessionId) {
         // 事件流按工作区订阅（已连接则保持），切换会话不重建连接
         connectEventSource();
 
-        // 输入框常开：运行中不再禁用，由按钮状态与队列条表达（设计 §5.7.1）
+        // 输入状态统一由 updateComposerButtons 决定（没有可用工作流时保持禁用）
         isSending = false;
         isStopping = false;
-        chatInput.disabled = false;
 
         // Check if agent is running for this session（同时取队列快照）
         const statusResponse = await fetch(`/api/workspaces/${currentWorkspace.uuid}/sessions/${sessionId}/status`);

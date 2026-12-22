@@ -21,6 +21,10 @@ from core.event_bus import get_event_bus
 from core.stream_executor import get_stream_executor
 from core.turn.turn_dispatch import PreparedTurn, execute_turn
 from core.turn.turn_queue import QueuedTurn, merge_queued_turns, turn_queue
+from core.workflows.sessions import (
+    PANEL_WORKFLOW_MISSING_MESSAGE,
+    panel_workflow_missing,
+)
 from web.deps import _claim_session_run, _release_session_run, registry
 
 logger = logging.getLogger(__name__)
@@ -95,6 +99,11 @@ def _run_turn_sync(
             on_error(message)
 
     try:
+        if panel_workflow_missing(
+                getattr(runner, "workspace_uuid", "") or "",
+                getattr(getattr(runner, "session", None), "metadata", None)):
+            _publish_error(runner, PANEL_WORKFLOW_MISSING_MESSAGE)
+            return
         if set_iface is not None:
             set_iface(interface)
         execute_turn(

@@ -163,11 +163,15 @@ def public_state_dict(
     return data
 
 
-def _assert_owner(workflow: Workflow) -> None:
-    if is_mine(workflow.owner) is False:
-        owner = owner_label(workflow.owner) or "其他节点"
+def _assert_owner_metadata(owner: dict[str, Any] | None) -> None:
+    if is_mine(owner) is False:
+        label = owner_label(owner) or "其他节点"
         raise WorkflowForbiddenError(
-            f"这是 {owner} 创建的工作流，不能修改；可以先复制一份再改")
+            f"这是 {label} 创建的工作流，不能修改；可以先复制一份再改")
+
+
+def _assert_owner(workflow: Workflow) -> None:
+    _assert_owner_metadata(workflow.owner)
 
 
 def _publish_changed(workspace_uuid: str, workflow_id: str, action: str) -> None:
@@ -180,11 +184,20 @@ def _publish_changed(workspace_uuid: str, workflow_id: str, action: str) -> None
     })
 
 
+def _publish_files_changed(workspace_uuid: str, session_id: str = "") -> None:
+    get_event_bus().publish({
+        "type": "files_changed",
+        "workspace_uuid": workspace_uuid,
+        "session_id": session_id,
+        "tool": "workflow",
+    })
+
+
 def list_workflows(workspace_uuid: str = "") -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     for item in store.list_workflows(workspace_uuid):
         workflow_id = str(item["workflow"].get("id") or "")
-        workflow = store.load_workflow(workspace_uuid, workflow_id)
+        workflow = store.load_workflow(workspace_uuid, workflow_id, warn=False)
         if workflow is None:
             continue
         state = store.load_state(workspace_uuid, workflow_id)
@@ -201,7 +214,7 @@ def list_workflows(workspace_uuid: str = "") -> list[dict[str, Any]]:
 
 
 def get_workflow(workspace_uuid: str, workflow_id: str) -> Workflow:
-    workflow = store.load_workflow(workspace_uuid, workflow_id)
+    workflow = store.load_workflow(workspace_uuid, workflow_id, warn=False)
     if workflow is None:
         if is_short_id(workflow_id) and store.workflow_path(workspace_uuid, workflow_id).exists():
             raise WorkflowValidationError(
@@ -382,14 +395,26 @@ def set_hidden(workspace_uuid: str, workflow_id: str, hidden: bool) -> Workflow:
     return workflow
 
 
-def delete_workflow(workspace_uuid: str, workflow_id: str) -> None:
-    _assert_owner(get_workflow(workspace_uuid, workflow_id))
+def delete_workflow(workspace_uuid: str, workflow_id: str,
+                    *, keep_session_id: str = "") -> None:
+    workflow = store.load_workflow(workspace_uuid, workflow_id, warn=False)
+    if workflow is not None:
+        _assert_owner(workflow)
+    else:
+        # 旧版/损坏定义也必须可彻底删除：归属取原始 JSON，未归属旧数据放行
+        raw = store.read_raw_workflow(workspace_uuid, workflow_id)
+        owner = raw.get("owner")
+        _assert_owner_metadata(owner if isinstance(owner, dict) else None)
     if runner_mod.is_workflow_running(workspace_uuid, workflow_id):
         raise WorkflowBusyError("工作流正在运行，无法删除")
     with store.store_lock():
         if not store.delete_workflow(workspace_uuid, workflow_id):
             raise WorkflowNotFoundError("工作流不存在")
+    from core.workflows.sessions import purge_workflow_sessions
+    purge_workflow_sessions(
+        workspace_uuid, workflow_id, keep_session_id=keep_session_id)
     _publish_changed(workspace_uuid, workflow_id, "deleted")
+    _publish_files_changed(workspace_uuid)
 
 
 # ── 运行前静态门（工具与服务共用） ──────────────────────────

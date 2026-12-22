@@ -53,6 +53,7 @@ from core.tools.permission import (
     build_approved_actions_section,
     build_permission_question,
 )
+from core.tools.registry import workflow_tool_allowed
 from core.turn.exec_state import TERMINAL, ExecPhase, ExecStatus, is_terminal
 from core.turn.handoff import user_input_text
 from core.ws.workspaces import get_workspace_data_dir, get_workspace_sessions_dir
@@ -659,17 +660,12 @@ class SessionRunner(BaseSessionRunner):
         metadata = getattr(getattr(self, "session", None), "metadata", None)
         panel_bound = isinstance(metadata, dict) and isinstance(
             metadata.get("workflow_panel"), dict)
-        changed = False
         if panel_bound:
-            if "workflow" in self._deferred_names:
-                self._deferred_names.discard("workflow")
-                changed = True
+            self._deferred_names.discard("workflow")
         elif "workflow" in self._base_deferred_names:
-            if "workflow" not in self._deferred_names:
-                self._deferred_names.add("workflow")
-                changed = True
-        if changed:
-            self._apply_tool_visibility()
+            self._deferred_names.add("workflow")
+        # 每次切换会话都重算：步骤执行会话即使 workflow 实例存在也要在 eligible 过滤掉
+        self._apply_tool_visibility()
 
     def _eligible_tools(self) -> list:
         """本回合可用的工具：接口专属工具只在自己的接口下出现；
@@ -679,6 +675,7 @@ class SessionRunner(BaseSessionRunner):
             t for t in self.tools
             if _interface_allows(t, self._turn_interface)
             and (deepseek_ok or t.name not in SERVER_TOOL_NAMES)
+            and (t.name != "workflow" or workflow_tool_allowed(getattr(self, "session", None)))
         ]
 
     def _apply_tool_visibility(self) -> None:

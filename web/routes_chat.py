@@ -47,6 +47,10 @@ from core.teen.teen_mode import TeenModeDenied, get_teen_mode
 from core.tool_output import read_tool_output_chunk, resolve_tool_results_for_context
 from core.turn.turn_dispatch import PreparedTurn, prepare_turn
 from core.turn.turn_queue import QueuedTurn, QueueError, merge_queued_turns, turn_queue
+from core.workflows.sessions import (
+    PANEL_WORKFLOW_MISSING_MESSAGE,
+    panel_workflow_missing,
+)
 from core.ws.workspaces import get_workspace_cwd, get_workspace_sessions_dir
 from web import presence
 from web.deps import (
@@ -503,6 +507,10 @@ async def send_message(workspace_uuid: str, session_id: str, request: SendMessag
         raise HTTPException(
             status_code=403,
             detail=f"这是 {owner} 的会话；请先创建副本再发送",
+        )
+    if panel_workflow_missing(workspace_uuid, getattr(runner.session, "metadata", None)):
+        raise HTTPException(
+            status_code=409, detail=PANEL_WORKFLOW_MISSING_MESSAGE,
         )
 
     # 本轮是「普通消息」还是「ask_user 的答案」——判定与注入逻辑在 core.turn.turn_dispatch
@@ -997,6 +1005,10 @@ async def enqueue_message(workspace_uuid: str, session_id: str, request: QueueRe
         raise HTTPException(
             status_code=403,
             detail=f"这是 {owner} 的会话；请先创建副本再发送",
+        )
+    if panel_workflow_missing(workspace_uuid, meta):
+        raise HTTPException(
+            status_code=409, detail=PANEL_WORKFLOW_MISSING_MESSAGE,
         )
     try:
         get_teen_mode().check_send_allowed()

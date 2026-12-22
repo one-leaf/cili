@@ -331,6 +331,8 @@ class WorkflowTool(Tool):
     def _result_info(self, state_step) -> dict[str, Any] | None:
         if state_step is None or not state_step.result_path:
             return None
+        if str(getattr(state_step, "status", "") or "") not in ("done", "blocked"):
+            return None
         from pathlib import Path
 
         from core.workflows.result_contract import (
@@ -371,8 +373,11 @@ class WorkflowTool(Tool):
         }
         item["executor"] = step_def.executor
         if state_step is not None:
-            item["stats"] = rt.summarize_stats(
+            stats = rt.summarize_stats(
                 self.workspace_uuid, workflow, step_def)
+            if step_def.executor != "script":
+                stats["iterations"] = int(state_step.iterations or 0)
+            item["stats"] = stats
             result_info = self._result_info(state_step)
             if result_info is not None:
                 item["result"] = result_info
@@ -794,9 +799,12 @@ class WorkflowTool(Tool):
             return teen
         panel = self._panel_meta() or {}
         bound = str(panel.get("workflow_id") or "")
-        service.delete_workflow(self.workspace_uuid, workflow_id)
+        session = self.session
+        current_session_id = getattr(session, "session_id", "") or ""
+        service.delete_workflow(
+            self.workspace_uuid, workflow_id,
+            keep_session_id=current_session_id if bound == workflow_id else "")
         if bound and bound == workflow_id:
-            session = self.session
             if session is not None and hasattr(session, "metadata"):
                 try:
                     session.metadata["workflow_panel"] = {"workflow_id": ""}

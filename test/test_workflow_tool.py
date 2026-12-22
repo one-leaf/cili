@@ -284,6 +284,36 @@ def test_register_requires_scripts_exist_and_valid_syntax():
     assert bad.is_error and "语法错误" in bad.output
 
 
+def test_get_and_status_hide_result_for_failed_step():
+    wf = _script_workflow()
+    tool = make_tool(panel_session(wf.id))
+    step = wf.steps[0]
+    ws_root = store.workflow_dir(WS, wf.id).parents[2]
+    run_id, run_dir = rt.allocate_run_dir(WS, wf.id, step.id)
+    result_path = run_dir / "result.json"
+    result_path.write_text(json.dumps({
+        "status": "done", "summary": "假成功", "answer": 1, "artifacts": [],
+        "generated_at": "2026-12-22 10:00:00",
+    }, ensure_ascii=False), encoding="utf-8")
+    state = store.load_state(WS, wf.id)
+    state.status = "failed"
+    state.outcome = "failed"
+    state.items[step.id] = StepState(
+        status="failed", run_id=run_id,
+        run_dir=run_dir.relative_to(ws_root).as_posix(),
+        result_path=result_path.relative_to(ws_root).as_posix(),
+        executor="script", error="脚本退出码 1",
+    )
+    store.save_state(WS, wf.id, state)
+
+    payload = json.loads(tool.execute(action="get", workflow_id=wf.id).output)
+    item = payload["state"]["items"][step.id]
+    assert item["status"] == "failed"
+    assert "result" not in item
+    status = json.loads(tool.execute(action="status", workflow_id=wf.id).output)
+    assert "result" not in status["items"][0]
+
+
 def test_get_and_status_report_stats_result_and_outdated():
     wf = _script_workflow()
     tool = make_tool(panel_session(wf.id))
@@ -619,12 +649,12 @@ def test_update_inputs_and_update_schema_cleanup():
 
 
 def test_workflow_tool_visibility_blocks_step_sessions():
-    from core.tools.registry import _workflow_tool_allowed
+    from core.tools.registry import workflow_tool_allowed
 
-    assert _workflow_tool_allowed(
+    assert workflow_tool_allowed(
         SimpleNamespace(metadata={"workflow_panel": {"workflow_id": "wf1"}}))
-    assert _workflow_tool_allowed(SimpleNamespace(metadata={}))
-    assert not _workflow_tool_allowed(
+    assert workflow_tool_allowed(SimpleNamespace(metadata={}))
+    assert not workflow_tool_allowed(
         SimpleNamespace(metadata={"workflow": {"workflow_id": "wf1"}}))
 
 
@@ -653,3 +683,33 @@ def test_workflow_tool_deferred_in_normal_and_active_in_panel_session(config, tm
     runner.attach_session(normal2)
     assert "workflow" in runner._deferred_names
     assert "workflow" not in {s["name"] for s in runner.tool_schemas}
+
+def test_workflow_tool_survives_step_session_initial_then_panel_attach(config, tmp_path):
+    """初始会话是隐藏步骤会话时 workflow 实例仍须存在，切到面板会话后可用。"""
+    from core.session.session import SessionStore
+    from core.session.session_runner import SessionRunner
+    from core.tools import get_tool_by_name
+
+    sessions_dir = tmp_path / "sessions"
+    sessions_dir.mkdir()
+    step = SessionStore("step-test", sessions_dir)
+    step.metadata["workflow"] = {"workflow_id": "wf1", "step_id": "s1"}
+    runner = SessionRunner(config, role="master", cwd=str(tmp_path),
+                           workspace_uuid="test", initial_session=step)
+
+    tool = get_tool_by_name(runner.tools, "workflow")
+    assert tool is not None
+    ts = get_tool_by_name(runner.tools, "tool_search")
+    assert "workflow" not in {s["name"] for s in runner.tool_schemas}
+    assert "workflow" not in {t.name for t in ts.searchable_tools}
+
+    panel = SessionStore("panel-test", sessions_dir)
+    panel.metadata["workflow_panel"] = {"workflow_id": "wf1"}
+    runner.attach_session(panel)
+    assert "workflow" in {s["name"] for s in runner.tool_schemas}
+    assert "workflow" in {t.name for t in ts.searchable_tools}
+
+    normal = SessionStore("normal-test", sessions_dir)
+    runner.attach_session(normal)
+    assert "workflow" in runner._deferred_names
+    assert "workflow" in {t.name for t in ts.searchable_tools}

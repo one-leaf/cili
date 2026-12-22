@@ -225,11 +225,11 @@ def _ensure_external_tools() -> None:
     _ensure_registry()
 
 
-def _workflow_tool_allowed(session) -> bool:
-    """工作流工具：master 会话可用（普通会话 deferred，面板会话直接激活）。
+def workflow_tool_allowed(session) -> bool:
+    """工作流工具对当前会话是否可见（步骤执行会话绝不递归启动工作流）。
 
-    真正的角色边界是角色白名单（只有 master 声明了 workflow）；这里只兜底拦截
-    步骤执行会话（metadata.workflow）——步骤会话绝不能递归启动工作流。
+    可见性按当前会话动态判断（普通 master 会话 deferred，面板会话直接激活），
+    不能在工具实例化阶段按初始会话裁掉实例——runner 切会话时不重建工具。
     """
     metadata = getattr(session, "metadata", None)
     if not isinstance(metadata, dict):
@@ -270,8 +270,6 @@ def create_tools(
             except KeyError:
                 logger.warning(f"[registry] 角色 {role_cfg.name!r} 白名单中的工具 {name!r} 未注册，已跳过")
                 continue
-        if name == "workflow" and not _workflow_tool_allowed(session):
-            continue
         # 没有任何可用邮箱账号时工具整体不出现（有账号但都绑定其他工作区仍显示，
         # 调用时再返回「当前工作区无可用账号」，让模型能向用户解释原因）
         if name == "mail":

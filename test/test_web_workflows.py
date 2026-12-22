@@ -136,7 +136,9 @@ def test_named_empty_workflow_is_not_reused_as_draft():
     assert draft.id != named.id
 
 
-def test_panel_session_of_deleted_workflow_is_reused():
+def test_panel_session_of_deleted_workflow_is_removed():
+    from core.config import get_workspace_sessions_dir
+    from core.session.session import SessionStore
     from core.workflows.sessions import ensure_panel_session
 
     workflow = service.create_workflow(WS, {
@@ -150,13 +152,72 @@ def test_panel_session_of_deleted_workflow_is_reused():
     old_session_id = session.session_id
 
     service.delete_workflow(WS, workflow.id)
+    sessions_dir = get_workspace_sessions_dir(WS)
+    assert SessionStore.load_session(old_session_id, sessions_dir) is None
     draft = service.create_workflow(WS, {"version": 3, "name": "未命名工作流", "steps": []})
     draft_state = store.load_state(WS, draft.id)
     draft_state.panel_session_id = ""
     store.save_state(WS, draft.id, draft_state)
     adopted = ensure_panel_session(WS, draft, draft_state)
-    assert adopted.session_id == old_session_id
+    assert adopted.session_id != old_session_id
     assert adopted.metadata["workflow_panel"]["workflow_id"] == draft.id
+
+
+def test_delete_purges_step_sessions_and_unbinds_active_panel():
+    from core.config import get_workspace_sessions_dir
+    from core.session.session import SessionStore
+    from core.session.session_purge import purge_session
+    from core.workflows.sessions import ensure_panel_session, workflow_metadata
+
+    workflow = service.create_workflow(WS, {
+        "version": 3, "name": "会话清理",
+        "steps": [{"name": "一", "requirement": "做事", "executor": "worker", "sources": []}],
+    })
+    state = store.load_state(WS, workflow.id)
+    state.panel_session_id = ""
+    store.save_state(WS, workflow.id, state)
+    panel = ensure_panel_session(WS, workflow, state)
+    panel.add_message("user", "删除前的面板对话")
+    panel.save(force=True)
+    sessions_dir = get_workspace_sessions_dir(WS)
+    step = SessionStore.create_new_session(
+        sessions_dir, "[工作流] 步骤",
+        metadata=workflow_metadata(workflow.id, step_id="s1", executor="worker"))
+    step.save(force=True)
+    other = SessionStore.create_new_session(
+        sessions_dir, "[工作流] 其他",
+        metadata=workflow_metadata("deadbeef", step_id="s1", executor="worker"))
+    other.save(force=True)
+    try:
+        service.delete_workflow(
+            WS, workflow.id, keep_session_id=panel.session_id)
+        unbound = SessionStore.load_session(panel.session_id, sessions_dir)
+        assert unbound is not None
+        assert unbound.metadata["workflow_panel"] == {"workflow_id": ""}
+        assert unbound.name == "[工作流面板] 新建工作流"
+        assert SessionStore.load_session(step.session_id, sessions_dir) is None
+        assert SessionStore.load_session(other.session_id, sessions_dir) is not None
+    finally:
+        purge_session(WS, other.session_id, sessions_dir)
+
+
+def test_panel_session_binding_ignores_missing_workflow():
+    from core.config import get_workspace_sessions_dir
+    from core.session.session import SessionStore
+    from core.session.session_purge import purge_session
+
+    sessions_dir = get_workspace_sessions_dir(WS)
+    sessions_dir.mkdir(parents=True, exist_ok=True)
+    session = SessionStore.create_new_session(
+        sessions_dir, "[工作流面板] 旧会话",
+        metadata={"hidden": True, "workflow_panel": {"workflow_id": "deadbeef"}})
+    session.save(force=True)
+    try:
+        binding = call(routes_workflows.panel_session_binding(
+            WS, session.session_id, ws_dir=ws_dir()))
+        assert binding["workflow_id"] == ""
+    finally:
+        purge_session(WS, session.session_id, sessions_dir)
 
 
 def test_empty_draft_cannot_run():
@@ -622,3 +683,100 @@ def test_run_endpoint_forwards_clear_secrets_and_maps_gate_errors(monkeypatch):
         call(routes_workflows.run_workflow(
             WS, workflow.id, {"inputs": {"url": "https://x"}}, ws_dir=ws_dir()))
     assert exc.value.status_code == 409
+
+
+def test_panel_workflow_missing_detects_invalid_or_empty():
+    from core.workflows.sessions import panel_workflow_missing
+
+    workflow = service.create_workflow(WS, {
+        "version": 3, "name": "存在的工作流",
+        "steps": [{"name": "一", "requirement": "做事", "executor": "worker", "sources": []}],
+    })
+    assert not panel_workflow_missing(
+        WS, {"workflow_panel": {"workflow_id": workflow.id}})
+    assert panel_workflow_missing(WS, {"workflow_panel": {"workflow_id": ""}})
+    assert panel_workflow_missing(
+        WS, {"workflow_panel": {"workflow_id": "deadbeef"}})
+    assert not panel_workflow_missing(WS, {})
+    # 旧版定义被 store 拒绝，等同工作流不可用（id 必须是合法 8 位十六进制）
+    import shutil
+    old_id = "0bad01d0"
+    old_dir = store.workflow_dir(WS, old_id)
+    old_dir.mkdir(parents=True, exist_ok=True)
+    (old_dir / "workflow.json").write_text(
+        f'{{"version": 1, "id": "{old_id}", "name": "旧版", "steps": []}}',
+        encoding="utf-8",
+    )
+    try:
+        assert panel_workflow_missing(
+            WS, {"workflow_panel": {"workflow_id": old_id}})
+    finally:
+        shutil.rmtree(old_dir, ignore_errors=True)
+
+
+def test_send_message_rejects_panel_session_without_workflow(monkeypatch):
+    from types import SimpleNamespace
+
+    from fastapi import HTTPException
+
+    from core.workflows.sessions import PANEL_WORKFLOW_MISSING_MESSAGE
+    from web import routes_chat
+    from web.routes_chat import SendMessageRequest
+
+    fake_runner = SimpleNamespace(session=SimpleNamespace(
+        metadata={"workflow_panel": {"workflow_id": "deadbeef"}}))
+
+    async def fake_get_runner(ws, sid):
+        return fake_runner
+
+    monkeypatch.setattr(routes_chat, "_get_or_create_runner", fake_get_runner)
+    with pytest.raises(HTTPException) as exc:
+        call(routes_chat.send_message(
+            WS, "sess-stale", SendMessageRequest(content="hi")))
+    assert exc.value.status_code == 409
+    assert exc.value.detail == PANEL_WORKFLOW_MISSING_MESSAGE
+
+
+def test_enqueue_rejects_panel_session_without_workflow():
+    from fastapi import HTTPException
+
+    from core.config import get_workspace_sessions_dir
+    from core.session.session import SessionStore
+    from core.workflows.sessions import PANEL_WORKFLOW_MISSING_MESSAGE
+    from web import routes_chat
+    from web.routes_chat import QueueRequest
+
+    sessions_dir = get_workspace_sessions_dir(WS)
+    sessions_dir.mkdir(parents=True, exist_ok=True)
+    session = SessionStore.create_new_session(
+        sessions_dir, "[工作流面板] 旧会话",
+        metadata={"hidden": True, "workflow_panel": {"workflow_id": "deadbeef"}},
+    )
+    with pytest.raises(HTTPException) as exc:
+        call(routes_chat.enqueue_message(
+            WS, session.session_id, QueueRequest(content="hi"), ws_dir=ws_dir()))
+    assert exc.value.status_code == 409
+    assert exc.value.detail == PANEL_WORKFLOW_MISSING_MESSAGE
+
+
+def test_answer_ask_user_rejects_panel_session_without_workflow(monkeypatch):
+    from types import SimpleNamespace
+
+    from fastapi import HTTPException
+
+    from core.workflows.sessions import PANEL_WORKFLOW_MISSING_MESSAGE
+    from web import routes_ask_user
+    from web.routes_ask_user import AnswerAskUserRequest
+
+    fake_runner = SimpleNamespace(session=SimpleNamespace(
+        metadata={"workflow_panel": {"workflow_id": "deadbeef"}}))
+
+    async def fake_get_runner(ws, sid):
+        return fake_runner
+
+    monkeypatch.setattr(routes_ask_user, "_get_or_create_runner", fake_get_runner)
+    with pytest.raises(HTTPException) as exc:
+        call(routes_ask_user.answer_ask_user(
+            WS, "sess-stale", AnswerAskUserRequest(tool_use_id="t1", answer="yes")))
+    assert exc.value.status_code == 409
+    assert exc.value.detail == PANEL_WORKFLOW_MISSING_MESSAGE

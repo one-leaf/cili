@@ -298,11 +298,18 @@
     async function deleteWorkflow(workflowId) {
         const item = state.workflows.find((entry) => entry.workflow.id === workflowId);
         const name = item ? workflowName(item) : workflowId;
-        if (!confirm(`删除工作流「${name}」？已产生的会话与文件不会被删除。`)) return;
+        if (!confirm(`删除工作流「${name}」？将彻底删除定义、脚本、运行记录、工作区产物目录及关联会话（含面板对话与步骤会话）。此操作不可恢复。`)) return;
         try {
             await apiFetch(`/api/workspaces/${ws()}/workflows/${workflowId}`, { method: 'DELETE' });
+            const panel = currentSession && currentSession.metadata && currentSession.metadata.workflow_panel;
+            const boundSessionId = panel && String(panel.workflow_id || '') === workflowId
+                ? currentSession.session_id : '';
             if (state.currentWorkflowId === workflowId) close();
-            loadWorkflows();
+            if (boundSessionId && typeof handleSessionChanged === 'function') {
+                // 服务端已物理删除面板会话；SSE 事件可能稍后才到，先立即清空当前视图
+                handleSessionChanged({ session_id: boundSessionId, action: 'deleted' });
+            }
+            await loadWorkflows();
         } catch (error) {
             toast('删除失败：' + error.message);
         }
@@ -343,11 +350,11 @@
         } catch (error) { toast('打开工作流失败：' + error.message); }
     }
 
-    function openForSession(session) {
+    async function openForSession(session) {
         const metadata = session?.metadata || {};
         if (metadata.workflow_panel) {
             const workflowId = String(metadata.workflow_panel.workflow_id || '');
-            if (workflowId) open(workflowId);
+            if (workflowId) await open(workflowId);
             else openNew();
             return;
         }
@@ -377,12 +384,16 @@
                 }
             } catch (e) { /* ignore */ }
             if (state.currentState?.status === 'running') startPolling();
+            if (typeof updateComposerButtons === 'function') updateComposerButtons();
         } catch (error) {
+            state.currentWorkflowId = '';
             state.currentWorkflow = null;
             state.currentState = null;
             showPane();
             const cards = $('wf-cards');
             if (cards) cards.innerHTML = `<div class="wf-sidebar-empty">工作流已不存在或加载失败：${esc(error.message)}</div>`;
+            renderSidebar();
+            if (typeof updateComposerButtons === 'function') updateComposerButtons();
         }
     }
 
@@ -391,7 +402,7 @@
         state.currentWorkflow = null;
         state.currentState = null;
         showPane();
-        setComposerPlaceholder(PLACEHOLDER_EDIT);
+        setComposerPlaceholder('请点击新建工作流，创建一个工作流后继续');
         const title = $('wf-workflow-title');
         if (title) title.textContent = '新建工作流';
         const badge = $('wf-workflow-badge');
@@ -402,10 +413,10 @@
         if (actions) actions.innerHTML = '';
         const cards = $('wf-cards');
         if (cards) {
-            cards.innerHTML = '<div class="wf-sidebar-empty">描述你的目标，AI 会在对话里生成步骤。</div>';
+            cards.innerHTML = '<div class="wf-sidebar-empty">请点击新建工作流，创建一个工作流后继续。</div>';
         }
         renderSidebar();
-        setTimeout(() => { try { chatInput?.focus(); } catch (e) { /* ignore */ } }, 50);
+        if (typeof updateComposerButtons === 'function') updateComposerButtons();
     }
 
     function showPane() {
@@ -1391,6 +1402,15 @@
         }
         if (event.type === 'workflow_changed' && event.action === 'run_finished') {
             resumePanelQueue(event.workflow_id);
+        }
+        if (event.type === 'workflow_changed' && event.action === 'deleted') {
+            const deletedId = String(event.workflow_id || '');
+            if (state.currentWorkflowId === deletedId) close();
+            const panel = currentSession && currentSession.metadata && currentSession.metadata.workflow_panel;
+            if (panel && String(panel.workflow_id || '') === deletedId) {
+                currentSession.metadata.workflow_panel = { workflow_id: '' };
+                if (typeof updateComposerButtons === 'function') updateComposerButtons();
+            }
         }
     }
 
