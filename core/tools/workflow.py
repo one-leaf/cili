@@ -799,9 +799,12 @@ class WorkflowTool(Tool):
             return teen
         panel = self._panel_meta() or {}
         bound = str(panel.get("workflow_id") or "")
-        service.delete_workflow(self.workspace_uuid, workflow_id)
+        session = self.session
+        current_session_id = getattr(session, "session_id", "") or ""
+        service.delete_workflow(
+            self.workspace_uuid, workflow_id,
+            keep_session_id=current_session_id if bound == workflow_id else "")
         if bound and bound == workflow_id:
-            session = self.session
             if session is not None and hasattr(session, "metadata"):
                 try:
                     session.metadata["workflow_panel"] = {"workflow_id": ""}

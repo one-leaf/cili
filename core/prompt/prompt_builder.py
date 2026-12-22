@@ -354,7 +354,7 @@ def _gen_workflow_panel(runner) -> dict | None:
         }
     try:
         from core.workflows import store
-        workflow = store.load_workflow(runner.workspace_uuid, workflow_id)
+        workflow = store.load_workflow(runner.workspace_uuid, workflow_id, warn=False)
         state = store.load_state(runner.workspace_uuid, workflow_id)
     except Exception:
         return None

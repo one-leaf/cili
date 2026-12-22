@@ -9,11 +9,24 @@ function hasDraft() {
         || (typeof getActiveEditorContext === 'function' && getActiveEditorContext() !== null);
 }
 
-// 工作流模式的「新建工作流」空状态：还没有会话，但允许先输入目标（发送时才落草稿）
-function workflowPlaceholderActive() {
-    return !!(currentWorkspace && sidebarFilter === 'workflow' && window.WorkflowPane
-        && typeof WorkflowPane.getCurrentWorkflowId === 'function'
-        && !WorkflowPane.getCurrentWorkflowId());
+const WORKFLOW_MISSING_HINT = '请点击新建工作流，创建一个工作流后继续';
+
+// 当前会话/视图没有可用的工作流：左侧为空、旧版定义被拒，或面板会话绑定的
+// 工作流已不存在/未绑定。此时禁止输入，引导用户先点击新建工作流。
+function workflowUnavailable() {
+    if (!currentWorkspace) return false;
+    const pane = window.WorkflowPane;
+    if (!pane || typeof pane.getCurrentWorkflow !== 'function'
+            || typeof pane.getCurrentWorkflowId !== 'function') return false;
+    const workflow = pane.getCurrentWorkflow();
+    const currentId = pane.getCurrentWorkflowId();
+    const ready = !!(workflow && currentId && workflow.id === currentId);
+    if (sidebarFilter === 'workflow') return !ready;
+    const panel = currentSession && currentSession.metadata && currentSession.metadata.workflow_panel;
+    if (!panel) return false;
+    const boundId = String(panel.workflow_id || '');
+    if (!boundId) return true;
+    return !(ready && workflow.id === boundId);
 }
 
 // 右下角单按钮图标（Claude Code 插件式）：发送=纸飞机，停止=方块
@@ -22,9 +35,8 @@ const COMPOSER_STOP_ICON = '<svg width="10" height="10" viewBox="0 0 10 10" fill
 
 function updateComposerButtons() {
     const hasSession = !!currentSession;
-    // 工作流空状态下没有会话也允许输入/发送（发送时懒创建草稿）
-    const placeholder = workflowPlaceholderActive();
-    const composable = hasSession || placeholder;
+    const workflowMissing = workflowUnavailable();
+    const composable = hasSession && !workflowMissing;
     const draft = hasDraft();
     const bgActive = !!(sessionBackground && sessionBackground.active > 0);
     // 红只表示 master；黄只表示后台；有草稿永远是发送。
@@ -32,9 +44,9 @@ function updateComposerButtons() {
     if (composable) {
         if (draft) {
             state = 'send';
-        } else if (hasSession && !placeholder && sessionRunning) {
+        } else if (sessionRunning) {
             state = 'stop';           // 红：停 master
-        } else if (hasSession && !placeholder && bgActive) {
+        } else if (bgActive) {
             state = 'stop-bg';        // 黄：停全部后台
         }
     }
@@ -53,7 +65,12 @@ function updateComposerButtons() {
     composerBtn.title = title;
     composerBtn.setAttribute('aria-label', title);
     composerBtn.disabled = state === 'disabled' || (state === 'stop' && isStopping);
-    // 有会话时输入框常开（运行中也能输入）；无会话才禁用
+    if (workflowMissing) {
+        chatInput.placeholder = WORKFLOW_MISSING_HINT;
+    } else if (chatInput.placeholder === WORKFLOW_MISSING_HINT) {
+        chatInput.placeholder = '输入消息... (Shift+Enter 换行, Ctrl+V 粘贴文件)';
+    }
+    // 有会话且工作流可用时输入框常开（运行中也能输入）；否则禁用
     chatInput.disabled = !composable;
     // 模型下拉：无会话或运行中（含前台请求/后台回合）不可切换
     if (!hasSession && modelSelect.dataset.currentRef) {
@@ -65,10 +82,12 @@ function updateComposerButtons() {
     // 推荐输入：回合结束（含发送中）、无待答 ask_user/审批卡、未在生成时才可用
     if (suggestBtn) {
         const pendingAsk = typeof hasPendingAskUser === 'function' && hasPendingAskUser();
-        suggestBtn.disabled = !hasSession || sessionRunning || isSending
+        suggestBtn.disabled = !hasSession || workflowMissing || sessionRunning || isSending
             || suggestLoading || pendingAsk;
         if (!hasSession) {
             suggestBtn.title = '推荐输入';
+        } else if (workflowMissing) {
+            suggestBtn.title = '请先新建工作流';
         } else if (pendingAsk) {
             suggestBtn.title = '请先回答上方的问题';
         } else if (sessionRunning || isSending) {
@@ -109,7 +128,7 @@ async function handleSuggest() {
 }
 
 async function requestSuggestions(refresh) {
-    if (!currentWorkspace || !currentSession) return;
+    if (!currentWorkspace || !currentSession || workflowUnavailable()) return;
     // 输入框有草稿：带上它生成「改写」建议（只一条，长度不限）；再次点击即换新版
     const draft = (chatInput && chatInput.value ? chatInput.value : '').trim();
     const workspaceUuid = currentWorkspace.uuid;

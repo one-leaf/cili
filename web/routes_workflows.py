@@ -230,4 +230,7 @@ async def panel_session_binding(workspace_uuid: str, session_id: str,
     session = SessionStore.load_session(session_id, get_workspace_sessions_dir(workspace_uuid))
     if session is None:
         raise HTTPException(status_code=404, detail="会话不存在")
-    return {"workflow_id": find_workflow_by_panel_session(workspace_uuid, session)}
+    workflow_id = find_workflow_by_panel_session(workspace_uuid, session)
+    if workflow_id and not store.workflow_exists(workspace_uuid, workflow_id):
+        workflow_id = ""
+    return {"workflow_id": workflow_id}

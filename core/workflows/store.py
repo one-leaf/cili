@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 import shutil
@@ -16,7 +17,7 @@ import threading
 from pathlib import Path
 from typing import Any
 
-from core.fs_utils import atomic_write_json, load_json_or_backup
+from core.fs_utils import atomic_write_json, is_path_within, load_json_or_backup
 from core.workflows.model import (
     Workflow,
     WorkflowState,
@@ -25,7 +26,7 @@ from core.workflows.model import (
     new_short_id,
 )
 from core.ws.workspace_layout import workspace_runtime_dir
-from core.ws.workspaces import get_workspace_data_dir
+from core.ws.workspaces import get_workspace_cwd, get_workspace_data_dir
 
 logger = logging.getLogger(__name__)
 
@@ -143,18 +144,46 @@ def new_workflow_id(workspace_uuid: str = "") -> str:
     raise RuntimeError("无法生成唯一的工作流 id")
 
 
-def load_workflow(workspace_uuid: str, workflow_id: str) -> Workflow | None:
+def _read_workflow_json(path: Path, *, backup: bool) -> dict:
+    """读取 workflow.json；扫描路径不允许产生 .corrupt 备份。"""
+    if backup:
+        data = load_json_or_backup(path, {})
+        return data if isinstance(data, dict) else {}
+    if not path.is_file():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001 —— 扫描只跳过无效定义
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def load_workflow(workspace_uuid: str, workflow_id: str,
+                  *, warn: bool = True) -> Workflow | None:
     if not is_short_id(workflow_id):
         return None
     path = workflow_path(workspace_uuid, workflow_id)
-    data = load_json_or_backup(path, {})
-    if not isinstance(data, dict) or not data:
+    data = _read_workflow_json(path, backup=warn)
+    if not data:
         return None
     try:
         return Workflow.from_dict(data, workflow_id=workflow_id)
     except WorkflowValidationError as exc:
-        logger.warning("[workflows] 工作流 %s 定义损坏: %s", workflow_id, exc)
+        if warn:
+            logger.warning("[workflows] 工作流 %s 定义损坏: %s", workflow_id, exc)
         return None
+
+
+def workflow_exists(workspace_uuid: str, workflow_id: str) -> bool:
+    """只判断定义是否有效（静默扫描：不告警、不生成损坏备份）。"""
+    return load_workflow(workspace_uuid, workflow_id, warn=False) is not None
+
+
+def read_raw_workflow(workspace_uuid: str, workflow_id: str) -> dict:
+    """静默读取原始 workflow.json（不校验版本、不生成备份），供清理时查归属。"""
+    if not is_short_id(workflow_id):
+        return {}
+    return _read_workflow_json(workflow_path(workspace_uuid, workflow_id), backup=False)
 
 
 def save_workflow(workspace_uuid: str, workflow: Workflow) -> None:
@@ -211,14 +240,47 @@ def save_state(workspace_uuid: str, workflow_id: str, state: WorkflowState) -> N
     atomic_write_json(state_path(workspace_uuid, workflow_id), state.to_dict())
 
 
+def _workflow_result_dirs(workspace_uuid: str, workflow_id: str) -> list[Path]:
+    """工作区 workflows/ 下属于该工作流的主目录（按 -{id} 后缀匹配，覆盖改名旧产物）。"""
+    try:
+        cwd = Path(get_workspace_cwd(workspace_uuid)).resolve()
+    except Exception:  # noqa: BLE001
+        return []
+    base = (cwd / "workflows").resolve()
+    if not is_path_within(str(base), str(cwd)) or not base.is_dir():
+        return []
+    dirs: list[Path] = []
+    try:
+        state = load_state(workspace_uuid, workflow_id)
+    except Exception:  # noqa: BLE001
+        state = None
+    if state is not None and state.results_dir:
+        candidate = (cwd / state.results_dir).resolve()
+        if (is_path_within(str(candidate), str(base)) and candidate.is_dir()
+                and candidate not in dirs):
+            dirs.append(candidate)
+    suffix = f"-{workflow_id}"
+    for entry in base.iterdir():
+        if not entry.is_dir() or not entry.name.endswith(suffix):
+            continue
+        resolved = entry.resolve()
+        if is_path_within(str(resolved), str(base)) and resolved not in dirs:
+            dirs.append(resolved)
+    return dirs
+
+
 def delete_workflow(workspace_uuid: str, workflow_id: str) -> bool:
-    directory = workflow_dir(workspace_uuid, workflow_id)
-    if not directory.is_dir():
+    """彻底删除工作流的所有文件：定义、runtime（含 secrets/日志）、工作区产物目录。"""
+    if not is_short_id(workflow_id):
         return False
-    shutil.rmtree(directory)
+    directory = workflow_dir(workspace_uuid, workflow_id)
     runtime = runtime_dir(workspace_uuid, workflow_id)
-    if runtime.is_dir():
-        shutil.rmtree(runtime, ignore_errors=True)
+    result_dirs = _workflow_result_dirs(workspace_uuid, workflow_id)
+    if not directory.is_dir() and not runtime.is_dir() and not result_dirs:
+        return False
+    for path in [*result_dirs, runtime, directory]:
+        if path.is_dir():
+            shutil.rmtree(path)
     return True
 
 
@@ -230,7 +292,8 @@ def list_workflows(workspace_uuid: str = "") -> list[dict[str, Any]]:
     for directory in base.iterdir():
         if not directory.is_dir() or not _ID_RE.match(directory.name):
             continue
-        workflow = load_workflow(workspace_uuid, directory.name)
+        # 扫描只取有效定义：旧版/损坏项静默跳过，不告警也不生成备份
+        workflow = load_workflow(workspace_uuid, directory.name, warn=False)
         if workflow is None:
             continue
         state = load_state(workspace_uuid, directory.name)

@@ -66,7 +66,7 @@ def _workflow_context(runner) -> dict | None:
     try:
         from core.workflows import store
         workspace_uuid = getattr(runner, "workspace_uuid", "") or ""
-        workflow = store.load_workflow(workspace_uuid, workflow_id)
+        workflow = store.load_workflow(workspace_uuid, workflow_id, warn=False)
         if workflow is None:
             return None
         state = store.load_state(workspace_uuid, workflow_id)

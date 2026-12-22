@@ -17,11 +17,18 @@ const NEW_WORKFLOW_EXAMPLES = [
     '创建一个旅行计划工作流：查资料、排行程、出行程单',
 ];
 
+function workflowReady() {
+    const pane = window.WorkflowPane;
+    if (!pane || typeof pane.getCurrentWorkflow !== 'function'
+            || typeof pane.getCurrentWorkflowId !== 'function') return null;
+    const workflow = pane.getCurrentWorkflow();
+    const currentId = pane.getCurrentWorkflowId();
+    return workflow && currentId && workflow.id === currentId ? workflow : null;
+}
+
 function workflowWelcomeActive() {
     if (sidebarFilter !== 'workflow') return false;
-    return !(window.WorkflowPane
-        && typeof WorkflowPane.getCurrentWorkflowId === 'function'
-        && WorkflowPane.getCurrentWorkflowId());
+    return !workflowReady();
 }
 
 // 步骤名在示例里只取主标题（「认书：核实书目…」→「认书」），避免示例过长
@@ -59,25 +66,27 @@ function workflowCreationWelcomeHtml() {
         + `<div class="welcome-examples">${examplesHtml(NEW_WORKFLOW_EXAMPLES)}</div></div>`;
 }
 
-// 空状态提示：工作流会话用运行/修改示例，工作流模式（未打开工作流）用创建示例，其余用会话示例
+function workflowMissingWelcomeHtml() {
+    return `<div class="welcome-message"><h2>新建工作流</h2>`
+        + `<p>请点击新建工作流，创建一个工作流后继续</p></div>`;
+}
+
+// 空状态提示：可用工作流会话用运行/修改示例，空草稿用创建示例，
+// 没有可用工作流时引导点击新建，其余用会话示例
 function newSessionWelcomeHtml() {
     const metadata = (currentSession && currentSession.metadata) || {};
     const panel = metadata.workflow_panel;
-    const openWorkflow = window.WorkflowPane
-        && typeof WorkflowPane.getCurrentWorkflow === 'function'
-        ? WorkflowPane.getCurrentWorkflow() : null;
-    // 新建工作流 = 已绑定但还没有步骤的空草稿，仍然展示「描述目标」欢迎语
-    const blankDraft = !!(panel && panel.workflow_id && openWorkflow
-        && openWorkflow.id === panel.workflow_id
-        && !(openWorkflow.steps || []).length);
-    if (blankDraft) return workflowCreationWelcomeHtml();
-    if (panel && panel.workflow_id) {
+    const openWorkflow = workflowReady();
+    const boundId = (panel && panel.workflow_id) || '';
+    const validPanel = !!(panel && boundId && openWorkflow && openWorkflow.id === boundId);
+    if (validPanel) {
+        if (!(openWorkflow.steps || []).length) return workflowCreationWelcomeHtml();
         return `<div class="welcome-message"><h2>编辑工作流</h2>`
             + `<p>可以直接提问，或点击示例：</p>`
             + `<div class="welcome-examples">${examplesHtml(workflowSessionExamples(metadata))}</div></div>`;
     }
     if (panel || workflowWelcomeActive()) {
-        return workflowCreationWelcomeHtml();
+        return workflowMissingWelcomeHtml();
     }
     return `<div class="welcome-message"><h2>开始新对话</h2>`
         + `<p>输入消息开始使用，或点击示例：</p>`

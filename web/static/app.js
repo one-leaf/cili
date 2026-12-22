@@ -1,9 +1,3 @@
-// 当前会话是否是旧版未绑定工作流的面板会话（metadata.workflow_panel.workflow_id 为空）
-function onBlankWorkflowSession() {
-    const panel = currentSession && currentSession.metadata && currentSession.metadata.workflow_panel;
-    return !!(panel && !panel.workflow_id);
-}
-
 // 当前会话是否属于工作流（面板会话 / 运行结果会话）
 function onWorkflowRelatedSession() {
     const metadata = (currentSession && currentSession.metadata) || {};
@@ -21,7 +15,12 @@ async function syncChatToMode() {
     if (!currentWorkspace) return;
     if (sidebarFilter === 'workflow') {
         if (!window.WorkflowPane || typeof WorkflowPane.getCurrentWorkflowId !== 'function') return;
-        if (WorkflowPane.getCurrentWorkflowId()) { _workflowPlaceholder = false; return; }
+        const currentWorkflow = typeof WorkflowPane.getCurrentWorkflow === 'function'
+            ? WorkflowPane.getCurrentWorkflow() : null;
+        if (WorkflowPane.getCurrentWorkflowId() && currentWorkflow) {
+            _workflowPlaceholder = false;
+            return;
+        }
         // 青少年模式禁止工作流时不自动创建面板会话，避免切页就报错
         const teenOn = window.teenStatus && window.teenStatus.enabled;
         const teenUnlocked = window.teenStatus && window.teenStatus.unlocked;
@@ -29,20 +28,18 @@ async function syncChatToMode() {
                 && ((window.teenStatus.policy || {}).workflows || 'deny') === 'deny') {
             return;
         }
-        // 回到上次打开的工作流（还在的话），否则展示空状态
+        // 回到上次打开的工作流（还在的话），否则展示无工作流引导
         const entries = typeof WorkflowPane.getSidebarEntries === 'function'
             ? WorkflowPane.getSidebarEntries() : [];
         if (_lastWorkflowModeId && entries.some(item => item.id === _lastWorkflowModeId)) {
             await WorkflowPane.openWorkflowById(_lastWorkflowModeId);
-            return;
-        }
-        if (onBlankWorkflowSession()) {
-            if (chatMessages.querySelector('.welcome-message')) {
-                chatMessages.innerHTML = newSessionWelcomeHtml();
+            if (typeof WorkflowPane.getCurrentWorkflow === 'function'
+                    && WorkflowPane.getCurrentWorkflow()) {
+                _workflowPlaceholder = false;
+                return;
             }
-            return;
         }
-        // 不自动落草稿：只切到「新建工作流」空状态，等用户点「新建」或发第一条消息再创建。
+        // 不自动落草稿、不允许直接在旧会话里发消息：引导点击「新建」创建工作流。
         WorkflowPane.openNew();
         chatMessages.innerHTML = newSessionWelcomeHtml();
         _workflowPlaceholder = true;
