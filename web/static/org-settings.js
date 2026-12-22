@@ -9,6 +9,7 @@
         countdown: 0,
         timer: null,
         loading: false,
+        sending: false,
     };
 
     function $(id) { return document.getElementById(id); }
@@ -141,27 +142,36 @@
         }
     }
 
-    function startCountdown(seconds) {
-        state.countdown = Math.max(0, Number(seconds) || 60);
-        if (state.timer) clearInterval(state.timer);
+    function renderSendButton() {
         const button = $('org-send-code-btn');
-        const tick = () => {
-            if (state.countdown <= 0) {
+        button.disabled = state.sending || state.countdown > 0;
+        if (state.sending) {
+            button.textContent = '发送中...';
+        } else if (state.countdown > 0) {
+            button.textContent = `${state.countdown}s 后重发`;
+        } else {
+            button.textContent = '获取验证码';
+        }
+    }
+
+    function startCountdown(seconds) {
+        state.countdown = Math.max(0, Math.round(Number(seconds) || 0));
+        if (state.timer) clearInterval(state.timer);
+        state.timer = null;
+        renderSendButton();
+        if (state.countdown <= 0) return;
+        state.timer = setInterval(() => {
+            state.countdown = Math.max(0, state.countdown - 1);
+            if (state.countdown === 0) {
                 clearInterval(state.timer);
                 state.timer = null;
-                button.disabled = false;
-                button.textContent = '获取验证码';
-                return;
             }
-            button.disabled = true;
-            button.textContent = `${state.countdown}s 后重发`;
-            state.countdown -= 1;
-        };
-        tick();
-        state.timer = setInterval(tick, 1000);
+            renderSendButton();
+        }, 1000);
     }
 
     async function sendCode() {
+        if (state.sending || state.countdown > 0) return;
         const serverUrl = $('org-server-url').value.trim();
         const orgId = $('org-select').value;
         const phone = $('org-phone').value.trim();
@@ -169,16 +179,23 @@
             setStatus('请先填写服务器、选择组织和手机号', true);
             return;
         }
+        // 点击即锁定按钮并进入 60 秒冷却，防止连点与请求期间重复发送
+        state.sending = true;
+        renderSendButton();
+        startCountdown(60);
         setStatus('发送中...');
         try {
             const data = await apiFetch('/api/org/sms/send', {
                 method: 'POST',
                 body: { server_url: serverUrl, org_id: orgId, phone },
             });
+            startCountdown(Math.max(60, Number(data.cooldown_seconds) || 60));
             setStatus('验证码已发送');
-            startCountdown(data.cooldown_seconds || 60);
         } catch (error) {
             setStatus('发送失败：' + error.message, true);
+        } finally {
+            state.sending = false;
+            renderSendButton();
         }
     }
 
