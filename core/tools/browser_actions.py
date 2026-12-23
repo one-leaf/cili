@@ -374,19 +374,21 @@ def _act_download(tool: BrowserTool, c: _Call) -> ToolResult:
     ref = kw.get("ref")
     dl_url = c.url or kw.get("url")
     save_path = kw.get("save_path")
+    timeout_ms = kw.get("timeout_ms")
     if not ref and not dl_url:
         return _err("Error: download requires 'target' (trigger) or 'url'")
     if save_path:
         return c.service.download(ref=ref, url=dl_url,
                                   save_path=_abs(tool, str(save_path)),
-                                  tab_index=c.tab_index)
+                                  timeout_ms=timeout_ms, tab_index=c.tab_index)
     default_dir = os.path.join(tool.cwd, "downloads")
     try:
         os.makedirs(default_dir, exist_ok=True)
     except OSError as e:
         return _err(f"Error: cannot create download directory: {e}")
     return c.service.download(ref=ref, url=dl_url, save_path=None,
-                              save_dir=default_dir, tab_index=c.tab_index)
+                              save_dir=default_dir, timeout_ms=timeout_ms,
+                              tab_index=c.tab_index)
 
 
 def _act_dialogs(tool: BrowserTool, c: _Call) -> ToolResult:
@@ -453,6 +455,11 @@ def _act_storage_remove(tool: BrowserTool, c: _Call) -> ToolResult:
 def _act_storage_clear(tool: BrowserTool, c: _Call) -> ToolResult:
     return c.service.storage_clear(
         str(c.kw.get("storage_kind") or "local"), tab_index=c.tab_index)
+
+
+def _act_clear_cookies(tool: BrowserTool, c: _Call) -> ToolResult:
+    return c.service.clear_cookies(
+        tab_index=c.tab_index, confirm=bool(c.kw.get("confirm")))
 
 
 def _act_api_request(tool: BrowserTool, c: _Call) -> ToolResult:
@@ -548,7 +555,9 @@ def _act_context_export(tool: BrowserTool, c: _Call) -> ToolResult:
     path = str(c.kw.get("path") or "")
     if not path:
         return _err("Error: 'path' is required for context export")
-    return c.service.context_export_storage(_abs(tool, path), tab_index=c.tab_index)
+    context_name = str(c.kw.get("name") or "")
+    return c.service.context_export_storage(
+        _abs(tool, path), tab_index=c.tab_index, context_name=context_name)
 
 
 def _act_screenshot(tool: BrowserTool, c: _Call) -> ToolResult:
@@ -709,7 +718,7 @@ _ACTIONS: dict[str, _Handler] = {
     "get_frames": lambda t, c: c.service.get_frames(tab_index=c.tab_index),
     "get_cookies": lambda t, c: c.service.get_cookies(url=c.url, tab_index=c.tab_index),
     "remove_cookie": _act_remove_cookie,
-    "clear_cookies": lambda t, c: c.service.clear_cookies(tab_index=c.tab_index),
+    "clear_cookies": _act_clear_cookies,
     "set_cookie": _act_set_cookie,
     "storage_get": _act_storage_get,
     "storage_set": _act_storage_set,

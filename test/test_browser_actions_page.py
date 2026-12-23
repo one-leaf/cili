@@ -107,6 +107,31 @@ class TestEnhancedActionsPage(BrowserActionsTestBase):
         result = self._run(service, "download", page)
         assert result.error
 
+    def test_download_honors_timeout_ms(self, tmp_path):
+        service = self._service(tmp_path)
+        page = MagicMock()
+        cm, _dl = self._download_cm("x.zip")
+        page.expect_download.return_value = cm
+        result = self._run(service, "download", page, url="https://x/y.zip",
+                           save_path="dl", timeout_ms=4000)
+        assert not result.error
+        assert page.expect_download.call_args.kwargs["timeout"] == 4000
+
+    def test_download_worker_timeout_follows_timeout_ms(self, tmp_path):
+        service = self._service(tmp_path)
+        page = MagicMock()
+        cm, _dl = self._download_cm("x.zip")
+        page.expect_download.return_value = cm
+        seen = {}
+
+        def fake_execute(op_name, func, tab_index=None, timeout=None):
+            seen["timeout"] = timeout
+            return func(page)
+
+        with patch.object(service, "_execute_operation", side_effect=fake_execute):
+            service.download(url="https://x/y.zip", save_path="dl", timeout_ms=90000)
+        assert seen["timeout"] == 110.0
+
     def test_download_timeout_restores_original_url(self, tmp_path):
         service = self._service(tmp_path)
         page = MagicMock()
@@ -316,12 +341,35 @@ class TestEnhancedActionsPage(BrowserActionsTestBase):
         assert not result.error
         page.context.cookies.assert_called_once_with(urls=["https://other.com/"])
 
-    def test_clear_cookies(self):
+    def test_clear_cookies_default_requires_confirm(self):
+        """默认 context 是持久登录态：未确认时拒绝清空并回报数量。"""
         service = self._service()
         page = MagicMock()
+        page.context.cookies.return_value = [{}, {}]
         result = self._run(service, "clear_cookies", page)
-        assert "All cookies cleared" in result.output
-        page.context.clear_cookies.assert_called_once()
+        assert result.error
+        assert "refusing" in result.output
+        assert "2 cookie(s)" in result.output
+        page.context.clear_cookies.assert_not_called()
+
+    def test_clear_cookies_default_with_confirm(self):
+        service = self._service()
+        page = MagicMock()
+        page.context.cookies.return_value = [{}, {}]
+        result = self._run(service, "clear_cookies", page, confirm=True)
+        assert not result.error
+        assert "Cleared 2 cookie(s) from the default context" in result.output
+        page.context.clear_cookies.assert_called_once_with()
+
+    def test_clear_cookies_isolated_context_needs_no_confirm(self):
+        service = self._service()
+        page = MagicMock()
+        page.context.cookies.return_value = [{}]
+        service._extra_contexts["ctx1"] = page.context
+        result = self._run(service, "clear_cookies", page)
+        assert not result.error
+        assert "Cleared 1 cookie(s)" in result.output
+        page.context.clear_cookies.assert_called_once_with()
 
     def test_set_cookie(self):
         service = self._service()

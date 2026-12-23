@@ -781,10 +781,12 @@ class BrowserDebugTool(BrowserActionTool):
     action = "debug"
     description = (
         "cili testing/debugging actions: forward/reload, storage (sub_action=get/set/remove/"
-        "clear, kind=cookie/local/session), api (replay a request with the browser's "
+        "clear, kind=cookie/local/session; clearing cookies on the default context needs "
+        "confirm=true), api (replay a request with the browser's "
         "cookies), route (sub_action=mock/abort/delay/unroute/offline), network_state "
         "(state=offline/online), verify (checks=[{kind,target,expected,match?}]), evidence "
-        "(sub_action=start/stop), context (sub_action=new/list/close/export/import), "
+        "(sub_action=start/stop), context (sub_action=new/list/close/export/import; export "
+        "accepts name to pick an isolated context), "
         "download (target or url), pdf (filename), reset (force). Use 'sub_action' for "
         "storage/route/evidence/context."
     )
@@ -813,7 +815,11 @@ class BrowserDebugTool(BrowserActionTool):
         "params": {"type": "object", "description": "Query parameters for action=api."},
         "json": {"type": "object", "description": "JSON request body for action=api."},
         "data": {"type": "string", "description": "Raw request body for action=api."},
-        "timeout_ms": {"type": "integer", "description": "Timeout in ms for action=api."},
+        "timeout_ms": {"type": "integer",
+                       "description": "Timeout in ms for action=api or action=download."},
+        "confirm": {"type": "boolean",
+                    "description": "Explicit confirmation for destructive actions: "
+                                   "storage clear (kind=cookie) on the default browser context."},
         "pattern": {"type": "string", "description": "URL pattern for action=route."},
         "status": {"type": "integer", "description": "Response status for mock (default 200)."},
         "body": {"type": "string", "description": "Response body for mock."},
@@ -836,8 +842,11 @@ class BrowserDebugTool(BrowserActionTool):
             },
             "description": "Assertions to run for action=verify.",
         },
-        "name": {"type": "string", "description": "Evidence/context name."},
-        "path": {"type": "string", "description": "Storage-state file for context export/import."},
+        "name": {"type": "string",
+                 "description": "Evidence/context name. For context export: the context "
+                                "to export from (default context if omitted)."},
+        "path": {"type": "string",
+                 "description": "Storage-state file for context export/import (required)."},
         "target": {"type": "string", "description": "Element ref/selector for action=download."},
         "save_path": {"type": "string", "description": "Download save path."},
         "filename": {"type": "string", "description": "Save path for action=pdf."},
@@ -857,7 +866,8 @@ class BrowserDebugTool(BrowserActionTool):
                 state: str | None = None, checks: list[dict] | None = None,
                 name: str = "", path: str | None = None,
                 target: str | None = None, save_path: str | None = None,
-                filename: str | None = None, force: bool = False):
+                filename: str | None = None, force: bool = False,
+                confirm: bool = False):
         if action == "forward":
             return self._actions.execute(action="go_forward", tab_index=tab_index)
         if action == "reload":
@@ -865,7 +875,7 @@ class BrowserDebugTool(BrowserActionTool):
         if action == "storage":
             return self._debug_storage(
                 sub_action or "", kind or "cookie", url, cookie, key, value,
-                tab_index)
+                tab_index, confirm=bool(confirm))
         if action == "api":
             if not url:
                 return ToolResult("Error: 'url' is required for action=api", error=True)
@@ -911,7 +921,7 @@ class BrowserDebugTool(BrowserActionTool):
                     "Error: download requires 'target' or 'url'.", error=True)
             return self._actions.execute(
                 action="download", ref=target, url=url, save_path=save_path,
-                tab_index=tab_index,
+                timeout_ms=timeout_ms, tab_index=tab_index,
             )
         if action == "pdf":
             return self._actions.execute(action="save_pdf", pdf_path=filename,
@@ -926,7 +936,7 @@ class BrowserDebugTool(BrowserActionTool):
 
     def _debug_storage(self, sub_action: str, kind: str, url: str | None,
                        cookie: dict | None, key: str | None, value: str | None,
-                       tab_index: int | None) -> ToolResult:
+                       tab_index: int | None, confirm: bool = False) -> ToolResult:
         if kind == "cookie":
             if sub_action == "get":
                 return self._actions.execute(action="get_cookies", url=url,
@@ -951,7 +961,8 @@ class BrowserDebugTool(BrowserActionTool):
                     tab_index=tab_index,
                 )
             if sub_action == "clear":
-                return self._actions.execute(action="clear_cookies", tab_index=tab_index)
+                return self._actions.execute(
+                    action="clear_cookies", tab_index=tab_index, confirm=confirm)
             return ToolResult(
                 "Error: storage cookie sub_action must be get/set/remove/clear.",
                 error=True,
@@ -1023,7 +1034,7 @@ class BrowserDebugTool(BrowserActionTool):
                     f"Error: 'path' is required for context {sub_action}", error=True)
             if sub_action == "export":
                 return self._actions.execute(action="context_export", path=path,
-                                             tab_index=tab_index)
+                                             name=name, tab_index=tab_index)
             return self._actions.execute(
                 action="context_new", name=name or "imported", storage_state=path)
         return ToolResult(

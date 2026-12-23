@@ -155,13 +155,59 @@ class BrowserContextDataMixin:
         return self._execute_operation("context_list", _do_list, tab_index=None)
 
     def context_export_storage(self, path: str,
-                               tab_index: int | None = None) -> ToolResult:
+                               tab_index: int | None = None,
+                               context_name: str = "") -> ToolResult:
         """导出指定标签页所属 context 的 storage state 到文件。
 
         不走 ``context.storage_state()``：它会为不在当前页面上的 origin 开临时页
         导航收集 localStorage，遇特定站点会让整个浏览器进程崩溃。这里改为读
         cookies + 当前打开页面的 localStorage；未打开页面的 origin 不导出。
+
+        ``context_name`` 非空时导出该 context（隔离 context 名，或 ``default``）；
+        未给 ``tab_index`` 时从该 context 的 tab 里选一个。
         """
+        name = (context_name or "").strip()
+        if name:
+            if name == "default":
+                if tab_index is not None and tab_index in self._tab_contexts:
+                    return ToolResult(
+                        f"Tab {tab_index} does not belong to context 'default'",
+                        error=True,
+                    )
+                if tab_index is None:
+                    own = self._session_tab()
+                    if own is not None and own not in self._tab_contexts:
+                        tab_index = own
+                    else:
+                        tab_index = next(
+                            (idx for idx in self._page_pool
+                             if idx not in self._tab_contexts),
+                            None,
+                        )
+                    if tab_index is None:
+                        return ToolResult(
+                            "Context 'default' has no open tab to export from",
+                            error=True,
+                        )
+            else:
+                ctx = self._extra_contexts.get(name)
+                if ctx is None:
+                    return ToolResult(f"Context '{name}' not found", error=True)
+                own_tabs = [idx for idx, c in self._tab_contexts.items() if c is ctx]
+                if tab_index is not None and tab_index not in own_tabs:
+                    return ToolResult(
+                        f"Tab {tab_index} does not belong to context '{name}'",
+                        error=True,
+                    )
+                if tab_index is None:
+                    if not own_tabs:
+                        return ToolResult(
+                            f"Context '{name}' has no open tab to export from; "
+                            "open one with browser_tabs action=new isolated_context=...",
+                            error=True,
+                        )
+                    tab_index = own_tabs[0]
+
         def _do_export(page):
             context = page.context
             context_id = "default"
@@ -364,12 +410,33 @@ class BrowserContextDataMixin:
 
         return self._execute_operation("get_cookies", _do_get_cookies, tab_index=tab_index)
 
-    def clear_cookies(self, tab_index: int | None = None) -> ToolResult:
-        """清除当前浏览器 context 的全部 cookies。"""
+    def clear_cookies(self, tab_index: int | None = None,
+                      confirm: bool = False) -> ToolResult:
+        """清除当前浏览器 context 的全部 cookies。
+
+        默认 context 是持久登录态：未传 ``confirm=True`` 时拒绝清空并返回
+        当前 cookie 数量；隔离 context 无需确认。
+        """
         def _do_clear_cookies(page):
             ctx = page.context
+            context_id = "default"
+            for ctx_id, extra in self._extra_contexts.items():
+                if extra is ctx:
+                    context_id = ctx_id
+                    break
+            count = len(ctx.cookies() or [])
+            if context_id == "default" and not confirm:
+                return ToolResult(
+                    "Error: refusing to clear cookies in the default browser context "
+                    f"({count} cookie(s)) — this wipes real login sessions. "
+                    "Delete specific cookies with storage sub_action=remove, pass "
+                    "confirm=true to clear the whole default context, or run clear "
+                    "inside an isolated context.",
+                    error=True,
+                )
             ctx.clear_cookies()
-            return ToolResult("All cookies cleared")
+            suffix = " from the default context" if context_id == "default" else ""
+            return ToolResult(f"Cleared {count} cookie(s){suffix}")
 
         return self._execute_operation("clear_cookies", _do_clear_cookies, tab_index=tab_index)
 

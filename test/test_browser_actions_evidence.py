@@ -337,6 +337,47 @@ class TestEnhancedActionsEvidence(BrowserActionsTestBase):
                            path=str(tmp_path / "s.json"), tab_index=0)
         assert "Context: ctx1" in result.output
 
+    def test_context_export_selects_named_context_without_tab_index(self, tmp_path):
+        """传 name 且不给 tab_index 时导出该隔离 context，而不是默认 context。"""
+        service = self._service()
+        target_page = self._export_page([{"name": "ctx1_cookie"}], [])
+        default_page = self._export_page([{"name": "default_cookie"}], [])
+        service._extra_contexts["ctx1"] = target_page.context
+        service._tab_contexts[3] = target_page.context
+        service._page_pool[3] = (target_page, 0.0)
+        seen = {}
+
+        def fake_execute(op_name, func, tab_index=None, timeout=None):
+            seen["tab_index"] = tab_index
+            return func(target_page if tab_index == 3 else default_page)
+
+        with patch.object(service, "_execute_operation", side_effect=fake_execute):
+            result = service.context_export_storage(
+                str(tmp_path / "s.json"), context_name="ctx1")
+        assert not result.error
+        assert seen["tab_index"] == 3
+        assert "Context: ctx1" in result.output
+        data = json.loads((tmp_path / "s.json").read_text(encoding="utf-8"))
+        assert data["cookies"] == [{"name": "ctx1_cookie"}]
+
+    def test_context_export_unknown_name_errors(self, tmp_path):
+        service = self._service()
+        result = service.context_export_storage(
+            str(tmp_path / "s.json"), context_name="nope")
+        assert result.error
+        assert "not found" in result.output
+        assert not (tmp_path / "s.json").exists()
+
+    def test_context_export_rejects_conflicting_tab_index(self, tmp_path):
+        service = self._service()
+        page = self._export_page([], [])
+        service._extra_contexts["ctx1"] = page.context
+        service._tab_contexts[3] = page.context
+        result = service.context_export_storage(
+            str(tmp_path / "s.json"), tab_index=1, context_name="ctx1")
+        assert result.error
+        assert "does not belong" in result.output
+
     def test_context_new_storage_state_does_not_pass_to_playwright(self, tmp_path):
         """导入不经 new_context(storage_state=)：cookies 直接写，localStorage 走 init script。"""
         state = {

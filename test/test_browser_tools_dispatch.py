@@ -358,7 +358,12 @@ class TestWrapperMapping:
         tool._actions.reset_mock()
         tool.execute(action="storage", sub_action="clear")
         tool._actions.execute.assert_called_once_with(
-            action="clear_cookies", tab_index=None,
+            action="clear_cookies", tab_index=None, confirm=False,
+        )
+        tool._actions.reset_mock()
+        tool.execute(action="storage", sub_action="clear", confirm=True)
+        tool._actions.execute.assert_called_once_with(
+            action="clear_cookies", tab_index=None, confirm=True,
         )
         tool._actions.reset_mock()
         tool.execute(action="storage", sub_action="remove", key="sid",
@@ -452,7 +457,12 @@ class TestWrapperMapping:
         tool._actions.reset_mock()
         tool.execute(action="context", sub_action="export", path="state.json", tab_index=3)
         tool._actions.execute.assert_called_once_with(
-            action="context_export", path="state.json", tab_index=3,
+            action="context_export", path="state.json", name="", tab_index=3,
+        )
+        tool._actions.reset_mock()
+        tool.execute(action="context", sub_action="export", path="state.json", name="ctx1")
+        tool._actions.execute.assert_called_once_with(
+            action="context_export", path="state.json", name="ctx1", tab_index=None,
         )
 
     def test_debug_download_pdf_reset(self):
@@ -460,7 +470,13 @@ class TestWrapperMapping:
         tool.execute(action="download", url="https://x/a.bin", save_path="a.bin")
         tool._actions.execute.assert_called_once_with(
             action="download", ref=None, url="https://x/a.bin",
-            save_path="a.bin", tab_index=None,
+            save_path="a.bin", timeout_ms=None, tab_index=None,
+        )
+        tool._actions.reset_mock()
+        tool.execute(action="download", url="https://x/a.bin", timeout_ms=4000)
+        tool._actions.execute.assert_called_once_with(
+            action="download", ref=None, url="https://x/a.bin",
+            save_path=None, timeout_ms=4000, tab_index=None,
         )
         tool._actions.reset_mock()
         assert tool.execute(action="download").error

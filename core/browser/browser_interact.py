@@ -489,7 +489,8 @@ class BrowserInteractMixin:
         return text.splitlines()[0][:300] if text else type(exc).__name__
 
     def download(self, ref: str | None = None, url: str | None = None, save_path: str | None = None,
-                 save_dir: str | None = None, tab_index: int | None = None) -> ToolResult:
+                 save_dir: str | None = None, tab_index: int | None = None,
+                 timeout_ms: int | None = None) -> ToolResult:
         """下载文件：点击 ref 触发，或直接导航到下载 URL。
 
         Args:
@@ -498,14 +499,24 @@ class BrowserInteractMixin:
             save_path: 保存路径（绝对路径，由工具层解析）；缺省用 suggested_filename
             save_dir: 未给 save_path 时的保存目录（工具层默认工作区 downloads/）
             tab_index: 指定 tab 编号，None 表示使用活跃 tab
+            timeout_ms: 等待下载事件的超时（ms）；None 用默认 15s
         """
+        effective_timeout_ms = _DOWNLOAD_TIMEOUT_MS
+        if timeout_ms is not None:
+            try:
+                parsed = int(timeout_ms)
+            except (TypeError, ValueError):
+                parsed = 0
+            if parsed > 0:
+                effective_timeout_ms = parsed
+
         def _do_download(page):
             actual_tab = self._find_tab_index(page) or 0
             if not url and not ref:
                 return ToolResult("Error: download requires 'ref' (trigger) or 'url'", error=True)
             before_url = page.url
             try:
-                with page.expect_download(timeout=_DOWNLOAD_TIMEOUT_MS) as dl_info:
+                with page.expect_download(timeout=effective_timeout_ms) as dl_info:
                     if url:
                         try:
                             page.goto(url, wait_until="commit", timeout=_NAV_TIMEOUT_MS)
@@ -594,8 +605,9 @@ class BrowserInteractMixin:
                 meta={"tab_index": actual_tab, "file": abs_path, "filename": suggested},
             )
 
-        return self._execute_operation("download", _do_download, tab_index=tab_index,
-                                        timeout=_DOWNLOAD_WORKER_TIMEOUT)
+        return self._execute_operation(
+            "download", _do_download, tab_index=tab_index,
+            timeout=max(_DOWNLOAD_WORKER_TIMEOUT, effective_timeout_ms / 1000 + 20))
 
     def new_tab(self, isolated_context: str | None = None) -> ToolResult:
         """新建空白 tab；isolated_context 非空且非 default 时在隔离 context 中新建。"""

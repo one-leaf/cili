@@ -388,7 +388,7 @@ class TestEnhancedDispatch:
         self._execute(svc, action="get_cookies", url="https://example.com")
         svc.get_cookies.assert_called_once_with(url="https://example.com", tab_index=None)
         self._execute(svc, action="clear_cookies")
-        svc.clear_cookies.assert_called_once_with(tab_index=None)
+        svc.clear_cookies.assert_called_once_with(tab_index=None, confirm=False)
         cookie = {"name": "a", "value": "b", "domain": "example.com"}
         self._execute(svc, action="set_cookie", cookie=cookie)
         svc.set_cookie.assert_called_once_with(cookie, tab_index=None)
