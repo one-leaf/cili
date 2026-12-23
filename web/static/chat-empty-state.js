@@ -1,13 +1,16 @@
 // ── 聊天空状态：新会话/工作流示例与欢迎区 HTML ──
 // 依赖 app.js 的会话状态与 sidebarFilter；供 chat.js / workflow-pane.js 调用。
 
-// 新会话空状态的示例输入（app.js 与 chat.js 共用；点击写入输入框）
-const NEW_SESSION_EXAMPLES = [
-    '今日有哪些新闻',
-    '给电脑做一次体检',
-    '小学一年级语文第一课是什么',
-    '请制作一个初冬雨夜便利店街角微缩场景，以第三人称环绕视角观察整个场景。整体是一个可以自由拖拽、旋转、缩放观看的完整三维微缩模型或小型景观，画面中没有任何 UI 界面元素。所有元素都搭建在一个完整的正方形底座上，构图紧凑、主次清晰、层次丰富，呈现小巧、精致、可收藏的展示级模型质感。要让便利店内部显得温暖、真实、充实，与室外潮湿昏暗的雨夜形成鲜明对比，整体气质应偏向安静、治愈、带一点都市夜晚孤独感但依然温暖。',
-];
+// 新会话空状态的示例输入：从 SESSION_PROMPT_LIBRARY（session-prompt-library.js）随机抽 5~6 条
+function pickSessionExamples() {
+    const pool = Array.isArray(SESSION_PROMPT_LIBRARY) ? SESSION_PROMPT_LIBRARY.slice() : [];
+    for (let i = pool.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [pool[i], pool[j]] = [pool[j], pool[i]];
+    }
+    const count = Math.min(pool.length, Math.random() < 0.5 ? 5 : 6);
+    return pool.slice(0, count);
+}
 
 // 工作流模式的示例输入：侧栏切到工作流且没打开任何工作流时展示
 const NEW_WORKFLOW_EXAMPLES = [
@@ -90,7 +93,8 @@ function newSessionWelcomeHtml() {
     }
     return `<div class="welcome-message"><h2>开始新对话</h2>`
         + `<p>输入消息开始使用，或点击示例：</p>`
-        + `<div class="welcome-examples">${examplesHtml(NEW_SESSION_EXAMPLES)}</div></div>`;
+        + `<div class="welcome-examples welcome-examples-cards">${examplesHtml(pickSessionExamples())}</div>`
+        + `<button type="button" class="welcome-refresh">换一批</button></div>`;
 }
 
 // State

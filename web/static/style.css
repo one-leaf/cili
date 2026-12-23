@@ -1404,6 +1404,50 @@ body {
     background: var(--bg-color);
 }
 
+.welcome-refresh {
+    display: block;
+    margin: 12px auto 0;
+    padding: 4px 10px;
+    border: none;
+    border-radius: 999px;
+    background: transparent;
+    color: var(--text-light);
+    font-size: 12px;
+    font-family: inherit;
+    cursor: pointer;
+    transition: color 0.15s, background 0.15s;
+}
+
+.welcome-refresh:hover {
+    color: var(--primary-color);
+    background: var(--bg-color);
+}
+
+/* 会话示例卡片：长提示词换行预览（最多 3 行），两列排布；工作流示例仍用单行胶囊 */
+.welcome-examples-cards {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+    gap: 8px;
+    max-width: 680px;
+    text-align: left;
+}
+
+.welcome-examples-cards .welcome-example {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 3;
+    line-clamp: 3;
+    max-width: none;
+    padding: 10px 14px;
+    border-radius: 10px;
+    font-size: 13px;
+    line-height: 1.55;
+    text-align: left;
+    white-space: normal;
+    text-overflow: clip;
+    word-break: break-word;
+}
+
 .message {
     margin-bottom: 20px;
     padding: 15px 15px 28px 15px;

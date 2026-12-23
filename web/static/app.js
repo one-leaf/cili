@@ -425,8 +425,15 @@ function setupEventListeners() {
     });
     modelSelect.addEventListener('change', onModelSelectChange);
     if (suggestBtn) suggestBtn.addEventListener('click', handleSuggest);
-    // 新会话空状态的示例：点击写入输入框（不发送）
+    // 新会话空状态的示例：点击写入输入框（不发送）；「换一批」重新随机抽样例
     chatMessages.addEventListener('click', (e) => {
+        if (e.target.closest('.welcome-refresh')) {
+            const box = e.target.closest('.welcome-message')?.querySelector('.welcome-examples');
+            if (box && typeof pickSessionExamples === 'function') {
+                box.innerHTML = examplesHtml(pickSessionExamples());
+            }
+            return;
+        }
         const btn = e.target.closest('.welcome-example');
         if (!btn) return;
         chatInput.value = btn.textContent;
@@ -673,6 +680,8 @@ async function loadWorkspaces() {
 
 // Update workspace path display (hover title + workspace menu path row)
 function updateWorkspacePath() {
+    const wsName = currentWorkspace && (currentWorkspace.name || currentWorkspace.uuid);
+    document.title = wsName ? `草履虫 - ${wsName}` : '草履虫';
     const path = currentWorkspace && currentWorkspace.directory
         ? String(currentWorkspace.directory) : '';
     workspaceSelect.title = path ? `工作区：${path}` : '工作区';
