@@ -200,6 +200,12 @@ def start_web_interface(args: argparse.Namespace) -> None:
         '%(levelprefix)s %(asctime)s %(client_addr)s - "%(request_line)s" %(status_code)s'
     )
     log_config["formatters"]["access"]["datefmt"] = "%Y-%m-%d %H:%M:%S"
+    # 关闭 ANSI 颜色：uvicorn 默认按 stdout 是否 TTY 自动启用，配色 formatter 同时被
+    # 文件 handler（access_file）复用，会把 \x1b[32m 之类的转义序列原样写进
+    # access.log；不支持 VT 的 Windows 控制台也会把这些序列显示成 ←[32m。
+    # 与 logging_setup 的纯文本格式保持一致。
+    log_config["formatters"]["default"]["use_colors"] = False
+    log_config["formatters"]["access"]["use_colors"] = False
 
     # 服务日志（启动/错误/访问）同样落盘到轮转文件，与 logging_setup.setup_logging 共用
     log_config["formatters"]["file"] = {
