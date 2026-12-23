@@ -18,6 +18,7 @@ def test_shape_request_removes_unsupported_fields():
         "tools": [
             {"type": "function", "name": "f", "strict": False},
             {"type": "web_search"},
+            {"type": "file_search"},
         ],
     }
     out = shape_request(body)
@@ -28,12 +29,15 @@ def test_shape_request_removes_unsupported_fields():
     assert out["store"] is False
     assert out["stream"] is True
     assert out["input"][0]["role"] == "developer"
-    assert out["tools"] == [{"type": "function", "name": "f", "strict": False}]
+    assert out["tools"] == [
+        {"type": "function", "name": "f", "strict": False},
+        {"type": "web_search"},
+    ]
     assert out["tool_choice"] == "auto"
 
 
 def test_shape_request_removes_tools_when_none_left():
-    body = {"model": "m", "tools": [{"type": "web_search"}], "tool_choice": "auto"}
+    body = {"model": "m", "tools": [{"type": "file_search"}], "tool_choice": "auto"}
     out = shape_request(body)
     assert "tools" not in out
     assert "tool_choice" not in out

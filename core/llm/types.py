@@ -571,6 +571,11 @@ class StreamChunk:
         return cls(type="block_end", index=index)
 
     @classmethod
+    def server_block(cls, index: int, raw: dict[str, Any]) -> StreamChunk:
+        """Create server_block chunk (complete raw server-side block payload)."""
+        return cls(type="server_block", index=index, data={"raw": raw})
+
+    @classmethod
     def usage_chunk(cls, usage: UsageData) -> StreamChunk:
         """Create usage chunk."""
         return cls(type="usage", data={"usage": usage})

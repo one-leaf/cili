@@ -18,6 +18,7 @@ from core.llm.types import (
     ContentBlock,
     Message,
     ReasoningBlock,
+    ServerBlock,
     StreamChunk,
     TextBlock,
     ToolCallBlock,
@@ -61,20 +62,31 @@ class OpenAIAdapter(Adapter):
 
         Anthropic: {"name", "description", "input_schema": {...}}
         OpenAI:    {"type": "function", "function": {"name", "description", "parameters"}}
+        服务端工具 dict（只有 type、无 name/parameters，如 {"type": "deepseek_web_search"}）原样透传。
         """
         if not tools:
             return None
-        return [
-            {
+        converted: list[dict[str, Any]] = []
+        for t in tools:
+            if (
+                isinstance(t, dict)
+                and t.get("type")
+                and "function" not in t
+                and "name" not in t
+                and "input_schema" not in t
+                and "parameters" not in t
+            ):
+                converted.append(dict(t))
+                continue
+            converted.append({
                 "type": "function",
                 "function": {
                     "name": t.get("name", ""),
                     "description": t.get("description", ""),
                     "parameters": t.get("input_schema", t.get("parameters", {})),
                 },
-            }
-            for t in tools
-        ]
+            })
+        return converted
 
     def _convert_messages(self, messages: list[Message], system: str | list[str]) -> list[dict[str, Any]]:
         """Convert internal messages to OpenAI native format.
@@ -398,10 +410,15 @@ class OpenAIAdapter(Adapter):
             if isinstance(last_sys, dict) and "text" in last_sys:
                 last_sys["cache_control"] = {"type": "ephemeral"}
 
-        # tools 最后一个加 cache_control
+        # tools 最后一个普通 function tool 加 cache_control（服务端工具 dict 跳过）
         if tools:
-            tools[-1] = {**tools[-1], "cache_control": {"type": "ephemeral"}}
-            body["tools"] = tools
+            for i in range(len(tools) - 1, -1, -1):
+                item = tools[i]
+                if not isinstance(item, dict) or item.get("type") != "function":
+                    continue
+                tools[i] = {**item, "cache_control": {"type": "ephemeral"}}
+                body["tools"] = tools
+                break
 
         # 调用方已在块上显式标注断点时不再叠加自动尾块断点
         if self._has_explicit_breakpoint(openai_messages):
@@ -439,6 +456,7 @@ class OpenAIAdapter(Adapter):
         max_tokens: int,
         stream: bool = False,
         session_id: str = "",
+        include: list[str] | None = None,
     ) -> dict[str, Any]:
         """Serialize to OpenAI Chat Completions API format."""
         # Merge consecutive same-role messages (OpenAI requires alternating roles)
@@ -482,6 +500,47 @@ class OpenAIAdapter(Adapter):
 
         return body
 
+    @staticmethod
+    def _normalize_server_call(call: dict[str, Any], reasoning_content: str | None = None) -> dict[str, Any]:
+        """把 server_tool_calls 的单个 call 归一成 server_tool_call 块。"""
+        raw = {k: v for k, v in call.items() if k != "type"}
+        raw["type"] = "server_tool_call"
+        raw["wire_type"] = str(call.get("type") or "")
+        if reasoning_content is not None:
+            raw["reasoning_content"] = reasoning_content
+        return raw
+
+    @classmethod
+    def _extract_server_blocks(
+        cls,
+        message: dict[str, Any],
+        annotations: list[dict[str, Any]] | None = None,
+    ) -> list[ServerBlock]:
+        """从 message / 流式最终 chunk 提取服务端工具块（server_tool_calls + url_citation）。"""
+        blocks: list[ServerBlock] = []
+        for step in message.get("server_tool_calls") or []:
+            if not isinstance(step, dict):
+                continue
+            reasoning = step.get("reasoning_content")
+            reasoning = reasoning if isinstance(reasoning, str) else None
+            calls = step.get("calls")
+            if isinstance(calls, list):
+                for call in calls:
+                    if isinstance(call, dict):
+                        blocks.append(ServerBlock(
+                            raw=cls._normalize_server_call(call, reasoning)
+                        ))
+            elif "kind" in step or "action" in step:
+                blocks.append(ServerBlock(raw=cls._normalize_server_call(step, reasoning)))
+        ann = annotations if annotations is not None else message.get("annotations")
+        citations = [
+            a for a in (ann or [])
+            if isinstance(a, dict) and a.get("type", "url_citation") == "url_citation"
+        ]
+        if citations:
+            blocks.append(ServerBlock(raw={"type": "url_citations", "citations": citations}))
+        return blocks
+
     def parse_response(self, data: dict[str, Any]) -> tuple[list[ContentBlock], str, UsageData]:
         """Parse OpenAI API response."""
         content_blocks: list[ContentBlock] = []
@@ -520,6 +579,9 @@ class OpenAIAdapter(Adapter):
                 thought_signature=self._extract_thought_signature(tc),
             ))
 
+        # DeepSeek 服务端联网工具块（辅助请求解析用；不进主历史）
+        content_blocks.extend(self._extract_server_blocks(message))
+
         # Map finish_reason
         stop_reason = self._map_finish_reason(choice.get("finish_reason", ""))
 
@@ -542,6 +604,9 @@ class OpenAIAdapter(Adapter):
         thinking_redacted: set[int] = set()
         tool_call_indices: dict[int, int] = {}  # openai_index -> chunk_index
         next_block_index = 0
+        pending_server_calls: list[dict[str, Any]] = []
+        pending_annotations: list[dict[str, Any]] = []
+        server_emitted = False
 
         for event in events:
             # Extract usage if present（chunk 带 model 时一并传给 assembler）
@@ -557,11 +622,32 @@ class OpenAIAdapter(Adapter):
             if not choices:
                 continue
 
-            delta = choices[0].get("delta") or {}
-            finish_reason = choices[0].get("finish_reason")
+            choice = choices[0]
+            delta = choice.get("delta") or {}
+            finish_reason = choice.get("finish_reason")
+
+            # DeepSeek 服务端工具：完整 server_tool_calls / annotations 只在带
+            # finish_reason 的最终 chunk 的 delta 中下发一次
+            for source in (delta, choice.get("message") or {}, event):
+                if not isinstance(source, dict):
+                    continue
+                if source.get("server_tool_calls"):
+                    pending_server_calls = list(source["server_tool_calls"])
+                if source.get("annotations"):
+                    pending_annotations = list(source["annotations"])
 
             # Emit finish reason
             if finish_reason:
+                if not server_emitted and (pending_server_calls or pending_annotations):
+                    for sb in self._extract_server_blocks(
+                        {"server_tool_calls": pending_server_calls},
+                        pending_annotations,
+                    ):
+                        idx = next_block_index
+                        next_block_index += 1
+                        yield StreamChunk.block_start(idx, "server_block")
+                        yield StreamChunk.server_block(idx, sb.raw)
+                    server_emitted = True
                 yield StreamChunk.finish_chunk(self._map_finish_reason(finish_reason))
 
             # LitellM/OpenRouter 的 OpenAI 兼容流把思考块放在 thinking_blocks，
@@ -663,6 +749,18 @@ class OpenAIAdapter(Adapter):
                             tool_call_indices[openai_idx],
                             arguments=args_chunk,
                         )
+
+        # 流无 finish_reason 但收到了服务端块时仍补发
+        if not server_emitted and (pending_server_calls or pending_annotations):
+            for sb in self._extract_server_blocks(
+                {"server_tool_calls": pending_server_calls},
+                pending_annotations,
+            ):
+                idx = next_block_index
+                next_block_index += 1
+                yield StreamChunk.block_start(idx, "server_block")
+                yield StreamChunk.server_block(idx, sb.raw)
+            server_emitted = True
 
         # Close any open blocks
         closed: set[int] = set()

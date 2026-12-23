@@ -70,6 +70,7 @@ class AnthropicAdapter(Adapter):
         max_tokens: int,
         stream: bool = False,
         session_id: str = "",
+        include: list[str] | None = None,
     ) -> dict[str, Any]:
         """Serialize to Anthropic Messages API format.
 
@@ -246,9 +247,12 @@ class AnthropicAdapter(Adapter):
         from core.prompt.prompt_builder import DYNAMIC_BOUNDARY
 
         if not self.cache_enabled:
-            # 非官方端点：system 直接 join 为字符串（或透传 str）
+            # 非官方端点：不贴 cache_control。system 为列表时仍下发 text 块列表
+            # （部分网关只认块列表——如 Claude Code 标记；合并成字符串会丢失该形态）。
             if isinstance(system, list):
-                body["system"] = "\n\n".join(system_blocks(system, skip_empty=False))
+                joined = "\n\n".join(system_blocks(system, skip_empty=False))
+                if joined:
+                    body["system"] = [{"type": "text", "text": joined}]
             elif system:
                 body["system"] = system
             return

@@ -4,6 +4,9 @@ from __future__ import annotations
 
 from core.llm.chatgpt_oauth import const
 
+# SIWC 预览期允许的工具类型：客户端工具 function/custom 与服务端 web_search
+_ALLOWED_TOOL_TYPES = ("function", "custom", "web_search")
+
 
 def shape_request(body: dict) -> dict:
     """就地裁剪并返回 SIWC 允许的 Responses 请求体。"""
@@ -25,7 +28,10 @@ def shape_request(body: dict) -> dict:
 
     tools = body.get("tools")
     if isinstance(tools, list):
-        kept = [t for t in tools if isinstance(t, dict) and t.get("type") == "function"]
+        kept = [
+            t for t in tools
+            if isinstance(t, dict) and t.get("type") in _ALLOWED_TOOL_TYPES
+        ]
         if kept:
             if not const.SEND_STRICT_FALSE:
                 for tool in kept:

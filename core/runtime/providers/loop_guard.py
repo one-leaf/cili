@@ -42,7 +42,7 @@ LOOP_REPEAT_STRONG_WARNING = (
     "> {detail}\n\n"
     "**必须立即停止当前策略，重新评估任务**：\n"
     "1. 停止当前方法，回顾任务目标和已有进展\n"
-    "2. 采用完全不同的工具或方法（例如：用 browser 替代 web_search）\n"
+    "2. 采用完全不同的工具或方法（例如：用 browser 替代 browser_web_search）\n"
     "3. 如果判断无法继续，直接输出总结报告，不要再次重复\n"
 )
 

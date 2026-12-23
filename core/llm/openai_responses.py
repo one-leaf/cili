@@ -27,6 +27,7 @@ from core.llm.types import (
     ContentBlock,
     Message,
     ReasoningBlock,
+    ServerBlock,
     StreamChunk,
     TextBlock,
     ToolCallBlock,
@@ -94,16 +95,27 @@ class OpenAIResponsesAdapter(Adapter):
         """
         if not tools:
             return None
-        return [
-            {
+        converted: list[dict[str, Any]] = []
+        for t in tools:
+            # 服务端工具 dict（只有 type、无 name/input_schema，如 {"type": "web_search"}
+            # 或 {"type": "deepseek_web_search"}）原样透传
+            if (
+                isinstance(t, dict)
+                and t.get("type")
+                and "name" not in t
+                and "input_schema" not in t
+                and "parameters" not in t
+            ):
+                converted.append(dict(t))
+                continue
+            converted.append({
                 "type": "function",
                 "name": t.get("name", ""),
                 "description": t.get("description", ""),
                 "parameters": t.get("input_schema", t.get("parameters", {})),
                 "strict": False,
-            }
-            for t in tools
-        ]
+            })
+        return converted
 
     def _apply_reasoning(self, body: dict[str, Any], max_tokens: int) -> None:
         """按思考档位设置 Responses 的 reasoning.effort。
@@ -122,7 +134,12 @@ class OpenAIResponsesAdapter(Adapter):
             return
         body["reasoning"] = {"effort": level, "summary": "auto"}
         # store=false 时必须显式索取加密思考内容，才能在下一轮原样回传
-        body["include"] = list(_REASONING_INCLUDE)
+        existing = body.get("include") if isinstance(body.get("include"), list) else []
+        merged = list(existing)
+        for item in _REASONING_INCLUDE:
+            if item not in merged:
+                merged.append(item)
+        body["include"] = merged
 
     def _convert_messages(self, messages: list[Message]) -> list[dict[str, Any]]:
         """内部 Message 列表 → Responses input items。"""
@@ -316,6 +333,7 @@ class OpenAIResponsesAdapter(Adapter):
         max_tokens: int,
         stream: bool = False,
         session_id: str = "",
+        include: list[str] | None = None,
     ) -> dict[str, Any]:
         """Serialize to OpenAI Responses API format."""
         messages = merge_consecutive_same_role(messages)
@@ -329,6 +347,8 @@ class OpenAIResponsesAdapter(Adapter):
         }
         if instructions:
             body["instructions"] = instructions
+        if include:
+            body["include"] = list(include)
         # Responses 对输出上限有下限要求
         body["max_output_tokens"] = max(int(max_tokens or 0), _MIN_OUTPUT_TOKENS)
 
@@ -370,6 +390,25 @@ class OpenAIResponsesAdapter(Adapter):
                     parts.append(str(block["text"]))
         return "\n\n".join(p for p in parts if p)
 
+    @staticmethod
+    def _normalize_web_search_call(item: dict[str, Any]) -> dict[str, Any]:
+        """把 Responses web_search_call item 归一成 server_tool_call 块。"""
+        raw = {k: v for k, v in item.items() if k != "type"}
+        raw["type"] = "server_tool_call"
+        raw["wire_type"] = str(item.get("type") or "")
+        return raw
+
+    @staticmethod
+    def _collect_annotations(parts: list[Any]) -> list[dict[str, Any]]:
+        citations: list[dict[str, Any]] = []
+        for part in parts:
+            if not isinstance(part, dict):
+                continue
+            for ann in part.get("annotations") or []:
+                if isinstance(ann, dict) and ann.get("type", "url_citation") == "url_citation":
+                    citations.append(ann)
+        return citations
+
     def _parse_output_items(
         self, output: list[dict[str, Any]]
     ) -> tuple[list[ContentBlock], bool]:
@@ -383,13 +422,23 @@ class OpenAIResponsesAdapter(Adapter):
             item_type = item.get("type", "")
 
             if item_type == "message":
-                for part in item.get("content") or []:
+                parts = item.get("content") or []
+                for part in parts:
                     if not isinstance(part, dict):
                         continue
                     if part.get("type") == "output_text" and part.get("text"):
                         blocks.append(TextBlock(text=str(part["text"])))
                     elif part.get("type") == "refusal" and part.get("refusal"):
                         blocks.append(TextBlock(text=f"[模型拒绝请求] {part['refusal']}"))
+                citations = self._collect_annotations(parts)
+                if citations:
+                    blocks.append(ServerBlock(raw={
+                        "type": "url_citations",
+                        "citations": citations,
+                    }))
+
+            elif item_type == "web_search_call":
+                blocks.append(ServerBlock(raw=self._normalize_web_search_call(item)))
 
             elif item_type == "reasoning":
                 blocks.append(ReasoningBlock(
@@ -458,6 +507,9 @@ class OpenAIResponsesAdapter(Adapter):
         saw_tool_call = False
         model = ""
         terminal = False
+        server_added_by_id: dict[str, dict[str, Any]] = {}
+        pending_annotations: dict[str, list[dict[str, Any]]] = {}
+        sent_annotations: dict[str, set[str]] = {}
 
         def chunk_index(raw_output: Any, item_id: Any) -> int:
             nonlocal next_index
@@ -481,7 +533,28 @@ class OpenAIResponsesAdapter(Adapter):
             started[idx] = kind
             return StreamChunk.block_start(idx, kind)
 
-        def emit_item(idx: int, item: dict[str, Any]) -> Iterable[StreamChunk]:
+        def emit_annotations(key: str, citations: list[dict[str, Any]]) -> Iterable[StreamChunk]:
+            """把新出现的 url_citation 注解作为 server_block 补发（按 key 去重）。"""
+            nonlocal next_index
+            if not citations:
+                return
+            sent = sent_annotations.setdefault(key, set())
+            new: list[dict[str, Any]] = []
+            for citation in citations:
+                sig = json.dumps(citation, sort_keys=True, ensure_ascii=False)
+                if sig not in sent:
+                    sent.add(sig)
+                    new.append(citation)
+            if not new:
+                return
+            aidx = next_index
+            next_index += 1
+            yield StreamChunk.block_start(aidx, "server_block")
+            yield StreamChunk.server_block(aidx, {"type": "url_citations", "citations": new})
+
+        def emit_item(
+            idx: int, item: dict[str, Any], annotation_key: str = ""
+        ) -> Iterable[StreamChunk]:
             """补发一个此前未流式输出的完整 output item。"""
             nonlocal saw_tool_call
             item_type = item.get("type", "")
@@ -512,6 +585,25 @@ class OpenAIResponsesAdapter(Adapter):
                 if text and idx not in text_seen:
                     text_seen.add(idx)
                     yield StreamChunk.text_delta(idx, text)
+                key = str(item.get("id") or annotation_key or idx)
+                citations = self._collect_annotations(item.get("content") or [])
+                pending = list(pending_annotations.get(str(item.get("id") or "")) or [])
+                if annotation_key:
+                    pending.extend(pending_annotations.get(annotation_key) or [])
+                # 去重后补上流式事件里先到的注解
+                seen_sig = {json.dumps(c, sort_keys=True, ensure_ascii=False) for c in citations}
+                for ann in pending:
+                    sig = json.dumps(ann, sort_keys=True, ensure_ascii=False)
+                    if sig not in seen_sig:
+                        seen_sig.add(sig)
+                        citations.append(ann)
+                yield from emit_annotations(key, citations)
+
+            elif item_type == "web_search_call":
+                chunk = start(idx, "server_block")
+                if chunk is not None:
+                    yield chunk
+                yield StreamChunk.server_block(idx, self._normalize_web_search_call(item))
 
             elif item_type == "function_call":
                 saw_tool_call = True
@@ -544,10 +636,16 @@ class OpenAIResponsesAdapter(Adapter):
                 if not isinstance(item, dict):
                     continue
                 item_type = item.get("type", "")
-                if item_type not in ("reasoning", "message", "function_call"):
+                if item_type not in ("reasoning", "message", "function_call", "web_search_call"):
                     continue
                 idx = chunk_index(event.get("output_index"), item.get("id"))
-                if item_type == "function_call":
+                if item_type == "web_search_call":
+                    if isinstance(item.get("id"), str) and item["id"]:
+                        server_added_by_id[item["id"]] = item
+                    chunk = start(idx, "server_block")
+                    if chunk is not None:
+                        yield chunk
+                elif item_type == "function_call":
                     saw_tool_call = True
                     chunk = start(idx, "tool_call")
                     if chunk is not None:
@@ -637,12 +735,40 @@ class OpenAIResponsesAdapter(Adapter):
                         item_id=str(event.get("item_id") or "") or None,
                     )
 
+            elif evt_type.startswith("response.web_search_call."):
+                idx = chunk_index(event.get("output_index"), event.get("item_id"))
+                chunk = start(idx, "server_block")
+                if chunk is not None:
+                    yield chunk
+
+            elif evt_type == "response.output_text.annotation.added":
+                annotation = event.get("annotation")
+                if not isinstance(annotation, dict):
+                    annotation = {
+                        k: event[k] for k in ("type", "url", "title", "start_index", "end_index")
+                        if k in event
+                    }
+                if annotation:
+                    key_by_id = str(event.get("item_id") or "")
+                    key_by_out = str(event.get("output_index")) if event.get("output_index") is not None else ""
+                    for k in (key_by_id, key_by_out):
+                        if k:
+                            pending_annotations.setdefault(k, []).append(annotation)
+                            break
+
             elif evt_type == "response.output_item.done":
                 item = event.get("item") or {}
                 if not isinstance(item, dict):
                     continue
+                if item.get("type") == "web_search_call":
+                    added = server_added_by_id.get(str(item.get("id") or ""))
+                    if added:
+                        merged = dict(added)
+                        merged.update(item)
+                        item = merged
                 idx = chunk_index(event.get("output_index"), item.get("id"))
-                yield from emit_item(idx, item)
+                annotation_key = str(event.get("output_index")) if event.get("output_index") is not None else ""
+                yield from emit_item(idx, item, annotation_key=annotation_key)
 
             elif evt_type in ("response.completed", "response.incomplete"):
                 response = event.get("response") or {}
@@ -659,7 +785,7 @@ class OpenAIResponsesAdapter(Adapter):
                     if item.get("type") == "function_call":
                         saw_tool_call = True
                     idx = chunk_index(raw_idx, item.get("id"))
-                    yield from emit_item(idx, item)
+                    yield from emit_item(idx, item, annotation_key=str(raw_idx))
 
                 if response.get("model"):
                     model = str(response["model"])

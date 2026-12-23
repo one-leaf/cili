@@ -1,4 +1,4 @@
-"""Web search tool - 使用浏览器进行网页搜索。
+"""Browser web search tool - 使用本地浏览器进行网页搜索（browser_web_search）。
 
 所有浏览器管理已委托给 BrowserService，本工具只负责：
 1. 构建搜索 URL（支持 Bing 和 Google）
@@ -50,12 +50,12 @@ SEARCH_CONFIGS = {
 
 
 class WebSearchTool(Tool):
-    name = "web_search"
+    name = "browser_web_search"
     prompt_guidelines = (
-        "Use this when server-side search is unavailable or its results are insufficient.",
+        "Use this when server-side web_search is unavailable or its results are insufficient.",
     )
     description = (
-        "Search the web using Bing or Google. Returns search result snippets "
+        "Search the web using a local browser with Bing or Google. Returns search result snippets "
         "(titles, URLs, and brief descriptions) — NOT full page content. "
         "To read the full content of a specific page, use the browser tool "
         "to visit the URL directly. "

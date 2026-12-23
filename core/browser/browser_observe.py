@@ -70,7 +70,7 @@ class BrowserObserveMixin:
             wait_until: Playwright 的等待条件；搜索等重子资源页面可用 domcontentloaded。
             timeout_ms: 导航超时。
             reuse_tab: tab_index 为 None 时改为本会话最近使用的页（没有则借用池里的空闲页），
-                而不是新建 tab（web_search 等需要复用同一会话页的场景）。
+                而不是新建 tab（browser_web_search 等需要复用同一会话页的场景）。
 
         Returns:
             ToolResult，data 包含 tab_index 字段

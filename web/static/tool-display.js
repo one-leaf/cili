@@ -197,8 +197,14 @@
         web_search(i = {}) {
             return { icon: '◎', label: '联网搜索', detail: clip(text(i.query)) };
         },
+        browser_web_search(i = {}) {
+            return { icon: '◎', label: '联网搜索', detail: clip(text(i.query)) };
+        },
         deepseek_web_search(i = {}) {
             return { icon: '◎', label: '联网搜索', detail: clip(text(i.query)) };
+        },
+        web_fetch(i = {}) {
+            return { icon: '◎', label: '读取网页', detail: clip(text(i.url)) };
         },
         deepseek_read_url(i = {}) {
             return { icon: '◎', label: '读取网页', detail: clip(text(i.url)) };
@@ -598,6 +604,7 @@
                 }
                 break;
             case 'web_search':
+            case 'browser_web_search':
             case 'deepseek_web_search':
                 if (isNum(m.num_results)) detail = `${m.num_results} 条结果`;
                 break;

@@ -222,6 +222,7 @@ class LLMClient:
         max_tokens: int | None = None,
         session_id: str = "",
         timeout: httpx.Timeout | None = None,
+        include: list[str] | None = None,
     ) -> LLMResponse:
         """Non-streaming LLM call.
 
@@ -249,6 +250,7 @@ class LLMClient:
                 session_id=session_id,
                 timeout=timeout,
                 max_retries=2,
+                include=include,
             )
 
         max_tokens = max_tokens or self.max_tokens
@@ -261,6 +263,7 @@ class LLMClient:
             max_tokens=max_tokens,
             stream=False,
             session_id=session_id,
+            include=include,
         )
         url = self.adapter.api_url
 
@@ -315,6 +318,7 @@ class LLMClient:
         session_id: str = "",
         timeout: httpx.Timeout | None = None,
         max_retries: int = 0,
+        include: list[str] | None = None,
     ) -> LLMResponse:
         """Streaming LLM call with callbacks.
 
@@ -350,6 +354,7 @@ class LLMClient:
             max_tokens=max_tokens,
             stream=True,
             session_id=session_id,
+            include=include,
         )
         url = self.adapter.api_url
         assembler = BlockAssembler()

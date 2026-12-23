@@ -20,6 +20,7 @@ from core.llm.types import (
     ContentBlock,
     ImageBlock,
     ReasoningBlock,
+    ServerBlock,
     StreamChunk,
     TextBlock,
     ToolCallBlock,
@@ -97,6 +98,15 @@ class BlockAssembler:
                 if "item_id" in chunk.data and chunk.data["item_id"]:
                     block.item_id = chunk.data["item_id"]
 
+        elif ctype == "server_block":
+            # 服务端块：整块下发（响应结束后适配器一次性给出完整 raw）
+            raw = chunk.data.get("raw", {})
+            block = self._block_map.get(chunk.index)
+            if isinstance(block, ServerBlock):
+                block.raw = dict(raw)
+            else:
+                self._blocks.append(ServerBlock(raw=dict(raw)))
+
         elif ctype == "usage":
             if chunk.data.get("model"):
                 self.model = str(chunk.data["model"])
@@ -168,4 +178,6 @@ def _create_block(block_type: str) -> ContentBlock | None:
         return ToolCallBlock()
     elif block_type == "image":
         return ImageBlock()
+    elif block_type == "server_block":
+        return ServerBlock(raw={})
     return None

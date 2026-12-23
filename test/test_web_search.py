@@ -39,7 +39,7 @@ class TestWebSearchTool:
         """测试 web_search 工具 - 基本搜索"""
         from core.tools import get_tool_by_name
 
-        search_tool = get_tool_by_name(tools, "web_search")
+        search_tool = get_tool_by_name(tools, "browser_web_search")
         result = search_tool.execute(query="Python programming", max_results=5)
 
         # 可能会因为网络问题失败
@@ -58,7 +58,7 @@ class TestWebSearchTool:
         """测试 web_search 工具 - 中文搜索"""
         from core.tools import get_tool_by_name
 
-        search_tool = get_tool_by_name(tools, "web_search")
+        search_tool = get_tool_by_name(tools, "browser_web_search")
         result = search_tool.execute(query="Python 编程", max_results=3)
 
         # 可能会因为网络问题失败
@@ -76,7 +76,7 @@ class TestWebSearchTool:
         """测试 web_search 工具 - 限制结果数量"""
         from core.tools import get_tool_by_name
 
-        search_tool = get_tool_by_name(tools, "web_search")
+        search_tool = get_tool_by_name(tools, "browser_web_search")
 
         # 请求 3 个结果
         result = search_tool.execute(query="test", max_results=3)

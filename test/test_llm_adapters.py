@@ -176,6 +176,27 @@ class TestAnthropicAdapter:
         body = adapter.serialize(messages, system="You are helpful", tools=None, model="claude-sonnet-4-6", max_tokens=4096)
         assert body["messages"][-1]["content"] == "hi"
 
+    def test_cache_disabled_keeps_system_block_list(self):
+        """cache_control=false 时 system 列表仍下发块列表（网关标记要求块形态）。"""
+        config = ResolvedModel(
+            name="claude-haiku-5-5",
+            api_key="k",
+            base_url="http://gateway.example.com/llm",
+            protocol="anthropic",
+            cache_control="false",
+        )
+        adapter = AnthropicAdapter(config)
+        body = adapter.serialize(
+            [Message(role="user", content="hi")],
+            system=["cc_entrypoint=cli;", "You are helpful"],
+            tools=None, model="claude-haiku-5-5", max_tokens=4096,
+        )
+        assert body["system"] == [{
+            "type": "text",
+            "text": "cc_entrypoint=cli;\n\nYou are helpful",
+        }]
+        assert "cache_control" not in body["system"][0]
+
     def test_explicit_cache_breakpoint(self, adapter):
         # 调用方显式标注块级断点：映射为 cache_control，且不再叠加自动消息断点
         messages = [

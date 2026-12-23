@@ -33,7 +33,7 @@ from core.config import Config
 from core.interface_profile import resolve_profile
 from core.kernel import Abort, Reject
 from core.llm import create_llm_client
-from core.llm import deepseek_capabilities as capabilities
+from core.llm import server_web_capabilities as capabilities
 from core.output_sink import OutputSink, layer_sink
 from core.prompt import dynamic_context
 from core.prompt.prompt_builder import (
@@ -47,13 +47,13 @@ from core.session_runner_runtime import hooks_bridge
 from core.session_runner_runtime.loop import Loop, LoopPolicy
 from core.time_utils import now_str
 from core.tools import create_tools, get_tool_by_name
-from core.tools.deepseek_web import SERVER_TOOL_NAMES
 from core.tools.permission import (
     META_KEY,
     build_approved_actions_section,
     build_permission_question,
 )
 from core.tools.registry import workflow_tool_allowed
+from core.tools.server_web import SERVER_TOOL_NAMES
 from core.turn.exec_state import TERMINAL, ExecPhase, ExecStatus, is_terminal
 from core.turn.handoff import user_input_text
 from core.ws.workspaces import get_workspace_data_dir, get_workspace_sessions_dir
@@ -555,7 +555,7 @@ class SessionRunner(BaseSessionRunner):
                     wrapper.permission_policy = self.permission_policy
                     self.tools.append(wrapper)
 
-        # DeepSeek 服务端联网工具：注入实时模型（切模型后立即生效）与
+        # 服务端联网工具（web_search / web_fetch）：注入实时模型（切模型后立即生效）与
         # 能力缺失回调（上游拒绝后重算可见性，后续轮次不再下发）。
         for tool in self.tools:
             set_model_provider = getattr(tool, "set_model_provider", None)
@@ -669,12 +669,12 @@ class SessionRunner(BaseSessionRunner):
 
     def _eligible_tools(self) -> list:
         """本回合可用的工具：接口专属工具只在自己的接口下出现；
-        DeepSeek 服务端联网工具只在 DeepSeek 模型 + Anthropic 协议下出现。"""
-        deepseek_ok = capabilities.tools_visible(getattr(self, "model", None))
+        服务端联网工具（web_search / web_fetch）按当前模型/协议/方言可见性过滤。"""
+        model = getattr(self, "model", None)
         return [
             t for t in self.tools
             if _interface_allows(t, self._turn_interface)
-            and (deepseek_ok or t.name not in SERVER_TOOL_NAMES)
+            and (t.name not in SERVER_TOOL_NAMES or capabilities.tool_visible(t.name, model))
             and (t.name != "workflow" or workflow_tool_allowed(getattr(self, "session", None)))
         ]
 
@@ -755,11 +755,11 @@ class SessionRunner(BaseSessionRunner):
         而不是让它在一个没有对应接入端的回合里执行。
         deferred 工具必须先在 tool_search 中加载；未加载直接调用返回错误提示。
         """
-        if name in SERVER_TOOL_NAMES and not capabilities.tools_visible(
-            getattr(self, "model", None)
+        if name in SERVER_TOOL_NAMES and not capabilities.tool_visible(
+            name, getattr(self, "model", None)
         ):
             logger.warning(
-                f"[SessionRunner:{self.role}] 当前模型不支持 DeepSeek 联网工具 {name!r}，已拒绝"
+                f"[SessionRunner:{self.role}] 当前模型不支持服务端联网工具 {name!r}，已拒绝"
             )
             return {
                 "type": "tool_result",

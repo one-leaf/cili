@@ -285,6 +285,7 @@ class Adapter(ABC):
         max_tokens: int,
         stream: bool = False,
         session_id: str = "",
+        include: list[str] | None = None,
     ) -> dict[str, Any]:
         """Serialize messages and parameters to wire format.
 

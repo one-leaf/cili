@@ -71,10 +71,10 @@ TOOL_SPECS: dict[str, tuple[str, str, bool, bool]] = {
     "pwsh": ("core.tools.pwsh", "PwshTool", False, True),
     "grep": ("core.tools.grep", "GrepTool", False, True),
     "glob": ("core.tools.glob", "GlobTool", False, True),
-    "web_search": ("core.tools.web_search", "WebSearchTool", True, False),
-    # DeepSeek 服务端联网工具（客户端包装；按模型门控，见 core/llm/deepseek_capabilities.py）
-    "deepseek_web_search": ("core.tools.deepseek_web", "DeepSeekWebSearchTool", False, False),
-    "deepseek_read_url": ("core.tools.deepseek_web", "DeepSeekReadUrlTool", False, False),
+    "browser_web_search": ("core.tools.web_search", "WebSearchTool", True, False),
+    # 服务端联网工具（客户端包装；按模型/协议/方言门控，见 core/llm/server_web_capabilities.py）
+    "web_search": ("core.tools.server_web", "ServerWebSearchTool", False, False),
+    "web_fetch": ("core.tools.server_web", "ServerWebFetchTool", False, False),
     "memory": ("core.tools.memory", "MemoryTool", False, False),
     "todo_write": ("core.tools.todo", "TodoWriteTool", False, False),
     "latex": ("core.tools.latex", "LatexTool", False, True),
