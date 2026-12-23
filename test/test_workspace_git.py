@@ -308,3 +308,113 @@ class TestSanitizeGitignoreOrder:
 
         assert check(".env.example") == 1  # 未被忽略
         assert check(".env.local") == 0    # 被忽略
+
+
+class TestLargeFilePushGuard:
+    """超过 20MB 的文件不进入自动提交，也不推送远程。"""
+
+    def _setup_gitignore(self, repo):
+        _sanitize_gitignore(repo)
+        _git_cmd(repo, ["add", ".gitignore"])
+        _git_cmd(repo, ["commit", "-q", "-m", "gitignore"])
+
+    def test_default_limit_is_20mb(self):
+        import core.ws.workspace_git as ws_git
+
+        assert ws_git.MAX_REMOTE_FILE_BYTES == 20 * 1024 * 1024
+
+    def test_large_file_unstaged_and_kept_local(self, commit_repo, monkeypatch):
+        import core.ws.workspace_git as ws_git
+
+        monkeypatch.setattr(ws_git, "MAX_REMOTE_FILE_BYTES", 8192)
+        self._setup_gitignore(commit_repo)
+        big = commit_repo / "big.bin"
+        big.write_bytes(b"x" * 9000)
+        (commit_repo / "notes.md").write_text("hi", encoding="utf-8")
+        _bind_workspace(monkeypatch, commit_repo)
+
+        ok, msg = auto_commit_workspace("uuid", "s1", user_text="加大文件")
+
+        assert ok is True
+        assert "big.bin" in msg
+        assert "超过 20MB 未提交/未推送" in msg
+        assert big.exists()
+        tracked = _git_cmd(commit_repo, ["ls-files"]).stdout.split()
+        assert "notes.md" in tracked
+        assert "big.bin" not in tracked
+        assert "/big.bin" in (commit_repo / ".gitignore").read_text(encoding="utf-8")
+        assert _git_cmd(commit_repo, ["check-ignore", "-q", "big.bin"]).returncode == 0
+        assert _git_cmd(commit_repo, ["log", "-1", "--pretty=%s"]).stdout.strip() == "加大文件"
+
+    def test_only_large_file_commits_gitignore_only(self, commit_repo, monkeypatch):
+        import core.ws.workspace_git as ws_git
+
+        monkeypatch.setattr(ws_git, "MAX_REMOTE_FILE_BYTES", 8192)
+        self._setup_gitignore(commit_repo)
+        (commit_repo / "big.bin").write_bytes(b"x" * 9000)
+        sub = commit_repo / "sub"
+        sub.mkdir()
+        (sub / "big 2 [x].bin").write_bytes(b"x" * 9000)
+        _bind_workspace(monkeypatch, commit_repo)
+        before = int(_git_cmd(commit_repo, ["rev-list", "--count", "HEAD"]).stdout.strip())
+
+        ok, msg = auto_commit_workspace("uuid", "s1", user_text="大文件")
+
+        assert ok is True
+        assert "big.bin" in msg
+        after = int(_git_cmd(commit_repo, ["rev-list", "--count", "HEAD"]).stdout.strip())
+        assert after == before + 1
+        tracked = _git_cmd(commit_repo, ["ls-files"]).stdout.split()
+        assert "big.bin" not in tracked
+        assert "sub/big 2 [x].bin" not in tracked
+        ignore_text = (commit_repo / ".gitignore").read_text(encoding="utf-8")
+        assert "/big.bin" in ignore_text
+        assert "/sub/big 2 \\[x\\].bin" in ignore_text
+        assert _git_cmd(
+            commit_repo, ["check-ignore", "-q", "sub/big 2 [x].bin"]
+        ).returncode == 0
+
+        # 已写入 .gitignore，后续自动提交无变更
+        ok, msg2 = auto_commit_workspace("uuid", "s1", user_text="再来")
+        assert ok is True and msg2 == "无变更"
+
+    def test_pushed_large_files_detected_and_excluded_once_remote(
+        self, commit_repo, monkeypatch,
+    ):
+        import core.ws.workspace_git as ws_git
+
+        monkeypatch.setattr(ws_git, "MAX_REMOTE_FILE_BYTES", 8192)
+        (commit_repo / "big.bin").write_bytes(b"x" * 9000)
+        _git_cmd(commit_repo, ["add", "big.bin"])
+        _git_cmd(commit_repo, ["commit", "-q", "-m", "big"])
+
+        found = ws_git._find_pushed_large_files(commit_repo)
+        assert [path for path, _ in found] == ["big.bin"]
+        err = ws_git._large_push_error(commit_repo)
+        assert err and "big.bin" in err and "20MB" in err
+
+        # 已在远程的旧对象不算待推送
+        _git_cmd(commit_repo, ["update-ref", "refs/remotes/origin/main", "HEAD"])
+        assert ws_git._find_pushed_large_files(commit_repo) == []
+        assert ws_git._large_push_error(commit_repo) is None
+
+        # 只更新 FETCH_HEAD（pull origin HEAD 的场景）同样不算待推送
+        _git_cmd(commit_repo, ["update-ref", "-d", "refs/remotes/origin/main"])
+        head = _git_cmd(commit_repo, ["rev-parse", "HEAD"]).stdout.strip()
+        (commit_repo / ".git" / "FETCH_HEAD").write_text(
+            f"{head}\t\tbranch 'main' of example.invalid\n", encoding="utf-8"
+        )
+        assert ws_git._find_pushed_large_files(commit_repo) == []
+
+    def test_push_remote_refuses_when_large_file_pending(self, commit_repo, monkeypatch):
+        import core.ws.workspace_git as ws_git
+
+        monkeypatch.setattr(ws_git, "MAX_REMOTE_FILE_BYTES", 8192)
+        (commit_repo / "big.bin").write_bytes(b"x" * 9000)
+        _git_cmd(commit_repo, ["add", "big.bin"])
+        _git_cmd(commit_repo, ["commit", "-q", "-m", "big"])
+
+        ok, msg = ws_git._push_remote(commit_repo, "main")
+
+        assert ok is False
+        assert "big.bin" in msg and "停止推送远程" in msg

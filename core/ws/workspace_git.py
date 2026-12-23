@@ -162,11 +162,14 @@ def _find_git() -> str | None:
 
 
 def _git_cmd(workspace_dir: str | Path, args: list[str], timeout: int = 60,
-             env: dict | None = None) -> subprocess.CompletedProcess:
+             env: dict | None = None, input: str | None = None) -> subprocess.CompletedProcess:
     """执行 git 命令。env=None 时继承当前环境。"""
     git = _find_git()
     if not git:
         raise FileNotFoundError("git not available")
+    kwargs: dict = {}
+    if input is not None:
+        kwargs["input"] = input
     return subprocess.run(
         [git, *args],
         cwd=str(workspace_dir),
@@ -177,6 +180,7 @@ def _git_cmd(workspace_dir: str | Path, args: list[str], timeout: int = 60,
         timeout=timeout,
         env=env,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        **kwargs,
     )
 
 
@@ -358,6 +362,125 @@ def _warn_if_staged_secrets(paths: list[str]) -> None:
         )
 
 
+# 远程推送单文件大小上限：超过上限的文件不提交/不推送远程，只留在本地
+MAX_REMOTE_FILE_BYTES = 20 * 1024 * 1024
+
+
+def _fmt_mb(size: int) -> str:
+    return f"{size / (1024 * 1024):.1f}MB"
+
+
+def _format_large_files(files: list[tuple[str, int]]) -> str:
+    shown = "、".join(f"{path} ({_fmt_mb(size)})" for path, size in files[:5])
+    if len(files) > 5:
+        shown += f" 等 {len(files)} 个文件"
+    return shown
+
+
+def _gitignore_pattern(rel: str) -> str:
+    """把相对路径转成 .gitignore 精确匹配条目（锚定根目录，转义通配符）。"""
+    escaped = "".join("\\" + ch if ch in "\\*?[]" else ch for ch in rel)
+    pattern = "/" + escaped
+    if pattern.endswith(" "):
+        pattern = pattern[:-1] + "\\ "
+    return pattern
+
+
+def _unstage_large_files(workspace_dir: Path) -> list[tuple[str, int]]:
+    """把暂存区里超过上限的文件移出暂存区，并写入 .gitignore。
+
+    文件保留在工作树，不进提交/推送；写入 .gitignore 后后续 add 会忽略它，
+    也不会被 remote_wins 回退时的 `git clean -fd` 删掉。
+    """
+    large: list[tuple[str, int]] = []
+    for rel in _staged_paths(workspace_dir):
+        path = workspace_dir / rel
+        try:
+            if path.is_file():
+                size = path.stat().st_size
+                if size > MAX_REMOTE_FILE_BYTES:
+                    large.append((rel, size))
+        except OSError:
+            continue
+    if not large:
+        return []
+    names = [rel for rel, _ in large]
+    has_head = _git_cmd(
+        workspace_dir, ["rev-parse", "--verify", "-q", "HEAD"], timeout=10
+    ).returncode == 0
+    if has_head:
+        _git_cmd(workspace_dir, ["reset", "-q", "--", *names], timeout=30)
+    else:
+        _git_cmd(workspace_dir, ["rm", "--cached", "-q", "--", *names], timeout=30)
+    # 已跟踪文件的旧版本仍在索引里：gitignore 对已跟踪文件无效，只忽略新加入的文件
+    tracked = set(
+        _git_cmd(workspace_dir, ["ls-files", "-z", "--", *names], timeout=30)
+        .stdout.split("\0")
+    )
+    patterns = tuple(
+        _gitignore_pattern(rel) for rel in names if rel not in tracked
+    )
+    if patterns:
+        ensure_gitignore_entries(workspace_dir, add=patterns)
+        # 立刻按受管顺序规整，避免下次自动提交时 _sanitize_gitignore 重排再产生一次提交
+        _sanitize_gitignore(workspace_dir)
+    logger.warning(
+        "[workspace-git] 超过 20MB 的文件不提交/不推送远程（新文件已写入 .gitignore）: %s",
+        _format_large_files(large),
+    )
+    return large
+
+
+def _find_pushed_large_files(workspace_dir: Path) -> list[tuple[str, int]]:
+    """找出本次推送将带上的超过上限的文件（已在 origin 远程的旧对象不算）。"""
+    args = ["rev-list", "--objects", "HEAD", "--not", "--remotes=origin"]
+    # pull/fetch 用显式 refspec（如 `pull origin HEAD`）时只更新 FETCH_HEAD、
+    # 不更新 origin/* 远程分支；一并排除 FETCH_HEAD，避免把远程已有的旧大文件
+    # 误判为待推送。
+    if _git_cmd(
+        workspace_dir, ["rev-parse", "--verify", "-q", "FETCH_HEAD"], timeout=10
+    ).returncode == 0:
+        args.append("FETCH_HEAD")
+    rev = _git_cmd(workspace_dir, args, timeout=60)
+    if rev.returncode != 0:
+        return []
+    paths: dict[str, str] = {}
+    for line in rev.stdout.splitlines():
+        oid, _, path = line.partition(" ")
+        if oid:
+            paths[oid] = path
+    if not paths:
+        return []
+    check = _git_cmd(
+        workspace_dir,
+        ["cat-file", "--batch-check=%(objecttype) %(objectname) %(objectsize)"],
+        timeout=60,
+        input="\n".join(paths) + "\n",
+    )
+    if check.returncode != 0:
+        return []
+    large: list[tuple[str, int]] = []
+    for line in check.stdout.splitlines():
+        parts = line.split()
+        if len(parts) != 3 or parts[0] != "blob":
+            continue
+        size = int(parts[2])
+        if size > MAX_REMOTE_FILE_BYTES:
+            large.append((paths.get(parts[1]) or parts[1][:12], size))
+    return large
+
+
+def _large_push_error(workspace_dir: Path) -> str | None:
+    """推送前检查：包含超限大文件时返回错误提示（阻止整个推送）。"""
+    large = _find_pushed_large_files(workspace_dir)
+    if not large:
+        return None
+    return (
+        f"包含超过 20MB 的文件，已停止推送远程: {_format_large_files(large)}"
+        "（新文件不会再进入自动提交；历史提交中的超限文件需先从本地未推送提交里移除，注意先备份）"
+    )
+
+
 def _ensure_commit_identity(workspace_dir: Path) -> None:
     """已有仓库可能没有 user 配置（便携 git 无全局配置）→ 补本地兜底。
 
@@ -427,11 +550,20 @@ def _auto_commit_workspace_locked(workspace_uuid: str, session_id: str = "",
         if result.returncode != 0:
             return False, f"git add 失败: {result.stderr.strip()}"
 
+        # 超过上限的大文件移出暂存区：只留本地，不进入提交与远程推送
+        skipped_large = _unstage_large_files(workspace_dir)
+        if skipped_large:
+            _git_cmd(workspace_dir, ["add", "--", ".gitignore"], timeout=10)
+        large_note = (
+            f"；超过 20MB 未提交/未推送: {_format_large_files(skipped_large)}"
+            if skipped_large else ""
+        )
+
         # 检查是否有变更
         result = _git_cmd(workspace_dir, ["diff", "--cached", "--stat", "-M"])
         diff_stat = result.stdout.strip()
         if not diff_stat:
-            return True, "无变更"
+            return True, "无变更" + large_note
 
         ws_config = get_workspace_meta(workspace_uuid) or {}
         staged = _staged_paths(workspace_dir)
@@ -444,7 +576,7 @@ def _auto_commit_workspace_locked(workspace_uuid: str, session_id: str = "",
             else:
                 _git_cmd(workspace_dir, ["rm", "-r", "--cached", "-q",
                                          "--ignore-unmatch", "--", ".cili/sessions"])
-            return True, "仅会话记录变更，跳过提交"
+            return True, "仅会话记录变更，跳过提交" + large_note
 
         _warn_if_staged_secrets(staged)
         _ensure_commit_identity(workspace_dir)
@@ -470,12 +602,12 @@ def _auto_commit_workspace_locked(workspace_uuid: str, session_id: str = "",
                     workspace_uuid, workspace_dir
                 )
             if sync_ok:
-                return True, f"{subject}; {sync_msg}"
+                return True, f"{subject}; {sync_msg}{large_note}"
             else:
                 logger.warning(f"[workspace-git] 远程同步失败: {sync_msg}")
-                return True, f"{subject}; 但远程同步失败: {sync_msg}"
+                return True, f"{subject}; 但远程同步失败: {sync_msg}{large_note}"
 
-        return True, subject
+        return True, subject + large_note
 
     except Exception as e:
         logger.error(f"[workspace-git] 自动提交失败: {e}")
@@ -506,6 +638,9 @@ def _sync_with_remote(workspace_uuid: str, workspace_dir: Path) -> tuple[bool, s
             # 如果没有上游分支，设置上游
             if "no tracking information" in stderr.lower() or "there is no tracking information" in stderr.lower():
                 # 首次推送，设置上游分支
+                block = _large_push_error(workspace_dir)
+                if block:
+                    return False, block
                 _git_net_cmd(workspace_dir, ["push", "-u", "origin", "HEAD"], timeout=120)
                 return True, "首次同步完成"
 
@@ -527,6 +662,9 @@ def _sync_with_remote(workspace_uuid: str, workspace_dir: Path) -> tuple[bool, s
                 return False, f"pull 失败: {stderr}"
 
         # 推送
+        block = _large_push_error(workspace_dir)
+        if block:
+            return False, block
         result = _git_net_cmd(workspace_dir, ["push", "origin", "HEAD"], timeout=120)
         if result.returncode != 0:
             stderr = result.stderr.strip()
@@ -790,6 +928,8 @@ def sync_remote_wins(workspace_uuid: str, branch: str = "main") -> tuple[bool, s
             added = _git_cmd(workspace_dir, ["add", "-A"])
             if added.returncode != 0:
                 return False, f"本地快照 add 失败: {added.stderr.strip()}"
+            if _unstage_large_files(workspace_dir):
+                _git_cmd(workspace_dir, ["add", "--", ".gitignore"], timeout=10)
             diff = _git_cmd(workspace_dir, ["diff", "--cached", "--quiet"])
             if diff.returncode == 1:
                 committed = _git_cmd(
@@ -852,6 +992,9 @@ def sync_remote_wins(workspace_uuid: str, branch: str = "main") -> tuple[bool, s
 def _push_remote(
     workspace_dir: Path, branch: str, *, set_upstream: bool = False
 ) -> tuple[bool, str]:
+    block = _large_push_error(workspace_dir)
+    if block:
+        return False, block
     refspec = f"HEAD:refs/heads/{branch}"
     last_error = ""
     for _attempt in range(3):
@@ -910,6 +1053,10 @@ def git_push(workspace_uuid: str) -> tuple[bool, str]:
 
     try:
         _sync_remote_to_git(workspace_uuid)
+
+        block = _large_push_error(workspace_dir)
+        if block:
+            return False, block
 
         # 首次推送用 -u 设置上游跟踪
         result = _git_net_cmd(workspace_dir, ["push", "-u", "origin", "HEAD"], timeout=120)
