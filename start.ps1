@@ -154,28 +154,45 @@ function Test-Pwsh {
 function Resolve-PwshDownload {
     # github-release mirrors only sync the latest release directory, so a pinned
     # version 404s once upstream publishes; resolve the actual file name from the
-    # LatestRelease index page at startup. Returns $null when parsing fails.
+    # LatestRelease index page at startup. Collect candidates from every mirror:
+    # an index can resolve while the file download itself is 403/rate-limited, so
+    # trying the remaining mirrors beats giving up. Returns $null when parsing fails.
     $oldEAP = $ErrorActionPreference
     $ErrorActionPreference = "Continue"
     try {
+        $urls = @()
+        $version = $null
+        $size = 0
         foreach ($indexUrl in $PwshMirrorIndex) {
             try {
                 $page = Invoke-WebRequest -Uri $indexUrl -UseBasicParsing -TimeoutSec 30
             } catch {
+                Write-Status "Mirror index unavailable: $indexUrl ($($_.Exception.Message))" "Yellow"
                 continue
             }
             $m = [regex]::Match($page.Content, 'PowerShell-(\d+\.\d+\.\d+)-win-x64\.zip')
-            if ($m.Success) {
-                $url = $indexUrl + $m.Value
+            if (-not $m.Success) { continue }
+            $candidateVersion = $m.Groups[1].Value
+            # A mirror stuck on an older release would record a VERSION below the
+            # floor and get reinstalled on every startup, so skip it
+            if ([version]$candidateVersion -lt [version]$PwshVersion) { continue }
+            # Mirror versions may drift apart; a different-version file would fail the size check
+            if ($version -and $candidateVersion -ne $version) { continue }
+            $url = $indexUrl + $m.Value
+            $urls += $url
+            if (-not $version) {
+                $version = $candidateVersion
                 # Content-Length for the post-download size check (a drifting
                 # version means the exact byte count can no longer be pinned)
-                $size = 0
                 try {
                     $head = Invoke-WebRequest -Uri $url -Method Head -UseBasicParsing -TimeoutSec 30
-                    $size = [long]$head.Headers['Content-Length']
+                    # PS 5.1 yields a string here, pwsh 7 a String[]; take the first value
+                    $size = [long](@($head.Headers['Content-Length'])[0])
                 } catch { }
-                return @{ Url = $url; Version = $m.Groups[1].Value; Size = $size }
             }
+        }
+        if ($urls.Count -gt 0) {
+            return @{ Urls = $urls; Version = $version; Size = $size }
         }
     } finally {
         $ErrorActionPreference = $oldEAP
@@ -198,7 +215,7 @@ function Test-PwshOk {
 function Install-Pwsh {
     $resolved = Resolve-PwshDownload
     if ($resolved) {
-        $urls = @($resolved.Url)
+        $urls = @($resolved.Urls)
         $version = $resolved.Version
         $expectedSize = $resolved.Size
     } else {
@@ -218,7 +235,16 @@ function Install-Pwsh {
     New-Item -ItemType Directory -Path $PwshDir -Force | Out-Null
 
     $archivePath = Join-Path $DepsDir "pwsh.zip"
-    Download-File -Url $urls -OutputPath $archivePath -ExpectedSize $expectedSize
+    try {
+        Download-File -Url $urls -OutputPath $archivePath -ExpectedSize $expectedSize
+    } catch {
+        if (-not $resolved) { throw }
+        # Mirror indexes resolved but every mirror download failed (403/rate limit):
+        # fall back to the pinned version through the proxy chain.
+        Write-Status "Mirror downloads failed, trying pinned PowerShell $PwshVersion via proxies..." "Yellow"
+        $version = $PwshVersion
+        Download-File -Url $PwshFallbackUrl -OutputPath $archivePath -ExpectedSize 0
+    }
 
     Write-Status "Extracting PowerShell..."
     Expand-Archive -Path $archivePath -DestinationPath $PwshDir -Force
