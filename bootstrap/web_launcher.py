@@ -147,8 +147,28 @@ def open_url_in_browser(url: str) -> None:
     webbrowser.open(url)
 
 
+def set_terminal_title(title: str = "Cili Agent") -> None:
+    """设置终端/标签页标题：Windows 控制台 API + OSC 序列。
+
+    stdout 非 TTY 时不写 OSC，避免转义序列进日志。
+    """
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            ctypes.windll.kernel32.SetConsoleTitleW(title)
+        except Exception:
+            pass
+    try:
+        if sys.stdout is not None and sys.stdout.isatty():
+            sys.stdout.write(f"\x1b]0;{title}\x07")
+            sys.stdout.flush()
+    except Exception:
+        pass
+
+
 def start_web_interface(args: argparse.Namespace) -> None:
     """启动 Web 接入端：自动开浏览器 + uvicorn（鉴权与端口解析已在 prepare_web_binding 完成）。"""
+    set_terminal_title()
     # Web 接入端初始化（默认工作区 + 全局配置自检）。原先在 import web.deps 时
     # 隐式执行，改为在此显式调用；web_api 的 lifespan 也会调一次（幂等）。
     from web.deps import init_web_deps
