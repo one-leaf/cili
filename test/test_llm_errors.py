@@ -88,6 +88,18 @@ class TestClassifyHTTP:
             info = classify_llm_error(_http_error(status))
             assert info.kind == "server" and info.should_retry is True, status
 
+    def test_5xx_message_keeps_full_reason(self):
+        """5xx 上游原因不再截到 200 字符（半句 JSON 不可读）。"""
+        import json as _json
+
+        detail = "Service is busy. " + "x" * 400 + " end."
+        body = _json.dumps(
+            {"type": "error", "error": {"type": "api_error", "message": detail}}
+        )
+        info = classify_llm_error(_http_error(500, body))
+        assert "LLM 服务器错误 (HTTP 500)" in info.message
+        assert detail in info.message
+
     @pytest.mark.parametrize("body", [
         '{"error": {"message": "Invalid role: system"}}',
         '{"error": {"message": "system role is not supported"}}',

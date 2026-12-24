@@ -11,6 +11,10 @@
 
 const SessionViewRegistry = (() => {
     const views = new Map();  // sessionId -> view
+    // 无视图会话的收尾时刻：页面在回合中途刷新/重载时 views 里还没有该会话，
+    // endTurn 没有 view 可写 closedAt；若不留痕，turn_complete 之后迟到的
+    // error 等残留事件会新建视图并重复渲染一条（刷新后又只剩一条）。
+    const closedAtBySession = new Map();
 
     function isActive(sessionId) {
         return !!(typeof currentSession !== 'undefined'
@@ -87,6 +91,7 @@ const SessionViewRegistry = (() => {
     // DOM 顺序即显示顺序）。userDiv / attachments 供 user_message 校正。
     function beginTurn(sessionId, { userDiv = null, attachments = null } = {}) {
         const view = get(sessionId);
+        closedAtBySession.delete(sessionId);
         view.renderer.reset();
         view.turnContainer.innerHTML = '';
         view.userDiv = userDiv;
@@ -107,15 +112,16 @@ const SessionViewRegistry = (() => {
     function applyEvent(e) {
         if (!e || !e.session_id) return false;
         let view = views.get(e.session_id);
+        const closedAt = (view && view.closedAt) || closedAtBySession.get(e.session_id) || 0;
+        // user_message 一定是新回合边界（队列投递），不能被当残影丢弃
+        if (!activeTurnContainers.has(e.session_id)
+                && closedAt && Date.now() - closedAt < RESIDUAL_MS
+                && e.type !== 'user_message') {
+            return false;
+        }
         if (!view) {
             if (!isActive(e.session_id)) return false;
             view = get(e.session_id);
-        }
-        // user_message 一定是新回合边界（队列投递），不能被当残影丢弃
-        if (!activeTurnContainers.has(e.session_id)
-                && view.closedAt && Date.now() - view.closedAt < RESIDUAL_MS
-                && e.type !== 'user_message') {
-            return false;
         }
         // 无在飞回合（如后台通知恢复、定时任务触发）时，新事件重新起容器
         if (!activeTurnContainers.has(e.session_id)) {
@@ -134,6 +140,11 @@ const SessionViewRegistry = (() => {
 
     // 回合收尾：落盘后清空离屏内容，界面由随后的 loadSession 重建
     function endTurn(sessionId) {
+        const now = Date.now();
+        closedAtBySession.set(sessionId, now);
+        for (const [sid, t] of closedAtBySession) {
+            if (now - t >= RESIDUAL_MS) closedAtBySession.delete(sid);
+        }
         const view = views.get(sessionId);
         if (!view) return;
         view.renderer.flush();
@@ -141,19 +152,20 @@ const SessionViewRegistry = (() => {
         view.turnContainer.innerHTML = '';
         if (view.turnContainer.parentNode) view.turnContainer.remove();
         activeTurnContainers.delete(sessionId);
-        view.closedAt = Date.now();
+        view.closedAt = now;
         view.userDiv = null;
         view.userAttachments = null;
     }
 
     function drop(sessionId) {
-        if (!views.has(sessionId)) return;
-        endTurn(sessionId);
+        if (views.has(sessionId)) endTurn(sessionId);
         views.delete(sessionId);
+        closedAtBySession.delete(sessionId);
     }
 
     function dropWorkspace() {
         for (const sessionId of [...views.keys()]) drop(sessionId);
+        closedAtBySession.clear();
     }
 
     return {

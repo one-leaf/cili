@@ -177,11 +177,11 @@ def _classify_429(body_text: str | None) -> tuple[str, bool, str | None, str | N
     return KIND_RATE_LIMIT, True, error_type, error_code
 
 
-def _extract_error_message(body_text: str | None) -> str:
+def _extract_error_message(body_text: str | None, *, limit: int = 200) -> str:
     """从响应体提取人类可读的上游错误消息。
 
-    优先级：error.message > message > _raw（非 JSON 响应包装）> 原文，
-    截断 200 字符（与 5xx 分支的 body_text[:200] 一致）。
+    优先级：error.message > message > _raw（非 JSON 响应包装）> 原文。
+    默认截断 200 字符（429 等短文案）；5xx 用更大上限，避免把原因截半句。
     """
     if not body_text:
         return ""
@@ -195,11 +195,11 @@ def _extract_error_message(body_text: str | None) -> str:
         for source in (err, data):
             msg = source.get("message")
             if isinstance(msg, str) and msg.strip():
-                return msg.strip()[:200]
+                return msg.strip()[:limit]
         raw = data.get("_raw")
         if isinstance(raw, str) and raw.strip():
             text = raw.strip()
-    return text[:200]
+    return text[:limit]
 
 
 def _safe_response_text(response) -> str:
@@ -395,9 +395,10 @@ def classify_llm_error(e: Exception, base_url: str = "") -> LLMErrorInfo:
                 should_retry=should_retry,
             )
         elif status >= 500:
+            detail = _extract_error_message(body_text, limit=2000)
             info = _http_error_info(
                 KIND_SERVER, status,
-                f"LLM 服务器错误 (HTTP {status}): {body_text[:200]}",
+                f"LLM 服务器错误 (HTTP {status}): {detail or body_text[:2000]}",
                 error_type, error_code, should_retry=True,
             )
         elif status == 400 and _looks_like_mid_system_rejection(body_text):
