@@ -235,12 +235,31 @@ def execute_turn(
             on_error(str(e))
 
 
-def persist_turn_error(runner: SessionRunner, exc: BaseException) -> None:
-    """把回合异常落盘为 error_notice 消息（UI 可见但不发给 LLM）。"""
+def persist_turn_error(runner: SessionRunner, exc: BaseException | str) -> None:
+    """把回合异常落盘为 error_notice 消息（UI 可见但不发给 LLM）。
+
+    幂等：循环异常已由 ``turn/end`` 钩子先落盘时（同一原因），这里不再重复写。
+    """
     try:
         sm = getattr(runner, "session", None)
         if sm is not None:
-            sm.add_message("assistant", f"错误: {exc}", meta={"error_notice": True})
+            reason = str(exc).strip() or (
+                type(exc).__name__ if isinstance(exc, BaseException) else "回合异常终止"
+            )
+            content = f"错误: {reason}"
+            # 只有紧邻末尾（允许中间夹着 turn_complete 补写的交付卡片）才是
+            # 本异常刚由钩子落盘的那条；更早的 error_notice 属于上一个回合，
+            # 不能据此跳过（跨回合相同报错仍应各自留痕）。
+            for msg in reversed(getattr(sm, "messages", None) or []):
+                if not isinstance(msg, dict):
+                    break
+                meta = msg.get("_meta") or {}
+                if meta.get("file_card") or meta.get("delivery_notice"):
+                    continue
+                if meta.get("error_notice") and msg.get("content") == content:
+                    return
+                break
+            sm.add_message("assistant", content, meta={"error_notice": True})
             sm.save()
     except Exception:
         logger.exception("Failed to persist error message")

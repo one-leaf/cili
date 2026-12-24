@@ -147,8 +147,11 @@ class Loop:
             summary = self._last_assistant_text()
             if ctx.is_stopped:
                 status = "stopped"
-        except BaseException:
+        except BaseException as exc:
             status = "error"
+            # turn/end 的 summary 带上失败原因（与 autonomous 错误出口同口径），
+            # 供 turn/end 监听器（错误提示落盘）与观察者使用。
+            summary = str(exc).strip() or type(exc).__name__
             raise
         finally:
             # §4.5：turn/end 在落盘之后（§十三 #13）。正常出口在 loop 内各自
