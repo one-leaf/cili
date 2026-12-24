@@ -793,9 +793,8 @@ async def revert_to_message(workspace_uuid: str, session_id: str, request: Rever
     return {"success": True, "deleted_count": deleted_count, "cleared_queue": cleared_queue}
 
 
-@router.get("/api/workspaces/{workspace_uuid}/sessions/{session_id}/status")
-async def get_runner_status(workspace_uuid: str, session_id: str):
-    """会话运行状态 + 队列摘要（刷新/切会话的界面据此恢复队列条）。"""
+def build_session_status_payload(workspace_uuid: str, session_id: str) -> dict:
+    """会话运行状态 + 队列摘要（/status 与定时 SSE 推送共用）。"""
     key = session_key(workspace_uuid, session_id)
     snap = turn_queue.snapshot(key)
     running = False
@@ -813,18 +812,19 @@ async def get_runner_status(workspace_uuid: str, session_id: str):
     }
 
 
-@router.get("/api/workspaces/{workspace_uuid}/sessions/{session_id}/context")
-async def get_session_context(
-    workspace_uuid: str,
-    session_id: str,
-    _ws_dir: Path = Depends(require_workspace_data_dir),
-):
+@router.get("/api/workspaces/{workspace_uuid}/sessions/{session_id}/status")
+async def get_runner_status(workspace_uuid: str, session_id: str):
+    """会话运行状态 + 队列摘要（刷新/切会话的界面据此恢复队列条）。"""
+    return build_session_status_payload(workspace_uuid, session_id)
+
+
+def build_session_context_payload(workspace_uuid: str, session_id: str) -> dict:
     """上下文占用报告：服务端实际占用 + 消息体投影明细 + 三桶累计用量。
 
     主百分比与剩余额度优先用最后一次主回合请求的实际值（``last_request``）；
     投影口径与自动压缩一致（消息体 + system/tools 估算），图片按真实请求投影。
     只读：有 runner 时复用其请求投影；无 runner 时从存盘消息估算 ——
-    不创建 runner、不触发压缩、不落盘。
+    不创建 runner、不触发压缩、不落盘。同步实现，调用方负责放入线程。
     """
     validate_session_id(session_id)
     config = load_config()
@@ -848,7 +848,7 @@ async def get_session_context(
         estimated = False
         prompt_overhead = _runner_prompt_overhead(runner)
     else:
-        sm = await asyncio.to_thread(_get_session, workspace_uuid, session_id)
+        sm = _get_session(workspace_uuid, session_id)
         if sm is None:
             raise HTTPException(status_code=404, detail="Session not found")
         # 注意：不能用 SessionStore.get_valid_messages()——它会剥掉 output_path /
@@ -858,8 +858,7 @@ async def get_session_context(
             m for m in sm.messages
             if ConversationStore.is_message_in_context(m)
         ]
-        await asyncio.to_thread(
-            resolve_tool_results_for_context,
+        resolve_tool_results_for_context(
             messages,
             sm.session_dir,
             workspace_uuid=workspace_uuid,
@@ -986,6 +985,16 @@ async def get_session_context(
             "updated_at": metadata.get("updated_at", ""),
         },
     }
+
+
+@router.get("/api/workspaces/{workspace_uuid}/sessions/{session_id}/context")
+async def get_session_context(
+    workspace_uuid: str,
+    session_id: str,
+    _ws_dir: Path = Depends(require_workspace_data_dir),
+):
+    """上下文占用报告（会话加载/切换时的一次性快照；运行中由 SSE 推送更新）。"""
+    return await asyncio.to_thread(build_session_context_payload, workspace_uuid, session_id)
 
 
 # ----- 排队输入（运行中也能发送；队列状态在服务端） -----

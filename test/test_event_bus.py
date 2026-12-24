@@ -82,6 +82,29 @@ class TestEventBus:
         bus = EventBus()
         bus.publish({"type": "text", "workspace_uuid": "ws1", "session_id": "s1"})
 
+    def test_subscribed_workspaces(self):
+        """订阅者工作区集合 + 是否存在全局订阅（供定时快照推送判断）。"""
+        bus = EventBus()
+        q1, q2, q3 = queue.Queue(), queue.Queue(), queue.Queue()
+        bus.subscribe(q1, "ws1")
+        bus.subscribe(q2, "ws1")
+        bus.subscribe(q3)
+
+        workspaces, has_global = bus.subscribed_workspaces()
+        assert workspaces == {"ws1"}
+        assert has_global is True
+
+        bus.unsubscribe(q3)
+        workspaces, has_global = bus.subscribed_workspaces()
+        assert workspaces == {"ws1"}
+        assert has_global is False
+
+        bus.unsubscribe(q1)
+        bus.unsubscribe(q2)
+        workspaces, has_global = bus.subscribed_workspaces()
+        assert workspaces == set()
+        assert has_global is False
+
     def test_concurrent_publish(self):
         """并发 publish 不丢事件（Lock 保护 + put_nowait）"""
         bus = EventBus()

@@ -140,6 +140,17 @@ async function resumeQueue() {
     }
 }
 
+// 把状态快照写进当前会话界面（REST 快照与 SSE session_status 事件共用）
+function applySessionStatus(status) {
+    if (!currentSession) return;
+    sessionRunning = !!status.running;
+    sessionBackground = status.background || { agents: 0, shells: 0, active: 0, items: [] };
+    queuedItems = status.queue_items || queuedItems;
+    queuePaused = !!status.queue_paused;
+    queueReason = status.queue_reason || '';
+    updateComposerButtons();
+}
+
 async function refreshSessionStatus(sessionId) {
     if (!currentWorkspace || !currentSession || currentSession.session_id !== sessionId) return;
     try {
@@ -148,12 +159,7 @@ async function refreshSessionStatus(sessionId) {
         const status = await resp.json();
         // 请求期间用户可能已切走：旧会话的队列/运行快照不得写进新会话
         if (!currentSession || currentSession.session_id !== sessionId) return;
-        sessionRunning = !!status.running;
-        sessionBackground = status.background || { agents: 0, shells: 0, active: 0, items: [] };
-        queuedItems = status.queue_items || queuedItems;
-        queuePaused = !!status.queue_paused;
-        queueReason = status.queue_reason || '';
-        updateComposerButtons();
+        applySessionStatus(status);
     } catch (e) { /* 状态刷新失败时沿用本地推断 */ }
 }
 

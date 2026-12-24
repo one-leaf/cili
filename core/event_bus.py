@@ -17,6 +17,7 @@ CONTROL_EVENT_TYPES = frozenset({
     "turn_complete", "queue_update", "user_message", "retry_clear",
     "file", "error", "session_start", "session_complete", "agent_run_settled",
     "files_changed", "inbox_changed", "session_changed", "workflow_changed",
+    "session_activity", "session_status", "session_context",
 })
 
 # 流式增量：可以安全丢弃（前端按 offset 补拉 / 回合结束重拉）
@@ -69,6 +70,18 @@ class EventBus:
     def unsubscribe(self, q: queue.Queue) -> None:
         with self._lock:
             self._subscribers.pop(q, None)
+
+    def subscribed_workspaces(self) -> tuple[set[str], bool]:
+        """当前订阅者涉及的工作区集合，以及是否存在不按工作区过滤的订阅。
+
+        供服务端定时快照推送判断「哪些工作区有页面在看」，无订阅者时不计算。
+        """
+        with self._lock:
+            subs = list(self._subscribers.values())
+        return (
+            {ws for ws, _, _ in subs if ws is not None},
+            any(ws is None for ws, _, _ in subs),
+        )
 
     def publish(self, event: dict[str, Any]) -> None:
         ws = event.get("workspace_uuid")

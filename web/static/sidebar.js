@@ -12,10 +12,9 @@ async function loadSessions() {
         );
         const data = await response.json();
         sessions = data.sessions;
-        // 列表自带运行态：首屏直接标出正在跑的会话，不必等第一轮轮询
+        // 列表自带运行态：首屏直接标出正在跑的会话，后续由 SSE 推送更新
         syncSessionActivityFromSessions();
         renderSidebarList();
-        startSessionActivityPolling();
     } catch (error) {
         console.error('Failed to load sessions:', error);
         sessionsList.innerHTML = '<div class="empty-state">加载会话失败</div>';
@@ -68,16 +67,13 @@ async function refreshSessionActivity() {
         if (!currentWorkspace || currentWorkspace.uuid !== wsId) return;
         sessionActivity = data.activity || {};
         applySessionActivity();
-    } catch (e) { /* 轮询失败沿用上次标记，不打扰用户 */ }
+    } catch (e) { /* 失败沿用上次标记，不打扰用户 */ }
 }
 
-let _activityPollTimer = null;
-function startSessionActivityPolling() {
-    if (_activityPollTimer) return;
-    _activityPollTimer = setInterval(() => {
-        if (document.hidden || !currentWorkspace) return;
-        refreshSessionActivity();
-    }, 5000);
+// 服务端 SSE 推送的活动快照（session_activity 事件）
+function applySessionActivitySnapshot(activity) {
+    sessionActivity = activity || {};
+    applySessionActivity();
 }
 
 // ── 会话与工作流合并列表 ───────────────────────────────────

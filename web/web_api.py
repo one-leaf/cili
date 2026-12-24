@@ -66,7 +66,11 @@ async def lifespan(app: FastAPI):
     register_hooks()
 
     app_context.startup()
+
+    from web.state_push import start_state_push, stop_state_push
+    start_state_push()
     yield
+    await stop_state_push()
     from core.textbooks import textbook_tasks
     await textbook_tasks.shutdown_all()
     app_context.shutdown()

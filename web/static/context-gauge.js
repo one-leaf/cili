@@ -12,7 +12,6 @@
 
 (function () {
 
-const CONTEXT_POLL_MS = 4000;
 const CONTEXT_LEVEL_WARN = 0.60;   // 注意
 const CONTEXT_LEVEL_DANGER = 0.80; // 自动压缩阈值
 
@@ -78,6 +77,19 @@ async function refresh() {
         if (seq !== _ctxSeq || key !== _ctxSessionKey()) return;
         _paintUnavailable(key);
     }
+}
+
+// 服务端 SSE 推送的最新快照（session_context 事件；运行中由后端定时推送）
+function applyReport(sessionId, data) {
+    if (!currentSession || currentSession.session_id !== sessionId) return;
+    const key = _ctxSessionKey();
+    if (!key || !data) return;
+    ++_ctxSeq; // 作废在途 REST 响应，避免旧快照覆盖推送值
+    _ctxReport = data;
+    _ctxReportKey = key;
+    _ctxUnavailable = false;
+    _renderGauge(data);
+    if (_ctxPopover) _renderPopover(data);
 }
 
 function _paintUnavailable(key) {
@@ -340,14 +352,6 @@ function _copySessionId() {
     area.remove();
 }
 
-// ── 轮询 ──────────────────────────────────────────────────────────────
-
-function _tick() {
-    if (document.hidden) return;
-    if (!currentSession || !currentWorkspace) return;
-    if (sessionRunning || isSending || _ctxPopover) refresh();
-}
-
 // ── 初始化 ────────────────────────────────────────────────────────────
 
 function init() {
@@ -363,10 +367,10 @@ function init() {
     document.addEventListener('keydown', _onKeydown);
     window.addEventListener('resize', close);
     window.addEventListener('scroll', _onScroll, true);
+    // 运行中的增长由服务端 SSE 推送；回合收尾再补一次快照兜底极短回合
     window.addEventListener('cili:turn-complete', () => refresh());
-    setInterval(_tick, CONTEXT_POLL_MS);
 }
 
-window.ContextGauge = { init, refresh, close, isOpen: _isOpen };
+window.ContextGauge = { init, refresh, applyReport, close, isOpen: _isOpen };
 
 })();

@@ -116,11 +116,19 @@ function closeEventSource(markDisconnected = false) {
 
 // 标签页切到后台不主动断开（隐藏页仍要收事件）；回到前台时补一次状态对齐，
 // 防止浏览器冻结期间丢弃的事件（队列/回合结束）让界面停在旧状态。
-document.addEventListener('visibilitychange', () => {
+document.addEventListener('visibilitychange', async () => {
     if (document.hidden) return;
     connectEventSource();
     if (currentSession && typeof refreshSessionStatus === 'function') {
-        refreshSessionStatus(currentSession.session_id);
+        const sessionId = currentSession.session_id;
+        const wasRunning = sessionRunning;
+        await refreshSessionStatus(sessionId);
+        // 隐藏期间回合已结束且漏了 turn_complete：按 REST 快照重建界面
+        if (currentSession && currentSession.session_id === sessionId
+            && wasRunning && !sessionRunning) {
+            if (window.SessionViewRegistry) SessionViewRegistry.endTurn(sessionId);
+            if (typeof loadSession === 'function') loadSession(sessionId);
+        }
     }
     if (typeof refreshSessionActivity === 'function') refreshSessionActivity();
 });
@@ -132,6 +140,7 @@ function isActiveSession(sessionId) {
 // 重连对齐：展开中的 running 卡片补拉详情 + 本页工具流按 offset 补拉 +
 // 活动会话按 REST 重新对齐（断线期间可能错过 turn_complete/queue_update）。
 async function alignAfterReconnect() {
+    if (typeof refreshSessionActivity === 'function') refreshSessionActivity();
     if (window.AgentCardStore) {
         await AgentCardStore.alignAfterReconnect();
     }
@@ -144,24 +153,6 @@ async function alignAfterReconnect() {
     if (!sessionRunning) SessionViewRegistry.endTurn(sessionId);
     if (typeof loadSession === 'function') await loadSession(sessionId);
 }
-
-// 兜底：运行中会话每 12s 拉一次 /status。事件流丢帧/断线期间错过的
-// turn_complete 由这里发现「服务端已空闲」并按 REST 快照重建界面。
-setInterval(async () => {
-    if (document.hidden || !currentSession) return;
-    if (typeof isSending !== 'undefined' && isSending) return;
-    if (!sessionRunning) return;
-    const sessionId = currentSession.session_id;
-    try {
-        await refreshSessionStatus(sessionId);
-    } catch (e) {
-        return;
-    }
-    if (currentSession && currentSession.session_id === sessionId && !sessionRunning) {
-        if (window.SessionViewRegistry) SessionViewRegistry.endTurn(sessionId);
-        if (typeof loadSession === 'function') loadSession(sessionId);
-    }
-}, 12000);
 
 // ── 主路由 ──
 
@@ -202,17 +193,6 @@ function scheduleFilesChanged() {
     }, wait);
 }
 
-// 子代理开始/结束、回合收尾后，后台计数可能变化；以 /status 快照为准刷新黄态。
-let _activityRefreshTimer = null;
-function scheduleActivityRefresh() {
-    clearTimeout(_activityRefreshTimer);
-    _activityRefreshTimer = setTimeout(() => {
-        if (typeof refreshSessionStatus === 'function' && currentSession) {
-            refreshSessionStatus(currentSession.session_id);
-        }
-    }, 250);
-}
-
 function handleBusEvent(e) {
     if (!e || typeof e !== 'object') return;
     // 工作区级变更：必须在会话路由之前处理（与当前打开哪个会话无关）
@@ -239,7 +219,33 @@ function handleBusEvent(e) {
         scheduleFilesChanged();
         return;
     }
+    // 服务端定时推送的侧栏活动快照（替代 5s 轮询）
+    if (e.type === 'session_activity') {
+        if (currentWorkspace && e.workspace_uuid === currentWorkspace.uuid
+            && typeof applySessionActivitySnapshot === 'function') {
+            applySessionActivitySnapshot(e.activity || {});
+        }
+        return;
+    }
     if (!e.session_id) return;
+
+    // 服务端定时推送的会话运行态/队列快照（替代 12s /status 兜底轮询）
+    if (e.type === 'session_status') {
+        // 前台提交在途时以本地乐观状态为准（与旧轮询的 isSending 守卫一致）
+        if (typeof isSending !== 'undefined' && isSending) return;
+        if (isActiveSession(e.session_id) && typeof applySessionStatus === 'function') {
+            applySessionStatus(e);
+        }
+        return;
+    }
+
+    // 服务端定时推送的上下文占用快照（替代 4s /context 轮询）
+    if (e.type === 'session_context') {
+        if (isActiveSession(e.session_id) && window.ContextGauge) {
+            ContextGauge.applyReport(e.session_id, e.context || null);
+        }
+        return;
+    }
 
     // 队列事件：只在活动会话反映到全局队列条（其余会话以切回时 /status 为准）
     if (e.type === 'queue_update') {
@@ -252,13 +258,10 @@ function handleBusEvent(e) {
     // 回合已落盘：清空离屏回合容器；活动会话重拉落盘内容（含运行/队列状态）
     if (e.type === 'turn_complete') {
         SessionViewRegistry.endTurn(e.session_id);
-        // 侧栏活动标记：任一会话收尾都立即对齐一次（不等 5s 轮询）
-        if (typeof refreshSessionActivity === 'function') refreshSessionActivity();
         if (isActiveSession(e.session_id)) {
             isStopping = false;
             updateComposerButtons();
             if (typeof loadSession === 'function') loadSession(e.session_id);
-            scheduleActivityRefresh();
             // 页面级消费者（上下文仪表/文件树/工作流面板）只关心活动会话
             window.dispatchEvent(new CustomEvent('cili:turn-complete', {
                 detail: { session_id: e.session_id },
@@ -285,19 +288,6 @@ function handleBusEvent(e) {
     if (e.exec_id) {
         if (!isActiveSession(e.session_id)) return;
         if (window.AgentCardStore) AgentCardStore.handle(e);
-        if (e.type === 'session_start' || e.type === 'session_complete'
-            || e.type === 'agent_run_settled') {
-            scheduleActivityRefresh();
-        }
-        // session_start 在后台任务注册前广播，250ms 可能过早；补一次延迟刷新，
-        // 保证黄态最终出现（快照仍是服务端权威状态）。
-        if (e.type === 'session_start' && e.background) {
-            setTimeout(() => {
-                if (currentSession && typeof refreshSessionStatus === 'function') {
-                    refreshSessionStatus(currentSession.session_id);
-                }
-            }, 1200);
-        }
         return;
     }
 

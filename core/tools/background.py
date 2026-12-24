@@ -186,6 +186,14 @@ class BackgroundTaskManager:
         return tasks
 
     @classmethod
+    def active_workspace_ids(cls) -> set[str]:
+        """存在活跃后台任务的工作区集合。"""
+        with cls._lock:
+            tasks = list(cls._tasks.values())
+        return {task.workspace_uuid for task in tasks
+                if task.workspace_uuid and cls.is_active(task)}
+
+    @classmethod
     def session_snapshot(cls, workspace_uuid: str, session_id: str) -> dict[str, Any]:
         """会话后台任务快照：计数 + 活跃项。"""
         tasks = cls.session_tasks(workspace_uuid, session_id, active_only=True)
