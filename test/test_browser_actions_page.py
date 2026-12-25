@@ -316,6 +316,8 @@ class TestEnhancedActionsPage(BrowserActionsTestBase):
             "[0] GET https://example.com/a 200",
             "[2] GET https://example.com/c 200",
         ]
+        assert "raw buffer position" in result.output
+        assert "request(index=n)" in result.output
 
     # ─── frames / cookies ─────────────────────────────────────────
 

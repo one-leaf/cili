@@ -414,8 +414,18 @@ class TestWrapperMapping:
         )
         tool._actions.reset_mock()
         assert tool.execute(action="route", sub_action="mock").error
-        assert tool.execute(action="route", sub_action="offline").error
         tool._actions.execute.assert_not_called()
+        # sub_action=offline 省略 offline 参数时默认离线
+        tool.execute(action="route", sub_action="offline", tab_index=4)
+        tool._actions.execute.assert_called_once_with(
+            action="route", route_action="offline", pattern="",
+            status=200, body="", headers=None, delay_ms=0, offline=True,
+            tab_index=4,
+        )
+        tool._actions.execute.reset_mock()
+        tool.execute(action="route", sub_action="offline", offline=False)
+        assert tool._actions.execute.call_args.kwargs["offline"] is False
+        tool._actions.execute.reset_mock()
         assert "network_state" in tool.execute(action="route", sub_action="bogus").output
         tool.execute(action="route", sub_action="online", tab_index=3)
         tool._actions.execute.assert_called_once_with(

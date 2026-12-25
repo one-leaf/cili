@@ -51,6 +51,8 @@ SEARCH_CONFIGS = {
 
 class WebSearchTool(Tool):
     name = "browser_web_search"
+    # 归入浏览器工具组，tool_search("browser") 整组激活时一并加载
+    group = "browser"
     prompt_guidelines = (
         "Use this when server-side web_search is unavailable or its results are insufficient.",
     )

@@ -994,6 +994,10 @@ class BrowserObserveMixin:
                     line += "\n  body: " + r["body_text"][:_BODY_MAX_CHARS]
                 lines.append(line)
             suffix = f" ({hidden_ext} extension request(s) hidden)" if hidden_ext else ""
-            return ToolResult(head + suffix + ":\n" + "\n".join(lines))
+            note = (
+                "Index in [n] is a raw buffer position; pass it directly to "
+                "request(index=n) (gaps are hidden extension requests or omitted entries)."
+            )
+            return ToolResult(head + suffix + ":\n" + "\n".join(lines) + "\n" + note)
 
         return self._execute_operation("requests", _do_requests, tab_index=tab_index)

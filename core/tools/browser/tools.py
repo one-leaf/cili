@@ -824,7 +824,7 @@ class BrowserDebugTool(BrowserActionTool):
         "status": {"type": "integer", "description": "Response status for mock (default 200)."},
         "body": {"type": "string", "description": "Response body for mock."},
         "delay_ms": {"type": "integer", "description": "Delay for route sub_action=delay."},
-        "offline": {"type": "boolean", "description": "Offline state for route sub_action=offline."},
+        "offline": {"type": "boolean", "description": "Offline state for route sub_action=offline (default: true)."},
         "state": {"type": "string", "enum": ["offline", "online"],
                   "description": "Network state for action=network_state."},
         "checks": {
@@ -1011,11 +1011,9 @@ class BrowserDebugTool(BrowserActionTool):
                 f"Error: 'pattern' is required for route sub_action={sub_action}",
                 error=True,
             )
-        if sub_action == "offline" and offline is None:
-            return ToolResult(
-                "Error: 'offline' is required for route sub_action=offline",
-                error=True,
-            )
+        if sub_action == "offline":
+            # sub_action=offline 本身已表明意图，省略 offline 时默认离线
+            offline = True if offline is None else offline
         return self._actions.execute(
             action="route", route_action=sub_action, pattern=pattern or "",
             status=status, body=body, headers=headers, delay_ms=delay_ms,

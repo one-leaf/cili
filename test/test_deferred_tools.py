@@ -303,6 +303,16 @@ class TestToolSearchExecute:
         assert "temp" in result.output
         assert "Already active" in result.output
 
+    def test_group_query_includes_browser_web_search(self):
+        """浏览器组查询整组激活所有浏览器工具（含 browser_web_search）。"""
+        runner = _make_master_runner()
+        ts = get_tool_by_name(runner.tools, "tool_search")
+        result = ts.execute(query="browser")
+        assert not result.error
+        assert "browser_web_search" in result.output
+        assert "browser_web_search" not in runner._deferred_names
+        assert BROWSER_NAMES <= {s["name"] for s in runner.tool_schemas}
+
     def test_select_by_exact_name(self):
         """select:Name 精确加载并激活指定延迟工具。"""
         runner = _make_master_runner()
