@@ -342,6 +342,18 @@ class TestToolSearchExecute:
         assert not (BROWSER_NAMES & runner._deferred_names)
         assert BROWSER_NAMES <= {s["name"] for s in runner.tool_schemas}
 
+    def test_select_tolerates_repeated_prefix(self):
+        """每个 token 容忍重复的 select: 前缀（select:a,select:b）。"""
+        runner = _make_master_runner()
+        ts = get_tool_by_name(runner.tools, "tool_search")
+
+        result = ts.execute(query="select:temp,select:clock,select:")
+        assert not result.error
+        assert "temp" in result.output and "clock" in result.output
+        assert "Not found" not in result.output
+        assert "temp" not in runner._deferred_names
+        assert "clock" not in runner._deferred_names
+
     def test_select_unknown_name(self):
         """select: 未命中时返回 No tools matched 与建议/可用列表。"""
         runner = _make_master_runner()

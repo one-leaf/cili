@@ -1929,6 +1929,10 @@ class SessionRunner(BaseSessionRunner):
         self._session_id = session_store.session_id
         self.master_session_id = session_store.session_id
         self.session_dir = session_store.session_dir
+        # 判定器构造时绑定的默认会话目录，切会话后必须同步，否则 judge 审计写进旧会话
+        judge = getattr(self, "permission_judge", None)
+        if judge is not None:
+            judge.session_dir = self.session_dir
         self.messages = session_store.messages
         self._usage = session_store.get_usage()
         session_store.image_history_mode = self._image_history_mode()

@@ -8,8 +8,9 @@ bash/pwsh 是唯一的 Python 执行入口；本模块从命令文本中识别 `
 - ``sanitized_command``：把 Python 载荷（``-c`` 代码、here-doc 体）替换为
   空占位后的命令文本，供 shell 级扫描器（findings / targets / 只读判定）
   使用，避免 Python 源码里的 ``eval``、``# rm -rf /`` 等误触发 shell 证据；
-- ``pure`` / ``trusted_skill``：是否「整条命令就是单个可解析的 Python 调用」
-  以及是否内置技能脚本（``core/skills`` 下随应用分发的只读脚本，免审批）。
+- ``pure`` / ``trusted_skill``：是否「单个可解析的 Python 调用」（允许前导
+  ``cd <工作区内目录> &&`` 与尾部只读管道 ``| head`` 等），以及是否内置技能
+  脚本（``core/skills`` 下随应用分发的只读脚本，免审批）。
 
 解析不到的形式（``-m`` 模块、管道喂 stdin、变量路径、``bash -c "python ..."``、
 ``env`` 之外的包装等）标为 ``unresolved``：不额外加证据/目标，沿用 shell 的
@@ -21,6 +22,8 @@ from __future__ import annotations
 import os
 import re
 from dataclasses import dataclass, field
+
+from core.fs_utils import is_path_within
 
 # 单脚本静态分析的读取上限：超过按 unresolved 走常规判定，避免大文件读入
 _MAX_SCRIPT_BYTES = 1_000_000
@@ -137,8 +140,22 @@ def _lead_command(tokens):
     return None, i
 
 
+_HARMLESS_REDIRECT_TARGETS = frozenset({"/dev/null", "/dev/stdout", "/dev/stderr", "/dev/tty", "nul"})
+
+
+def _is_harmless_redirect(target: str) -> bool:
+    """fd 复制（``>&1`` / ``>&-``）与丢弃输出的设备目标不算写文件。"""
+    text = (target or "").strip().lower()
+    if text in _HARMLESS_REDIRECT_TARGETS:
+        return True
+    return text.startswith("&") and (text[1:].isdigit() or text[1:] == "-")
+
+
 def _strip_redirects(tokens):
-    """剥掉重定向记号，返回 (非重定向 token, heredoc 个数, 是否存在其他重定向)。"""
+    """剥掉重定向记号，返回 (非重定向 token, heredoc 个数, 是否存在写文件的重定向)。
+
+    fd 复制（``2>&1``）与丢弃到设备（``2>/dev/null``、``2>NUL``）不写文件，不算 other。
+    """
     clean = []
     heredoc_ops = 0
     other = False
@@ -167,7 +184,11 @@ def _strip_redirects(tokens):
             if i < len(tokens) and tokens[i].kind == "word":
                 i += 1  # 定界符
             continue
-        other = True
+        target = ""
+        if i + 1 < len(tokens) and tokens[i + 1].kind == "word":
+            target = tokens[i + 1].text
+        if not _is_harmless_redirect(target):
+            other = True
         i += 1
         if i < len(tokens) and tokens[i].kind == "word":
             i += 1  # 重定向目标
@@ -305,6 +326,8 @@ def analyze_shell_python(command: str, mode: str, cwd: str, initial_dir: str) ->
     cur = os.path.abspath(initial_dir or cwd)
     cwd_unknown = False
     python_segments: set[int] = set()
+    cd_segments: set[int] = set()
+    python_indices: list[int] = []
     sanitized_parts: list[str] = []
     invocations: list[PythonInvocation] = []
     segment_python_kind: dict[int, list[int]] = {}
@@ -327,6 +350,7 @@ def analyze_shell_python(command: str, mode: str, cwd: str, initial_dir: str) ->
                     cwd_unknown = True
                 else:
                     cur = normalize_shell_path(target.text, cur, mode)
+                    cd_segments.add(seg_idx)
                 sanitized_parts.append(info.text)
                 continue
             if c0 in _CD_RESTORE:
@@ -381,6 +405,7 @@ def analyze_shell_python(command: str, mode: str, cwd: str, initial_dir: str) ->
         segment_python_kind[seg_idx] = [len(invocations)]
         if segment_dynamic:
             inv.dynamic = True
+        python_indices.append(seg_idx)
         invocations.append(inv)
 
     # 重建 sanitized_command（仅当存在 python 段；用原分隔符拼接）
@@ -438,14 +463,30 @@ def analyze_shell_python(command: str, mode: str, cwd: str, initial_dir: str) ->
         display = display[:_MAX_CODE_DISPLAY] + f"\n...（共 {len(display)} 字符）"
     analysis.code_display = display
 
-    # pure / trusted_skill：单个段、单次调用、可解析、无管道/普通重定向/多段
-    if len(segments) == 1 and not seps and len(invocations) == 1:
+    # pure / trusted_skill：单个可解析的 Python 调用。允许两类不改变证据/目标口径的包装：
+    # 前导 `cd <工作区内目录> &&`（模型常用写法）与尾部只读管道（`| head` 等）。
+    # 其余多段命令（`;`、`&&` 链其他命令、写文件重定向）仍按常规判定。
+    if len(invocations) == 1 and len(python_indices) == 1:
         inv = invocations[0]
+        py_idx = python_indices[0]
+        shape_ok = (
+            cd_segments == set(range(py_idx))
+            and not cwd_unknown
+            and is_path_within(os.path.realpath(inv.cwd), os.path.realpath(cwd))
+            and all(seps[i] == "&&" for i in range(py_idx))
+        )
+        if shape_ok and py_idx < len(segments) - 1:
+            from core.security.permission_rules import is_readonly_command
+
+            shape_ok = all(
+                seps[py_idx + i] == "|" and is_readonly_command(mode, seg.header)
+                for i, seg in enumerate(segments[py_idx + 1:])
+            )
         if (
-            inv.kind in ("script_file", "inline_code", "stdin_heredoc")
+            shape_ok
+            and inv.kind in ("script_file", "inline_code", "stdin_heredoc")
             and not inv.dynamic
             and not inv.other_redirect
-            and not cwd_unknown
         ):
             analysis.pure = True
             analysis.trusted_skill = bool(inv.trusted_skill) and inv.kind == "script_file"

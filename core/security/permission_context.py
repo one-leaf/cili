@@ -575,6 +575,11 @@ def _parent_user_entries(runner, session, session_id: str) -> list[_Entry]:
     sessions_dir = getattr(session, "sessions_dir", None) or getattr(
         runner, "sessions_dir", None
     )
+    # 子代理 exec 会话的 sessions_dir 是 exec_dir.parent（父会话目录本身），
+    # 不是工作区 sessions 根目录：拼 parent_id 会指向 父会话/父id。
+    if sessions_dir and str(sessions_dir).replace("\\", "/").rstrip("/").split("/")[-1] == parent_id:
+        from pathlib import Path
+        sessions_dir = Path(sessions_dir).parent
     if not sessions_dir:
         uuid = str(getattr(runner, "workspace_uuid", "") or "")
         if uuid:

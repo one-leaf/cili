@@ -83,9 +83,13 @@ class ToolSearchTool(Tool):
         matches: list[Tool] = []
 
         if raw_query.lower().startswith("select:"):
+            # 每个 token 都容忍重复的 select: 前缀（模型偶尔写成
+            # "select:a,b,select:c"，把第二个 select: 当工具名）
             requested = [
-                p for p in re.split(r"[,\s]+", raw_query[len("select:"):].strip()) if p
+                re.sub(r"^select:", "", p, flags=re.IGNORECASE)
+                for p in re.split(r"[,\s]+", raw_query[len("select:"):].strip())
             ]
+            requested = [p for p in requested if p]
             if not requested:
                 return ToolResult("Error: query is required", error=True)
             seen: set[str] = set()

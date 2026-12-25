@@ -971,6 +971,7 @@ class SessionStore:
             lock = _get_session_lock(self.session_dir)
             with lock:
                 self._append_pending_messages()
+                self._write_meta_unlocked()
 
     def insert_message(self, index: int, role: str, content: Any, *,
                        meta: dict | None = None, flush: bool = False) -> None:
@@ -998,6 +999,7 @@ class SessionStore:
             lock = _get_session_lock(self.session_dir)
             with lock:
                 self._append_pending_messages()
+                self._write_meta_unlocked()
 
     def backup_history(self, keep: int = 3) -> Path | None:
         """full compact 前复制 messages.jsonl 到 ``compacted/``（只增不删，保留最近 keep 份）。"""
@@ -1186,16 +1188,24 @@ class SessionStore:
         self._messages_dirty = True
 
     def flush(self) -> None:
-        """仅追加新消息到 messages.jsonl 并 fsync（崩溃不丢消息）。
+        """追加新消息到 messages.jsonl 并 fsync，同时刷新 meta.json 的摘要字段。
 
-        与 save() 的区别：不重写 index.json/meta.json（模型提交视图），
-        UI 经 load_history_messages 直读 jsonl 即可看到新消息；
-        index 视图留待下一次 checkpoint save() 收敛。
+        与 save() 的区别：不重写 index.json（模型提交视图），UI 经
+        load_history_messages 直读 jsonl 即可看到新消息；index 视图留待下一次
+        checkpoint save() 收敛。meta.json 只有会话属性/预览/消息数/用量，体积小，
+        回合进行中也要让侧栏列表读到最新的 updated_at 与 message_count。
         """
         lock = _get_session_lock(self.session_dir)
         with lock:
             if self._append_pending_messages():
                 self._bump_index_version()
+                self._write_meta_unlocked()
+
+    def _write_meta_unlocked(self) -> None:
+        """原子重写 meta.json（调用方必须持有会话写锁）。"""
+        if not self.session_dir.exists():
+            return
+        atomic_write_json(self.session_dir / META_FILE, self._meta_payload())
 
     def save(self, force: bool = False) -> None:
         """Checkpoint 持久化：追加新消息 + 原子重写 index.json/meta.json。
@@ -1618,8 +1628,11 @@ class SessionStore:
     def load_session(session_id: str, sessions_dir: Path) -> SessionStore | None:
         """加载已存在的会话。
 
-        返回 None 表示会话不存在。
+        返回 None 表示会话不存在（不创建目录：SessionStore.__init__ 会 mkdir，
+        直接构造会把不存在的会话落成一个空壳目录）。
         """
+        if not (Path(sessions_dir) / session_id).is_dir():
+            return None
         session = SessionStore(session_id, sessions_dir)
         if session.load():
             return session

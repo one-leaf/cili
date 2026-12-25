@@ -159,9 +159,11 @@ def build_environment_context(workspace_uuid: str = "", cwd: str = "", *,
     parts.append("")
     if "bash" in available:
         parts.extend([
-            "**Path format for bash**: Windows paths must be converted:",
-            "- `E:\\path\\to\\file` → `/e/path/to/file`",
-            "- `C:\\Users\\name` → `/c/Users/name`",
+            "**Path format for bash**: use forward-slash Windows paths (e.g., `E:/path/to/file`, `C:/Users/name`) "
+            "— Git Bash and Python both accept them. Quoted backslash paths (`\"E:\\path\\to\\file\"`) also work "
+            "in shell commands, but unquoted backslashes are eaten by bash. `/e/path/to/file` works in shell "
+            "commands, but Python invoked from bash is a native Windows interpreter and does not understand "
+            "`/e/...` — pass Windows paths inside Python code.",
             "",
         ])
     if "pwsh" in available:

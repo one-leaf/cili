@@ -264,6 +264,27 @@ class TestSaveFrequency:
         loaded.save()
         assert len(read_view(sdir)["commits"]) == 6
 
+    def test_flush_refreshes_meta_but_not_index(self, test_workspace):
+        """回合进行中 flush 刷新 meta.json（updated_at/message_count/preview），index 仍留待 checkpoint。"""
+        sm, sessions_dir = _new_session(test_workspace)
+        sm.add_message("user", "first")
+        sm.save()
+        sdir = _session_dir(sessions_dir, sm.session_id)
+        old_updated = read_meta(sdir)["metadata"]["updated_at"]
+        old_idx_mtime = (sdir / "index.json").stat().st_mtime_ns
+
+        sm.add_message("user", "second")
+        sm.add_message("assistant", "answer")
+        sm.flush()
+
+        meta = read_meta(sdir)
+        assert meta["message_count"] == 3
+        assert meta["preview"] == "second"
+        assert meta["metadata"]["updated_at"] >= old_updated
+        # index 提交视图不随 flush 重写，仍等 checkpoint
+        assert len(read_view(sdir)["commits"]) == 1
+        assert (sdir / "index.json").stat().st_mtime_ns == old_idx_mtime
+
     def test_session_list_updated_at_refreshed_on_checkpoint(self, test_workspace, monkeypatch):
         """会话列表 updated_at 排序：checkpoint save 保证 meta 刷新不滞后。"""
         from datetime import datetime as _real_datetime

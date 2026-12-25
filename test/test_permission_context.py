@@ -577,6 +577,44 @@ def test_parent_session_total_limit_and_failures(tmp_path):
     assert all("user" not in line for line in _lines(ctx_none.transcript_blocks))
 
 
+def test_parent_session_from_exec_child(tmp_path):
+    """子代理 exec 会话的 sessions_dir 是父会话目录本身，仍能加载父会话且不留空壳目录。"""
+    from core.session.session import SessionStore
+
+    sessions_dir = tmp_path / "sessions"
+    sessions_dir.mkdir()
+    parent = SessionStore.create_new_session(sessions_dir, "parent")
+    parent.add_message("user", "父会话问题", flush=True)
+    parent.save(force=True)
+
+    child_messages = [
+        _user("## Assigned Task\n\n子任务", {"pinned": True}),
+        _assistant(None, [("id_cur333", "bash", {"command": "echo hi"})]),
+    ]
+    # exec 子会话：SessionStore 的 sessions_dir 就是父会话目录（exec_dir.parent）
+    runner = _make_runner(
+        tmp_path, messages=child_messages, role="worker", session_id="exec_1",
+        metadata={"parent_session_id": parent.session_id, "exec_id": "exec_1"},
+        sessions_dir=parent.session_dir,
+    )
+    tc = _tc("id_cur333", "bash", {"command": "echo hi"})
+    ctx = build_judge_context(runner, _perm(), [tc], {"tool_use_id": tc.id})
+    lines = _lines(ctx.transcript_blocks)
+    assert lines[0] == {"user": "父会话问题"}
+    assert lines[1] == {"task_assignment": "## Assigned Task\n\n子任务"}
+    assert not (parent.session_dir / parent.session_id).exists()
+
+
+def test_load_session_missing_does_not_create_dir(tmp_path):
+    """load_session 对不存在的会话不得 mkdir 空壳目录。"""
+    from core.session.session import SessionStore
+
+    sessions_dir = tmp_path / "sessions"
+    sessions_dir.mkdir()
+    assert SessionStore.load_session("missing1234", sessions_dir) is None
+    assert not (sessions_dir / "missing1234").exists()
+
+
 # ── 预算裁剪 ──────────────────────────────────────────────────────────
 
 def test_budget_trim_old_keeps_latest_user_and_action(tmp_path):

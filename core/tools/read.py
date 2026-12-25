@@ -22,9 +22,6 @@ def _max_output_tokens(default: int) -> int:
 class ReadTool(Tool):
     name = "read"
     concurrency_safe = True
-    prompt_guidelines = (
-        "Use read to inspect files; do not use cat/sed via bash.",
-    )
     description = (
         "Read file contents. Supports text files, images (PNG, JPG, GIF, WebP, BMP), and PDFs. "
         "Use offset/limit for pagination on large text files; continue with offset until the file is fully read. "

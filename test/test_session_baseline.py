@@ -438,6 +438,16 @@ class TestSessionBindingLifecycle:
         assert runner._last_usage_anchor is None
         assert runner._pending_usage_anchor is None
 
+    def test_attach_rebinds_judge_session_dir(self, tmp_path):
+        """切会话后判定器审计目录必须跟随，否则 judge 事件写进旧会话目录。"""
+        runner, session = _make_master(tmp_path)
+        fresh = SessionStore.create_new_session(tmp_path / "sessions", "fresh")
+        runner.attach_session(fresh)
+        assert runner.permission_judge.session_dir == fresh.session_dir
+        runner.permission_judge._audit("asked", {"decision_id": "d1"}, {"source": "judge"})
+        assert (fresh.session_dir / "approval_audit.jsonl").exists()
+        assert not (session.session_dir / "approval_audit.jsonl").exists()
+
     def test_clear_then_bind_removes_activation(self, tmp_path):
         runner, session = _make_master(tmp_path, tools=["bash", "temp"])
         runner._activate_tools(["temp"])

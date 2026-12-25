@@ -115,17 +115,44 @@ class TestExtract:
         sub = ws / "sub"
         sub.mkdir(parents=True)
         (sub / "a.py").write_text("open('out.txt', 'w').write('x')\n", encoding="utf-8")
-        # cd 后相对目标要按 sub 解析
+        # cd 后相对目标要按 sub 解析；前导 cd 进工作区目录是常见写法，仍算 pure
         a = analyze_shell_python("cd sub && python a.py", "bash", str(ws), str(ws))
         assert len(a.targets) == 1
         assert Path(a.targets[0].resolved) == (sub / "out.txt").resolve()
-        assert not a.pure  # 多段命令
+        assert a.pure
+        # 链上还有别的命令就不是 pure
+        c = analyze_shell_python("cd sub && python a.py && ls", "bash", str(ws), str(ws))
+        assert not c.pure
 
         b = analyze_shell_python("python sub/a.py", "bash", str(ws), str(ws))
         assert b.pure
         # 脚本里的相对路径相对进程 cwd（ws），不是脚本所在目录
         assert Path(b.targets[0].resolved) == (ws / "out.txt").resolve()
         assert [r.raw for r in b.read_targets] == ["sub/a.py"]
+
+    def test_cd_outside_workspace_not_pure(self, tmp_path):
+        ws = tmp_path / "ws"
+        ws.mkdir()
+        a = analyze_shell_python("cd /other/dir && python a.py", "bash", str(ws), str(ws))
+        assert not a.pure
+
+    def test_pipe_to_readonly_keeps_pure(self, tmp_path):
+        ws = tmp_path
+        (ws / "a.py").write_text("print('hi')\n", encoding="utf-8")
+        assert analyze_shell_python("python a.py | head -5", "bash", str(ws), str(ws)).pure
+        assert analyze_shell_python("python a.py 2>&1 | tail -3", "bash", str(ws), str(ws)).pure
+        assert analyze_shell_python("python a.py 2>/dev/null", "bash", str(ws), str(ws)).pure
+        assert analyze_shell_python("python a.py | head -5 | wc -l", "bash", str(ws), str(ws)).pure
+        # 管道下游不是只读命令（能执行/写文件）时不走快速路径
+        assert not analyze_shell_python("python a.py | sh", "bash", str(ws), str(ws)).pure
+        assert not analyze_shell_python("python a.py | tee out.txt", "bash", str(ws), str(ws)).pure
+        assert not analyze_shell_python("python a.py > out.txt", "bash", str(ws), str(ws)).pure
+        # 前导 cd + 尾部只读管道同时出现
+        sub = ws / "sub"
+        sub.mkdir()
+        (sub / "a.py").write_text("print('hi')\n", encoding="utf-8")
+        assert analyze_shell_python(
+            "cd sub && python a.py 2>&1 | head -5", "bash", str(ws), str(ws)).pure
 
     def test_env_prefix_and_flags(self, tmp_path):
         ws = tmp_path
