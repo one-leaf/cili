@@ -54,7 +54,7 @@ class _StubRunner:
             Message(role="assistant", content=[TextBlock(text="done")]),
         ]
 
-    def _prepare_messages_for_llm(self, pad_dangling=True):
+    def _prepare_messages_for_llm(self, pad_dangling=True, **kwargs):
         return list(self._prepared)
 
     def _build_system_prompt(self):
@@ -401,23 +401,40 @@ class TestRealRunnerIntegration:
         assert names == sorted(names)
 
     def test_capture_request_prefix(self, runner):
-        """LLM 调用后记录 system/tools/model/base_url/session_id 与缓存统计。"""
+        """LLM 调用后记录 baseline_id/model/base_url/session_id 与缓存统计（不存 system/tools）。"""
         from core.llm.types import UsageData
 
         response = LLMResponse(
             content=[TextBlock(text="ok")],
             usage=UsageData(input_tokens=10, cache_read_tokens=5, cache_write_tokens=7),
         )
-        runner.runner._capture_request_prefix(["sys"], response)
+        record = {
+            "id": "bl_abc",
+            "state": {
+                "system": ["sys"],
+                "tools": runner.tool_schemas,
+                "user_blocks": [],
+            },
+        }
+        runner.runner._capture_request_prefix(
+            ["sys"], response, record=record, tools=runner.tool_schemas,
+        )
 
         prefix = runner._last_request_prefix
-        assert prefix["system"] == ["sys"]
-        assert prefix["tools"] == runner.tool_schemas
+        assert prefix["baseline_id"] == "bl_abc"
+        assert "system" not in prefix
+        assert "tools" not in prefix
         assert prefix["model"] == runner.client.model_name
         assert prefix["base_url"] == runner.client.base_url
         assert prefix["session_id"] == runner.master_session_id
         assert prefix["cache_read"] == 5
         assert prefix["cache_write"] == 7
+        # 锚点指纹包含基线状态/发送前缀/model/base_url
+        assert runner._pending_usage_anchor["fingerprint"] == (
+            runner.runner._prefix_fingerprint(
+                ["sys"], record, runner.tool_schemas,
+            )
+        )
 
 
 class TestMcpSorting:

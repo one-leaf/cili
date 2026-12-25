@@ -92,7 +92,9 @@ class AnthropicAdapter(Adapter):
         self._apply_thinking_config(body)
 
         if tools:
-            body["tools"] = tools
+            # 复制列表：apply_prompt_cache 会替换最后一项加 cache_control，
+            # 不能回写调用方/基线快照里的 tools 列表
+            body["tools"] = list(tools)
 
         # prompt cache 需在 tools 放入 body 后调用（它要给 tools[-1] 加 cache_control）
         # system 由 apply_prompt_cache 内部处理（支持 str / list[str]）

@@ -16,6 +16,7 @@ from core.compression import count_tokens_approx
 from core.kernel.turn_context import as_turn_context
 from core.llm.client import _extract_json_dict
 from core.llm.types import Message, TextBlock, ToolCallBlock, ToolResultBlock
+from core.session import baseline
 from core.usage import format_usage_summary
 
 logger = logging.getLogger(__name__)
@@ -118,9 +119,9 @@ def generate_suggestions(runner, refresh: bool = False,
     workflow_ctx = _workflow_context(runner)
     route = "fresh"
     try:
-        system, tools, session_id, route = _select_prefix(runner)
+        system, tools, session_id, route, record = _select_prefix(runner)
         items = _request_suggestions(
-            runner, system, tools, session_id,
+            runner, system, tools, session_id, record=record,
             is_empty=empty, exclude=exclude, route=route, draft=draft,
             workflow_ctx=workflow_ctx,
         )
@@ -150,30 +151,81 @@ def generate_suggestions(runner, refresh: bool = False,
     }
 
 
-# ─── 前缀选择（捕获值优先，否则现算） ─────────────────────────────────
+# ─── 前缀选择（最后基线优先，否则现算） ─────────────────────────────────
+
+
+def _record_request_matches(runner, record: dict) -> bool:
+    """基线的请求身份（model/base_url）与当前 client 一致；interface 只作审计。"""
+    client = getattr(runner, "client", None)
+    req = record.get("request") if isinstance(record, dict) else None
+    if client is None or not isinstance(req, dict):
+        return False
+    return (
+        str(req.get("model") or "") == str(getattr(client, "model_name", "") or "")
+        and (req.get("base_url") or "") == str(getattr(client, "base_url", "") or "")
+    )
+
+
+def _prefix_from_record(record: dict) -> tuple[list, list]:
+    """从基线记录取 system/tools（统一归一化，保证与 breakdown 同源）。"""
+    state = baseline.normalize_state(record.get("state"))
+    return state["system"], state["tools"]
 
 
 def _select_prefix(runner) -> tuple:
-    """返回 (system, tools, session_id, route)。
+    """返回 (system, tools, session_id, route, record)。
 
-    prefixed：上一次主请求的 system/tools 原样复用（逐字节保真，吃缓存）。
-    fresh：按 runner 自己的装配现算（新会话 / 重启后首次 / runner 重建 / 换模型）。
+    prefixed：最后一条基线记录的 system/tools（model/base_url 与当前 client 匹配）
+    原样复用（逐字节保真，吃缓存）；不比较当前 turn interface。
+    fresh：临时切 web 接口后只读采集当前状态（不写盘），返回临时 record。
     """
+    session_id = getattr(runner, "master_session_id", "") or ""
+    last_fn = getattr(runner, "last_baseline_for_aux", None)
+    rec = None
+    if callable(last_fn):
+        try:
+            rec = last_fn()
+        except Exception:  # noqa: BLE001
+            rec = None
+    else:
+        aux_fn = getattr(runner, "baseline_for_aux", None)
+        if callable(aux_fn):
+            try:
+                candidate = aux_fn()
+            except Exception:  # noqa: BLE001
+                candidate = None
+            if baseline.is_valid_record(candidate) and _record_request_matches(runner, candidate):
+                rec = candidate
+    if baseline.is_valid_record(rec) and _record_request_matches(runner, rec):
+        system, tools = _prefix_from_record(rec)
+        return system, tools, session_id, "prefixed", rec
+
+    # 测试替身鸭子回退：旧 _last_request_prefix 含 system/tools 且身份匹配
     prefix = getattr(runner, "_last_request_prefix", None)
     client = getattr(runner, "client", None)
     if isinstance(prefix, dict) and client is not None:
         model_ok = prefix.get("model") == getattr(client, "model_name", "")
         base_ok = (prefix.get("base_url") or "") == (getattr(client, "base_url", "") or "")
         if model_ok and base_ok and prefix.get("system") and isinstance(prefix.get("tools"), list):
-            return (prefix["system"], prefix["tools"],
-                    prefix.get("session_id") or "", "prefixed")
+            state = baseline.normalize_state({
+                "system": prefix["system"],
+                "tools": prefix["tools"],
+                "user_blocks": [],
+            })
+            rec = baseline.make_record(state, {
+                "model": prefix.get("model") or "",
+                "base_url": prefix.get("base_url") or "",
+            })
+            return (state["system"], state["tools"],
+                    prefix.get("session_id") or session_id, "prefixed", rec)
 
-    system, tools = _render_fresh_prefix(runner)
-    return system, tools, getattr(runner, "master_session_id", "") or "", "fresh"
+    rec = _render_fresh_record(runner)
+    system, tools = _prefix_from_record(rec)
+    return system, tools, session_id, "fresh", rec
 
 
-def _render_fresh_prefix(runner) -> tuple:
-    """按 runner 自己的装配现算 system/tools。
+def _render_fresh_record(runner) -> dict:
+    """按 runner 自己的装配现算基线记录（不写盘、不改内存 last）。
 
     回合结束后路由会 ``set_turn_interface(None)``，接口专属工具与 interface_caps
     段会变；这里临时切到 web（本端点仅 Web 调用）后立刻恢复，尽量与上一回合同形。
@@ -188,26 +240,40 @@ def _render_fresh_prefix(runner) -> tuple:
         except Exception:  # noqa: BLE001
             logger.debug("[suggest] set_turn_interface('web') 失败", exc_info=True)
     try:
+        collect = getattr(runner, "ephemeral_baseline_record", None)
+        if callable(collect):
+            try:
+                rec = collect()
+            except Exception:  # noqa: BLE001
+                rec = None
+            if baseline.is_valid_record(rec):
+                return rec
         system = as_turn_context(runner).build_system_prompt()
         tools = list(getattr(runner, "tool_schemas", []) or [])
+        state = baseline.normalize_state(
+            {"system": system, "tools": tools, "user_blocks": []}
+        )
+        return baseline.make_record(state, {})
     finally:
         if mutated:
             try:
                 runner.set_turn_interface(prev)
             except Exception:  # noqa: BLE001
                 logger.debug("[suggest] 恢复 turn_interface 失败", exc_info=True)
-    return system, tools
 
 
 # ─── 单次调用 ─────────────────────────────────────────────────────────
 
 
-def _request_suggestions(runner, system, tools, session_id, *, is_empty: bool,
+def _request_suggestions(runner, system, tools, session_id, *, record: dict,
+                         is_empty: bool,
                          exclude: list[str] | None, route: str,
                          draft: str = "", workflow_ctx: dict | None = None) -> list[str]:
-    messages = list(as_turn_context(runner).prepare_messages_for_llm(pad_dangling=False))
+    messages = list(as_turn_context(runner).prepare_messages_for_llm(
+        pad_dangling=False, include_baseline=True, record=record,
+    ))
     if route == "fresh":
-        _guard_context_size(runner, messages)
+        _guard_context_size(runner, messages, record)
         _guard_dangling_tool_use(messages)
     _append_instruction(messages, _instruction(is_empty, exclude, draft, workflow_ctx))
 
@@ -445,8 +511,12 @@ def _norm_key(text: str) -> str:
 # ─── 上下文规模 / 空会话判定 ───────────────────────────────────────────
 
 
-def _guard_context_size(runner, messages: list[Message]) -> None:
-    """fresh 路径下请求可能远超上下文（历史会话未压缩）。超限直接失败，不裁剪。"""
+def _guard_context_size(runner, messages: list[Message],
+                        record: dict | None = None) -> None:
+    """fresh 路径下请求可能远超上下文（历史会话未压缩）。超限直接失败，不裁剪。
+
+    overhead 只加基线 system + tools（user_blocks 已注入 messages 内，不双计）。
+    """
     max_ctx = int(getattr(getattr(runner, "model", None),
                           "max_context_tokens", 320000) or 320000)
     estimate = 0
@@ -458,6 +528,9 @@ def _guard_context_size(runner, messages: list[Message]) -> None:
             for block in content:
                 if isinstance(block, TextBlock):
                     estimate += count_tokens_approx(block.text)
+    if baseline.is_valid_record(record):
+        info = baseline.overhead_breakdown(record["state"])
+        estimate += int(info["system_prompt_tokens"]) + int(info["tool_schema_tokens"])
     if estimate > max_ctx * 0.9:
         raise SuggestError("会话过长，请先发送一条消息后重试")
 

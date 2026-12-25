@@ -1,8 +1,8 @@
 """附件消息构造（接口无关）。
 
-所有附件单独成一条 user 消息，位于真实用户发言之后、环境 system 之前：
+所有附件单独成一条 user 消息，位于真实用户发言之后、虚拟注入的 user_blocks 之前：
 
-    user(messages[0]) → user(attachment messages…) → system(环境) → assistant
+    user_blocks(虚拟注入) → user(真实发言) → user(attachment messages…) → assistant
 
 消息级 ``_meta.attachment`` + ``_meta.separate`` 标记合成消息；``real_user_text`` /
 ``is_real_user_input`` / 压缩切分都会跳过它。Web 与 QQ/微信/邮件的入站媒体共用

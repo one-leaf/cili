@@ -614,6 +614,7 @@ async def get_mcp_servers(workspace: str = ""):
             "headers_masked": _mask_mcp_server({"headers": mcfg.headers}).get("headers", {}),
             "tool_timeout": mcfg.tool_timeout,
             "enabled_tools": mcfg.enabled_tools,
+            "tool_loading": mcfg.tool_loading,
             "status": st.get("status", "offline"),
             "tool_count": st.get("tool_count", 0),
             "tools": provider.server_tools(workspace, name),

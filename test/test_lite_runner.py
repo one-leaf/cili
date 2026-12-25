@@ -81,7 +81,7 @@ class TestLiteConstruction:
     def test_system_prompt_no_skills_section(self):
         """Lite 无 skills 块：system prompt 不含技能列表，只含固定 role 文案。"""
         runner = _make_runner(task="t")
-        prompt = "\n\n".join(runner._system_prompt) if isinstance(runner._system_prompt, list) else runner._system_prompt
+        prompt = "\n\n".join(runner._build_system_prompt())
         assert "## Available Skills" not in prompt
         assert "autonomous task-execution agent" in prompt
 

@@ -286,15 +286,10 @@ class TestAttachmentOnlyTurn:
     """纯附件回合没有正文：不落空 user 消息（空文本块会被 provider 拒绝）。"""
 
     def test_no_empty_user_message(self, runner, monkeypatch):
-        from core.prompt import dynamic_context
-
         monkeypatch.setattr(
             runner.runner, "maybe_full_compact_for_user_input", lambda text: False
         )
         monkeypatch.setattr(runner.loop, "run_interactive", lambda: None)
-        monkeypatch.setattr(dynamic_context, "prepare_turn_boundary", lambda r: None)
-        monkeypatch.setattr(dynamic_context, "ensure_baseline", lambda r: None)
-        monkeypatch.setattr(dynamic_context, "sync_diff", lambda r: None)
 
         runner._run_interactive("", extra_messages=[{
             "role": "user",
@@ -308,35 +303,30 @@ class TestAttachmentOnlyTurn:
 
 
 class TestOldSessionCompactionOrder:
-    """旧格式会话：full compact 之前必须已建立只读 overlay，否则重建丢 baseline。"""
+    """旧格式会话：纯消息视图过滤旧注入/旧 diff，请求视图按当前基线注入 user_blocks。"""
 
-    def test_overlay_built_before_compaction(self, runner, monkeypatch):
-        from core.prompt import dynamic_context
+    def test_old_session_request_view_filters_legacy_and_injects_baseline(self, runner):
+        runner.add_message("user", [
+            {"type": "text", "text": "<system-reminder>记忆</system-reminder>"},
+            {"type": "text", "text": "旧会话首条"},
+        ], meta={"injected_blocks": [0], "user_layer_blocks": [0], "real_input_block": 1})
+        runner.add_message("system", "旧环境", meta={"dynamic_context": "baseline"})
+        runner.add_message("assistant", "旧答复")
+        runner.session.save(force=True)
 
-        runner.add_message("user", "旧会话首条")
-        runner.session.save(force=True)  # 拿到 seq，走旧会话 overlay 路径
-
-        seen = {}
-
-        def fake_compact(text):
-            seen["overlay"] = runner._overlay_blocks is not None
-            return False
-
-        monkeypatch.setattr(
-            dynamic_context, "gather",
-            lambda r: {"user_blocks": ["<system-reminder>记忆</system-reminder>"],
-                       "system_blocks": ["ENV"]},
+        pure = runner._get_messages_with_header()
+        assert all(
+            not (m.get("_meta") or {}).get("dynamic_context") for m in pure
         )
-        monkeypatch.setattr(dynamic_context, "_environment_text", lambda r: "ENV")
-        monkeypatch.setattr(
-            dynamic_context, "_injected_blocks",
-            lambda r: ([{"type": "text", "text": "<system-reminder>记忆</system-reminder>"}], []),
-        )
-        monkeypatch.setattr(runner.runner, "maybe_full_compact_for_user_input", fake_compact)
-        monkeypatch.setattr(runner.loop, "run_interactive", lambda: None)
-        monkeypatch.setattr(dynamic_context, "prepare_turn_boundary", lambda r: None)
-        monkeypatch.setattr(dynamic_context, "sync_diff", lambda r: None)
+        assert pure[0]["content"] == [{"type": "text", "text": "旧会话首条"}]
+        assert "injected_blocks" not in pure[0]["_meta"]
 
-        runner._run_interactive("新问题")
-
-        assert seen["overlay"] is True
+        runner._build_user_layer_blocks = lambda: [
+            {"kind": "project_instructions", "text": "<system-reminder>规则</system-reminder>"}
+        ]
+        record = runner.ensure_baseline_record()
+        messages = runner._prepare_messages_for_llm(record=record)
+        texts = [getattr(block, "text", "") for block in messages[0].content]
+        assert texts[:2] == [
+            "<system-reminder>规则</system-reminder>", "旧会话首条",
+        ]

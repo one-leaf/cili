@@ -42,11 +42,15 @@ class TestCallLlmForwardsToRunRound:
             return kw
 
         with patch.object(runner.runner, "_check_and_compress",
-                          side_effect=lambda: order.append("compress")), \
+                          side_effect=lambda record=None: order.append("compress")), \
              patch.object(runner.runner, "_call_llm", side_effect=fake_call):
             resp = runner._call_llm(streaming=True, system_prompt="sp")
         assert order == ["compress", "call"]
-        assert resp == {"streaming": True, "system_prompt": "sp"}
+        assert resp["streaming"] is True
+        assert resp["system_prompt"] == "sp"
+        # 基线记录与 tools 随主请求透传（显式非空 system_prompt 保留为初始覆盖）
+        assert isinstance(resp["tools"], list)
+        assert resp["record"]["state"]["system"] == runner._build_system_prompt()
 
     def test_loop_no_longer_calls_compress_explicitly(self, runner):
         """Loop 骨架不再显式调用 _check_and_compress（压缩收敛在 run_round）。
@@ -167,8 +171,12 @@ class TestSummaryValidation:
 class TestUsageAnchor:
     def test_anchor_uses_provider_usage_plus_delta(self, runner):
         runner.add_message("user", "旧消息")
+        record = runner.ensure_baseline_record()
         messages = runner.build_projected_messages()
-        fingerprint = runner.runner._prefix_fingerprint(runner._build_system_prompt())
+        state = record["state"]
+        fingerprint = runner.runner._prefix_fingerprint(
+            state["system"], record, state["tools"],
+        )
         runner._last_usage_anchor = {
             "total": 1000,
             "message_count": len(messages),
@@ -180,20 +188,24 @@ class TestUsageAnchor:
         messages = runner.build_projected_messages()
         delta = count_messages_tokens(messages[len(messages) - 1:])
         # anchor.total 已含 system/tools，不再加 overhead
-        assert runner.runner._measure_context(messages) == 1000 + delta
+        assert runner.runner._measure_context(messages, record) == 1000 + delta
 
     def test_anchor_invalidated_on_model_switch(self, runner):
         runner.add_message("user", "旧消息")
+        record = runner.ensure_baseline_record()
         messages = runner.build_projected_messages()
+        state = record["state"]
         runner._last_usage_anchor = {
             "total": 1000,
             "message_count": len(messages),
-            "fingerprint": runner.runner._prefix_fingerprint(runner._build_system_prompt()),
+            "fingerprint": runner.runner._prefix_fingerprint(
+                state["system"], record, state["tools"],
+            ),
             "model": "another-model",
             "base_url": "https://example.invalid",
         }
-        assert runner.runner._measure_context(messages) == (
-            count_messages_tokens(messages) + runner.runner._prompt_overhead_tokens()
+        assert runner.runner._measure_context(messages, record) == (
+            count_messages_tokens(messages) + runner.runner._prompt_overhead_tokens(record)
         )
 
 

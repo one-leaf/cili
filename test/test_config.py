@@ -629,3 +629,13 @@ class TestProtocolDefaults:
             ProviderConfig.from_dict({"api_path": "responses"})
         with pytest.raises(ValueError, match="api_path"):
             ResolvedModel.from_dict({"name": "m", "api_path": "responses"})
+
+
+def test_mcp_config_tool_loading():
+    from core.config import MCPConfig
+
+    assert MCPConfig().tool_loading == "eager"
+    cfg = MCPConfig.from_dict({"url": "http://x/mcp", "tool_loading": "on-demand"})
+    assert cfg.tool_loading == "on-demand"
+    assert cfg.to_dict()["tool_loading"] == "on-demand"
+    assert MCPConfig.from_dict({"tool_loading": "bad"}).tool_loading == "eager"

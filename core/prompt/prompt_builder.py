@@ -4,7 +4,7 @@
 - ``text``：固定文案（block.content，原模板常量迁入 JSON）
 - ``tools``：从实际加载的工具实例生成工具列表段
 - ``skills``：从角色可见技能生成技能列表段
-- ``context``：动态环境上下文（日期/workspace/内存等），session 内缓存
+- ``context``：动态环境上下文（日期/workspace/内存等），每次基线采集按当前输入渲染
 - ``interface_hint``：接口专属散文（仅在 block.interface == 当前驱动接口时注入）
 - ``interface_caps``：接口能力段（Response Surface），由 core.interface_profile
   的能力档案按当前驱动接口生成；未声明接口时不注入
@@ -13,13 +13,17 @@
 - 分界之前的内容 scope='global'，跨用户共享（Anthropic 服务端缓存）
 - 分界之后的内容 session 特定，不 global 缓存
 
-``user_layers`` 声明需要注入的 user 消息层：
+全角色在动态区末尾追加 ``teen_mode`` 与 ``mcp_catalog``（无内容时自动跳过）。
+
+``user_layers`` 声明需要注入的 user 层块：
 - ``project_instructions``：每次从磁盘重读项目指令（agent.md/CLAUDE.md），不持久化
+- ``workflow_panel``：工作流面板会话的当前工作流上下文
 - ``task`` / ``runtime``：autonomous 运行时写入历史（pinned 任务消息、预算/检查/
   超时提示），由 Agent 按 role_cfg 布尔开关处理，不在生成器表内
 
-注入层（项目指令等）与消息历史在首条 user 消息里落盘；连续同角色消息由
-LLM 适配层合并，保证角色交替（满足 OpenAI/Bedrock 约束）。
+user 层块由 SessionRunner 写入统一基线快照的 ``user_blocks``，请求时由请求视图
+虚拟注入首条可锚定 user 之前，不写入消息历史；连续同角色消息由 LLM 适配层合并，
+保证角色交替（满足 OpenAI/Bedrock 约束）。
 """
 
 from __future__ import annotations
@@ -123,11 +127,6 @@ def _gen_interface_caps(block: dict, runner) -> str:
     return render_capability_section(profile)
 
 
-def _env_context_cache_key() -> str:
-    """环境段缓存 key：会话内冻结（日期取会话开始日，不随天变化）。"""
-    return "env_context"
-
-
 def _session_start_date(runner) -> str:
     """会话开始日期（YYYY-MM-DD）；无会话/无时间时由环境段回退当天。"""
     metadata = getattr(getattr(runner, "session", None), "metadata", None)
@@ -137,29 +136,16 @@ def _session_start_date(runner) -> str:
 
 
 def _gen_context(block: dict, runner) -> str:
-    """context 块：动态环境上下文（session 内缓存，会话开始日期冻结）。
-
-    从宿主的 prompt_section_cache 读取缓存；未命中则计算并写入。
-    工具集变化时由 runner 清掉；日期跨天不变（设计 5.10.12）。
-    """
+    """context 块：动态环境上下文（每次按当前输入渲染，会话开始日期冻结）。"""
+    from .prompt_sections import build_environment_context
     ctx = as_turn_context(runner)
-    cache = ctx.prompt_section_cache
-    if not cache:
-        # 回写：宿主尚未初始化缓存时避免每个块各建一份、彼此不共享。
-        cache = {}
-        ctx.prompt_section_cache = cache
-
-    key = _env_context_cache_key()
-    if key not in cache:
-        from .prompt_sections import build_environment_context
-        eligible = ctx.eligible_tools
-        tools = runner.tools if eligible is None else eligible
-        tool_names = [t.name for t in tools]
-        cache[key] = build_environment_context(
-            runner.workspace_uuid, runner.cwd, tools=tool_names,
-            session_date=_session_start_date(runner),
-        )
-    return cache[key]
+    eligible = ctx.eligible_tools
+    tools = runner.tools if eligible is None else eligible
+    tool_names = [t.name for t in tools]
+    return build_environment_context(
+        runner.workspace_uuid, runner.cwd, tools=tool_names,
+        session_date=_session_start_date(runner),
+    )
 
 
 def _gen_memory(block: dict, runner) -> str:
@@ -194,6 +180,18 @@ def _gen_rules(block: dict, runner) -> str:
     return "## Tool Rules\n\n" + "\n".join(f"- {r}" for r in rules)
 
 
+def _gen_mcp_catalog(block: dict, runner) -> str:
+    """mcp_catalog 块：MCP on-demand 服务器目录（无 on-demand 服务器时为空）。
+
+    生成逻辑放在 SessionRunner（provider 注册代快照与门控同源），测试替身缺该方法
+    时返回空串。
+    """
+    collect = getattr(runner, "collect_mcp_catalog", None)
+    if not callable(collect):
+        return ""
+    return collect()
+
+
 SYSTEM_BLOCK_GENERATORS: dict[str, Callable[[dict, Any], str]] = {
     "text": _gen_text,
     "tools": _gen_tools,
@@ -203,6 +201,7 @@ SYSTEM_BLOCK_GENERATORS: dict[str, Callable[[dict, Any], str]] = {
     "memory": _gen_memory,
     "interface_hint": _gen_interface_hint,
     "interface_caps": _gen_interface_caps,
+    "mcp_catalog": _gen_mcp_catalog,
 }
 
 
@@ -233,51 +232,26 @@ SYSTEM_BLOCK_GENERATORS["teen_mode"] = _gen_teen_mode
 
 
 def _iter_blocks(runner):
-    """角色声明 blocks + 全角色 teen_mode 块。"""
+    """角色声明 blocks + 全角色 teen_mode / mcp_catalog 块（动态区末尾）。
+
+    角色启用的 blocks 中没有 ``dynamic_boundary`` 时，在两块前补一个合成边界，
+    保证追加块落在动态区。
+    """
     blocks = list(runner.role_cfg.system_prompt.get("blocks", []))
-    # 青少年模式块全角色注入（不依赖 role JSON；关闭时生成器返回空自动跳过）
+    has_boundary = any(
+        b.get("enabled", True) and b.get("type") == "dynamic_boundary"
+        for b in blocks
+    )
+    if not has_boundary:
+        blocks.append({"type": "dynamic_boundary"})
+    # 青少年模式与 MCP 目录全角色注入（关闭/无 on-demand 时生成器返回空自动跳过）
     blocks.append({"type": "teen_mode"})
+    blocks.append({"type": "mcp_catalog"})
     return blocks
 
 
-def build_static_prompt(runner) -> list[str]:
-    """只拼静态 system 块：text / tools / rules / skills / interface_hint / teen_mode。
-
-    context（环境）与 memory / interface_caps 不在此返回：环境进中途 system 消息，
-    记忆/接口能力走首条 user 的 reminder，由 ``core.prompt.dynamic_context`` 写入历史。
-    """
-    parts: list[str] = []
-    for block in _iter_blocks(runner):
-        if not block.get("enabled", True):
-            continue
-        block_type = block.get("type")
-        if block_type in ("dynamic_boundary", "context", "memory", "interface_caps"):
-            continue
-        gen = SYSTEM_BLOCK_GENERATORS.get(block_type)
-        if gen is None:
-            continue
-        content = gen(block, runner)
-        if content and str(content).strip():
-            parts.append(str(content).strip())
-    return parts
-
-
-def build_dynamic_prompt(runner) -> list[str]:
-    """只拼动态 system 段（当前只有环境 context）。"""
-    parts: list[str] = []
-    for block in _iter_blocks(runner):
-        if not block.get("enabled", True):
-            continue
-        if block.get("type") != "context":
-            continue
-        content = _gen_context(block, runner)
-        if content and str(content).strip():
-            parts.append(str(content).strip())
-    return parts
-
-
 def build_system_prompt(runner) -> list[str]:
-    """按角色配置的 blocks 顺序拼装 system prompt，返回字符串列表。
+    """按角色配置的 blocks 顺序拼装完整 system prompt，返回字符串列表。
 
     列表元素按 DYNAMIC_BOUNDARY 分割：
     - boundary 之前：静态区（跨用户共享，scope='global'）
@@ -289,10 +263,7 @@ def build_system_prompt(runner) -> list[str]:
     dynamic_parts: list[str] = []
     past_boundary = False
 
-    blocks = list(runner.role_cfg.system_prompt.get("blocks", []))
-    # 青少年模式块全角色注入（不依赖 role JSON；关闭时生成器返回空自动跳过）
-    blocks.append({"type": "teen_mode"})
-    for block in blocks:
+    for block in _iter_blocks(runner):
         if not block.get("enabled", True):
             continue
 

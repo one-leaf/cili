@@ -109,6 +109,8 @@ class BaseSessionRunner:
 
         # 上一次主请求的 system/tools 配置与缓存统计（建议生成原样复用，见 suggest_service）
         self._last_request_prefix: dict | None = None
+        # 统一基线内存状态（完整实现见 SessionRunner；BaseSessionRunner 仅占位）
+        self._last_baseline_record: dict | None = None
 
         # usage 锚点：上一次主请求的完整 prompt token + assistant 写入后的消息数。
         # _pending 由 _capture_request_prefix 写入，assistant 消息落盘后转成 _last。
@@ -264,23 +266,29 @@ class BaseSessionRunner:
         """压缩等原地修改 self.messages 后，失效 session 的 valid 缓存。"""
         self.context.invalidate_message_cache()
 
-    def _check_and_compress(self) -> None:
+    def _check_and_compress(self, record: dict | None = None) -> None:
         """3-layer compression before LLM call (delegated to TurnExecutor)."""
-        self.executor._check_and_compress()
+        if record is None:
+            self.executor._check_and_compress()
+        else:
+            self.executor._check_and_compress(record=record)
 
     def _perform_full_compact(self, keep_user_messages: int, *,
                               next_steps: str | None = None,
                               reason: str = "",
                               split_idx: int | None = None,
-                              keep_tokens: int | None = None) -> tuple[int, int]:
+                              keep_tokens: int | None = None,
+                              record: dict | None = None) -> tuple[int, int]:
         """Full auto compact: summarize old messages (delegated to TurnExecutor)."""
-        return self.executor._perform_full_compact(
-            keep_user_messages,
-            next_steps=next_steps,
-            reason=reason,
-            split_idx=split_idx,
-            keep_tokens=keep_tokens,
-        )
+        kwargs: dict[str, Any] = {
+            "next_steps": next_steps,
+            "reason": reason,
+            "split_idx": split_idx,
+            "keep_tokens": keep_tokens,
+        }
+        if record is not None:
+            kwargs["record"] = record
+        return self.executor._perform_full_compact(keep_user_messages, **kwargs)
 
     @staticmethod
     def _find_split_by_user_messages(messages: list[dict], keep_user_count: int) -> int:
@@ -386,6 +394,8 @@ class BaseSessionRunner:
         pad_dangling: bool = True,
         resolve_results: bool = True,
         force_reference: bool = False,
+        include_baseline: bool = True,
+        record: dict | None = None,
     ) -> list[Message]:
         """Build Message objects for the LLM API from self.messages (delegated to TurnExecutor)."""
         kwargs: dict[str, Any] = {
@@ -394,11 +404,32 @@ class BaseSessionRunner:
         }
         if force_reference:
             kwargs["force_reference"] = True
+        if not include_baseline:
+            kwargs["include_baseline"] = False
+        if record is not None:
+            kwargs["record"] = record
         return self.executor._prepare_messages_for_llm(**kwargs)
 
     def _call_llm_streaming(self, system_prompt: str | list[str]) -> LLMResponse:
         """Streaming LLM call. Think content passes through as-is (delegated to TurnExecutor)."""
         return self.executor._call_llm_streaming(system_prompt)
+
+    # ========== 统一基线（宿主兼容入口；SessionRunner 覆写完整实现） ==========
+
+    def last_baseline_for_aux(self) -> dict | None:
+        """最后一条有效基线记录（只读，不采集不写盘）。"""
+        rec = getattr(self, "_last_baseline_record", None)
+        return rec if isinstance(rec, dict) else None
+
+    def ephemeral_baseline_record(self) -> dict | None:
+        """BaseSessionRunner 无提示词/用户层采集能力，返回 None。"""
+        return None
+
+    def baseline_for_aux(self) -> dict | None:
+        return self.last_baseline_for_aux()
+
+    def ensure_baseline_record(self, *, persist: bool = True) -> dict | None:
+        return self.last_baseline_for_aux()
 
     @staticmethod
     def _is_413_error(e: Exception) -> bool:

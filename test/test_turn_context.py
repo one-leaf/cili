@@ -50,9 +50,6 @@ class _Host:
         self._stopped = False
         self.stop_check = None
         self._hook_bus = None
-        self._overlay_blocks = None
-        self._overlay_user_layer = []
-        self._overlay_env = ""
         self._prompt_section_cache = {}
         self._event_publisher = None
         self.calls: list[tuple] = []
@@ -114,8 +111,32 @@ class _Host:
     def _last_user_input_text(self):
         return "最后输入"
 
-    def _check_and_compress(self):
-        self.calls.append(("check_and_compress",))
+    def _check_and_compress(self, record=None):
+        self.calls.append(("check_and_compress", record))
+
+    def ensure_baseline_record(self, *, persist=True):
+        self.calls.append(("ensure_baseline_record", persist))
+        return {"id": "bl_test", "state": {"system": [], "tools": [], "user_blocks": []}}
+
+    def last_baseline_for_aux(self):
+        self.calls.append(("last_baseline_for_aux",))
+        return None
+
+    def ephemeral_baseline_record(self):
+        self.calls.append(("ephemeral_baseline_record",))
+        return {"id": "bl_e", "state": {"system": [], "tools": [], "user_blocks": []}}
+
+    def baseline_for_aux(self):
+        self.calls.append(("baseline_for_aux",))
+        return {"id": "bl_a", "state": {"system": [], "tools": [], "user_blocks": []}}
+
+    def _prepare_messages_for_llm(self, **kwargs):
+        self.calls.append(("prepare_messages_for_llm", kwargs))
+        return ["msg"]
+
+    def _call_llm(self, streaming=False, system_prompt=""):
+        self.calls.append(("call_llm", streaming, system_prompt))
+        return "resp"
 
     def _save_progress(self, iterations, **kwargs):
         self.calls.append(("save_progress", iterations, kwargs))
@@ -243,10 +264,33 @@ class TestExplicitMutations:
         ctx.activate_tools(["read"])
         assert host.calls[-1] == ("activate_tools", ["read"])
 
-    def test_overlay_live_bindings(self):
+    def test_baseline_contract_forwarding(self):
         host, ctx = _ctx()
-        ctx.overlay_blocks = ["b"]
-        ctx.overlay_user_layer = ["u"]
-        ctx.overlay_env = "env"
-        assert host._overlay_blocks == ["b"]
-        assert ctx.overlay_env == "env"
+        assert ctx.ensure_baseline_record()["id"] == "bl_test"
+        assert host.calls[-1] == ("ensure_baseline_record", True)
+        assert ctx.last_baseline_for_aux() is None
+        assert ctx.ephemeral_baseline_record()["id"] == "bl_e"
+        assert ctx.baseline_for_aux()["id"] == "bl_a"
+
+    def test_check_and_compress_forwards_record(self):
+        host, ctx = _ctx()
+        rec = {"id": "bl_1", "state": {"system": [], "tools": [], "user_blocks": []}}
+        ctx.check_and_compress(rec)
+        assert host.calls[-1] == ("check_and_compress", rec)
+
+    def test_prepare_messages_and_call_llm_passthrough(self):
+        host, ctx = _ctx()
+        assert ctx.prepare_messages_for_llm(
+            pad_dangling=False, include_baseline=True, record={"id": "bl_1"}
+        ) == ["msg"]
+        assert host.calls[-1][1]["include_baseline"] is True
+        assert ctx.call_llm(streaming=True) == "resp"
+        assert host.calls[-1] == ("call_llm", True, "")
+
+    def test_baseline_methods_return_none_without_host_impl(self):
+        host = SimpleNamespace()
+        ctx = TurnContext(host)
+        assert ctx.ensure_baseline_record() is None
+        assert ctx.last_baseline_for_aux() is None
+        assert ctx.ephemeral_baseline_record() is None
+        assert ctx.baseline_for_aux() is None

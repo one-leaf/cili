@@ -28,8 +28,8 @@ from core.media.image_pipeline import (
     save_image_payload,
 )
 from core.paths import sessions_dir_for_data_dir
-from core.prompt import dynamic_context
 from core.prompt.context_report import build_context_report
+from core.session import baseline
 from core.session.session import (
     SessionStore,
     is_real_user_input,
@@ -136,13 +136,29 @@ def _get_session(workspace_uuid: str, session_id: str) -> SessionStore | None:
 
 
 def _runner_prompt_overhead(runner) -> dict | None:
-    """估算当前 runner 的系统提示词 + 工具 schema 开销；测试替身缺方法时返回 None。"""
+    """当前基线 overhead 明细（system/tools/user_blocks）；测试替身缺能力时回退旧口径。"""
     try:
+        rec = None
+        for name in ("last_baseline_for_aux", "baseline_for_aux", "ephemeral_baseline_record"):
+            fn = getattr(runner, name, None)
+            if not callable(fn):
+                continue
+            try:
+                candidate = fn()
+            except Exception:
+                candidate = None
+            if baseline.is_valid_record(candidate):
+                rec = candidate
+                break
+        if rec is not None:
+            info = baseline.overhead_breakdown(rec["state"])
+            return {**info, "baseline_id": str(rec.get("id") or "")}
         build = getattr(runner, "_build_system_prompt", None)
         if not callable(build):
             return None
         system_text = "\n".join(build())
-        return count_prompt_overhead(system_text, getattr(runner, "tool_schemas", None))
+        info = count_prompt_overhead(system_text, getattr(runner, "tool_schemas", None))
+        return {**info, "baseline_context_tokens": 0, "baseline_id": ""}
     except Exception:
         return None
 
@@ -775,8 +791,6 @@ async def revert_to_message(workspace_uuid: str, session_id: str, request: Rever
             deleted_count = runner.session.revert_to_message(msg_id)
         except ValueError as e:
             raise HTTPException(404, str(e))
-        # 撤销可能删掉动态 diff / baseline 之后的记忆变化：清空快照，下一回合重建
-        dynamic_context.clear_state(runner)
     # 如果 runner 不在内存中，直接从磁盘读取并迁移/重建
     else:
         sm = SessionStore(session_id, sessions_dir_for_data_dir(ws_dir))
@@ -786,7 +800,6 @@ async def revert_to_message(workspace_uuid: str, session_id: str, request: Rever
             deleted_count = sm.revert_to_message(msg_id)
         except ValueError as e:
             raise HTTPException(404, str(e))
-        dynamic_context.clear_state(session=sm)
 
     # 撤销后队列若保留旧消息，下一个边界会把它们又插回来——一并清空
     cleared_queue = turn_queue.clear(key)
@@ -900,12 +913,15 @@ def build_session_context_payload(workspace_uuid: str, session_id: str) -> dict:
         if isinstance(raw_overhead, dict):
             system_tokens = int(raw_overhead.get("system_prompt_tokens") or 0)
             tool_tokens = int(raw_overhead.get("tool_schema_tokens") or 0)
+            block_tokens = int(raw_overhead.get("baseline_context_tokens") or 0)
             prompt_overhead = {
                 "system_prompt_tokens": system_tokens,
                 "tool_schema_tokens": tool_tokens,
+                "baseline_context_tokens": block_tokens,
                 "overhead_tokens": int(raw_overhead.get("overhead_tokens") or (
-                    system_tokens + tool_tokens
+                    system_tokens + tool_tokens + block_tokens
                 )),
+                "baseline_id": str(raw_overhead.get("baseline_id") or ""),
             }
 
     total_context_tokens = None
@@ -949,6 +965,13 @@ def build_session_context_payload(workspace_uuid: str, session_id: str) -> dict:
         ),
         "tool_schema_tokens": (
             prompt_overhead["tool_schema_tokens"] if prompt_overhead is not None else None
+        ),
+        "baseline_context_tokens": (
+            prompt_overhead.get("baseline_context_tokens", 0)
+            if prompt_overhead is not None else None
+        ),
+        "baseline_id": (
+            prompt_overhead.get("baseline_id", "") if prompt_overhead is not None else ""
         ),
         "overhead_tokens": (
             prompt_overhead["overhead_tokens"] if prompt_overhead is not None else None

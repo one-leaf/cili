@@ -471,33 +471,28 @@ class TestWorkerEventCallbacks:
 
 
 class TestAutonomousDynamicContext:
-    def test_baseline_and_environment_written(self, tmp_path, monkeypatch):
-        """worker 有 exec 会话时：pinned 任务前写 baseline，环境走中途 system。"""
-        from core.prompt import dynamic_context
+    def test_baseline_written_to_exec_dir(self, tmp_path):
+        """worker 有 exec 会话时：主请求前把统一基线落盘到 {exec_dir}/baseline.jsonl。"""
+        from core.session import baseline
 
-        runner = _make_runner(task="t", exec_id="exec_dyn", session_dir=tmp_path)
-        monkeypatch.setattr(
-            dynamic_context, "gather",
-            lambda r: {"user_blocks": ["<system-reminder>记忆</system-reminder>"],
-                       "system_blocks": ["ENV"]},
-        )
-        monkeypatch.setattr(dynamic_context, "_environment_text", lambda r: "ENV")
-        monkeypatch.setattr(
-            dynamic_context, "_injected_blocks",
-            lambda r: ([{"type": "text", "text": "<system-reminder>记忆</system-reminder>"}], []),
-        )
-        monkeypatch.setattr(runner.loop, "_run_loop", lambda autonomous: None)
+        exec_dir = tmp_path / "exec_dyn"
+        exec_dir.mkdir()
+        runner = _make_runner(task="t", exec_id="exec_dyn", session_dir=exec_dir)
+        with patch.object(runner.runner, "_check_and_compress", lambda record=None: None), \
+             patch.object(
+                 runner.runner, "_call_llm",
+                 return_value=_make_text_response("done"),
+             ):
+            runner.run()
 
-        runner.loop.run_autonomous()
-
+        path = exec_dir / "baseline.jsonl"
+        assert path.exists()
+        record = baseline.read_last_valid_record(path)
+        assert baseline.is_valid_record(record)
+        assert record["state"]["system"]  # 完整 system 进入基线
         first = runner.messages[0]
-        assert first["_meta"]["injected_blocks"] == [0]
-        assert first["_meta"]["real_input_block"] == 1
-        assert any(
-            m.get("role") == "system" and m.get("content") == "ENV"
-            for m in runner.messages
-        )
-        assert runner.session.metadata.get("dynamic_context")
+        assert first["role"] == "user"
+        assert "injected_blocks" not in (first.get("_meta") or {})
 
 
 class TestSubagentWrapup:

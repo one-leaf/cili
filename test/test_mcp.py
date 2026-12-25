@@ -207,12 +207,18 @@ def test_mcp_config_roundtrip():
     )
     d = cfg.to_dict()
     assert d["headers"] == {"Authorization": "Bearer abcdefghijkl"}
+    assert d["tool_loading"] == "eager"
     cfg2 = MCPConfig.from_dict(d)
     assert cfg2 == cfg
     # 旧配置里的 stdio 字段被忽略；默认白名单为全部
     auto = MCPConfig.from_dict({"command": "npx", "type": "stdio"})
     assert auto.url == ""
     assert auto.enabled_tools == ["*"]
+    assert auto.tool_loading == "eager"
+    od = MCPConfig.from_dict(dict(d, tool_loading="on-demand"))
+    assert od.tool_loading == "on-demand"
+    assert od.to_dict()["tool_loading"] == "on-demand"
+    assert MCPConfig.from_dict({"tool_loading": "weird"}).tool_loading == "eager"
 
 
 def test_sanitize_tool_name():
@@ -300,6 +306,61 @@ def test_agent_injection_deferred(tmp_path, echo_server_url, monkeypatch):
             assert any(t.name == "mcp_echo_echo" for t in runner._active_tools)
             names = [s["name"] for s in runner.tool_schemas]
             assert "mcp_echo_echo" in names
+        finally:
+            runner.cleanup()
+            base = os.path.join(project_dir, "data", "projects", ws_uuid)
+            if os.path.exists(base):
+                shutil.rmtree(base, ignore_errors=True)
+    finally:
+        stop_mcp_provider()
+
+
+def test_on_demand_loader_and_catalog_end_to_end(tmp_path, echo_server_url, monkeypatch):
+    """真实 echo server：on-demand 只注册加载器 + 目录，加载后下一基线含完整 schema。"""
+    from core.tools import get_tool_by_name
+
+    current_uuid = ""
+
+    try:
+        cfg = make_dgx_config()
+        echo_cfg = make_echo_config(echo_server_url, tool_loading="on-demand")
+        import core.mcp.mcp_store as mcp_store
+        monkeypatch.setattr(
+            mcp_store, "load_mcp_servers",
+            lambda workspace_uuid: {"echo": echo_cfg} if workspace_uuid == current_uuid else {},
+        )
+
+        from core.session.session_runner import SessionRunner
+
+        ws_uuid = secrets.token_hex(4)
+        current_uuid = ws_uuid
+        runner = SessionRunner(cfg, role="master", cwd=str(tmp_path), workspace_uuid=ws_uuid)
+        try:
+            assert get_tool_by_name(runner.tools, "mcp_echo_load_tools") is not None
+            assert get_tool_by_name(runner.tools, "mcp_echo_echo") is None
+            assert all(t.name != "mcp_echo_echo" for t in runner._deferred_tools)
+            assert all(s["name"] != "mcp_echo_echo" for s in runner.tool_schemas)
+            prompt = "\n\n".join(runner._build_system_prompt())
+            assert "mcp_echo_load_tools" in prompt
+            assert "- echo:" in prompt
+            assert "echo:" in prompt or "原样回显" in prompt
+            rec1 = runner.ensure_baseline_record(persist=False)
+            assert "mcp_echo_echo" not in {t["name"] for t in rec1["state"]["tools"]}
+
+            loader = get_tool_by_name(runner.tools, "mcp_echo_load_tools")
+            res = loader.execute(tools=["echo", "echo"])
+            assert not res.error
+            assert "Loaded: mcp_echo_echo" in res.output
+            assert get_tool_by_name(runner.tools, "mcp_echo_echo") is not None
+            assert any(s["name"] == "mcp_echo_echo" for s in runner.tool_schemas)
+            wrapper = get_tool_by_name(runner.tools, "mcp_echo_echo")
+            result = wrapper.execute(text="hi")
+            assert not result.is_error
+            assert "echo:hi" in result.output
+            rec2 = runner.ensure_baseline_record(persist=False)
+            assert "mcp_echo_echo" in {t["name"] for t in rec2["state"]["tools"]}
+            again = loader.execute(tools=["echo"])
+            assert "Already loaded: mcp_echo_echo" in again.output
         finally:
             runner.cleanup()
             base = os.path.join(project_dir, "data", "projects", ws_uuid)

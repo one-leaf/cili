@@ -131,10 +131,10 @@ def _bare_host(bus, responses):
     host._image_history_mode = lambda: "current_turn"
     host.get_usage = lambda: dict(host._usage)
     host.stats = lambda n: SimpleNamespace(to_dict=lambda: {"iterations": n})
-    host._check_and_compress = lambda: None
+    host._check_and_compress = lambda record=None: None
 
     executor = SimpleNamespace(
-        _check_and_compress=lambda: None,
+        _check_and_compress=lambda record=None: None,
         _demote_all_current_turn_images=lambda: 0,
         _mark_all_images_invalid=lambda: None,
         _last_user_input_text=lambda: "",
@@ -240,7 +240,7 @@ def test_pre_call_spec_fires_after_compression(runner):
     bus.freeze()
     runner._hook_bus = bus
 
-    def compress():
+    def compress(record=None):
         order.append("compress")
 
     with patch.object(runner.turn_context, "check_and_compress", side_effect=compress), \
@@ -271,7 +271,7 @@ def test_turn_start_reject_leaves_no_side_effects(runner):
     compressed = []
     with patch.object(runner.session, "save", side_effect=lambda: saved.append(1)), \
          patch.object(runner.turn_context, "check_and_compress",
-                      side_effect=lambda: compressed.append(1)), \
+                      side_effect=lambda record=None: compressed.append(1)), \
          patch.object(runner.turn_context, "call_llm",
                       side_effect=AssertionError("Reject 后不应调用 LLM")):
         runner.run("新输入")

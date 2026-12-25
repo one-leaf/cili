@@ -57,6 +57,17 @@ def test_save_removes_deleted_servers(tmp_path):
     assert set(load_mcp_servers(ws_uuid)) == {"beta"}
 
 
+def test_tool_loading_persists(tmp_path):
+    ws_uuid = _register_workspace(tmp_path)
+    save_mcp_servers(ws_uuid, {
+        "alpha": MCPConfig(url="http://x/mcp", tool_loading="on-demand"),
+        "beta": _cfg(),
+    })
+    servers = load_mcp_servers(ws_uuid)
+    assert servers["alpha"].tool_loading == "on-demand"
+    assert servers["beta"].tool_loading == "eager"
+
+
 def test_load_skips_invalid_files(tmp_path):
     ws_uuid = _register_workspace(tmp_path)
     directory = mcp_dir(ws_uuid)

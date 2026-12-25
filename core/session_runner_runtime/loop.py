@@ -193,9 +193,6 @@ class Loop:
         ctx.reset_budget_flags()
         # 构建 pinned 任务消息（任务+计划，压缩免疫）
         ctx.add_message("user", ctx.build_task_message(), meta={"pinned": True})
-        from core.prompt import dynamic_context
-        # pinned 任务落盘后写记忆/接口 baseline 与环境 system（与 interactive 同形）
-        dynamic_context.ensure_baseline(runner)
         # 载荷与交互路径同形：严格签名 (state, reason, ...) 的监听器两个路径都能收
         hooks_bridge.waterfall(runner, "turn/start", state=runner, reason="new")
         status, summary = "error", ""
@@ -209,8 +206,6 @@ class Loop:
                 runner, "turn/end", state=runner, status=status, summary=summary,
                 outcome=status,
             )
-            # 循环结束后按块对比追加记忆/接口 diff
-            dynamic_context.sync_diff(ctx.host)
             ctx.is_running = False
 
     # ─── 统一骨架 ───────────────────────────────────────────────────
@@ -322,10 +317,7 @@ class Loop:
         if autonomous:
             try:
                 # llm/pre-call 在 run_round 内部、压缩之后分发（缺陷 B 修正）
-                response = ctx.call_llm(
-                    streaming=policy.streaming,
-                    system_prompt=ctx.system_prompt,
-                )
+                response = ctx.call_llm(streaming=policy.streaming)
             except Exception as e:
                 # runner 已抛用户可读 RuntimeError（统一 taxonomy 文案），直接取 str(e)，
                 # 避免二次 format_llm_error 把文案再包一层「LLM 请求失败: ...」。
@@ -344,12 +336,8 @@ class Loop:
                 return None, self.autonomous_result("stopped", "Stopped by user", n - 1)
             return response, _NO_RETURN
 
-        system_prompt = ctx.build_system_prompt()
         # llm/pre-call 在 run_round 内部、压缩之后分发（缺陷 B 修正）
-        response = ctx.call_llm(
-            streaming=policy.streaming,
-            system_prompt=system_prompt,
-        )
+        response = ctx.call_llm(streaming=policy.streaming)
         if ctx.is_stopped:
             logger.info(f"[SessionRunner:{ctx.role}] 已停止")
             ctx.sync_to_session()
@@ -723,13 +711,13 @@ class Loop:
 
     def _steer_into_turn(self, steer: list[str]) -> None:
         """把 steer 文本写成 user 消息；下一轮 ``agent/pre-step`` 就会带上它。"""
-        from core.prompt import dynamic_context
+        from core.session_runner_runtime.events import prepare_turn_boundary
 
         for text in steer:
             text = str(text or "").strip()
             if not text:
                 continue
-            dynamic_context.prepare_turn_boundary(self.runner)
+            prepare_turn_boundary(self.runner)
             self.ctx.add_message("user", text)
         if steer:
             self.ctx.sync_to_session()

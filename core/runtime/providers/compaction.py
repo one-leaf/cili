@@ -22,6 +22,7 @@ import time
 from core.compression import count_tokens_approx
 from core.kernel.turn_context import as_turn_context
 from core.llm import Message, TextBlock, ToolResultBlock
+from core.session import baseline
 from core.time_utils import now_str
 from core.turn.handoff import build_handoff_document
 from core.usage import format_usage_summary
@@ -105,50 +106,6 @@ def _resolve_compact_split(
     return split_idx
 
 
-def _extract_compact_prefix(runner, valid_messages: list[dict]):
-    """提取首条 user 的 baseline / 项目指令前缀，返回 (prefix_blocks, user_layer, injected)。"""
-    prefix_blocks: list[dict] = []
-    overlay_blocks = runner.overlay_blocks
-    first = valid_messages[0] if valid_messages else {}
-    first_meta = first.get("_meta") or {}
-    first_content = first.get("content")
-    injected = first_meta.get("injected_blocks") or []
-    user_layer = first_meta.get("user_layer_blocks") or []
-    if overlay_blocks is not None:
-        prefix_blocks = [copy.deepcopy(block) for block in overlay_blocks]
-        user_layer = list(runner.overlay_user_layer)
-        injected = []
-    elif first.get("role") == "user" and isinstance(first_content, list):
-        prefix_blocks = [
-            copy.deepcopy(first_content[i])
-            for i in injected
-            if isinstance(i, int) and not isinstance(i, bool)
-            and 0 <= i < len(first_content)
-        ]
-    user_layer = [
-        i for i in user_layer
-        if isinstance(i, int) and not isinstance(i, bool) and 0 <= i < len(prefix_blocks)
-    ]
-    return prefix_blocks, user_layer, injected
-
-
-def _prepare_old_messages(
-    valid_messages: list[dict], split_idx: int, injected: list
-) -> list[dict]:
-    """深拷贝待摘要旧区间，并去掉首条消息里的注入前缀块。"""
-    old_messages = copy.deepcopy(valid_messages[:split_idx])
-    if old_messages and isinstance(old_messages[0].get("content"), list) and injected:
-        content = old_messages[0]["content"]
-        for i in sorted(
-            (i for i in injected if isinstance(i, int) and 0 <= i < len(content)),
-            reverse=True,
-        ):
-            del content[i]
-        if not content:
-            old_messages.pop(0)
-    return old_messages
-
-
 def _invalidate_compact_range(
     runner, all_messages: list[dict], valid_messages: list[dict], split_idx: int
 ) -> int:
@@ -175,26 +132,13 @@ def _invalidate_compact_range(
     return invalidated_count
 
 
-def _insert_summary_message(
-    runner, prefix_blocks: list[dict], user_layer: list, summary: str
-) -> dict:
-    """把摘要作为 user 角色上下文置顶插入，返回摘要消息。"""
-    # 摘要作为 user 角色上下文置顶（不伪造 assistant，避免 thinking 块回传 400）：
-    # baseline / 项目指令前缀保留在最前，摘要文本是最后一个 block。
-    summary_index = len(prefix_blocks)
-    summary_blocks = prefix_blocks + [
-        {"type": "text", "text": "[Previous conversation summary]\n\n" + summary},
-    ]
+def _insert_summary_message(runner, summary: str) -> dict:
+    """把摘要作为普通 user 消息置顶插入，返回摘要消息。"""
+    # 摘要作为 user 角色上下文置顶（不伪造 assistant，避免 thinking 块回传 400）；
+    # 基线内容（system/user_blocks）由 baseline.jsonl + 请求视图注入，不再写进消息。
     runner.insert_message(
-        0, "user", summary_blocks,
-        meta={
-            "summary": True,
-            "persist_history": True,
-            "injected_blocks": list(range(len(prefix_blocks))),
-            "user_layer_blocks": user_layer,
-            "real_input_block": summary_index,
-            "summary_block": summary_index,
-        },
+        0, "user", "[Previous conversation summary]\n\n" + summary,
+        meta={"summary": True, "persist_history": True},
     )
     return runner.messages[0]
 
@@ -229,6 +173,35 @@ def _attach_compaction_meta(
         session.metadata["last_compact_at"] = now_str()
 
 
+def _overhead_tokens(executor, record) -> int:
+    """调用 executor._prompt_overhead_tokens(record)，兼容零参测试替身。"""
+    try:
+        return executor._prompt_overhead_tokens(record)
+    except TypeError:
+        return executor._prompt_overhead_tokens()
+
+
+def _prefix_record(runner) -> dict | None:
+    """摘要请求的基线记录：宿主基线优先，测试替身按当前 system/tools 合成。"""
+    aux = getattr(runner, "baseline_for_aux", None)
+    if callable(aux):
+        try:
+            candidate = aux()
+        except Exception:  # noqa: BLE001
+            candidate = None
+        if baseline.is_valid_record(candidate):
+            return candidate
+    try:
+        system = runner.build_system_prompt()
+        tools = list(runner.tool_schemas or [])
+        state = baseline.normalize_state(
+            {"system": system, "tools": tools, "user_blocks": []}
+        )
+        return baseline.make_record(state, {})
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def perform_full_compact(
     runner,
     executor,
@@ -239,12 +212,13 @@ def perform_full_compact(
     split_idx: int | None = None,
     keep_tokens: int | None = None,
     instruction: str | None = None,
+    record: dict | None = None,
 ) -> tuple[int, int]:
     """Full auto compact：按新会话重建，摘要排最前，保留尾部。
 
     不保留原首条 user：摘要消息追加进 jsonl（新 seq），在 index commits 中
     排到最前；原消息只标记 ``valid=False``，jsonl 行保留给 UI 历史。
-    摘要内容 = 首条 user 的 baseline / 项目指令前缀 + 模型摘要文本。
+    摘要消息是普通纯文本 user 消息；基线不随压缩变化。
 
     ``split_idx`` 可显式指定切分点（相对有效视图）；摘要复用主对话的
     system+tools+messages prefix，末尾追加摘要指令（cache prefix 共享）。
@@ -253,11 +227,11 @@ def perform_full_compact(
     all_messages = runner.messages
     total_tokens = (
         runner.count_messages_tokens(executor.build_projected_messages())
-        + executor._prompt_overhead_tokens()
+        + _overhead_tokens(executor, record)
     )
 
     # 切分必须基于与下面「按 is_message_in_context 游标标记」一致的原消息列表：
-    # 用请求视图（overlay 多一条虚拟环境 / turn 投影少几条）会让下标错位，
+    # 用请求视图（虚拟注入 user_blocks / turn 投影少几条）会让下标错位，
     # 误标最后一条真实 user 或漏标 tool_result 的配对 tool_use。
     valid_messages = runner.get_valid_messages(strip_meta=False)
     split_idx = _resolve_compact_split(
@@ -267,16 +241,11 @@ def perform_full_compact(
     if split_idx <= 0:
         return total_tokens, total_tokens
 
-    # 首条 user 的 baseline / 项目指令前缀：重建时保留，不参与摘要。
-    # 旧会话 baseline 不在消息里（只读 overlay），直接取 overlay 块。
-    prefix_blocks, user_layer, injected = _extract_compact_prefix(
-        runner, valid_messages
-    )
-
     # Summarize old messages FIRST — only invalidate them after the summary
     # succeeds. Invalidating before summarizing would permanently hide the
     # old history if the summary LLM call fails.
-    old_messages = _prepare_old_messages(valid_messages, split_idx, injected)
+    # 摘要载荷取纯消息副本：旧注入块 / 旧 diff / 旧环境 system 不进摘要。
+    old_messages = baseline.filter_legacy_messages(valid_messages[:split_idx])
     if not old_messages:
         # Nothing to summarize
         return total_tokens, total_tokens
@@ -325,19 +294,15 @@ def perform_full_compact(
     invalidated_count = _invalidate_compact_range(
         runner, all_messages, valid_messages, split_idx
     )
-    summary_msg = _insert_summary_message(
-        runner, prefix_blocks, user_layer, summary
-    )
+    summary_msg = _insert_summary_message(runner, summary)
 
-    from core.prompt import dynamic_context
-    dynamic_context.refresh_after_compact(runner.host)
     runner.invalidate_message_cache()
     runner.last_usage_anchor = None
     runner.pending_usage_anchor = None
 
     new_tokens = (
         runner.count_messages_tokens(executor.build_projected_messages())
-        + executor._prompt_overhead_tokens()
+        + _overhead_tokens(executor, record)
     )
     _attach_compaction_meta(
         summary_msg, session, valid_messages, split_idx,
@@ -387,7 +352,7 @@ def summarize_messages(
         api_messages.append(Message(role="user", content=text))
     elif pending_tool_use_id:
         api_messages = executor._prepare_messages_for_llm(
-            pad_dangling=False, force_reference=True
+            pad_dangling=False, force_reference=True, include_baseline=False
         )
         executor.pad_dangling_in_messages(
             api_messages, exclude_ids={pending_tool_use_id}
@@ -405,17 +370,17 @@ def summarize_messages(
         ]))
     else:
         api_messages = executor._prepare_messages_for_llm(
-            pad_dangling=True, force_reference=True
+            pad_dangling=True, force_reference=True, include_baseline=False
         )
         text = instruction or SUMMARY_INSTRUCTION_TEMPLATE.format(
             split_idx=split_idx
         )
         api_messages.append(Message(role="user", content=text))
 
-    last_prefix = executor._current_last_prefix()
+    rec = _prefix_record(runner)
     if system_prompt is None:
-        system_prompt = last_prefix.get("system") or runner.build_system_prompt()
-    tools = last_prefix.get("tools") or runner.tool_schemas
+        system_prompt = rec["state"]["system"] if rec else []
+    tools = rec["state"]["tools"] if rec else []
 
     try:
         call_start = time.monotonic()

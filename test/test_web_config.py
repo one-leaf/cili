@@ -375,12 +375,18 @@ class TestWorkspaceMcpRoutes:
 
         # 前端不回传密钥：_preserve_headers 继承已保存的 headers
         body2 = routes.McpServersUpdateRequest(workspace=ws_uuid, servers={
-            "kfb": {"url": "http://kfb/mcp", "tool_timeout": 10, "_preserve_headers": True},
+            "kfb": {
+                "url": "http://kfb/mcp", "tool_timeout": 10,
+                "tool_loading": "on-demand", "_preserve_headers": True,
+            },
         })
         asyncio.run(routes.update_mcp_servers(request, body2))
         saved = load_mcp_servers(ws_uuid)["kfb"]
         assert saved.headers == {"X-API-Key": "secret-key-123"}
         assert saved.tool_timeout == 10
+        assert saved.tool_loading == "on-demand"
+        data2 = asyncio.run(routes.get_mcp_servers(workspace=ws_uuid))
+        assert data2["servers"]["kfb"]["tool_loading"] == "on-demand"
 
     def test_put_rejects_bad_server_name(self, tmp_path, monkeypatch):
         import asyncio

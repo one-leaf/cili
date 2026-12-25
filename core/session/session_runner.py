@@ -5,8 +5,9 @@
 - ``mode=autonomous``（worker/lite）→ pinned 任务消息、自主执行、检查阶段/预算预警/进度持久化
 
 系统提示词由 ``core/prompt/prompt_builder.build_system_prompt()`` 按角色 JSON 的
-blocks 拼装；注入型 user 层（project_instructions/context）在 ``_get_messages_with_header``
-中合并并做防连续 user 合并。模型取 ``config.{role}_model or config.model``。
+blocks 完整渲染；完整基线快照（system + active tools schema + user 层 ``user_blocks``）
+落盘到 ``{session_dir}/baseline.jsonl``，请求视图在首条可锚定 user 前虚拟注入
+``user_blocks``。模型取 ``config.{role}_model or config.model``。
 """
 
 from __future__ import annotations
@@ -35,15 +36,13 @@ from core.kernel import Abort, Reject
 from core.llm import create_llm_client
 from core.llm import server_web_capabilities as capabilities
 from core.output_sink import OutputSink, layer_sink
-from core.prompt import dynamic_context
-from core.prompt.prompt_builder import (
-    USER_LAYER_GENERATORS,
-    build_static_prompt,
-)
+from core.prompt.prompt_builder import USER_LAYER_GENERATORS, build_system_prompt
 from core.role_config import load_role
 from core.security.permission_state import append_permission_audit, audit_action_fields
 from core.security.runtime import build_permission_stack, build_permission_store_rules
+from core.session import baseline
 from core.session_runner_runtime import hooks_bridge
+from core.session_runner_runtime.events import prepare_turn_boundary
 from core.session_runner_runtime.loop import Loop, LoopPolicy
 from core.time_utils import now_str
 from core.tools import create_tools, get_tool_by_name
@@ -277,12 +276,25 @@ class SessionRunner(BaseSessionRunner):
         self._init_permission_stack(config, init_session_dir)
 
         self._streaming = self.role_cfg.streaming
-        self._rebuild_tools()
-        # prompt section 缓存：context 块等动态内容 session 内只算一次
+        # prompt section 缓存：仅保留纯渲染缓存（技能段等）
         self._prompt_section_cache: dict[str, str] = {}
-        # autonomous 用缓存的 system prompt（interactive 每轮在 run 入口重建，
-        # 构造时构建只会白扫一次 skills/memory）
-        self._system_prompt = self._build_system_prompt() if self._mode == "autonomous" else []
+        # 统一基线内存状态：最后一条已验证的基线记录 + 激活集合
+        self._last_baseline_record: dict | None = None
+        self._activated_names: set[str] = set()
+        self._role_deferred_names: set[str] = set(self.role_cfg.deferred_tools)
+        self._eager_mcp_names: set[str] = set()
+        self._base_deferred_names: set[str] = set(self._role_deferred_names)
+        # MCP on-demand 运行时状态（注册代同步、加载器、已附加工具名）
+        self._mcp_provider = None
+        self._mcp_attached_names: set[str] = set()
+        self._mcp_loader_names: dict[str, str] = {}
+        self._mcp_on_demand_servers: dict[str, list] = {}
+        self._mcp_generation: int | None = None
+        self._mcp_gate_key: tuple | None = None
+        self._activation_lock = threading.Lock()
+        self._rebuild_tools()
+        # 会话绑定恢复：清空基线/激活内存 → 模型 → workflow → 从基线恢复激活
+        self._bind_session_runtime(apply_session_model_fallback=False)
 
     # ─── mode 专属初始化 ────────────────────────────────────────────
 
@@ -499,12 +511,12 @@ class SessionRunner(BaseSessionRunner):
             return
         self._set_model_runtime(ref)
 
-    def _apply_session_model(self) -> None:
-        """会话切换后应用其模型覆盖；覆盖失效时回退角色默认模型。"""
+    def _apply_session_model(self, *, fallback_to_role: bool = True) -> None:
+        """会话切换后应用其模型覆盖；覆盖失效时按 fallback_to_role 回退角色默认模型。"""
         if getattr(self, "_mode", "") != "interactive":
             return
         saved_ref = self._session_model_ref()
-        fallback_ref = self._role_model_ref()
+        fallback_ref = self._role_model_ref() if fallback_to_role else None
         for ref in (saved_ref, fallback_ref):
             if not ref or ref == getattr(self, "model_ref", None):
                 continue
@@ -528,52 +540,32 @@ class SessionRunner(BaseSessionRunner):
             permission_policy=self.permission_policy,
         )
 
-        # MCP 动态工具（默认 deferred，tool_search 按需激活）：
-        # 配置按工作区存放（{workspace}/.cili/mcp/），仅注入当前工作区的服务器。
-        # provider 内部对配置签名做 diff，签名未变化不重连，每次 rebuild 开销很小。
-        # 青少年模式：外部 MCP 工具不经过 cili 的路径/审批管道，是绕过旁路，
-        # 默认禁用（解锁窗口内可用）。裁剪在重建时做，回合中不重挂。
-        from core.teen.teen_mode import get_teen_mode
-        from core.tools.mcp import MCPToolWrapper
-        teen = get_teen_mode()
-        teen_mcp_denied = (teen.is_enabled()
-                           and (teen.policy().get("mcp_tools") or "deny") == "deny"
-                           and not teen.is_unlocked())
-        if getattr(self.role_cfg, "mcp", False) and not teen_mcp_denied:
-            from core.mcp.mcp_store import load_mcp_servers
-            mcp_servers = load_mcp_servers(self.workspace_uuid)
-            if mcp_servers:
-                from core.mcp.mcp_client import get_provider
-                provider = get_provider()
-                provider.ensure_connected(self.workspace_uuid, mcp_servers)
-                wrappers = provider.get_wrappers(self.workspace_uuid)
-                # get_wrappers 返回 provider 缓存的共享对象；权限三件套是
-                # per-runner 的，必须浅拷贝后再挂，不能改写共享 wrapper。
-                for wrapper in (copy.copy(w) for w in wrappers):
-                    wrapper.permission_store = self.permission_store
-                    wrapper.permission_rules = self.permission_rules
-                    wrapper.permission_policy = self.permission_policy
-                    self.tools.append(wrapper)
+        # MCP 动态工具：配置按工作区存放（{workspace}/.cili/mcp/），仅注入当前工作区的
+        # 服务器。eager 服务器全部工具进 deferred 池（tool_search 激活）；on-demand
+        # 服务器只注册常驻加载器 + system 目录，工具由加载器按需绑定进 runner。
+        # 青少年模式：外部 MCP 工具是绕过审批/路径管道的旁路，默认禁用（解锁窗口内可用），
+        # 加载器与目录共用同一门控（由 _sync_mcp_runtime 统一处理）。
+        self._role_deferred_names = set(self.role_cfg.deferred_tools)
+        self._mcp_attached_names = set()
+        self._mcp_loader_names = {}
+        self._mcp_on_demand_servers = {}
+        self._mcp_generation = None
+        self._mcp_gate_key = None
+        self._mcp_provider = None
+        self._init_mcp_provider()
+        self._sync_mcp_runtime(force=True)
 
         # 服务端联网工具（web_search / web_fetch）：注入实时模型（切模型后立即生效）与
         # 能力缺失回调（上游拒绝后重算可见性，后续轮次不再下发）。
         for tool in self.tools:
-            set_model_provider = getattr(tool, "set_model_provider", None)
-            if callable(set_model_provider):
-                set_model_provider(lambda: self.model)
-            set_missing = getattr(tool, "set_capability_missing_handler", None)
-            if callable(set_missing):
-                set_missing(self._apply_tool_visibility)
-            set_runtime_provider = getattr(tool, "set_runtime_provider", None)
-            if callable(set_runtime_provider):
-                set_runtime_provider(lambda: self)
+            self._wire_tool_callbacks(tool)
 
-        # 基础 deferred 集合：角色声明的 + MCP 动态工具（后者默认 deferred，
-        # 由 tool_search 按需激活）。接口专属工具的过滤在 _apply_tool_visibility 里做。
-        self._base_deferred_names: set[str] = set(self.role_cfg.deferred_tools) | {
-            t.name for t in self.tools if isinstance(t, MCPToolWrapper)
-        }
-        self._deferred_names: set[str] = set(self._base_deferred_names)
+        # 延迟池基准：角色声明的 deferred + eager MCP 工具名。_role_deferred_names
+        # 不可被面板绑定改写；_base_deferred_names 每次由二者合成（_sync_workflow_tool
+        # 只在此基础上处理 workflow）。_rebuild_tools 不重置 _activated_names，只按当前
+        # 可激活池过滤后重算可见性。
+        self._base_deferred_names = self._compose_base_deferred_names()
+        self._filter_activated_names()
         self._apply_tool_visibility()
 
         # 校验 deferred_tools 白名单：deferred_tools 按「工具 name」匹配（非注册键），
@@ -646,8 +638,291 @@ class SessionRunner(BaseSessionRunner):
         if agent_tool is not None:
             agent_tool.hook_bus = bus
 
+    # ─── MCP 运行时（eager / on-demand 分派与注册代同步）──────────────
+
+    def _mcp_role_allowed(self) -> bool:
+        """角色允许 MCP 且未被青少年模式禁用（解锁窗口内可用）。"""
+        role_cfg = getattr(self, "role_cfg", None)
+        if role_cfg is None or not getattr(role_cfg, "mcp", False):
+            return False
+        from core.teen.teen_mode import get_teen_mode
+        teen = get_teen_mode()
+        return not (
+            teen.is_enabled()
+            and (teen.policy().get("mcp_tools") or "deny") == "deny"
+            and not teen.is_unlocked()
+        )
+
+    def _init_mcp_provider(self) -> None:
+        """按工作区 MCP 配置初始化并连接 provider（仅角色允许时）。"""
+        if not self._mcp_role_allowed():
+            return
+        workspace_uuid = getattr(self, "workspace_uuid", "") or ""
+        try:
+            from core.mcp.mcp_store import load_mcp_servers
+            mcp_servers = load_mcp_servers(workspace_uuid)
+        except Exception:
+            mcp_servers = {}
+        if not mcp_servers:
+            return
+        try:
+            from core.mcp.mcp_client import get_provider
+            provider = get_provider()
+            provider.ensure_connected(workspace_uuid, mcp_servers)
+            self._mcp_provider = provider
+        except Exception as exc:  # noqa: BLE001 —— MCP 可选，失败降级无 MCP
+            logger.warning(f"[SessionRunner:{self.role}] MCP 初始化失败: {exc}")
+
+    def _compose_base_deferred_names(self) -> set[str]:
+        """延迟池基准：角色 deferred + eager MCP 名（面板绑定时移除 workflow）。"""
+        base = set(getattr(self, "_role_deferred_names", set())) | set(
+            getattr(self, "_eager_mcp_names", set())
+        )
+        if (
+            getattr(self, "role", "") == "master"
+            and getattr(self, "_mode", "") == "interactive"
+            and "workflow" in base
+        ):
+            metadata = getattr(getattr(self, "session", None), "metadata", None)
+            if isinstance(metadata, dict) and isinstance(metadata.get("workflow_panel"), dict):
+                base.discard("workflow")
+        return base
+
+    def _wire_tool_callbacks(self, tool) -> None:
+        set_model_provider = getattr(tool, "set_model_provider", None)
+        if callable(set_model_provider):
+            set_model_provider(lambda: self.model)
+        set_missing = getattr(tool, "set_capability_missing_handler", None)
+        if callable(set_missing):
+            set_missing(self._apply_tool_visibility)
+        set_runtime_provider = getattr(tool, "set_runtime_provider", None)
+        if callable(set_runtime_provider):
+            set_runtime_provider(lambda: self)
+
+    def _bind_mcp_wrapper(self, wrapper):
+        """浅拷贝 provider 共享 wrapper 并挂本 runner 的权限三件套（不改共享对象）。"""
+        bound = copy.copy(wrapper)
+        bound.permission_store = self.permission_store
+        bound.permission_rules = self.permission_rules
+        bound.permission_policy = self.permission_policy
+        return bound
+
+    def _append_mcp_tool(self, tool) -> None:
+        if any(t.name == tool.name for t in self.tools):
+            return
+        self.tools.append(tool)
+        self._mcp_attached_names.add(tool.name)
+        if getattr(self, "_mode", "") == "interactive":
+            tool.on_background_complete = self._handle_background_session_complete
+        tool.set_interface_profile(resolve_profile(self))
+        self._wire_tool_callbacks(tool)
+
+    def _on_demand_offered_map(self) -> dict:
+        out = {}
+        for wrappers in getattr(self, "_mcp_on_demand_servers", {}).values():
+            for wrapper in wrappers:
+                out[wrapper.name] = wrapper
+        return out
+
+    def _sync_mcp_runtime(self, *, force: bool = False) -> None:
+        """检查 provider 注册代并同步 MCP 附加工具（加载器 / eager / 已加载 on-demand）。
+
+        以 workspace 级 generation 为廉价快照检查：无变化直接返回；变化时移除旧
+        MCP 附加工具后按当前代重建（已加载 on-demand 仍提供的保留、缺失的丢出激活
+        集合与工具池）。读取在 provider 简单锁内完成，不做 IO/LLM。
+        """
+        if not hasattr(self, "tools"):
+            return
+        if not hasattr(self, "_mcp_attached_names"):
+            self._mcp_attached_names = set()
+        if not hasattr(self, "_mcp_loader_names"):
+            self._mcp_loader_names = {}
+        if not hasattr(self, "_mcp_on_demand_servers"):
+            self._mcp_on_demand_servers = {}
+        if not hasattr(self, "_activated_names"):
+            self._activated_names = set()
+        if not hasattr(self, "_role_deferred_names"):
+            self._role_deferred_names = set(
+                getattr(getattr(self, "role_cfg", None), "deferred_tools", set()) or set()
+            )
+        if not hasattr(self, "_eager_mcp_names"):
+            self._eager_mcp_names = set()
+
+        allowed = self._mcp_role_allowed()
+        if allowed and getattr(self, "_mcp_provider", None) is None:
+            self._init_mcp_provider()
+        provider = getattr(self, "_mcp_provider", None)
+        generation: int | None = None
+        if allowed and provider is not None:
+            gen_fn = getattr(provider, "generation", None)
+            if callable(gen_fn):
+                try:
+                    generation = gen_fn(self.workspace_uuid)
+                except Exception:
+                    generation = None
+            else:
+                # 无 generation 接口的替身：无法廉价判断变化，每次可见性都同步
+                generation = None
+        else:
+            generation = 0
+        gate_key = (allowed, id(provider) if provider is not None else None)
+        if (
+            not force
+            and gate_key == getattr(self, "_mcp_gate_key", None)
+            and generation is not None
+            and generation == getattr(self, "_mcp_generation", None)
+        ):
+            return
+
+        eager_wrappers: list = []
+        on_demand: dict[str, list] = {}
+        if allowed and provider is not None:
+            try:
+                eager_wrappers = list(provider.get_wrappers(self.workspace_uuid))
+            except Exception:
+                eager_wrappers = []
+            od_fn = getattr(provider, "on_demand_servers", None)
+            if callable(od_fn):
+                try:
+                    raw_od = od_fn(self.workspace_uuid)
+                except Exception:
+                    raw_od = {}
+                if isinstance(raw_od, dict):
+                    for server_name in sorted(raw_od):
+                        wrappers = list(raw_od.get(server_name) or [])
+                        if not wrappers:
+                            continue
+                        on_demand[server_name] = sorted(
+                            wrappers,
+                            key=lambda w: str(
+                                getattr(w, "_tool_name", "") or getattr(w, "name", "")
+                            ),
+                        )
+
+        # 1. 移除旧 MCP 附加工具（eager、已加载 on-demand、加载器）
+        old_attached = set(self._mcp_attached_names)
+        if old_attached:
+            self.tools = [t for t in self.tools if t.name not in old_attached]
+        self._mcp_attached_names = set()
+        self._mcp_loader_names = {}
+        self._mcp_on_demand_servers = on_demand if allowed else {}
+        self._mcp_gate_key = gate_key
+        self._mcp_generation = generation
+
+        # 2. eager 名字（只取 eager 服务器）与延迟池基准
+        self._eager_mcp_names = {w.name for w in eager_wrappers}
+        self._base_deferred_names = self._compose_base_deferred_names()
+
+        # 3. 附加 eager wrapper（仍 deferred，经 tool_search 激活）
+        for wrapper in eager_wrappers:
+            self._append_mcp_tool(self._bind_mcp_wrapper(wrapper))
+
+        # 4. 每台 on-demand 服务器一个常驻加载器（与目录同门控）
+        offered_names = {
+            w.name for wrappers in self._mcp_on_demand_servers.values() for w in wrappers
+        }
+        existing_names = (
+            {t.name for t in self.tools}
+            | offered_names
+            | set(self._role_deferred_names)
+        )
+        if provider is not None:
+            names_fn = getattr(provider, "on_demand_wrapper_names", None)
+            if callable(names_fn):
+                try:
+                    existing_names |= set(names_fn(self.workspace_uuid) or ())
+                except Exception:
+                    pass
+        from core.tools.mcp_loader import MCPLoadToolsTool, resolve_loader_tool_name
+
+        for server_name in sorted(self._mcp_on_demand_servers):
+            loader_name = resolve_loader_tool_name(server_name, existing_names)
+            existing_names.add(loader_name)
+            loader = MCPLoadToolsTool(
+                server_name=server_name,
+                loader_name=loader_name,
+                on_load=self._load_mcp_tools,
+                cwd=getattr(self, "cwd", "."),
+                workspace_uuid=getattr(self, "workspace_uuid", ""),
+                session=getattr(self, "session", None),
+                permission_store=getattr(self, "permission_store", None),
+                permission_rules=getattr(self, "permission_rules", None),
+                permission_policy=getattr(self, "permission_policy", None),
+            )
+            self._mcp_loader_names[server_name] = loader_name
+            self._append_mcp_tool(loader)
+
+        # 5. 过滤激活集合（on-demand 当前提供名视为可激活），再重绑已加载 wrapper
+        self._activated_names &= self._activatable_deferred_names()
+        offered_map = self._on_demand_offered_map()
+        for name in sorted(set(self._activated_names) & set(offered_map)):
+            self._append_mcp_tool(self._bind_mcp_wrapper(offered_map[name]))
+
+    def _load_mcp_tools(self, server_name: str, raw_names: list[str]):
+        """执行 on-demand 加载器：整批校验 → 绑定 wrapper → 加入激活集合并返回。"""
+        from core.tools.result import ToolResult
+
+        self._sync_mcp_runtime()
+        if not self._mcp_role_allowed():
+            return ToolResult(f"Error: MCP server '{server_name}' is not available", error=True)
+        wrappers = self._mcp_on_demand_servers.get(server_name)
+        if wrappers is None:
+            return ToolResult(
+                f"Error: MCP server '{server_name}' is not connected or not in on-demand mode",
+                error=True,
+            )
+        by_raw = {str(getattr(w, "_tool_name", "")): w for w in wrappers}
+        unknown = [name for name in raw_names if name not in by_raw]
+        if unknown:
+            available = ", ".join(sorted(by_raw))
+            return ToolResult(
+                f"Error: unknown MCP tool(s) for server '{server_name}': "
+                f"{', '.join(unknown)}. Available: {available}",
+                error=True,
+            )
+
+        loaded: list[str] = []
+        already: list[str] = []
+        to_attach = []
+        seen_attach: set[str] = set()
+        lock = getattr(self, "_activation_lock", None)
+        if lock is None:
+            lock = self._activation_lock = threading.Lock()
+        with lock:
+            for raw_name in raw_names:
+                wrapper = by_raw[raw_name]
+                if wrapper.name in self._activated_names and get_tool_by_name(
+                    self.tools, wrapper.name
+                ) is not None:
+                    already.append(wrapper.name)
+                elif wrapper.name not in seen_attach:
+                    seen_attach.add(wrapper.name)
+                    to_attach.append(wrapper)
+            for wrapper in to_attach:
+                self._append_mcp_tool(self._bind_mcp_wrapper(wrapper))
+                self._activated_names.add(wrapper.name)
+                loaded.append(wrapper.name)
+        if to_attach:
+            self._apply_tool_visibility()
+        parts: list[str] = []
+        if loaded:
+            parts.append("Loaded: " + ", ".join(loaded))
+        if already:
+            parts.append("Already loaded: " + ", ".join(already))
+        return ToolResult("\n".join(parts))
+
+    def collect_mcp_catalog(self) -> str:
+        """渲染当前注册代 on-demand 服务器目录（与加载器同一门控）。"""
+        self._sync_mcp_runtime()
+        if not self._mcp_role_allowed() or not self._mcp_on_demand_servers:
+            return ""
+        if not self._mcp_loader_names:
+            return ""
+        from core.tools.mcp_loader import render_mcp_catalog
+        return render_mcp_catalog(self._mcp_on_demand_servers, self._mcp_loader_names)
+
     def _sync_workflow_tool(self) -> None:
-        """按会话切换 workflow 工具的 deferred 级别。
+        """按会话切换 workflow 工具的 deferred 级别（只改延迟池，不改激活集合）。
 
         普通 master 会话使用 deferred 工具（tool_search 后激活，运行类动作）；
         工作流面板会话绑定当前工作流，直接激活（编辑与运行高频调用）。
@@ -661,9 +936,10 @@ class SessionRunner(BaseSessionRunner):
         panel_bound = isinstance(metadata, dict) and isinstance(
             metadata.get("workflow_panel"), dict)
         if panel_bound:
-            self._deferred_names.discard("workflow")
-        elif "workflow" in self._base_deferred_names:
-            self._deferred_names.add("workflow")
+            self._base_deferred_names.discard("workflow")
+        elif "workflow" in self._role_deferred_names:
+            # 按不可变的角色延迟集合补回，不能用已被改写的 _base_deferred_names 判断
+            self._base_deferred_names.add("workflow")
         # 每次切换会话都重算：步骤执行会话即使 workflow 实例存在也要在 eligible 过滤掉
         self._apply_tool_visibility()
 
@@ -678,16 +954,42 @@ class SessionRunner(BaseSessionRunner):
             and (t.name != "workflow" or workflow_tool_allowed(getattr(self, "session", None)))
         ]
 
-    def _apply_tool_visibility(self) -> None:
-        """按当前驱动接口重算 eligible → active/deferred → tool_schemas。
+    def _activatable_deferred_names(self) -> set[str]:
+        """当前可激活延迟工具名：角色延迟 + eager MCP eligible + on-demand 当前提供名。"""
+        eager_eligible = {
+            t.name for t in self._eligible_tools()
+            if t.name in getattr(self, "_eager_mcp_names", set())
+        }
+        on_demand_names = {
+            w.name
+            for wrappers in getattr(self, "_mcp_on_demand_servers", {}).values()
+            for w in wrappers
+        }
+        return set(self._role_deferred_names) | eager_eligible | on_demand_names
 
-        接口专属工具若不属于当前接口，**既不在 active 也不在 deferred**——
-        放进 deferred 会被 tool_search 激活（其 deferred_tools 就是 _deferred_tools），
-        模型就能在 Web 上把 QQ 专属工具调起来。
+    def _filter_activated_names(self) -> None:
+        """按当前可激活池过滤激活集合（不因面板绑定丢显式激活的 workflow）。"""
+        if not hasattr(self, "_activated_names"):
+            self._activated_names = set()
+        self._activated_names &= self._activatable_deferred_names()
+
+    def _apply_tool_visibility(self) -> None:
+        """按当前驱动接口与激活集合重算 eligible → active/deferred → tool_schemas。
+
+        active = eligible 中「不在延迟池或已激活」的工具；接口专属工具若不属于当前
+        接口，**既不在 active 也不在 deferred**——放进 deferred 会被 tool_search 激活。
         """
+        self._sync_mcp_runtime()
         eligible = self._eligible_tools()
-        self._deferred_tools = [t for t in eligible if t.name in self._deferred_names]
-        self._active_tools = [t for t in eligible if t.name not in self._deferred_names]
+        base = getattr(self, "_base_deferred_names", set())
+        activated = getattr(self, "_activated_names", set())
+        self._active_tools = [
+            t for t in eligible if t.name not in base or t.name in activated
+        ]
+        self._deferred_tools = [
+            t for t in eligible if t.name in base and t.name not in activated
+        ]
+        self._deferred_names = {t.name for t in self._deferred_tools}
         # 按 name 排序：tools 数组顺序影响 prompt cache 前缀的字节一致性
         # （内置工具顺序本已稳定，这里兜住 MCP/未来工具来源的顺序抖动，见设计文档 §3.2）
         self.tool_schemas = sorted(
@@ -699,12 +1001,6 @@ class SessionRunner(BaseSessionRunner):
         if ts:
             ts.deferred_tools = self._deferred_tools
             ts.searchable_tools = eligible
-        # 环境段缓存了工具可用性（temp 等）；工具集变化后失效，避免描述过期。
-        # 缓存 key 带当天日期（env_context:YYYY-MM-DD），按前缀整体清除。
-        cache = getattr(self, "_prompt_section_cache", None)
-        if cache is not None:
-            for key in [k for k in cache if k == "env_context" or k.startswith("env_context:")]:
-                cache.pop(key, None)
 
     def set_turn_interface(self, interface: str | None) -> None:
         """设置本次 run/resume 的驱动接口（接口层在 run() 前调用）。
@@ -741,11 +1037,15 @@ class SessionRunner(BaseSessionRunner):
             tool.set_interface_profile(profile)
 
     def _activate_tools(self, names: list[str]) -> None:
-        """Move named tools from deferred to active and rebuild tool_schemas."""
-        newly = [n for n in names if n in self._deferred_names]
-        if not newly:
-            return
-        self._deferred_names -= set(newly)
+        """把延迟工具加入激活集合并重算 tool_schemas（tool_search 激活回调）。"""
+        lock = getattr(self, "_activation_lock", None)
+        if lock is None:
+            lock = self._activation_lock = threading.Lock()
+        with lock:
+            newly = [n for n in names if n in self._deferred_names]
+            if not newly:
+                return
+            self._activated_names.update(newly)
         self._apply_tool_visibility()
 
     def _execute_tool(self, name: str, input_data: dict, tool_use_id: str) -> dict:
@@ -792,27 +1092,45 @@ class SessionRunner(BaseSessionRunner):
                 "is_error": True,
                 "_meta": {"tool_name": name},
             }
+        if tool_obj is None:
+            for server_name, wrappers in getattr(
+                self, "_mcp_on_demand_servers", {}
+            ).items():
+                for wrapper in wrappers:
+                    if wrapper.name != name:
+                        continue
+                    loader = getattr(self, "_mcp_loader_names", {}).get(server_name, "")
+                    raw_name = getattr(wrapper, "_tool_name", name)
+                    hint = (
+                        f"Call {loader}(tools=['{raw_name}']) first."
+                        if loader
+                        else "Use the MCP loader tool first."
+                    )
+                    return {
+                        "type": "tool_result",
+                        "tool_use_id": tool_use_id,
+                        "content": (
+                            f"Error: tool '{name}' is on-demand (MCP server "
+                            f"'{server_name}') and not loaded. {hint}"
+                        ),
+                        "is_error": True,
+                        "_meta": {"tool_name": name},
+                    }
         return super()._execute_tool(name, input_data, tool_use_id)
 
     # ─── system prompt / 上下文 ─────────────────────────────────────
 
     def _build_system_prompt(self) -> list[str]:
-        """有会话（interactive / 已绑定 exec 的 autonomous）只返回静态块；
-        无会话的兼容路径仍走完整 prompt（环境/记忆随 prompt 构建）。"""
-        if getattr(self, "session", None) is not None:
-            return build_static_prompt(self)
-        from core.prompt.prompt_builder import build_system_prompt
+        """完整 system prompt 渲染（角色 blocks + 动态区全部块）。"""
         return build_system_prompt(self)
 
     def _get_messages_with_header(self) -> list[dict]:
-        """有效消息 + 旧会话运行时叠加。
+        """会话纯消息视图：有效消息 + turn 级投影，过滤旧格式基线残留（只读副本）。
 
-        项目指令/工作流面板已在 ``messages[0]`` 内（新会话落盘、旧会话 overlay），
-        不再在请求期拼接 user 层注入。
+        基线快照独立落盘；请求视图的 user_blocks 注入由 executor 按基线完成，
+        这里不叠加任何注入内容。
         """
-        if getattr(self, "_overlay_blocks", None) is not None:
-            return dynamic_context.overlay_messages(self)
-        return self.context.get_messages_with_header()
+        return baseline.filter_legacy_messages(self.context.get_messages_with_header())
 
     def _add_attachment_messages(self, extra_messages: list[dict] | None) -> None:
         """附件消息各自独立落盘（带 ``_meta.attachment`` / ``separate``）。"""
@@ -820,16 +1138,13 @@ class SessionRunner(BaseSessionRunner):
             self.add_message("user", msg.get("content"), meta=msg.get("_meta"))
 
     def _build_user_layer_blocks(self) -> list[dict]:
-        """项目指令/工作流面板 → text block，统一保证 system-reminder 外壳。
-
-        与记忆/接口能力保持一致：注入内容一律包壳，模型才能区分
-        「用户此刻说的话」与「系统给的项目约定」。
-        """
+        """项目指令/工作流面板 → ``{"kind", "text"}`` 有序块（已包 system-reminder 外壳）。"""
         blocks: list[dict] = []
         for layer in self.role_cfg.user_layers:
             if not layer.get("enabled", True):
                 continue
-            gen = USER_LAYER_GENERATORS.get(layer.get("type"))
+            layer_type = str(layer.get("type") or "")
+            gen = USER_LAYER_GENERATORS.get(layer_type)
             if gen is None:
                 continue  # task/runtime 层运行时写入历史，不在此注入
             msg = gen(self)
@@ -847,7 +1162,7 @@ class SessionRunner(BaseSessionRunner):
                     continue
                 if not (text.startswith(_SR_OPEN) and text.endswith(_SR_CLOSE)):
                     text = f"{_SR_OPEN}\n{text}\n{_SR_CLOSE}"
-                blocks.append({"type": "text", "text": text})
+                blocks.append({"kind": layer_type, "text": text})
         return blocks
 
     # ─── interactive（master）：会话管理 ────────────────────────────
@@ -859,19 +1174,146 @@ class SessionRunner(BaseSessionRunner):
         """
         self.context.sync_to_session()
 
+    # ─── 统一基线（baseline.jsonl） ─────────────────────────────────
+
+    def collect_baseline_state(self) -> dict:
+        """采集当前完整基线状态：system + active tools schema + user_blocks。"""
+        self._apply_tool_visibility()
+        state = {
+            "system": build_system_prompt(self),
+            "tools": list(getattr(self, "tool_schemas", []) or []),
+            "user_blocks": self._build_user_layer_blocks(),
+        }
+        return baseline.normalize_state(state)
+
+    def collect_baseline_request(self) -> dict:
+        """采集当前请求身份（模型/端点/接口）；client 缺失时留空串。"""
+        client = getattr(self, "client", None)
+        return {
+            "model": str(getattr(client, "model_name", "") or ""),
+            "base_url": str(getattr(client, "base_url", "") or ""),
+            "interface": str(self._turn_interface or ""),
+        }
+
+    def _session_last_baseline_record(self) -> dict | None:
+        session = getattr(self, "session", None)
+        if session is None:
+            return None
+        try:
+            return session.last_baseline_record()
+        except Exception:  # noqa: BLE001 —— 读取失败按无基线处理
+            return None
+
+    def ensure_baseline_record(self, *, persist: bool = True) -> dict:
+        """采集当前状态并与最后有效基线比较；变化/无记录才追加快照（幂等）。
+
+        - 无 session（仅内存模式）：不写盘，更新内存 last；
+        - 有 session 且 ``persist=False``：不写盘也不更新内存 last；
+        - 写失败：本次仍返回生成的记录，但不更新内存 last，下次重试追加。
+        """
+        state = self.collect_baseline_state()
+        request = self.collect_baseline_request()
+        last = self._last_baseline_record
+        if not baseline.is_valid_record(last):
+            last = self._session_last_baseline_record()
+        if baseline.is_valid_record(last) and not baseline.record_changed(last, state, request):
+            self._last_baseline_record = last
+            return last
+        record = baseline.make_record(state, request)
+        session = getattr(self, "session", None)
+        if session is None:
+            self._last_baseline_record = record
+            return record
+        if not persist:
+            return record
+        try:
+            session.append_baseline_record(record)
+        except Exception as e:  # noqa: BLE001 —— 写失败不阻断请求
+            logger.warning(f"[SessionRunner:{self.role}] 追加基线记录失败: {e}")
+            return record
+        self._last_baseline_record = record
+        return record
+
+    def last_baseline_for_aux(self) -> dict | None:
+        """最后一条基线记录（内存缓存优先、否则读盘）；只读，不采集不写。"""
+        rec = getattr(self, "_last_baseline_record", None)
+        if baseline.is_valid_record(rec):
+            return rec
+        rec = self._session_last_baseline_record()
+        if baseline.is_valid_record(rec):
+            self._last_baseline_record = rec
+            return rec
+        return None
+
+    def ephemeral_baseline_record(self) -> dict:
+        """按当前 runner 状态临时采集基线记录（不写盘、不覆盖内存 last）。"""
+        return baseline.make_record(self.collect_baseline_state(), self.collect_baseline_request())
+
+    def baseline_for_aux(self) -> dict:
+        """辅助请求（摘要/建议/标题）基线：模型/端点匹配的最后记录，否则临时采集。"""
+        last = self.last_baseline_for_aux()
+        if baseline.is_valid_record(last) and self._baseline_request_matches(last):
+            return last
+        return self.ephemeral_baseline_record()
+
+    def _baseline_request_matches(self, record: dict) -> bool:
+        """记录的请求身份（model/base_url）与当前 client 一致；interface 只作审计。"""
+        req = record.get("request") if isinstance(record, dict) else None
+        if not isinstance(req, dict):
+            return False
+        client = getattr(self, "client", None)
+        return (
+            str(req.get("model") or "") == str(getattr(client, "model_name", "") or "")
+            and (req.get("base_url") or "") == str(getattr(client, "base_url", "") or "")
+        )
+
+    def restore_active_from_baseline(self) -> None:
+        """从最后基线恢复激活集合（只认可激活池），并始终重算可见性。
+
+        无论是否有基线、恢复集合是否为空都在末尾调用一次 ``_apply_tool_visibility``：
+        attach 到无基线新会话或 clear 后需要靠这次重算刷新 ``_active_tools``。
+        on-demand 服务器当前提供的名字会重新绑定 wrapper 并加入激活集合；不再提供
+        的名字丢弃。
+        """
+        record = self.last_baseline_for_aux()
+        if baseline.is_valid_record(record):
+            self._sync_mcp_runtime()
+            recovered = baseline.active_names_from_state(record.get("state"))
+            pool = {
+                t.name for t in self._eligible_tools()
+                if t.name in getattr(self, "_base_deferred_names", set())
+            }
+            offered_map = self._on_demand_offered_map()
+            keep = {n for n in recovered if n in pool or n in offered_map}
+            self._activated_names = set()
+            for name in sorted(keep):
+                if name in offered_map and get_tool_by_name(self.tools, name) is None:
+                    self._append_mcp_tool(self._bind_mcp_wrapper(offered_map[name]))
+            self._activated_names = set(keep)
+        self._apply_tool_visibility()
+
+    def _bind_session_runtime(self, *, apply_session_model_fallback: bool = True) -> None:
+        """会话绑定恢复：清空基线/激活内存 → 模型 → workflow → 从基线恢复激活。"""
+        self._activated_names = set()
+        self._last_baseline_record = None
+        # 强制下次可见性重算时同步 MCP 附件：清掉旧会话已加载的 on-demand wrapper
+        self._mcp_generation = None
+        self._apply_session_model(fallback_to_role=apply_session_model_fallback)
+        self._sync_workflow_tool()
+        self.restore_active_from_baseline()
+
     def _snapshot_context_overhead(self) -> None:
-        """记录系统提示词 + 工具 schema 的估算开销，供重启后 /context 读取。"""
+        """记录从最后基线记录派生的 overhead（含 baseline_id），供重启后 /context 读取。"""
         if getattr(self, "session", None) is None:
             return
         try:
-            from core.compression import count_prompt_overhead
-
-            system_text = "\n".join(self._build_system_prompt())
-            info = count_prompt_overhead(
-                system_text, getattr(self, "tool_schemas", None)
-            )
+            record = self.last_baseline_for_aux()
+            if not baseline.is_valid_record(record):
+                return
+            info = baseline.overhead_breakdown(record["state"])
             self.session.metadata["context_overhead"] = {
                 **info,
+                "baseline_id": str(record.get("id") or ""),
                 "model_ref": self.model_ref or "",
                 "updated_at": now_str(),
             }
@@ -970,7 +1412,7 @@ class SessionRunner(BaseSessionRunner):
 
         ``meta`` 随 user 消息写入（队列合并批次带 ``queued_ids`` /
         ``merged_count``，供审计与前端整批清空队列条）。``extra_messages`` 是
-        紧随真实用户消息的附件消息（各自独立 user 消息，位于环境 system 之前）。
+        紧随真实用户消息的附件消息（各自独立 user 消息）。
         """
         self._stopped = False
         self._running = True
@@ -1003,36 +1445,24 @@ class SessionRunner(BaseSessionRunner):
             return
 
         try:
-            # 旧格式会话（首条 user 无 injected_blocks）重启/切换后 overlay 尚未建立：
-            # 压缩前先建只读 overlay，否则 full compact 取不到 baseline/项目指令前缀。
-            first_user = next(
-                (m for m in getattr(self.session, "messages", [])
-                 if m.get("role") == "user"), None,
-            )
-            if (first_user is not None
-                    and (first_user.get("_meta") or {}).get("injected_blocks") is None):
-                dynamic_context.ensure_baseline(self)
             # 用户输入到达时先检查全压缩：把本次输入作为「下一阶段任务」
             user_text = user_input_text(user_input)
             if user_text:
                 self.executor.maybe_full_compact_for_user_input(user_text)
 
             # 新 user 落盘前把仅当前请求合法的尾部 system 转 pending，避免 system → user
-            dynamic_context.prepare_turn_boundary(self)
+            prepare_turn_boundary(self)
             # Add user message（loop.run_interactive 在回合前做 checkpoint save）。
             # 纯附件回合正文为空：不写空 user 消息（空文本块会被 provider 拒绝），
             # 附件消息自身就是本回合的 user 边界。
             if user_input:
                 self.add_message("user", user_input, meta=meta)
             self._add_attachment_messages(extra_messages)
-            # 首次 flush 前把记忆/接口 baseline、项目指令与环境写进消息（旧会话只读叠加）
-            dynamic_context.ensure_baseline(self)
             # 权限判定用的回合意图：全量摘要后 recent_user_texts 可能已看不到本次输入
             intent = user_text.strip() or self._last_user_input_text().strip()
             set_turn_user_intent(self.session, self.current_turn_id, intent)
 
             self.loop.run_interactive()
-            dynamic_context.sync_diff(self)
         finally:
             self._running = False
             # 回合末 checkpoint：补写 context_overhead（turn/end 之后才有终值）与
@@ -1064,11 +1494,6 @@ class SessionRunner(BaseSessionRunner):
             metadata={"forked_from": self.current_session_id or self._session_id},
         )
         store.image_history_mode = self._image_history_mode()
-        # 动态上下文快照随历史一起复制：否则 fork 会话没有对比基准，
-        # sync_diff 永不触发，分支后 memory 变化不会通知模型。
-        snapshot_meta = self.session.metadata.get(dynamic_context.DYNAMIC_SNAPSHOT_KEY)
-        if isinstance(snapshot_meta, dict):
-            store.metadata[dynamic_context.DYNAMIC_SNAPSHOT_KEY] = copy.deepcopy(snapshot_meta)
         # todo 按 session_id 存文件；fork 出新 session 时同步复制，分支后待办不丢
         try:
             from core.todo_store import copy_todos
@@ -1156,6 +1581,8 @@ class SessionRunner(BaseSessionRunner):
                     meta={k: v for k, v in (msg.get("_meta") or {}).items() if k != "seq"},
                 )
         if mode == "snapshot":
+            # 统一基线随快照复制：子 runner 构造时按基线恢复激活的延迟工具
+            self.session.copy_baseline_to(store.session_dir)
             # 外部工具输出（多模态 json / 大文本）随快照复制，避免 fork 读成占位
             copied_outputs = _copy_referenced_tool_outputs(
                 self.session_dir, store.session_dir, snapshot)
@@ -1381,9 +1808,6 @@ class SessionRunner(BaseSessionRunner):
                 self.sink = self.default_sink
                 return
             try:
-                # 恢复路径（ask_user / 审批唤醒 / 重启后续跑）不经过 _run_interactive：
-                # attach_session 已清 overlay，旧会话要在这里补 baseline/环境。
-                dynamic_context.ensure_baseline(self)
                 # turn/start（reason="resume"）：恢复不是新输入的准入，user_input=None，
                 # 监听器默认放行；此处不消费返回值（§十三 #11 只用于区分新/恢复回合）。
                 hooks_bridge.waterfall(
@@ -1513,24 +1937,18 @@ class SessionRunner(BaseSessionRunner):
         # 上一次请求的服务端实际值属于旧会话，清掉后由新会话 metadata / 下一次请求重建
         self._last_server_usage = None
         self._last_request_prefix = None
-        # 切会话后旧的只读 overlay 不再适用；下一次请求按新会话重建
-        self._overlay_blocks = None
-        self._overlay_user_layer = []
-        self._overlay_env = ""
         self._demoted_image_paths.clear()
         self._retired_image_carriers.clear()
         self._turn_image_index.clear()
         self._ensure_current_turn_id()
         for tool in self.tools:
             tool.session = session_store
-        # 工作流面板会话直接激活 workflow 工具；普通会话恢复 deferred
-        self._sync_workflow_tool()
         # 切换会话后清除 prompt section 缓存（不同会话可能有不同上下文）
         self._prompt_section_cache.clear()
         # 重置缓存基线（不同会话的 cache_read 不可比），但保留累计统计
         self.cache_state.reset_after_compact()
-        # 会话级模型覆盖随会话切换（无覆盖则回退角色默认）
-        self._apply_session_model()
+        # 会话级模型覆盖 + 工作流面板工具 + 从统一基线恢复激活集合
+        self._bind_session_runtime()
 
     def switch_session(self, session_id: str) -> None:
         """Switch to a different (existing) session."""

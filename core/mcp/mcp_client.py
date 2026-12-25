@@ -255,6 +255,12 @@ class MCPProvider:
         self._stop_events: dict[tuple[str, str], asyncio.Event] = {}
         self._conn_events: dict[tuple[str, str], asyncio.Event] = {}
         self._tasks: dict[tuple[str, str], asyncio.Task] = {}
+        # 注册代：已发布（连接成功）的 (config, wrappers) 快照 + 递增 generation。
+        # runner 线程只短暂持锁读取快照，不在锁内做 IO。
+        self._gen_lock = threading.Lock()
+        self._published: dict[tuple[str, str], tuple[MCPConfig, list[MCPToolWrapper]]] = {}
+        self._generations: dict[tuple[str, str], int] = {}
+        self._workspace_generations: dict[str, int] = {}
 
     # ── 生命周期 ──────────────────────────────────────────────────────────
 
@@ -310,6 +316,32 @@ class MCPProvider:
         self._workspace_sigs.clear()
         self._warming.clear()
         self._status.clear()
+        with self._gen_lock:
+            self._published.clear()
+            self._generations.clear()
+            self._workspace_generations.clear()
+
+    def _publish_ready(
+        self,
+        key: tuple[str, str],
+        cfg: MCPConfig,
+        wrappers: list[MCPToolWrapper],
+    ) -> None:
+        """连接成功时发布当前注册代快照（在事件循环线程调用，短暂持锁）。"""
+        with self._gen_lock:
+            self._published[key] = (cfg, wrappers)
+            self._generations[key] = self._generations.get(key, 0) + 1
+            ws = key[0]
+            self._workspace_generations[ws] = self._workspace_generations.get(ws, 0) + 1
+
+    def _unpublish_generation(self, key: tuple[str, str]) -> None:
+        """断开/替换已发布服务器时撤回快照并推进注册代。"""
+        with self._gen_lock:
+            if self._published.pop(key, None) is None:
+                return
+            self._generations[key] = self._generations.get(key, 0) + 1
+            ws = key[0]
+            self._workspace_generations[ws] = self._workspace_generations.get(ws, 0) + 1
 
     def run_in_loop(self, coro, timeout: float = 60) -> Any:
         """在后台 loop 中执行协程并同步等待结果。"""
@@ -440,6 +472,7 @@ class MCPProvider:
             self._wrappers[key] = wrappers
             self._server_sigs[key] = cfg.to_dict()
             self._status[key] = "connected"
+            self._publish_ready(key, cfg, wrappers)
             logger.info(f"[MCP] 服务器 {name}（工作区 {workspace_uuid}）已连接，{len(wrappers)} 个工具")
         except asyncio.CancelledError:
             await stack.aclose()
@@ -462,6 +495,7 @@ class MCPProvider:
             self._server_sigs.pop(key, None)
             self._status[key] = "offline"
             self._tasks.pop(key, None)
+            self._unpublish_generation(key)
             logger.info(f"[MCP] 服务器 {name}（工作区 {workspace_uuid}）已断开")
 
     async def _close_server(self, key: tuple[str, str]) -> None:
@@ -477,6 +511,7 @@ class MCPProvider:
         self._wrappers.pop(key, None)
         self._server_sigs.pop(key, None)
         self._status.pop(key, None)
+        self._unpublish_generation(key)
 
     async def _open_session(self, name: str, cfg: MCPConfig, stack: AsyncExitStack) -> Any:
         """建立 streamableHttp 传输 + ClientSession 并 initialize，返回 session。"""
@@ -503,9 +538,14 @@ class MCPProvider:
 
         enabled = set(cfg.enabled_tools or ["*"])
         allow_all = "*" in enabled
+        is_on_demand = getattr(cfg, "tool_loading", "eager") == "on-demand"
         wrappers: list[MCPToolWrapper] = []
         for tool_def in tool_defs:
             raw_name = tool_def.name
+            if is_on_demand and raw_name == "load_tools":
+                logger.warning(
+                    f"[MCP] 服务器 {name} 自有工具 load_tools 不列入按需目录"
+                )
             wrapped_name = _sanitize_mcp_tool_name(f"mcp_{name}_{raw_name}")
             if not allow_all and raw_name not in enabled and wrapped_name not in enabled:
                 continue
@@ -515,7 +555,7 @@ class MCPProvider:
                 workspace_uuid=workspace_uuid,
                 server_name=name,
                 tool_name=raw_name,
-                description=getattr(tool_def, "description", None) or raw_name,
+                description=getattr(tool_def, "description", None) or "",
                 parameters=parameters,
                 tool_timeout=cfg.tool_timeout,
             ))
@@ -566,24 +606,97 @@ class MCPProvider:
 
     # ── 查询 / reload ─────────────────────────────────────────────────────
 
-    def get_wrappers(self, workspace_uuid: str) -> list[MCPToolWrapper]:
-        """返回指定工作区已连接 server 的 wrapper（同步，读共享列表）。
+    def generation(self, workspace_uuid: str, server_name: str | None = None) -> int:
+        """注册代读取（简单锁内快照）：server_name 为空时返回工作区代。"""
+        with self._gen_lock:
+            if server_name is not None:
+                return self._generations.get((workspace_uuid, server_name), 0)
+            return self._workspace_generations.get(workspace_uuid, 0)
 
-        按 name 排序：``_wrappers`` 的插入序 = 各 server 连接完成时序（``_connect_all``
-        并发建连），跨重启不稳定，排序保证 tools 前缀字节一致（设计文档 §3.2）。
+    def get_wrappers(self, workspace_uuid: str) -> list[MCPToolWrapper]:
+        """返回指定工作区已连接的 **eager** 服务器 wrapper（同步，读共享快照）。
+
+        on-demand 服务器工具只缓存在 provider 侧，按目录/按名取用，不进入
+        runner 工具注册表。按 name 排序保证 tools 前缀字节一致。
         """
+        with self._gen_lock:
+            entries = [
+                (key, list(wrappers), cfg)
+                for key, (cfg, wrappers) in self._published.items()
+                if key[0] == workspace_uuid
+            ]
         result: list[MCPToolWrapper] = []
-        for key, wrappers in list(self._wrappers.items()):
-            if key[0] == workspace_uuid:
-                result.extend(wrappers)
+        for _key, wrappers, cfg in entries:
+            if getattr(cfg, "tool_loading", "eager") != "eager":
+                continue
+            result.extend(wrappers)
         result.sort(key=lambda w: w.name)
         return result
 
+    def on_demand_servers(self, workspace_uuid: str) -> dict[str, list[MCPToolWrapper]]:
+        """当前注册代中 on-demand 服务器的可加载目录（排除自有 load_tools）。
+
+        返回 ``{server_name: [wrapper, ...]}``，服务器与工具均按名称排序；未连接/
+        失败服务器不出现。只读快照，不触发连接。
+        """
+        with self._gen_lock:
+            entries = [
+                (key, list(wrappers))
+                for key, (cfg, wrappers) in self._published.items()
+                if key[0] == workspace_uuid
+                and getattr(cfg, "tool_loading", "eager") == "on-demand"
+            ]
+        result: dict[str, list[MCPToolWrapper]] = {}
+        for key, wrappers in entries:
+            available = [
+                w for w in wrappers
+                if getattr(w, "_tool_name", "") != "load_tools"
+            ]
+            if available:
+                result[key[1]] = sorted(
+                    available, key=lambda w: getattr(w, "_tool_name", w.name)
+                )
+        return dict(sorted(result.items()))
+
+    def on_demand_wrapper_names(self, workspace_uuid: str) -> set[str]:
+        """当前注册代所有 on-demand wrapper 包装名（含自有 load_tools，用于加载器命名避让）。"""
+        with self._gen_lock:
+            entries = [
+                list(wrappers)
+                for key, (cfg, wrappers) in self._published.items()
+                if key[0] == workspace_uuid
+                and getattr(cfg, "tool_loading", "eager") == "on-demand"
+            ]
+        return {w.name for wrappers in entries for w in wrappers}
+
+    def get_on_demand_wrapper(
+        self, workspace_uuid: str, server_name: str, raw_name: str
+    ) -> MCPToolWrapper | None:
+        """按当前代 on-demand 目录取指定原始工具名的 wrapper（非 on-demand 返回 None）。"""
+        with self._gen_lock:
+            entry = self._published.get((workspace_uuid, server_name))
+        if entry is None:
+            return None
+        cfg, wrappers = entry
+        if getattr(cfg, "tool_loading", "eager") != "on-demand":
+            return None
+        if raw_name == "load_tools":
+            return None
+        for wrapper in wrappers:
+            if getattr(wrapper, "_tool_name", "") == raw_name:
+                return wrapper
+        return None
+
     def status(self, workspace_uuid: str) -> dict[str, dict]:
+        with self._gen_lock:
+            counts = {
+                key: len(wrappers)
+                for key, (_cfg, wrappers) in self._published.items()
+            }
         return {
             key[1]: {
                 "status": self._status.get(key, "offline"),
-                "tool_count": len(self._wrappers.get(key, [])),
+                "tool_count": counts.get(key, len(self._wrappers.get(key, []))),
             }
             for key in sorted(self._status)
             if key[0] == workspace_uuid
@@ -591,13 +704,24 @@ class MCPProvider:
 
     def server_tools(self, workspace_uuid: str, name: str) -> list[dict]:
         """返回某 server 已枚举的工具清单（名称 + 描述 + 参数 schema，规范 input_schema 键）。"""
+        with self._gen_lock:
+            entry = self._published.get((workspace_uuid, name))
+        if entry is not None:
+            cfg, wrappers = entry
+            wrappers = list(wrappers)
+            if getattr(cfg, "tool_loading", "eager") == "on-demand":
+                wrappers = [
+                    w for w in wrappers if getattr(w, "_tool_name", "") != "load_tools"
+                ]
+        else:
+            wrappers = list(self._wrappers.get((workspace_uuid, name), []))
         return [
             {
                 "name": w.name,
                 "description": w.description,
                 "input_schema": w.parameters,
             }
-            for w in self._wrappers.get((workspace_uuid, name), [])
+            for w in wrappers
         ]
 
     def test_connect(self, cfg: MCPConfig, timeout: int = 60) -> dict:

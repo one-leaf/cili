@@ -372,9 +372,7 @@ class TestSendFilePromptFollowsEnabledFlag:
 
     @staticmethod
     def _caps_text(runner):
-        from core.prompt.dynamic_context import gather
-
-        return "\n".join(gather(runner)["user_blocks"])
+        return "\n".join(runner._build_system_prompt())
 
     def test_undeclared_turn_has_no_qq_tools_or_caps(self, runner):
         """未声明接口的回合：既没有 send_user_file，也没有 QQ 能力段。"""

@@ -1,17 +1,17 @@
-"""会话自动标题：复用主会话上一次请求的前缀，做一次「吃缓存」的一次性调用。
+"""会话自动标题：复用最后一次请求的前缀，做一次「吃缓存」的一次性调用。
 
 设计要点（见 workspaces/default/session-auto-title-plan-2026-12-08.md）：
 
 - **不建 runner、不 claim 执行权、不落盘**：只读会话消息，调一次模型，丢弃结果。
-  调用范式与 ``core/suggest_service`` 一致——复用 ``_last_request_prefix``
-  （上次主请求的 system/tools/model 逐字节快照），前缀相同所以服务端缓存命中，
+  调用范式与 ``core/suggest_service`` 一致——复用最后一条统一基线记录的
+  system/tools（model/base_url 匹配时逐字节复用），前缀相同所以服务端缓存命中，
   成本只有尾部几十个 token。
 - **只读保证**：走 ``build_projected_messages()``（``latch_budget=False``），
   图片按引用投影、不把新退役的载体写进 runner 状态。代价：当前回合的图片在主
   请求里是 base64、这里变成引用文本，缓存只能命中第一张图之前的前缀。历史图片
   本来就已被主请求转成引用，字节一致，仍完整命中。
-- **不污染统计**：不调 ``_update_usage``、不写 ``_last_server_usage``、不经过
-  ``_capture_request_prefix``，否则 ``/context`` 面板会被标题调用混入。
+- **不污染统计**：不调 ``_update_usage``、不写 ``_last_server_usage``、不渲染基线，
+  否则 ``/context`` 面板会被标题调用混入。
 
 调用方（``core/turn/turn_hooks.py``）负责判断触发时机与写回会话。
 """
@@ -21,11 +21,10 @@ from __future__ import annotations
 import json
 import logging
 import re
-from typing import Any
 
-from core.compression import count_prompt_overhead
 from core.kernel.turn_context import as_turn_context
 from core.llm.types import Message
+from core.session import baseline
 from core.suggest_service import _append_instruction, _select_prefix
 from core.usage import format_usage_summary
 
@@ -121,15 +120,6 @@ def _clean_title(raw: str) -> str | None:
     return text or None
 
 
-def _system_text(system: Any) -> str:
-    """system 可能是 str 或分段列表（含 DYNAMIC_BOUNDARY 标记）。"""
-    if isinstance(system, str):
-        return system
-    if isinstance(system, list):
-        return "\n".join(part for part in system if isinstance(part, str))
-    return ""
-
-
 def _trim_to_budget(runner, messages: list[dict], budget: int) -> list[dict] | None:
     """超预算时从头部丢弃历史，返回仍可发送的消息；无从下手时返回 None。
 
@@ -212,18 +202,20 @@ def generate_title(runner, *, current_title: str = "") -> str | None:
         if callable(is_running) and is_running():
             return None
 
-        system, tools, session_id, route = _select_prefix(runner)
+        system, tools, session_id, route, record = _select_prefix(runner)
         # 只读投影：图片转引用、不写 runner 的退役状态
         messages = runner.build_projected_messages(force_reference=True)
         if not messages:
             return None
+        messages = baseline.request_view(messages, record["state"])
         if _has_dangling_tool_use(messages):
             logger.debug("[title] 会话存在未配对的 tool_use，跳过")
             return None
 
         max_ctx = int(getattr(getattr(runner, "model", None), "max_context_tokens", 0) or 0)
         if max_ctx > 0:
-            overhead = count_prompt_overhead(_system_text(system), tools)["overhead_tokens"]
+            info = baseline.overhead_breakdown(record["state"])
+            overhead = int(info["system_prompt_tokens"]) + int(info["tool_schema_tokens"])
             budget = int(max_ctx * _INPUT_BUDGET_RATIO) - overhead
             if budget <= 0:
                 return None

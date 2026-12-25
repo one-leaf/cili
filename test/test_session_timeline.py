@@ -207,7 +207,7 @@ def test_compact_summary_goes_first_and_keeps_tail(tmp_path):
     messages = runner.messages
     assert messages[0]["role"] == "user"
     assert messages[0]["_meta"]["summary"] is True
-    assert "Previous conversation summary" in messages[0]["content"][0]["text"]
+    assert "Previous conversation summary" in messages[0]["content"]
     assert messages[0]["_meta"]["compaction"]["layer"] == 2
     # 原首条 user 失效但保留在列表里（jsonl / UI 历史）
     assert messages[1]["_meta"].get("valid") is False
@@ -258,17 +258,21 @@ def test_full_compact_persists_summary_first_and_backs_up(tmp_path):
 
     loaded = SessionStore.load_session(sm.session_id, sm.session_dir.parent)
     assert loaded.messages[0]["_meta"]["summary"] is True
-    assert "[Previous conversation summary]" in loaded.messages[0]["content"][0]["text"]
+    assert "[Previous conversation summary]" in loaded.messages[0]["content"]
     # 重载后模型视图只剩摘要 + 保留尾部（失效消息不在 commits 里）
     assert loaded.messages[1]["content"] == "第二问"
     # UI 历史保留压缩前的完整记录（摘要行本身不展示）
     assert len(load_history_messages(sm.session_dir)) == 3
 
 
-def test_full_compact_with_overlay_keeps_newest_user(tmp_path):
-    """旧会话 overlay 多一条虚拟环境，不能让失效游标错位吞掉最后一条 user。"""
+def test_full_compact_with_legacy_messages_keeps_newest_user(tmp_path):
+    """旧格式消息（旧注入前缀/旧 diff）不能让失效游标错位吞掉最后一条 user。"""
     sm = _make_session(tmp_path)
-    sm.add_message("user", "q1 " + "背景" * 80, flush=True)
+    sm.add_message("user", [
+        {"type": "text", "text": "<system-reminder>记忆</system-reminder>"},
+        {"type": "text", "text": "q1 " + "背景" * 80},
+    ], meta={"injected_blocks": [0], "real_input_block": 1}, flush=True)
+    sm.add_message("system", "旧环境", meta={"dynamic_context": "baseline"}, flush=True)
     sm.add_message("assistant", "a1 " + "分析" * 200, flush=True)
     sm.add_message("user", "q2 " + "背景" * 80, flush=True)
     sm.add_message("assistant", "a2 " + "分析" * 200, flush=True)
@@ -278,15 +282,14 @@ def test_full_compact_with_overlay_keeps_newest_user(tmp_path):
     runner.session = sm
     runner.context.set_session(sm)
     runner.messages = sm.messages
-    # 模拟旧会话只读叠加
-    runner._overlay_blocks = [{"type": "text", "text": "<system-reminder>记忆</system-reminder>"}]
-    runner._overlay_env = "ENV"
 
     with patch.object(runner.runner, "_summarize_messages", return_value="摘要") as mock:
         runner._perform_full_compact(keep_user_messages=1, keep_tokens=0)
 
     snapshot = mock.call_args.kwargs["messages_snapshot"]
-    assert snapshot[0]["content"] == "q1 " + "背景" * 80
+    assert all(not (m.get("_meta") or {}).get("dynamic_context") for m in snapshot)
+    assert all("injected_blocks" not in (m.get("_meta") or {}) for m in snapshot)
+    assert snapshot[0]["content"] == [{"type": "text", "text": "q1 " + "背景" * 80}]
     assert [m["content"] for m in snapshot][-1].startswith("a2")
     valid = runner.get_valid_messages()
     assert any(m["content"] == "q3" for m in valid)

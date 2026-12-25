@@ -97,6 +97,8 @@ class MCPToolWrapper(Tool):
         self._tool_timeout = tool_timeout
         self.name = _sanitize_mcp_tool_name(f"mcp_{server_name}_{tool_name}")
         base_description = description or tool_name
+        # 目录渲染用原始描述（不含下方追加的 read_tool_result 提示）；空串表示无摘要
+        self._original_description = description or ""
         self.description = (
             f"{base_description}\n\nLarge results are saved to a file; "
             "if the result is truncated, read the full text with `read_tool_result`."

@@ -313,15 +313,24 @@ class MCPConfig:
     headers: dict[str, str] = field(default_factory=dict)  # HTTP 请求头（如 Authorization / X-API-Key）
     tool_timeout: int = 30  # 工具调用超时（秒）
     enabled_tools: list[str] = field(default_factory=lambda: ["*"])  # 工具白名单；["*"] = 全部
+    tool_loading: str = "eager"  # 工具加载方式：eager（全部进 deferred 池）| on-demand（目录 + 加载器）
+
+    def __post_init__(self) -> None:
+        if self.tool_loading not in ("eager", "on-demand"):
+            self.tool_loading = "eager"
 
     @classmethod
     def from_dict(cls, data: dict) -> "MCPConfig":
         """Parse MCPConfig from a dict."""
+        mode = str(data.get("tool_loading", "eager") or "eager").strip().lower()
+        if mode not in ("eager", "on-demand"):
+            mode = "eager"
         return cls(
             url=data.get("url", ""),
             headers=dict(data.get("headers", {})),
             tool_timeout=coerce_int(data.get("tool_timeout"), 30, minimum=1),
             enabled_tools=list(data.get("enabled_tools", ["*"])),
+            tool_loading=mode,
         )
 
     def to_dict(self) -> dict:
@@ -331,6 +340,7 @@ class MCPConfig:
             "headers": self.headers,
             "tool_timeout": self.tool_timeout,
             "enabled_tools": self.enabled_tools,
+            "tool_loading": self.tool_loading,
         }
 
 

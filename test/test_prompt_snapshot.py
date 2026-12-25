@@ -1,12 +1,12 @@
 """四角色 system prompt 快照与预算测试。
 
-不启动真实会话：用角色白名单生成同名假工具，并预置环境段缓存，
+不启动真实会话：用角色白名单生成同名假工具，并给假会话固定开始日期，
 避免测试依赖默认工作区的记忆/文件系统内容。
 """
 
 from types import SimpleNamespace
 
-from core.prompt.prompt_builder import _env_context_cache_key, build_system_prompt
+from core.prompt.prompt_builder import build_system_prompt
 from core.role_config import load_role
 
 
@@ -27,16 +27,8 @@ def _runner(role: str):
         _turn_interface=None,
         workspace_uuid="snapshot-test",
         cwd="/tmp",
-        session=None,
+        session=SimpleNamespace(metadata={"created_at": "2026-12-04 00:00:00"}),
     )
-    # 固定环境段，避免读取默认工作区的真实记忆（key 与生产一致）
-    runner._prompt_section_cache = {
-        _env_context_cache_key(): (
-            "## Workspace\n\nWorkspace ID: `snapshot-test`\n\nCWD: `/tmp`\n\n"
-            "## Session Date\n\nSession start date: 2026-12-04 (frozen for this session). "
-            "For the exact current time, call the `clock` tool (action='now')."
-        )
-    }
     return runner
 
 

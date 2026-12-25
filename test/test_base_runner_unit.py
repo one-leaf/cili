@@ -261,10 +261,12 @@ class TestBaseSessionRunnerUnitTests:
         assert len(valid) < len(runner.messages)
         summary_msg = runner.messages[0]
         assert summary_msg["_meta"]["summary"] is True
-        assert "摘要" in summary_msg["content"][0]["text"]
+        assert isinstance(summary_msg["content"], str)
+        assert "摘要" in summary_msg["content"]
+        assert summary_msg["content"].startswith("[Previous conversation summary]")
 
-    def test_full_compact_carries_user_layer_blocks(self, tmp_path):
-        """重建摘要保留 baseline/项目指令前缀，user_layer_blocks 作为其子集带上。"""
+    def test_full_compact_strips_legacy_injection_from_summary_payload(self, tmp_path):
+        """旧注入前缀不进摘要载荷；摘要消息为普通纯文本（不写旧 meta 键）。"""
         from core.session.base_session_runner import BaseSessionRunner
 
         config = make_dgx_config("anthropic")
@@ -280,15 +282,26 @@ class TestBaseSessionRunnerUnitTests:
             {"role": "assistant", "content": "answer"},
             {"role": "user", "content": "问题 2"},
         ]
+        captured = {}
 
-        with patch.object(runner.runner, "_summarize_messages", return_value="摘"):
+        def fake_summarize(**kw):
+            captured["snapshot"] = kw.get("messages_snapshot")
+            return "摘"
+
+        with patch.object(runner.runner, "_summarize_messages", side_effect=fake_summarize):
             runner._perform_full_compact(keep_user_messages=1, keep_tokens=0)
 
+        first = captured["snapshot"][0]
+        assert first["content"] == [{"type": "text", "text": "问题 1"}]
+        assert not any(
+            k in (first.get("_meta") or {})
+            for k in ("injected_blocks", "user_layer_blocks", "real_input_block", "summary_block")
+        )
         summary = runner.messages[0]
-        assert [b["text"] for b in summary["content"][:2]] == ["记忆", "项目指令"]
-        assert summary["_meta"]["injected_blocks"] == [0, 1]
-        assert summary["_meta"]["user_layer_blocks"] == [1]
-        assert summary["_meta"]["summary_block"] == 2
+        assert isinstance(summary["content"], str)
+        assert summary["content"].startswith("[Previous conversation summary]")
+        for key in ("injected_blocks", "user_layer_blocks", "real_input_block", "summary_block"):
+            assert key not in (summary.get("_meta") or {})
 
     def test_full_compact_summarizes_first_user_and_sends_old_region_only(self, tmp_path):
         """首条 user 不单独保留；摘要只接收旧区间快照，不发送 tail。"""
@@ -496,6 +509,7 @@ class TestUserLayerBlocksShell:
         runner = self._runner(monkeypatch, {"project_instructions": gen})
         blocks = runner._build_user_layer_blocks()
         assert [b["text"] for b in blocks] == ["<system-reminder>\n规则\n</system-reminder>"]
+        assert blocks[0]["kind"] == "project_instructions"
 
     def test_adds_missing_shell(self, monkeypatch):
         """生成器未包壳（工作流面板）→ 自动补上。"""
@@ -503,6 +517,7 @@ class TestUserLayerBlocksShell:
         runner = self._runner(monkeypatch, {"workflow_panel": gen})
         blocks = runner._build_user_layer_blocks()
         assert blocks[0]["text"] == "<system-reminder>\n## 当前工作流\n</system-reminder>"
+        assert blocks[0]["kind"] == "workflow_panel"
 
     def test_skips_empty_text(self, monkeypatch):
         """空文本 → 跳过，不产生空 reminder。"""

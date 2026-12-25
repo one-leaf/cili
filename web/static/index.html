@@ -1092,6 +1092,16 @@
                                         <div class="hint">逗号分隔；* = 全部</div>
                                     </div>
                                 </div>
+                                <div class="setting-row">
+                                    <label for="mcp-tool-loading">加载方式</label>
+                                    <div class="control">
+                                        <select id="mcp-tool-loading">
+                                            <option value="eager" selected>预加载（全部进工具搜索）</option>
+                                            <option value="on-demand">按需加载（目录 + 加载器）</option>
+                                        </select>
+                                        <div class="hint">按需加载只把工具目录放进系统提示，调用前用加载器加载</div>
+                                    </div>
+                                </div>
                             </div>
                             <div class="settings-actions">
                                 <button id="mcp-test-new-btn" class="btn-secondary" type="button">测试连接</button>

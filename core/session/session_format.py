@@ -20,6 +20,7 @@ from core.time_utils import now_str
 MESSAGES_FILE = "messages.jsonl"
 INDEX_FILE = "index.json"   # 模型提交视图（commits），不存消息正文
 META_FILE = "meta.json"
+BASELINE_FILE = "baseline.jsonl"  # 统一基线快照流（每行一条完整 baseline 记录）
 SCHEMA_VERSION = 2
 
 # 只在内存消息里存在、永不落盘的 _meta 键（值不是 JSON 原生类型）。
@@ -130,10 +131,6 @@ def jsonl_line(msg: dict, seq: int, image_mode: str = "full") -> dict:
         if value is None or value is False or value == "":
             continue
         if isinstance(value, (list, tuple, dict)) and not value:
-            # 空 injected_blocks 也要保留：它表示「baseline 已写过（可能为空）」，
-            # 丢了会被当成旧会话重新走 overlay。
-            if key == "injected_blocks":
-                line_meta[key] = []
             continue
         line_meta[key] = value
     if line_meta:
@@ -169,12 +166,16 @@ def commit_for_message(msg: dict, seq: int) -> dict:
     压缩元数据只存 messages.jsonl 行，不写入 commits；重载时从行恢复。
     """
     meta = msg.get("_meta") or {}
+    msg_meta = {
+        k: v for k, v in meta.items()
+        if k not in ("id", "seq") and k not in HISTORY_ONLY_META
+    }
+    # 新写入不再保留空的 injected_blocks 标记（旧格式读取兼容仍保留该键）
+    if "injected_blocks" in msg_meta and not msg_meta["injected_blocks"]:
+        msg_meta.pop("injected_blocks")
     return {
         "seq": seq,
-        "msg_meta": {
-            k: v for k, v in meta.items()
-            if k not in ("id", "seq") and k not in HISTORY_ONLY_META
-        },
+        "msg_meta": msg_meta,
         "blocks": extract_block_meta(msg.get("content")),
     }
 

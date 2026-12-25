@@ -459,8 +459,8 @@ class TestViewRebuild:
         assert any(p.name.startswith("index.json.corrupt-") for p in session_dir.iterdir())
 
 
-def test_empty_injected_blocks_survive_jsonl(tmp_path):
-    """空 injected_blocks 表示「baseline 已写过」，重载后不能被当成旧会话。"""
+def test_empty_injected_blocks_not_written(tmp_path):
+    """新写入不再产生空 injected_blocks 行级 meta；旧键 real_input_block 仍保留读取。"""
     sessions_dir = tmp_path / "sessions"
     session = SessionStore.create_new_session(sessions_dir, "S")
     session.add_message(
@@ -472,7 +472,7 @@ def test_empty_injected_blocks_survive_jsonl(tmp_path):
 
     loaded = SessionStore.load_session(session.session_id, sessions_dir)
     meta = loaded.messages[0]["_meta"]
-    assert meta.get("injected_blocks") == []
+    assert "injected_blocks" not in meta
     assert meta.get("real_input_block") == 0
 
 

@@ -4,6 +4,7 @@ Directory structure:
   {workspace_dir}/.cili/sessions/
     {short_id}/               # 每个 session 一个目录（8 位十六进制）
       messages.jsonl          # 完整消息历史（追加式，UI 直接读取，保留压缩前会话）
+      baseline.jsonl          # 统一基线快照流（完整 system/tools/user_blocks）
       index.json              # 模型提交视图：{schema_version, next_seq, commits[]}
       meta.json               # 会话属性（session_id/name/metadata）
       {tool_use_id}.txt       # Master Agent 工具输出（实时流式写入，供前端轮询）
@@ -13,7 +14,8 @@ Directory structure:
 
 双读路径：
 - UI 读 messages.jsonl 完整历史（append 序 = 会话序），从 index.json commits 合并 _meta
-- 模型读 index.json commits 视图（seq 引用 jsonl 内容 / summary 内嵌摘要 + 全部 _meta）
+- 模型读 index.json commits 视图（seq 引用 jsonl 内容 / summary 内嵌摘要 + 全部 _meta），
+  请求前缀取 baseline.jsonl 最后记录
 
 压缩/无效化只改 commits（视图），jsonl 永不重写；revert/clear 是唯一显式截断 jsonl 的例外。
 """
@@ -269,6 +271,7 @@ logger = logging.getLogger(__name__)
 MESSAGES_FILE = session_format.MESSAGES_FILE
 INDEX_FILE = session_format.INDEX_FILE
 META_FILE = session_format.META_FILE
+BASELINE_FILE = session_format.BASELINE_FILE
 SCHEMA_VERSION = session_format.SCHEMA_VERSION
 
 
@@ -1019,6 +1022,51 @@ class SessionStore:
                 pass
         return dest
 
+    # ========== 统一基线文件（baseline.jsonl） ==========
+
+    def append_baseline_record(self, record: dict) -> None:
+        """追加一条完整基线快照到 baseline.jsonl（会话锁内 flush+fsync）。"""
+        from core.session import baseline
+
+        lock = _get_session_lock(self.session_dir)
+        with lock:
+            baseline.append_record(self.session_dir / BASELINE_FILE, record)
+
+    def last_baseline_record(self) -> dict | None:
+        """读取 baseline.jsonl 最后一条有效记录（无文件/全部损坏返回 None）。"""
+        from core.session import baseline
+
+        return baseline.read_last_valid_record(self.session_dir / BASELINE_FILE)
+
+    def _clear_baseline_unlocked(self) -> None:
+        """删除 baseline.jsonl（调用方必须已持有会话锁）。"""
+        path = self.session_dir / BASELINE_FILE
+        try:
+            if path.exists():
+                path.unlink()
+        except OSError as e:
+            logger.warning(f"[session] 清除基线文件失败 {path}: {e}")
+
+    def clear_baseline(self) -> None:
+        """删除 baseline.jsonl（清空会话/重置基线用）。"""
+        lock = _get_session_lock(self.session_dir)
+        with lock:
+            self._clear_baseline_unlocked()
+
+    def copy_baseline_to(self, dst_session_dir: Path) -> bool:
+        """复制 baseline.jsonl 到目标会话目录（fork snapshot；不存在则 no-op）。"""
+        src = self.session_dir / BASELINE_FILE
+        if not src.exists():
+            return False
+        dst = Path(dst_session_dir) / BASELINE_FILE
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            shutil.copy2(src, dst)
+            return True
+        except OSError as e:
+            logger.warning(f"[session] 复制基线文件失败: {e}")
+            return False
+
     def append_ui_event(self, content: str, event: dict[str, Any]) -> None:
         """追加一条仅 UI 可见的事件行（如 L1/L3 压缩）。
 
@@ -1106,11 +1154,15 @@ class SessionStore:
         with lock:
             self.messages.clear()
             self.metadata.pop("initial_preview", None)
+            # 派生自基线的展示口径随清空一并移除（保留 model_ref 等会话配置）
+            self.metadata.pop("context_overhead", None)
+            self.metadata.pop("last_server_usage", None)
             self._messages_dirty = True
             self.metadata["updated_at"] = now_str()
             jsonl_path = self.session_dir / MESSAGES_FILE
             if jsonl_path.exists():
                 write_jsonl(jsonl_path, [])
+            self._clear_baseline_unlocked()
             atomic_write_json(self.session_dir / INDEX_FILE, {
                 "schema_version": SCHEMA_VERSION,
                 "next_seq": 0,

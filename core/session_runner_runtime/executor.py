@@ -50,6 +50,7 @@ from core.runtime.providers import (
     llm_retry,
     tool_result_images,
 )
+from core.session import baseline
 from core.session.session import INTERNAL_META_FIELDS as INTERNAL_META
 from core.session.session import USER_TEXT_SKIP_META, generate_short_id
 from core.time_utils import now_str
@@ -187,33 +188,45 @@ class TurnExecutor:
     # ========== 回合单位 ==========
 
     def run_round(self, streaming: bool = False, system_prompt: str | list[str] = "") -> LLMResponse:
-        """执行一个完整回合：flush 待发 system 事件 → 压缩 → ``llm/pre-call`` → 调用 LLM。
+        """执行一个完整回合：flush 待发 system 事件 → 基线 → 压缩 → ``llm/pre-call`` → 调用 LLM。
 
-        ``llm/pre-call`` 分发放在压缩**之后**（缺陷 B）：监听器拿到的是真正要发出的
-        请求规格，而不是压缩前的旧消息。没有监听器时交给 ``_call_llm``，请求体与
-        不给钩子时逐字节一致。
+        基线记录在主请求前采集/比较/追加；``system``/``tools`` 以该记录为准（显式非空
+        ``system_prompt`` 仅作兼容覆盖，hook 覆盖优先）。``llm/pre-call`` 分发放在压缩
+        **之后**（缺陷 B）：监听器拿到的是真正要发出的请求规格，而不是压缩前的旧消息。
         """
         from core.session_runner_runtime import hooks_bridge
         from core.session_runner_runtime.events import flush_pending_system_events
 
         self._announced_tool_ids.clear()
         flush_pending_system_events(self.runner)
-        self.ctx.check_and_compress()
+        record = self._ensure_round_baseline()
+        self.ctx.check_and_compress(record)
+        state = record["state"] if record else None
+        initial_system = system_prompt if system_prompt else (
+            state["system"] if state else ""
+        )
+        tools = list(state["tools"]) if state else None
         spec = hooks_bridge.waterfall(
             self.runner, "llm/pre-call", state=self.runner,
-            spec=RequestSpec(system=system_prompt),
+            spec=RequestSpec(system=initial_system),
         )
+        final_system = initial_system
+        overrides: dict[str, Any] = {}
         if isinstance(spec, RequestSpec):
-            system_prompt = spec.system if spec.system is not None else system_prompt
+            if spec.system is not None:
+                final_system = spec.system
             if spec.messages is not None or spec.max_tokens is not None:
                 overrides = {
                     "messages": spec.messages,
                     "max_tokens": spec.max_tokens,
                 }
-                return self._call_llm(
-                    streaming=streaming, system_prompt=system_prompt, **overrides
-                )
-        return self._call_llm(streaming=streaming, system_prompt=system_prompt)
+        return self._call_llm(
+            streaming=streaming,
+            system_prompt=final_system,
+            tools=tools,
+            record=record,
+            **overrides,
+        )
 
     def _image_mode(self) -> str:
         """图片历史策略：full | current_turn（与 runner 共用同一读取口径）。"""
@@ -238,14 +251,14 @@ class TurnExecutor:
         return ""
 
     def _current_last_prefix(self) -> dict:
-        """返回仍与当前客户端匹配的 _last_request_prefix；换模型/端点后返回空。"""
+        """返回仍与当前客户端匹配的上次请求前缀快照；换模型/端点后返回空。"""
         prefix = self.ctx.last_request_prefix
         if not isinstance(prefix, dict):
             return {}
         client = self.runner.client
-        if prefix.get("model") != getattr(client, "model_name", ""):
+        if str(prefix.get("model") or "") != str(getattr(client, "model_name", "") or ""):
             return {}
-        if (prefix.get("base_url") or "") != (getattr(client, "base_url", "") or ""):
+        if (prefix.get("base_url") or "") != str(getattr(client, "base_url", "") or ""):
             return {}
         return prefix
 
@@ -360,7 +373,8 @@ class TurnExecutor:
         return collect_image_keys(resolved, turn_id=None)
 
     def _demote_oldest_images(
-        self, batch: int = 8, soft_limit: int | None = None
+        self, batch: int = 8, soft_limit: int | None = None,
+        record: dict | None = None,
     ) -> int:
         """按最早顺序把图片转引用，每批 ``batch`` 张，直到低于软线或没有图片。"""
         max_tokens = int(getattr(self.runner.model, "max_context_tokens", 0) or 0)
@@ -384,7 +398,7 @@ class TurnExecutor:
             del keys[:batch]
             self.ctx.reset_usage_anchor()
             messages = self.build_projected_messages()
-            if self._measure_context(messages) < soft_limit:
+            if self._measure_context(messages, record) < soft_limit:
                 break
         return added
 
@@ -877,49 +891,91 @@ class TurnExecutor:
             keep = min(keep, max(1000, int(max_tokens * 0.25)))
         return max(1000, min(keep, COMPACT_KEEP_MAX_TOKENS))
 
-    def _prompt_overhead_tokens(self, system_prompt=None) -> int:
-        """系统提示词 + 工具定义的估算 token；缺构建能力时返回 0。"""
+    def _ensure_round_baseline(self) -> dict | None:
+        """主请求前幂等采集/追加基线记录；宿主缺能力或采集失败返回 None。"""
         try:
-            from core.compression import count_prompt_overhead
+            rec = self.ctx.ensure_baseline_record()
+        except Exception:  # noqa: BLE001 —— 基线异常不阻断主请求
+            logger.debug("[baseline] 采集基线失败", exc_info=True)
+            return None
+        return rec if baseline.is_valid_record(rec) else None
 
-            if system_prompt is None:
-                build = getattr(self.ctx, "build_system_prompt", None)
-                if not callable(build):
-                    return 0
-                system_prompt = build()
-            system_text = (
-                "\n".join(system_prompt)
-                if isinstance(system_prompt, (list, tuple))
-                else str(system_prompt)
+    def _collect_ephemeral_baseline(self) -> dict | None:
+        """按当前状态临时只读采集基线记录（不写盘、不覆盖内存 last）；无能力返回 None。"""
+        try:
+            rec = self.ctx.ephemeral_baseline_record()
+        except Exception:  # noqa: BLE001
+            rec = None
+        if baseline.is_valid_record(rec):
+            return rec
+        try:
+            build = getattr(self.ctx, "build_system_prompt", None)
+            system = build() if callable(build) else ""
+            tools = list(self.ctx.tool_schemas or [])
+            state = baseline.normalize_state(
+                {"system": system, "tools": tools, "user_blocks": []}
             )
-            return count_prompt_overhead(
-                system_text, self.ctx.tool_schemas
-            )["overhead_tokens"]
+            return baseline.make_record(state, {})
+        except Exception:  # noqa: BLE001 —— 宿主缺提示词能力（BaseSessionRunner 等）降级
+            return None
+
+    def _resolve_baseline_record(self, record: dict | None = None) -> dict | None:
+        """解析可用基线记录：显式传入 → 最后基线（内存/读盘）→ 临时只读采集。"""
+        if baseline.is_valid_record(record):
+            return record
+        try:
+            last = self.ctx.last_baseline_for_aux()
+        except Exception:  # noqa: BLE001
+            last = None
+        if baseline.is_valid_record(last):
+            return last
+        try:
+            raw = getattr(self.ctx.host, "_last_baseline_record", None)
+        except Exception:  # noqa: BLE001
+            raw = None
+        if baseline.is_valid_record(raw):
+            return raw
+        return self._collect_ephemeral_baseline()
+
+    def _aux_baseline_record(self) -> dict | None:
+        """辅助请求基线：模型/端点匹配的最后记录，否则临时只读采集。"""
+        try:
+            rec = self.ctx.baseline_for_aux()
+        except Exception:  # noqa: BLE001
+            rec = None
+        if baseline.is_valid_record(rec):
+            return rec
+        return self._collect_ephemeral_baseline()
+
+    def _prompt_overhead_tokens(self, record: dict | None = None) -> int:
+        """基线 overhead 估算（system + tools + user_blocks）；无记录/能力时降级 0。"""
+        try:
+            rec = self._resolve_baseline_record(record)
+            if not baseline.is_valid_record(rec):
+                return 0
+            return baseline.overhead_breakdown(rec["state"])["overhead_tokens"]
         except Exception:
             return 0
 
-    def _measure_context(self, messages: list[dict]) -> int:
+    def _measure_context(self, messages: list[dict], record: dict | None = None) -> int:
         """完整请求 token 估算：usage 锚点 + 新增消息；不满足条件时全量估算。"""
-        current_system = None
-        build = getattr(self.ctx, "build_system_prompt", None)
-        if callable(build):
-            try:
-                current_system = build()
-            except Exception:  # noqa: BLE001 —— 构建失败按无锚点处理
-                current_system = None
+        rec = self._resolve_baseline_record(record)
         try:
-            overhead = self._prompt_overhead_tokens(current_system)
+            overhead = self._prompt_overhead_tokens(rec)
         except TypeError:
             # 兼容测试中替换成零参数 callable 的 _prompt_overhead_tokens
             overhead = self._prompt_overhead_tokens()
         anchor = self.ctx.last_usage_anchor
         client = self.runner.client
-        if current_system is not None and anchor and len(messages) >= int(anchor.get("message_count") or 0):
+        if rec and anchor and len(messages) >= int(anchor.get("message_count") or 0):
             try:
+                state = rec["state"]
                 same_prefix = (
-                    anchor.get("fingerprint") == self._prefix_fingerprint(current_system)
-                    and anchor.get("model") == getattr(client, "model_name", "")
-                    and anchor.get("base_url") == (getattr(client, "base_url", "") or "")
+                    anchor.get("fingerprint") == self._prefix_fingerprint(
+                        state.get("system"), rec, state.get("tools") or []
+                    )
+                    and anchor.get("model") == str(getattr(client, "model_name", "") or "")
+                    and anchor.get("base_url") == str(getattr(client, "base_url", "") or "")
                 )
             except Exception:  # noqa: BLE001 —— 指纹失败退回全量
                 same_prefix = False
@@ -932,12 +988,13 @@ class TurnExecutor:
                 return int(anchor.get("total") or 0) + delta
         return self.ctx.count_messages_tokens(messages) + overhead
 
-    def _context_ratio(self, messages: list[dict]) -> tuple[int, int, float]:
+    def _context_ratio(self, messages: list[dict],
+                       record: dict | None = None) -> tuple[int, int, float]:
         """完整请求估算 token / 模型工作预算，返回 (tokens, max_tokens, ratio)。"""
         max_tokens = int(getattr(self.runner.model, "max_context_tokens", 0) or 0)
         if max_tokens <= 0:
             return 0, 0, 0.0
-        tokens = self._measure_context(messages)
+        tokens = self._measure_context(messages, record)
         return tokens, max_tokens, tokens / max_tokens
 
     def _last_user_input_message(self) -> tuple[int, str]:
@@ -995,19 +1052,20 @@ class TurnExecutor:
         if self.ctx.wrapup_triggered:
             return False
         self.ctx.wrapup_triggered = True
-        from core.prompt import dynamic_context
+        from core.session_runner_runtime.events import prepare_turn_boundary
         from core.session_runner_runtime.prompts import SUBAGENT_WRAPUP_PROMPT
 
         # 尾部可能刚插入 system 事件（预算 / 循环警告）：先转 pending，
         # 下一次 run_round 会把它排在 wrapup 用户消息之后，保持 user → system → assistant。
-        dynamic_context.prepare_turn_boundary(runner)
+        prepare_turn_boundary(runner)
         runner.add_message("user", SUBAGENT_WRAPUP_PROMPT, meta={"agent_wrapup": True})
         logger.info(
             f"[上下文] 子代理收尾提示: tokens={ratio:.0%} iterations={iterations}/{max_iter}"
         )
         return True
 
-    def _enforce_context_pressure(self, messages: list[dict]) -> bool:
+    def _enforce_context_pressure(self, messages: list[dict],
+                                  record: dict | None = None) -> bool:
         """回合中途的上下文压力处理；返回消息是否被修改（需要重新投影）。
 
         - 80%–100%：只记录「待用户发言压缩」（每回合一次），不在回合中压缩，
@@ -1017,7 +1075,7 @@ class TurnExecutor:
 
         常规 80% 压缩仍由 maybe_full_compact_for_user_input 在用户新输入前执行。
         """
-        tokens, max_tokens, ratio = self._context_ratio(messages)
+        tokens, max_tokens, ratio = self._context_ratio(messages, record)
         if max_tokens <= 0:
             return False
 
@@ -1060,6 +1118,7 @@ class TurnExecutor:
                 KEEP_USER_MESSAGES,
                 reason="上下文达到 100% 强制压缩",
                 instruction=instruction,
+                record=record,
             )
         except Exception as e:  # noqa: BLE001 —— 压缩失败不阻断本轮
             self.ctx.force_compact_failed = True
@@ -1074,7 +1133,7 @@ class TurnExecutor:
         logger.warning("[上下文] 强制压缩未生效（消息不足或摘要失败）")
         return False
 
-    def _check_and_compress(self) -> None:
+    def _check_and_compress(self, record: dict | None = None) -> None:
         """3-layer compression before LLM call.
 
         Layer 1: Microcompact（只标记孤立 tool_result）
@@ -1099,16 +1158,16 @@ class TurnExecutor:
 
         # Layer 2：80% 先降图片；80–100% 只记待压缩；≥100% 强制全压缩。
         messages = self.build_projected_messages()
-        measured = self._measure_context(messages)
+        measured = self._measure_context(messages, record)
         max_tokens = int(getattr(self.runner.model, "max_context_tokens", 0) or 0)
         if max_tokens > 0 and measured >= int(max_tokens * IMAGE_DEMOTE_RATIO):
-            added = self._demote_oldest_images()
+            added = self._demote_oldest_images(record=record)
             if added:
                 logger.info(
                     f"[上下文] 80% 软线图片降级: {added} 张（{measured:,} / {max_tokens:,}）"
                 )
                 messages = self.build_projected_messages()
-        if self._enforce_context_pressure(messages):
+        if self._enforce_context_pressure(messages, record):
             messages = self.build_projected_messages()
 
         # Layer 3: Emergency body size (only images)
@@ -1157,12 +1216,14 @@ class TurnExecutor:
         split_idx: int | None = None,
         keep_tokens: int | None = None,
         instruction: str | None = None,
+        record: dict | None = None,
     ) -> tuple[int, int]:
         """Full auto compact（委托 compaction 提供者）。"""
         return compaction.perform_full_compact(
             self.runner, self, keep_user_messages,
             next_steps=next_steps, reason=reason, split_idx=split_idx,
             keep_tokens=keep_tokens, instruction=instruction,
+            record=record,
         )
 
     _SUMMARY_INSTRUCTION_TEMPLATE = compaction.SUMMARY_INSTRUCTION_TEMPLATE
@@ -1236,13 +1297,10 @@ class TurnExecutor:
     ) -> str:
         """Build a handoff document with cache-aware prefix sharing."""
         instruction = build_handoff_document(next_steps, reason)
-        system_prompt = None
-        if self.ctx.mode == "autonomous":
-            system_prompt = self.ctx.system_prompt or None
         return self._summarize_messages(
             instruction=instruction,
             pending_tool_use_id=pending_tool_use_id,
-            system_prompt=system_prompt,
+            system_prompt=None,
         )
 
     def summarize_for_exhaustion(self) -> str:
@@ -1262,10 +1320,11 @@ class TurnExecutor:
         # 尾部悬挂的 tool_use 必须补占位，否则请求被 API 拒绝
         self.ctx.pad_dangling_tool_results()
         api_messages = self._prepare_messages_for_llm(
-            pad_dangling=False, force_reference=True
+            pad_dangling=False, force_reference=True, include_baseline=False
         )
         api_messages.append(Message(role="user", content=EXHAUSTION_SUMMARY_PROMPT))
-        system_prompt = ctx.system_prompt or ctx.build_system_prompt()
+        record = self._aux_baseline_record()
+        system_prompt = record["state"]["system"] if record else ""
         try:
             response = runner.client.chat(
                 messages=api_messages,
@@ -1313,6 +1372,7 @@ class TurnExecutor:
             return
         if not self.runner.get_valid_messages():
             return
+        record = self._ensure_round_baseline()
 
         from core.compression import microcompact_mark_orphans
 
@@ -1326,10 +1386,11 @@ class TurnExecutor:
             )
 
         messages = self.build_projected_messages(force_reference=True)
-        total = (
-            self.ctx.count_messages_tokens(messages)
-            + self._prompt_overhead_tokens()
-        )
+        try:
+            overhead = self._prompt_overhead_tokens(record)
+        except TypeError:
+            overhead = self._prompt_overhead_tokens()
+        total = self.ctx.count_messages_tokens(messages) + overhead
         projected = total + approx_token_count(user_text)
         threshold = int(
             self.runner.model.max_context_tokens * FULL_COMPACT_TOKEN_RATIO
@@ -1345,6 +1406,7 @@ class TurnExecutor:
                 KEEP_USER_MESSAGES,
                 next_steps=user_text,
                 reason="用户新输入触发的全压缩",
+                record=record,
             )
             self.runner.cache_state.reset_after_compact()
             self.runner.cache_state.on_compression(2)
@@ -1534,6 +1596,8 @@ class TurnExecutor:
         pad_dangling: bool = True,
         resolve_results: bool = True,
         force_reference: bool = False,
+        include_baseline: bool = True,
+        record: dict | None = None,
     ) -> list[Message]:
         """Build Message objects for the LLM API from runner.messages.
 
@@ -1542,10 +1606,18 @@ class TurnExecutor:
         ``resolve_results``：从外部文件解析工具输出并剥离内部 _meta
         （413 重试路径会重复调用，已解析过的 block 会被跳过，保持幂等）。
         ``force_reference``：图片全部降级为路径引用（摘要/交接用，避免重复发送 base64）。
+        ``include_baseline``：是否虚拟注入基线 ``user_blocks`` 到请求消息视图
+        （仅注入一次；``record=None`` 取最后基线记录或临时只读采集，不写盘）。
         """
         if pad_dangling:
             self.ctx.pad_dangling_tool_results()
         messages = self.ctx.get_messages_with_header()
+        if include_baseline:
+            rec = self._resolve_baseline_record(record)
+            if baseline.is_valid_record(rec):
+                messages = baseline.inject_user_blocks(
+                    messages, rec["state"].get("user_blocks") or []
+                )
         return self._messages_to_api(
             messages,
             resolve_results=resolve_results,
@@ -1601,6 +1673,8 @@ class TurnExecutor:
         *,
         messages=None,
         max_tokens: int | None = None,
+        tools: list[dict] | None = None,
+        record: dict | None = None,
     ) -> LLMResponse:
         """Call LLM with optional streaming.
 
@@ -1609,6 +1683,8 @@ class TurnExecutor:
             system_prompt: System prompt to use
             messages: ``llm/pre-call`` 监听器给出的消息覆盖（None = 现算）
             max_tokens: 监听器给出的输出上限覆盖
+            tools: 本次请求的 tools schema（None 回退 ``runner.tool_schemas``）
+            record: 本次请求使用的基线记录（传给消息视图注入与前缀捕获）
 
         Returns:
             LLMResponse with content and usage
@@ -1621,10 +1697,12 @@ class TurnExecutor:
         """
         if streaming:
             return self._call_llm_streaming(
-                system_prompt, messages=messages, max_tokens=max_tokens
+                system_prompt, messages=messages, max_tokens=max_tokens,
+                tools=tools, record=record,
             )
         return self._call_llm_non_streaming(
-            system_prompt, messages=messages, max_tokens=max_tokens
+            system_prompt, messages=messages, max_tokens=max_tokens,
+            tools=tools, record=record,
         )
 
     def _persist_before_retry(self) -> None:
@@ -1634,34 +1712,28 @@ class TurnExecutor:
         else:
             self.runner.save_messages()
 
-    @staticmethod
-    def _stable_system_parts(system_prompt) -> list[str]:
-        """取 system 的稳定前缀（动态边界之前）；str 视为整体稳定。"""
-        if isinstance(system_prompt, str):
-            return [system_prompt]
-        if not isinstance(system_prompt, list):
-            return []
-        from core.prompt.prompt_builder import DYNAMIC_BOUNDARY
+    def _prefix_fingerprint(self, system_prompt, record: dict | None = None,
+                            tools: list[dict] | None = None) -> str:
+        """请求前缀指纹：基线状态指纹 + 实际发送的 system/tools + 模型/端点。
 
-        parts: list[str] = []
-        for part in system_prompt:
-            if part == DYNAMIC_BOUNDARY:
-                break
-            if isinstance(part, str) and part:
-                parts.append(part)
-        return parts
-
-    def _prefix_fingerprint(self, system_prompt) -> str:
-        """稳定前缀指纹：system 静态段 + tools；不包含日期/todo/记忆等动态段。"""
+        不含 ``baseline.id``：仅 ``request.interface`` 变化、state 未变时锚点仍有效。
+        """
+        rec = record if baseline.is_valid_record(record) else None
+        client = getattr(self.runner, "client", None)
         payload = {
-            "system": self._stable_system_parts(system_prompt),
-            "tools": self.runner.tool_schemas or [],
+            "state": baseline.state_fingerprint(rec["state"]) if rec else "",
+            "system": system_prompt if isinstance(system_prompt, (str, list)) else "",
+            "tools": tools if isinstance(tools, list) else [],
+            "model": str(getattr(client, "model_name", "") or ""),
+            "base_url": str(getattr(client, "base_url", "") or ""),
         }
         raw = json.dumps(payload, ensure_ascii=False, sort_keys=True)
         return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
-    def _capture_request_prefix(self, system_prompt, response) -> None:
-        """记录本次请求的 system/tools 配置与缓存统计，供建议生成原样复用（§3.2）。
+    def _capture_request_prefix(self, system_prompt, response, *,
+                                record: dict | None = None,
+                                tools: list[dict] | None = None) -> None:
+        """记录本次请求的基线 id / 缓存统计 / 图片状态（system/tools 真相在基线）。
 
         必须捕获而不是事后重算：回合结束路由会把接口重置为 None，接口专属工具与
         system 的 interface_caps 段会变，重算出来的字节与上一次请求不同会静默 miss。
@@ -1669,11 +1741,12 @@ class TurnExecutor:
         try:
             client = self.runner.client
             usage = getattr(response, "usage", None)
+            rec = record if baseline.is_valid_record(record) else None
+            prefix_tools = tools if tools is not None else self.runner.tool_schemas
             self.ctx.last_request_prefix = {
-                "system": system_prompt,
-                "tools": list(self.runner.tool_schemas),
-                "model": getattr(client, "model_name", ""),
-                "base_url": getattr(client, "base_url", "") or "",
+                "baseline_id": str(rec.get("id") or "") if rec else "",
+                "model": str(getattr(client, "model_name", "") or ""),
+                "base_url": str(getattr(client, "base_url", "") or ""),
                 "session_id": self.runner.master_session_id,
                 "cache_read": int(getattr(usage, "cache_read_tokens", 0) or 0) if usage else 0,
                 "cache_write": int(getattr(usage, "cache_write_tokens", 0) or 0) if usage else 0,
@@ -1696,9 +1769,11 @@ class TurnExecutor:
                 # assistant 消息稍后由 loop 写入；先挂 pending，add_message 落定锚点。
                 self.ctx.pending_usage_anchor = {
                     "total": prompt_tokens + output_tokens,
-                    "fingerprint": self._prefix_fingerprint(system_prompt),
-                    "model": getattr(client, "model_name", ""),
-                    "base_url": getattr(client, "base_url", "") or "",
+                    "fingerprint": self._prefix_fingerprint(
+                        system_prompt, rec, prefix_tools or []
+                    ),
+                    "model": str(getattr(client, "model_name", "") or ""),
+                    "base_url": str(getattr(client, "base_url", "") or ""),
                     "output_tokens": output_tokens,
                 }
                 # 最后一次主回合请求的服务端实际值（/context 与 runtime_status 共用）。
@@ -1710,7 +1785,7 @@ class TurnExecutor:
                     "input_tokens": int(usage.input_tokens or 0),
                     "cache_read_tokens": int(usage.cache_read_tokens or 0),
                     "cache_write_tokens": int(usage.cache_write_tokens or 0),
-                    "model": response.model or getattr(client, "model_name", ""),
+                    "model": response.model or str(getattr(client, "model_name", "") or ""),
                     "protocol": protocol,
                     "captured_at": now_str(),
                 }
@@ -1727,10 +1802,15 @@ class TurnExecutor:
         *,
         messages=None,
         max_tokens: int | None = None,
+        tools: list[dict] | None = None,
+        record: dict | None = None,
     ) -> LLMResponse:
         """Non-streaming LLM call。``messages`` 非 None 时用它替代现算的请求体。"""
+        call_tools = tools if tools is not None else self.runner.tool_schemas
         message_objects = (
-            messages if messages is not None else self._prepare_messages_for_llm()
+            messages if messages is not None else self._prepare_messages_for_llm(
+                include_baseline=True, record=record,
+            )
         )
 
         try:
@@ -1738,14 +1818,16 @@ class TurnExecutor:
             response = self.runner.client.chat(
                 messages=message_objects,
                 system=system_prompt,
-                tools=self.runner.tool_schemas,
+                tools=call_tools,
                 max_tokens=max_tokens,
                 session_id=self.runner.master_session_id,
             )
             llm_retry.track_usage(
                 self.runner, response, duration=time.monotonic() - call_start,
             )
-            self._capture_request_prefix(system_prompt, response)
+            self._capture_request_prefix(
+                system_prompt, response, record=record, tools=call_tools,
+            )
             return response
         except Exception as e:
             # 413（请求体过大）应急去图重试；图片类 400 由请求预算提前避免
@@ -1756,21 +1838,23 @@ class TurnExecutor:
 
                 # 重新解析并按需降级当前回合图片；禁止发送 content=None。
                 retry_message_objects = self._prepare_messages_for_llm(
-                    pad_dangling=False
+                    pad_dangling=False, include_baseline=True, record=record,
                 )
                 try:
                     retry_start = time.monotonic()
                     response = self.runner.client.chat(
                         messages=retry_message_objects,
                         system=system_prompt,
-                        tools=self.runner.tool_schemas,
+                        tools=call_tools,
                         session_id=self.runner.master_session_id,
                     )
                     llm_retry.track_usage(
                         self.runner, response,
                         duration=time.monotonic() - retry_start,
                     )
-                    self._capture_request_prefix(system_prompt, response)
+                    self._capture_request_prefix(
+                        system_prompt, response, record=record, tools=call_tools,
+                    )
                     return response
                 except Exception as retry_e:
                     err_msg = self._format_llm_error(retry_e)
@@ -1791,8 +1875,11 @@ class TurnExecutor:
         *,
         messages=None,
         max_tokens: int | None = None,
+        tools: list[dict] | None = None,
+        record: dict | None = None,
     ) -> LLMResponse:
         """Streaming LLM call. Think content passes through as-is."""
+        call_tools = tools if tools is not None else self.runner.tool_schemas
         text_parts: list[str] = []
         # 首 token 时刻（thinking/text 任一 delta 先到者），用于拆分预填充与生成时段
         first_delta_at: list[float | None] = [None]
@@ -1819,7 +1906,9 @@ class TurnExecutor:
             self.emit_thinking_delta(thinking)
 
         message_objects = (
-            messages if messages is not None else self._prepare_messages_for_llm()
+            messages if messages is not None else self._prepare_messages_for_llm(
+                include_baseline=True, record=record,
+            )
         )
 
         # 重试配置（常量归 llm_retry 提供者，避免两处漂移）
@@ -1837,7 +1926,7 @@ class TurnExecutor:
                 response = self.runner.client.chat_stream(
                     messages=message_objects,
                     system=system_prompt,
-                    tools=self.runner.tool_schemas,
+                    tools=call_tools,
                     max_tokens=max_tokens,
                     on_text=on_text_delta,
                     on_thinking=on_thinking_delta,
@@ -1874,7 +1963,9 @@ class TurnExecutor:
                     images_stripped = True
 
                     # 重新组装；当前模式只降级当前回合图片，历史图已是引用。
-                    message_objects = self._prepare_messages_for_llm(pad_dangling=False)
+                    message_objects = self._prepare_messages_for_llm(
+                        pad_dangling=False, include_baseline=True, record=record,
+                    )
                 else:
                     # 统一 taxonomy（三态之二/三）：非瞬态（quota/auth/context_length/
                     # bad_request）立即放弃，不消耗剩余重试次数——原来 quota 429 也会空等 3 次。
@@ -1905,7 +1996,9 @@ class TurnExecutor:
             duration=time.monotonic() - attempt_start, ttft=ttft,
         )
 
-        self._capture_request_prefix(system_prompt, response)
+        self._capture_request_prefix(
+            system_prompt, response, record=record, tools=call_tools,
+        )
         return response
 
     @staticmethod

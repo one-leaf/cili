@@ -77,7 +77,6 @@ class TestSummarizeForHandoff:
 
         outer = SimpleNamespace(
             _mode="interactive",
-            _system_prompt=None,
             client=MagicMock(),
             tool_schemas=[],
             master_session_id="sid",
@@ -95,7 +94,8 @@ class TestSummarizeForHandoff:
         instruction = call.kwargs["messages"][0].content
         assert "下一阶段" in instruction
         assert "原因" in instruction
-        assert call.kwargs["system"] == "system"
+        # 字符串 system 经临时基线记录归一为分段列表
+        assert call.kwargs["system"] == ["system"]
         assert call.kwargs["session_id"] == "sid"
 
 

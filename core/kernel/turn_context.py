@@ -55,8 +55,8 @@ class TurnContext:
     def host(self) -> Any:
         """被包装的宿主对象。
 
-        仅供「尚未迁移到契约」的兄弟模块使用（如 ``dynamic_context`` / ``events``
-        仍按宿主签名调用）。内核自身不得通过它绕过契约。
+        仅供「尚未迁移到契约」的兄弟模块使用（如 ``events`` 仍按宿主签名调用）。
+        内核自身不得通过它绕过契约。
         """
         return self._host
 
@@ -191,12 +191,8 @@ class TurnContext:
         return self._host._count_messages_tokens(messages)
 
     def get_messages_with_header(self) -> list[dict]:
-        """发给 LLM 的有效消息（含旧会话 overlay、字段头）。"""
+        """会话纯消息视图（旧格式已过滤、字段头保留；不含基线 user_blocks 注入）。"""
         return self._host._get_messages_with_header()
-
-    def context_messages_with_header(self) -> list[dict]:
-        """会话本体消息（不含 overlay）：``overlay_messages`` 自己叠加时用。"""
-        return self._host.context.get_messages_with_header()
 
     def get_valid_messages(self, strip_meta: bool = True) -> list[dict]:
         return self._host.get_valid_messages(strip_meta=strip_meta)
@@ -214,6 +210,28 @@ class TurnContext:
 
     def build_system_prompt(self) -> list[str]:
         return self._host._build_system_prompt()
+
+    # ─── 统一基线（baseline.jsonl）─────────────────────────────────
+
+    def ensure_baseline_record(self, *, persist: bool = True) -> dict | None:
+        """采集/比较/追加统一基线记录；极简测试宿主无此能力时返回 None。"""
+        fn = getattr(self._host, "ensure_baseline_record", None)
+        return fn(persist=persist) if callable(fn) else None
+
+    def last_baseline_for_aux(self) -> dict | None:
+        """最后一条有效基线记录（只读，不采集不写盘）。"""
+        fn = getattr(self._host, "last_baseline_for_aux", None)
+        return fn() if callable(fn) else None
+
+    def ephemeral_baseline_record(self) -> dict | None:
+        """按当前状态临时采集基线记录（不写盘、不覆盖内存 last）。"""
+        fn = getattr(self._host, "ephemeral_baseline_record", None)
+        return fn() if callable(fn) else None
+
+    def baseline_for_aux(self) -> dict | None:
+        """辅助请求基线：请求身份匹配的最后记录，否则临时采集。"""
+        fn = getattr(self._host, "baseline_for_aux", None)
+        return fn() if callable(fn) else None
 
     def add_message(self, role: str, content: Any, meta: dict | None = None) -> None:
         self._host.add_message(role, content, meta=meta)
@@ -401,20 +419,12 @@ class TurnContext:
     def last_server_usage(self, value: dict | None) -> None:
         self._host._last_server_usage = value
 
-    @property
-    def system_prompt(self) -> Any:
-        return getattr(self._host, "_system_prompt", "")
-
-    @system_prompt.setter
-    def system_prompt(self, value: Any) -> None:
-        self._host._system_prompt = value
-
     def call_llm(self, streaming: bool = False, system_prompt: Any = "") -> Any:
         return self._host._call_llm(streaming=streaming, system_prompt=system_prompt)
 
-    def check_and_compress(self) -> None:
+    def check_and_compress(self, record: dict | None = None) -> None:
         """三层压缩（回合单位 ``run_round`` 在 LLM 调用前执行）。"""
-        self._delegate("_check_and_compress")()
+        self._delegate("_check_and_compress")(record=record)
 
     def prepare_messages_for_llm(self, **kwargs: Any) -> list:
         return self._host._prepare_messages_for_llm(**kwargs)
@@ -454,35 +464,11 @@ class TurnContext:
         """迭代额度耗尽时的兜底交接总结；失败或为空返回 ""。"""
         return self._delegate("_summarize_for_exhaustion")()
 
-    # ─── 钩子总线与 overlay ────────────────────────────────────────
+    # ─── 钩子总线与工具可见性 ──────────────────────────────────────
 
     @property
     def hook_bus(self) -> Any:
         return getattr(self._host, "_hook_bus", None)
-
-    @property
-    def overlay_blocks(self) -> Any:
-        return getattr(self._host, "_overlay_blocks", None)
-
-    @overlay_blocks.setter
-    def overlay_blocks(self, value: Any) -> None:
-        self._host._overlay_blocks = value
-
-    @property
-    def overlay_user_layer(self) -> list:
-        return getattr(self._host, "_overlay_user_layer", None) or []
-
-    @overlay_user_layer.setter
-    def overlay_user_layer(self, value: list) -> None:
-        self._host._overlay_user_layer = value
-
-    @property
-    def overlay_env(self) -> str:
-        return getattr(self._host, "_overlay_env", "")
-
-    @overlay_env.setter
-    def overlay_env(self, value: str) -> None:
-        self._host._overlay_env = value
 
     @property
     def active_tools(self) -> list:

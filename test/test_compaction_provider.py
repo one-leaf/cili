@@ -43,7 +43,7 @@ def _runner(messages, *, client=None, model=None, session=None):
 def _executor(**over):
     base = dict(
         build_projected_messages=lambda **kw: [],
-        _prompt_overhead_tokens=lambda: 0,
+        _prompt_overhead_tokens=lambda record=None: 0,
         _compact_keep_tokens=lambda: 1000,
         _summary_image_state=lambda: {},
         _current_last_prefix=lambda: {},
@@ -94,7 +94,9 @@ def test_compact_marks_old_invalid_and_prepends_summary():
     )
 
     assert messages[0]["_meta"]["summary"] is True
-    assert "[Previous conversation summary]" in messages[0]["content"][-1]["text"]
+    assert isinstance(messages[0]["content"], str)
+    assert messages[0]["content"].startswith("[Previous conversation summary]")
+    assert "摘要" in messages[0]["content"]
     # 旧区间被标记失效，tail 保留
     assert messages[1]["_meta"]["valid"] is False
     assert messages[-1].get("_meta", {}).get("valid") is not False
@@ -162,7 +164,8 @@ def test_compact_not_fooled_by_cjk_byte_measure():
     )
     # 压缩发生 = 首条被替换为摘要消息
     first = messages[0]
-    assert isinstance(first.get("content"), list)
+    assert isinstance(first.get("content"), str)
+    assert first["content"].startswith("[Previous conversation summary]")
     assert first["_meta"].get("summary") is True
 
 

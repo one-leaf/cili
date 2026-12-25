@@ -79,6 +79,7 @@
             const s = servers[name];
             const target = (s.url || '').trim();
             const headersInfo = Object.keys(s.headers_masked || {}).map(k => `${k}=${s.headers_masked[k]}`).join(', ');
+            const loading = s.tool_loading === 'on-demand' ? 'on-demand' : 'eager';
             return `
             <div class="settings-card mcp-server-card">
                 <div class="settings-card-head">
@@ -91,6 +92,13 @@
                 </div>
                 <div class="mcp-target">${escapeHtml(target || '未配置 URL')}</div>
                 ${headersInfo ? '<div class="mcp-auth">认证：' + escapeHtml(headersInfo) + '</div>' : ''}
+                <div class="mcp-loading-row" style="display:flex; align-items:center; gap:6px; margin-top:6px;">
+                    <span class="mcp-auth">加载方式：</span>
+                    <select class="mcp-loading-select" data-name="${escapeHtml(name)}">
+                        <option value="eager"${loading === 'eager' ? ' selected' : ''}>预加载（全部进工具搜索）</option>
+                        <option value="on-demand"${loading === 'on-demand' ? ' selected' : ''}>按需加载（目录 + 加载器）</option>
+                    </select>
+                </div>
                 <div class="mcp-test-result"></div>
                 <div class="mcp-tools-list" style="display:none;"></div>
             </div>`;
@@ -108,6 +116,14 @@
         container.querySelectorAll('.mcp-expand-btn').forEach(btn => {
             btn.addEventListener('click', () => toggleTools(btn));
         });
+        container.querySelectorAll('.mcp-loading-select').forEach(sel => {
+            sel.addEventListener('change', async () => {
+                const name = sel.dataset.name;
+                if (!servers[name]) return;
+                servers[name].tool_loading = sel.value === 'on-demand' ? 'on-demand' : 'eager';
+                await save();
+            });
+        });
     }
 
     // 已保存服务器：密钥不回传前端，保存时让后端继承原 headers；
@@ -118,7 +134,8 @@
             const entry = {
                 url: s.url || '',
                 tool_timeout: s.tool_timeout != null ? s.tool_timeout : 30,
-                enabled_tools: s.enabled_tools || ['*']
+                enabled_tools: s.enabled_tools || ['*'],
+                tool_loading: s.tool_loading === 'on-demand' ? 'on-demand' : 'eager'
             };
             if (s._loaded) {
                 entry._preserve_headers = true;
@@ -154,12 +171,14 @@
     }
 
     function formConfig() {
+        const loadingEl = document.getElementById('mcp-tool-loading');
         return {
             url: document.getElementById('mcp-url').value.trim(),
             headers: parseKv(document.getElementById('mcp-headers').value.trim()),
             tool_timeout: parseInt(document.getElementById('mcp-tool-timeout').value) || 30,
             enabled_tools: (document.getElementById('mcp-enabled-tools').value.trim() || '*')
-                .split(',').map(s => s.trim()).filter(Boolean)
+                .split(',').map(s => s.trim()).filter(Boolean),
+            tool_loading: (loadingEl && loadingEl.value === 'on-demand') ? 'on-demand' : 'eager'
         };
     }
 
@@ -167,6 +186,8 @@
         ['mcp-name', 'mcp-url', 'mcp-headers'].forEach(id => {
             document.getElementById(id).value = '';
         });
+        const loadingEl = document.getElementById('mcp-tool-loading');
+        if (loadingEl) loadingEl.value = 'eager';
     }
 
     async function addServer() {
@@ -183,6 +204,7 @@
             url: cfg.url,
             tool_timeout: cfg.tool_timeout,
             enabled_tools: cfg.enabled_tools,
+            tool_loading: cfg.tool_loading,
             headers: cfg.headers,
             headers_masked: Object.fromEntries(Object.entries(cfg.headers || {}).map(([k, v]) =>
                 [k, v.length > 8 ? v.slice(0, 4) + '...' + v.slice(-4) : '***'])),
@@ -200,7 +222,8 @@
             url: s.url || '',
             headers: s.headers || {},
             tool_timeout: s.tool_timeout != null ? s.tool_timeout : 30,
-            enabled_tools: s.enabled_tools || ['*']
+            enabled_tools: s.enabled_tools || ['*'],
+            tool_loading: s.tool_loading === 'on-demand' ? 'on-demand' : 'eager'
         };
     }
 

@@ -50,13 +50,12 @@ def drain(runner) -> int:
     runner.force_compact_failed = False
     runner.reset_turn_image_state()
 
-    from core.prompt import dynamic_context
+    from core.session_runner_runtime.events import prepare_turn_boundary
 
-    dynamic_context.prepare_turn_boundary(runner.host)
+    prepare_turn_boundary(runner.host)
     runner.add_message("user", user_input, meta=meta)
     for msg in extra_messages:
         runner.add_message("user", msg.get("content"), meta=msg.get("_meta"))
-    dynamic_context.ensure_baseline(runner.host)
 
     from core.session.session import set_turn_user_intent
 

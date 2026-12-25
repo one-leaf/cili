@@ -34,11 +34,6 @@ class TestPrompts:
         assert "Session start date: 2026-12-04" in ctx
         assert re.search(r"\d{2}:\d{2}", ctx) is None
 
-    def test_env_context_cache_key_is_stable(self):
-        """日期冻结在会话开始日，缓存 key 不按天变化（设计 5.10.12）。"""
-        from core.prompt.prompt_builder import _env_context_cache_key
-        assert _env_context_cache_key() == _env_context_cache_key() == "env_context"
-
     def test_environment_context_excludes_memory_section(self):
         """记忆已拆成独立 block，不再跟环境段一起缓存。"""
         from core.prompt.prompt_sections import build_environment_context
@@ -271,6 +266,51 @@ class TestPrompts:
         assert "{workspace_uuid}" not in prompt
         assert "{cwd}" not in prompt
         assert "{memory_dir}" not in prompt
+
+    def test_system_prompt_mcp_catalog_dynamic_after_boundary(self):
+        """mcp_catalog 生成器在 DYNAMIC_BOUNDARY 之后的动态区末尾。"""
+        from core.prompt.prompt_builder import DYNAMIC_BOUNDARY, build_system_prompt
+        runner = self._make_fake_runner([
+            {"id": "role", "type": "text", "content": "STATIC"},
+            {"id": "b", "type": "dynamic_boundary"},
+            {"id": "dyn", "type": "text", "content": "DYN"},
+        ])
+        runner.collect_mcp_catalog = lambda: "## MCP Servers (On-Demand)\n### srv"
+        parts = build_system_prompt(runner)
+        assert parts[0] == "STATIC"
+        boundary = parts.index(DYNAMIC_BOUNDARY)
+        assert parts[boundary + 1:-1] == ["DYN"]
+        assert parts[-1].startswith("## MCP Servers")
+        assert not any("MCP Servers" in p for p in parts[:boundary])
+
+    def test_system_prompt_without_boundary_synthesizes_dynamic_tail(self):
+        """角色 blocks 缺 dynamic_boundary 时补合成边界，mcp_catalog 仍落动态区。"""
+        from core.prompt.prompt_builder import DYNAMIC_BOUNDARY, build_system_prompt
+        runner = self._make_fake_runner([
+            {"id": "role", "type": "text", "content": "STATIC"},
+        ])
+        runner.collect_mcp_catalog = lambda: "CATALOG"
+        parts = build_system_prompt(runner)
+        assert parts == ["STATIC", DYNAMIC_BOUNDARY, "CATALOG"]
+        # 无目录时也不会多出空块/边界
+        runner.collect_mcp_catalog = lambda: ""
+        assert build_system_prompt(runner) == ["STATIC"]
+
+    def test_system_prompt_teen_then_mcp_catalog(self, teen):
+        """全角色追加块顺序：teen_mode 在前、mcp_catalog 在后（动态区）。"""
+        from core.prompt.prompt_builder import DYNAMIC_BOUNDARY, _iter_blocks, build_system_prompt
+        teen.enable("parent123")
+        runner = self._make_fake_runner([
+            {"id": "role", "type": "text", "content": "STATIC"},
+            {"id": "b", "type": "dynamic_boundary"},
+        ])
+        runner.collect_mcp_catalog = lambda: "CATALOG"
+        types = [b.get("type") for b in _iter_blocks(runner)]
+        assert types[-2:] == ["teen_mode", "mcp_catalog"]
+        parts = build_system_prompt(runner)
+        boundary = parts.index(DYNAMIC_BOUNDARY)
+        assert "Restricted Mode" in parts[boundary + 1]
+        assert parts[boundary + 2] == "CATALOG"
 
 # ─── shared SkillTool tests ──────────────────────────────────────────────────
 
