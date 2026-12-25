@@ -276,8 +276,8 @@ class SessionRunner(BaseSessionRunner):
         self._init_permission_stack(config, init_session_dir)
 
         self._streaming = self.role_cfg.streaming
-        # prompt section 缓存：仅保留纯渲染缓存（技能段等）
-        self._prompt_section_cache: dict[str, str] = {}
+        # prompt section 缓存：仅保留纯渲染缓存（技能段、本回合记忆段等）
+        self._prompt_section_cache: dict[str, object] = {}
         # 统一基线内存状态：最后一条已验证的基线记录 + 激活集合
         self._last_baseline_record: dict | None = None
         self._activated_names: set[str] = set()

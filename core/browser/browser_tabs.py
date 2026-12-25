@@ -33,10 +33,25 @@ class TabPool:
         """池已满（开着的页数达到上限）。"""
         return self.max_tabs is not None and len(self.pages) >= self.max_tabs
 
+    def free_order(self) -> list[int]:
+        """空闲槽位按轮询顺序排列：最早使用的优先（未使用页创建时间最早，自然排前）。"""
+        return sorted(
+            self.free,
+            key=lambda idx: (
+                self.pages[idx][1] if idx in self.pages else 0.0, idx),
+        )
+
+    def pick_free(self) -> int | None:
+        """按轮询顺序取下一个空闲槽位（不修改状态）；没有则 None。"""
+        ordered = self.free_order()
+        return ordered[0] if ordered else None
+
     def allocate(self) -> int | None:
         """分配一个 tab 编号；池满时返回 None（调用方需等待空闲槽位）。"""
         if self.free:
-            return self.free.pop(0)
+            index = self.pick_free()
+            self.free.remove(index)
+            return index
         if self.max_tabs is not None and len(self.pages) >= self.max_tabs:
             return None
         index = self.next_index

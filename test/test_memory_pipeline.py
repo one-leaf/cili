@@ -380,8 +380,8 @@ class TestConsolidation:
         assert _write_summary(str(memory), "只有散文没有章节标题") is False
         assert old.read_text(encoding="utf-8") == "## Project State\nold"
 
-    def test_catalog_lines_orders_newest_first(self, tmp_path):
-        """摘要输入目录按 updated 倒序，最新条目排在最前。"""
+    def test_catalog_lines_orders_by_name(self, tmp_path):
+        """日期只用于抽取，输出按名称稳定排序（不随 updated 顺序漂移）。"""
         from core.memory.memory_pipeline import _catalog_lines
 
         store = MemoryStore(str(tmp_path / "memory"))
@@ -398,7 +398,7 @@ class TestConsolidation:
 
         lines = _catalog_lines(store).splitlines()
         order = [line.split(" | ")[0].removeprefix("- ") for line in lines if line.startswith("- ")]
-        assert order == ["new", "mid", "old"]
+        assert order == ["mid", "new", "old"]
 
     def test_catalog_lines_dual_channel_keeps_used_and_recent(self, tmp_path):
         """最近通道保新条目，使用通道按 last_used 保留仍在用的旧条目。"""

@@ -83,12 +83,14 @@ class TestFixedTabPool:
         page.url = "https://example.com"
         service._tabs.pages[idx] = (page, 0.0)
         service._tabs.active = None
+        service._read_session().aux_tabs.add(idx)
 
         service._cleanup_expired_tabs()
 
         assert idx in service._tabs.free
         assert len(service._page_pool) == MAX_TABS
         assert "a" not in service._read_session().session_tabs
+        assert idx not in service._read_session().aux_tabs
         page.goto.assert_called_with("about:blank", timeout=5000)
 
     def test_touch_page_activates_tab_in_browser(self):
@@ -154,8 +156,131 @@ class TestFixedTabPool:
         assert service._ensure_page(None) == first
 
 
+class TestPollingTabChoice:
+    """取 tab 轮询：未使用 / 最早使用的优先，辅助 tab 不抢占会话当前页。"""
+
+    def _service(self):
+        from core.browser.browser_service import BrowserService
+
+        service = BrowserService()
+        service._ensure_listeners = lambda page, tab_index: None
+        ctx = MagicMock()
+
+        def new_page():
+            page = MagicMock()
+            page.is_closed.return_value = False
+            page.url = "about:blank"
+            return page
+
+        ctx.new_page.side_effect = new_page
+        service._context = ctx
+        service._browser = MagicMock()
+        service._ensure_connected = lambda: None
+        service._run_in_worker = lambda fn, *a, **k: fn()
+        return service
+
+    def test_pick_free_orders_by_last_used_then_index(self):
+        from core.browser.browser_tabs import TabPool
+
+        pool = TabPool(max_tabs=3)
+        pool.pages = {1: ("p1", 30.0), 2: ("p2", 10.0), 3: ("p3", 20.0)}
+        pool.free = [1, 3, 2]
+        assert pool.free_order() == [2, 3, 1]
+        assert pool.pick_free() == 2
+        assert pool.allocate() == 2
+        assert pool.free == [1, 3]
+
+    def test_borrow_and_new_tab_poll_earliest_used(self):
+        service = self._service()
+        service._prefill_pool()
+        service._tabs.free = [1, 2, 3]
+        for idx, ts in ((1, 30.0), (2, 10.0), (3, 20.0)):
+            page, _ = service._page_pool[idx]
+            service._page_pool[idx] = (page, ts)
+
+        service._session_local.key = "a"
+        assert service._ensure_page(None) == 2
+        service._session_local.key = "b"
+        assert service._ensure_page(None) == 3
+        service._session_local.key = "c"
+        assert service._ensure_page(None) == 1
+
+    def test_aux_tab_polls_free_and_does_not_steal_session_tab(self):
+        service = self._service()
+        service._prefill_pool()
+        service._session_local.key = "s1"
+        own = service._ensure_page(None)
+        assert own == 1
+
+        aux = service._ensure_aux_tab()
+        assert aux == 2, "应轮询下一个未使用空闲页，而不是复用会话当前页"
+        assert service._session_tab() == own
+        assert aux in service._read_session().aux_tabs
+
+        # 辅助 tab 上的后续显式操作（wait_for/execute_script）不抢会话页
+        assert service._ensure_page(aux) == aux
+        assert service._session_tab() == own
+
+        # 下次辅助动作继续轮询下一个空闲页
+        aux2 = service._ensure_aux_tab()
+        assert aux2 == 3
+        assert service._session_tab() == own
+
+    def test_explicit_switch_or_navigate_takes_over_aux_tab(self):
+        service = self._service()
+        service._prefill_pool()
+        service._session_local.key = "s1"
+        own = service._ensure_page(None)
+        aux = service._ensure_aux_tab()
+
+        service.switch_tab(aux)
+        assert service._session_tab() == aux
+        assert aux not in service._read_session().aux_tabs
+
+        other = service._ensure_aux_tab()
+        with patch("core.browser.browser_service.time.sleep"):
+            service.navigate("https://example.com", tab_index=other)
+        assert service._session_tab() == other
+        assert other not in service._read_session().aux_tabs
+        assert own != aux
+
+    def test_normal_new_page_reusing_dead_aux_slot_binds_session(self):
+        """淘汰已死亡的辅助 tab 后重建普通页，不得残留 aux 标记导致不记会话 tab。"""
+        service = self._service()
+        service._prefill_pool()
+        service._session_local.key = "s1"
+        own = service._ensure_page(None)
+        aux = service._ensure_aux_tab()
+        assert aux != own
+        service._page_pool[aux][0].is_closed.return_value = True
+        service._tabs.free = []
+
+        new_idx = service._open_new_page()
+
+        assert new_idx == aux
+        assert service._session_tab() == new_idx
+        assert new_idx not in service._read_session().aux_tabs
+
+    def test_aux_tab_evicts_lru_without_touching_own_tab(self):
+        service = self._service()
+        service._prefill_pool()
+        service._session_local.key = "s1"
+        own = service._ensure_page(None)
+        service._tabs.free = []
+        for idx in (1, 2, 3):
+            page, _ = service._page_pool[idx]
+            service._page_pool[idx] = (page, float(idx))
+        service._tabs.pages[own] = (service._page_pool[own][0], 0.5)
+
+        aux = service._ensure_aux_tab()
+        assert aux == 2
+        assert aux != own
+        assert service._session_tab() == own
+        assert aux in service._read_session().aux_tabs
+
+
 class TestNavigateTabChoice:
-    """navigate 的 tab 选择：默认新开；reuse_tab=True 复用本会话的页。"""
+    """navigate 的 tab 选择：默认新开；reuse_tab=True 借用辅助 tab。"""
 
     def _service(self):
         from core.browser.browser_service import BrowserService
@@ -167,7 +292,8 @@ class TestNavigateTabChoice:
         page.inner_text.return_value = "body"
         calls = []
         service._ensure_page = lambda tab_index=None: calls.append(tab_index) or 1
-        service._open_new_page = lambda: calls.append("new") or 2
+        service._ensure_aux_tab = lambda: calls.append("aux") or 1
+        service._open_new_page = lambda aux=False: calls.append("new") or 2
         service._get_page = lambda idx=None: page
         service._run_in_worker = lambda fn, timeout=None: fn()
         return service, calls
@@ -179,12 +305,12 @@ class TestNavigateTabChoice:
         assert not result.error
         assert calls == ["new"]
 
-    def test_reuse_tab_uses_session_page(self):
+    def test_reuse_tab_uses_aux_tab(self):
         service, calls = self._service()
         with patch("core.browser.browser_service.time.sleep"):
             result = service.navigate("https://example.com", reuse_tab=True)
         assert not result.error
-        assert calls == [None]
+        assert calls == ["aux"]
 
 
 class TestChromeCommand:
@@ -308,6 +434,7 @@ class TestConnectionInvalidationCleanup:
         sess.extra_contexts["c1"] = object()
         sess.tab_contexts[1] = object()
         sess.session_tabs["s1"] = 1
+        sess.aux_tabs.add(1)
         sess.tabs.pages[1] = ("p", 0.0)
         sess.tabs.active = 1
         sess.tabs.free = [2]
@@ -320,6 +447,7 @@ class TestConnectionInvalidationCleanup:
         assert sess.extra_contexts == {}
         assert sess.tab_contexts == {}
         assert sess.session_tabs == {}
+        assert sess.aux_tabs == set()
         assert sess.tabs.pages == {}
         assert sess.tabs.active is None
         assert sess.tabs.free == []

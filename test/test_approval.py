@@ -484,6 +484,42 @@ class TestTexts:
         assert "PASSWORD=***" in q
         assert "重启后仍自动放行" not in q
 
+    def test_question_shows_rule_granularity_preview(self):
+        """卡片要显示「一直允许」将保存的规则粒度，避免误以为是宽泛放行。"""
+        exact = build_permission_question({
+            "decision_id": "d1", "command": "rm -rf ./build",
+            "kind": "command", "tool": "bash", "reason": "默认策略",
+        })
+        assert "将保存的规则：精确匹配" in exact
+
+        prefix = build_permission_question({
+            "decision_id": "d2", "command": "git commit -m x",
+            "kind": "command", "tool": "bash", "reason": "默认策略",
+        })
+        assert "将保存的规则：以 git commit 开头" in prefix
+
+        multi = build_permission_question({
+            "decision_id": "d3", "command": "cd x && du -sh y",
+            "kind": "command", "tool": "bash", "reason": "默认策略",
+        })
+        assert "命令第 1 段" in multi and "命令第 2 段" in multi
+
+        opaque = build_permission_question({
+            "decision_id": "d4", "command": "x", "kind": "path:write",
+            "dynamic_kind": "opaque", "reason": "默认策略",
+        })
+        assert "将保存的规则" not in opaque
+
+    def test_question_rule_preview_masks_secrets(self):
+        q = build_permission_question({
+            "decision_id": "d5",
+            "command": "curl https://example.com/api?token=SECRET123",
+            "kind": "command", "tool": "bash", "reason": "默认策略",
+        })
+        assert "将保存的规则：以 curl" in q
+        assert "token=***" in q
+        assert "SECRET123" not in q
+
     def test_question_opaque_with_cwd(self):
         q = build_permission_question({
             "decision_id": "d2", "command": "写入运行时确定的路径（ROOT；无法静态解析）",

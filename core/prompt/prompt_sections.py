@@ -333,10 +333,13 @@ def _render_memory_section(memory_dir: Path, shared_path: Path | None = None) ->
         parts.append(
             f"- entries: {int(basic.get('entries', 0) or 0)} ({counts})"
         )
+        # 只保留日期：完整时间戳每次重渲染都变，会让 system prompt 前缀失配、
+        # 整段 prompt cache 失效（记忆条目的 mtime 变化就会触发重渲染）。
+        generated_date = str(basic.get("generated_at") or "").strip()[:10] or "unknown"
         parts.append(
             f"- stale: {int(basic.get('stale', 0) or 0)} · "
             f"archived: {int(basic.get('archived', 0) or 0)} · "
-            f"generated: {basic.get('generated_at') or 'unknown'} · {source}"
+            f"generated: {generated_date} · {source}"
         )
 
         top_tags = basic.get("top_tags") or {}

@@ -368,6 +368,7 @@ class BrowserRuntimeMixin:
         sess.last_error = ""
         sess.tab_urls.clear()
         sess.session_tabs.clear()
+        sess.aux_tabs.clear()
 
     def _clear_session_state(self, sess: BrowserSession,
                              stop_playwright: bool = True) -> None:
@@ -685,7 +686,6 @@ class BrowserRuntimeMixin:
                 self._close_page_internal(tab_index, page)
                 return None
             self._reset_tab_page(tab_index, page)
-            self._tabs.pages[tab_index] = (page, time.time())
             self._tabs.mark_free(tab_index)
             return None
 

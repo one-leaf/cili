@@ -80,21 +80,22 @@ class RuntimeStatusTool(Tool):
 
         if last is None:
             context_line = "Context (last request): no response yet"
+            last_model = ""
         else:
             total = int(last["total_tokens"])
             ratio = (total / max_tokens * 100) if max_tokens > 0 else 0.0
             last_model = str(last.get("model") or "")
-            current_model = getattr(getattr(runner, "model", None), "name", "") or ""
-            model_note = (
-                f" (last response from {last_model})"
-                if last_model and current_model and last_model != current_model else ""
-            )
             context_line = (
                 f"Context (last request): prompt {_fmt_int(last['prompt_tokens'])}"
                 f" + output {_fmt_int(last['output_tokens'])} = {_fmt_int(total)}"
                 f" / {_fmt_int(max_tokens)} ({ratio:.1f}%),"
-                f" remaining ~{_fmt_int(thresholds.get('remaining_tokens'))}{model_note}"
+                f" remaining ~{_fmt_int(thresholds.get('remaining_tokens'))}"
             )
+        current_model = getattr(getattr(runner, "model", None), "name", "") or ""
+        model_note = (
+            f" (last response from {last_model})"
+            if last_model and current_model and last_model != current_model else ""
+        )
 
         iterations = int(getattr(runner, "_turn_iterations", 0) or 0)
         max_iterations = getattr(runner, "max_iterations", None)
@@ -129,6 +130,8 @@ class RuntimeStatusTool(Tool):
             lines.append(
                 f"Agent: {role}" + (f" (session {session_id})" if session_id else "")
             )
+        if current_model or last_model:
+            lines.append(f"Model: {current_model or last_model}{model_note}")
         lines.extend([context_line, turn_line, session_line])
         lines.append(_usage_line("Usage main", main_usage))
         if _has_usage(compact_usage):

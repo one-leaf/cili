@@ -94,6 +94,37 @@ def _command_brief(command: str, *, limit: int = 60, max_segments: int = 3) -> s
     return brief
 
 
+def approved_rule_preview(permission: dict[str, Any]) -> str:
+    """预览「一直允许」将保存的工作区规则粒度（多段命令逐段列出）。
+
+    返回空串表示不适用（opaque / scope_key）或无法生成持久规则。
+    """
+    kind = str(permission.get("kind") or "command")
+    if kind == "mcp" or permission.get("scope_key"):
+        return ""
+    if str(permission.get("dynamic_kind") or "") == "opaque":
+        return ""
+    try:
+        # 延迟导入：规则引擎会反过来依赖同层安全模块（见模块文档）。
+        from core.security.permission_rules import build_granted_rule
+
+        built = build_granted_rule(
+            kind=kind,
+            tool=str(permission.get("tool") or "*"),
+            action=str(permission.get("command") or ""),
+            decision="allow",
+            suggested=permission.get("suggested_rule"),
+            granted_by="user",
+            summary=str(permission.get("summary") or ""),
+            decision_id=str(permission.get("decision_id") or ""),
+        )
+    except Exception:  # noqa: BLE001 —— 预览失败不影响卡片本身
+        return ""
+    displays = [str(r.get("display") or "").strip() for r in built.rules]
+    displays = [d for d in displays if d]
+    return "；".join(displays)
+
+
 def build_permission_question(permission: dict[str, Any]) -> str:
     """构造权限确认卡文案（含含义/风险/理由/动态路径说明）。"""
     kind = permission.get("kind", "command")
@@ -156,10 +187,15 @@ def build_permission_question(permission: dict[str, Any]) -> str:
 
     brief = _command_brief(permission.get("command") or display)
     persist_desc = f"（{_mono(brief)}）" if brief else ""
+    preview = approved_rule_preview(permission)
+    if preview:
+        # 明确写出将保存的规则粒度（如"精确匹配"），避免用户以为「一直允许」是宽泛放行；
+        # 前缀 display 可能带凭据（如 URL 查询串 token=...），与其它卡片文本一样掩码。
+        head += f"将保存的规则：{_mono(mask_secrets(preview))}\n"
     return (
         f"{head}\n"
         f"「{APPROVE_LABEL}」仅本次会话放行；「{REMEMBER_LABEL}」会写入此工作区的规则{persist_desc}，"
-        f"下次自动放行同类{target_label}（含委派给子代理；多段命令按段记录）；"
+        f"下次自动放行匹配该规则的同类{target_label}（含委派给子代理；多段命令按段记录）；"
         f"「{REJECT_LABEL}」仅拦截本次执行。"
     )
 

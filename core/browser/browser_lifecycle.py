@@ -561,8 +561,8 @@ class BrowserLifecycleMixin:
                 self._touch_page(own, page)
                 return own
 
-        # 借用空闲池 tab（预建页 / 已回收页）
-        for cand in list(self._tabs.free):
+        # 借用空闲池 tab（预建页 / 已回收页）：按轮询顺序（未使用 / 最早使用的优先）
+        for cand in self._tabs.free_order():
             entry = self._page_pool.get(cand)
             if entry is not None:
                 try:
@@ -576,6 +576,26 @@ class BrowserLifecycleMixin:
 
         # 无可用 tab，从池里分配或回收
         return self._open_new_page()
+
+    def _ensure_aux_tab(self) -> int:
+        """为内部辅助动作（如 web_search）取一个 tab，不占用会话当前浏览页。
+
+        优先按轮询顺序借用空闲页（未使用 / 最早使用的优先）；空闲页用尽时由
+        ``_open_new_page(aux=True)`` 按最久未用回收。
+        """
+        for cand in self._tabs.free_order():
+            entry = self._page_pool.get(cand)
+            if entry is None:
+                continue
+            try:
+                alive = not entry[0].is_closed()
+            except Exception:
+                alive = False
+            if alive:
+                self._tabs.free.remove(cand)
+                self._touch_aux_page(cand, entry[0])
+                return cand
+        return self._open_new_page(aux=True)
 
     @staticmethod
     def _is_target_closed_error(exc: Exception) -> bool:
@@ -633,7 +653,7 @@ class BrowserLifecycleMixin:
             for tab_index in created:
                 self._tabs.mark_free(tab_index)
 
-    def _create_page_at(self, tab_index: int) -> int:
+    def _create_page_at(self, tab_index: int, aux: bool = False) -> int:
         """在指定槽位创建新 page 并登记到池。"""
         # 获取或创建 context
         if self._context is None:
@@ -654,19 +674,27 @@ class BrowserLifecycleMixin:
             new_page = self._context.new_page()
 
         self._doc_generation[tab_index] = 0
-        self._touch_page(tab_index, new_page)
+        # 槽位可能残留旧的辅助 tab 标记（如淘汰死亡辅助页后重建），先清掉；
+        # aux=True 时 _touch_aux_page 会重新标记。
+        self._read_session().aux_tabs.discard(tab_index)
+        (self._touch_aux_page if aux else self._touch_page)(tab_index, new_page)
         self._add_evidence_tab(tab_index, new_page)
         return tab_index
 
-    def _open_new_page(self) -> int:
+    def _open_new_page(self, aux: bool = False) -> int:
         """从固定池取一个 tab：复用空闲槽位，池满则回收最久未用的 tab。
+
+        Args:
+            aux: True 时记为内部辅助 tab（不写入 session_tabs，见 _touch_aux_page）
 
         Returns:
             int: tab 的 index
         """
+        touch = self._touch_aux_page if aux else self._touch_page
         # 空闲槽位：有存活页直接复用，页已关闭则补建
         while self._tabs.free:
-            tab_index = self._tabs.free.pop(0)
+            tab_index = self._tabs.pick_free()
+            self._tabs.free.remove(tab_index)
             entry = self._page_pool.get(tab_index)
             if entry is not None:
                 try:
@@ -674,13 +702,13 @@ class BrowserLifecycleMixin:
                 except Exception:
                     alive = False
                 if alive:
-                    self._touch_page(tab_index, entry[0])
+                    touch(tab_index, entry[0])
                     return tab_index
-            return self._create_page_at(tab_index)
+            return self._create_page_at(tab_index, aux=aux)
 
         tab_index = self._tabs.allocate()
         if tab_index is not None:
-            return self._create_page_at(tab_index)
+            return self._create_page_at(tab_index, aux=aux)
 
         # 池已满：回收最久未用的 tab（原地重置为 about:blank，不新建页）
         tab_index, page = self._evict_lru_tab()
@@ -688,16 +716,16 @@ class BrowserLifecycleMixin:
             # 淘汰的是隔离 context 的 tab：已关闭移除，槽位直接建新页
             if tab_index in self._tabs.free:
                 self._tabs.free.remove(tab_index)
-            return self._create_page_at(tab_index)
+            return self._create_page_at(tab_index, aux=aux)
         try:
             alive = not page.is_closed()
         except Exception:
             alive = False
         if not alive:
             self._listener_pages.discard(id(page))
-            return self._create_page_at(tab_index)
+            return self._create_page_at(tab_index, aux=aux)
         self._reset_tab_page(tab_index, page)
-        self._touch_page(tab_index, page)
+        touch(tab_index, page)
         return tab_index
 
     def _evict_lru_tab(self) -> tuple[int, object | None]:
@@ -709,7 +737,7 @@ class BrowserLifecycleMixin:
         """
         sess = self._read_session()
         own = self._session_tab()
-        owned = set(sess.session_tabs.values())
+        owned = set(sess.session_tabs.values()) | sess.aux_tabs
         candidates = [idx for idx in self._page_pool
                       if idx not in self._tab_contexts and idx != own]
         if not candidates and not any(
@@ -776,6 +804,7 @@ class BrowserLifecycleMixin:
             sess = self._read_session()
             sess.tab_urls.pop(tab_index, None)
             sess.evidence_tabs.discard(tab_index)
+            sess.aux_tabs.discard(tab_index)
         except Exception:
             pass
 

@@ -831,8 +831,8 @@ def _catalog_lines(store: MemoryStore, per_type: int = _SUMMARY_CATALOG_PER_TYPE
     """按类型双通道抽样，控制摘要输入预算。
 
     最近通道（updated 倒序）保证刚写入、还没被读过的条目进摘要；使用通道
-    （last_used 倒序，usage_count 兜底）保证仍在反复使用的稳定知识不被新条目
-    挤掉。合并去重后仍按 updated 倒序输出，最新在前。
+    （last_used 倒序）保证仍在反复使用的稳定知识不被新条目挤掉。
+    日期只用于抽取，输出统一按名称排序，避免读写造成的顺序漂移。
     """
     limit = max(0, per_type)
     recent_n = min(limit, max(1, limit * 3 // 4)) if limit else 0
@@ -846,12 +846,12 @@ def _catalog_lines(store: MemoryStore, per_type: int = _SUMMARY_CATALOG_PER_TYPE
         pool = grouped[t]
         recent = sorted(
             pool,
-            key=lambda i: (str(i.get("updated", "")), i.get("usage_count", 0)),
+            key=lambda i: (str(i.get("updated", "")), str(i.get("name", ""))),
             reverse=True,
         )[:recent_n]
         used = sorted(
             pool,
-            key=lambda i: (str(i.get("last_used", "")), i.get("usage_count", 0)),
+            key=lambda i: (str(i.get("last_used", "")), str(i.get("name", ""))),
             reverse=True,
         )[:used_n]
         picked: dict[str, dict] = {}
@@ -859,8 +859,7 @@ def _catalog_lines(store: MemoryStore, per_type: int = _SUMMARY_CATALOG_PER_TYPE
             picked.setdefault(str(item.get("name", "")), item)
         items = sorted(
             picked.values(),
-            key=lambda i: (str(i.get("updated", "")), i.get("usage_count", 0)),
-            reverse=True,
+            key=lambda i: str(i.get("name", "")),
         )[:limit]
         if not items:
             continue

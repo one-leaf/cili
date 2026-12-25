@@ -808,7 +808,10 @@ class MemoryStore:
                     tags_by_type[t][tag] += 1
         with self._lock:
             archived = len(self._iter_archived())
-        latest = sorted(items, key=lambda i: i["updated"], reverse=True)[:max(0, recent)]
+        # 日期只用于抽取（最近 N 条）；展示顺序只按名称，保证同一批条目
+        # 在时间戳相同/更新后输出稳定，不改变 prompt 文本。
+        latest = sorted(items, key=lambda i: (i["updated"], i["name"]), reverse=True)[:max(0, recent)]
+        latest = sorted(latest, key=lambda i: i["name"])
         return {
             "entries": len(items),
             "by_type": by_type,

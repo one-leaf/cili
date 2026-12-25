@@ -642,6 +642,8 @@ class BrowserInteractMixin:
             page = self._get_page(tab_index)
             if not page:
                 return ToolResult(f"Tab {tab_index} not found", error=True)
+            # 显式切到辅助 tab 视为接管：恢复为会话页
+            self._read_session().aux_tabs.discard(tab_index)
             self._touch_page(tab_index, page)
             url = page.url
             title = page.title() if not page.is_closed() else "(closed)"

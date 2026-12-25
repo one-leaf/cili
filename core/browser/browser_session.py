@@ -59,6 +59,9 @@ class BrowserSession:
         # BrowserService._session_for；让「不指定 tab_index」的操作落在各自
         # 会话上次用的页上，而不是抢全局 active）。
         self.session_tabs: dict = {}
+        # 内部辅助 tab（如 web_search 抓取搜索结果）：触碰时只更新时间戳，
+        # 不改写 session_tabs，避免顶掉会话正在看的页面。
+        self.aux_tabs: set[int] = set()
 
         # 专用工作线程（懒启动）
         self.worker: WorkerExecutor | None = None

@@ -152,11 +152,27 @@ def _gen_memory(block: dict, runner) -> str:
     """memory 块：检索指令 + 基础摘要 + 本机详细摘要。
 
     渲染结果由 ``prompt_sections._MEMORY_RENDER_CACHE`` 按文件 stat 签名缓存。
+    同一回合内按 ``current_turn_id`` 冻结：回合内读写记忆不改写 system prompt
+    前缀，避免整段 prompt cache 失效；下一回合首次构建时刷新。
     """
     from .prompt_sections import build_memory_section
-    active = as_turn_context(runner).active_tools or runner.tools
+    ctx = as_turn_context(runner)
+    active = ctx.active_tools or runner.tools
     tool_names = [t.name for t in active]
-    return build_memory_section(runner.workspace_uuid or "", tool_names)
+    if "memory" not in set(tool_names):
+        return ""
+    turn_id = str(ctx.current_turn_id or "")
+    cache = ctx.prompt_section_cache
+    if not cache:
+        cache = {}
+        ctx.prompt_section_cache = cache
+    entry = cache.get("memory")
+    if turn_id and isinstance(entry, tuple) and entry[0] == turn_id:
+        return entry[1]
+    text = build_memory_section(runner.workspace_uuid or "", tool_names)
+    if turn_id:
+        cache["memory"] = (turn_id, text)
+    return text
 
 
 def _gen_rules(block: dict, runner) -> str:

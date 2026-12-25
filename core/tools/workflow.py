@@ -38,7 +38,11 @@ def _compact_item(item: dict[str, Any]) -> dict[str, Any]:
     keys = ("status", "run_id", "run_dir", "result_path", "duration_ms",
             "error", "blocked_reason", "session_id", "exec_id", "outdated",
             "result")
-    return {k: item[k] for k in keys if k in item}
+    out = {k: item[k] for k in keys if k in item}
+    result = out.get("result")
+    if isinstance(result, dict):
+        out["result"] = {k: v for k, v in result.items() if k != "summary"}
+    return out
 
 
 class WorkflowTool(Tool):
@@ -736,6 +740,10 @@ class WorkflowTool(Tool):
                     item["result"] = result_info
             if compact:
                 item.pop("summary", None)
+                if isinstance(item.get("result"), dict):
+                    item["result"] = {
+                        k: v for k, v in item["result"].items() if k != "summary"
+                    }
             items.append(item)
         return ToolResult(json.dumps({
             "status": state.status,

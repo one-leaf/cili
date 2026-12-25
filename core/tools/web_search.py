@@ -167,9 +167,9 @@ class WebSearchTool(Tool):
                 elif engine == "google":
                     search_url += f"&tbs={time_filter}"
 
-        # reuse_tab：浏览器服务按会话复用其固定页池里的 tab（首次借用空闲页，
-        # 之后落在同一页上），不自己缓存索引——池回收后旧索引可能已分配给别的会话。
-        # 搜索页的广告/统计子资源经常永远不结束，等 load 会白烧 60s；
+        # reuse_tab：浏览器服务从固定页池按轮询顺序借一个辅助 tab 抓取搜索结果
+        # （不占用会话当前浏览页），不自己缓存索引——池回收后旧索引可能已分配
+        # 给别的会话。搜索页的广告/统计子资源经常永远不结束，等 load 会白烧 60s；
         # 用 domcontentloaded + 20s，随后仍由 wait_for(.b_algo/#rso) 判定结果页。
         nav_result = service.navigate(
             search_url, wait_until="domcontentloaded", timeout_ms=20000,

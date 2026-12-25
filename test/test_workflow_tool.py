@@ -360,10 +360,12 @@ def test_get_and_status_report_stats_result_and_outdated():
     compact_status = json.loads(tool.execute(
         action="status", workflow_id=wf.id, compact=True).output)
     assert "summary" not in compact_status["items"][0]
+    assert "summary" not in compact_status["items"][0]["result"]
     compact_get = json.loads(tool.execute(
         action="get", workflow_id=wf.id, compact=True).output)
     assert "requirement" not in compact_get["workflow"]["steps"][0]
     assert compact_get["state"]["items"][step.id]["status"] == "done"
+    assert "summary" not in compact_get["state"]["items"][step.id]["result"]
     # 字符串布尔按语义解析
     coerced = json.loads(tool.execute(
         action="get", workflow_id=wf.id, compact="false").output)

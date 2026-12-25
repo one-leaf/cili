@@ -379,9 +379,11 @@ class BrowserPageOpsMixin:
         """更新 page 的最后活动时间，设为当前会话的 tab。
 
         同时把该 tab 切到前台，方便用户直接看到 LLM 正在操作的页面。
+        内部辅助 tab（aux_tabs，如 web_search 的页）不改写 session_tabs。
         """
         self._tabs.touch(tab_index, page, time.time())
-        self._remember_session_tab(tab_index)
+        if tab_index not in self._read_session().aux_tabs:
+            self._remember_session_tab(tab_index)
         try:
             page.bring_to_front()
         except Exception:  # noqa: BLE001 —— 前台激活失败不影响操作本身
@@ -393,6 +395,11 @@ class BrowserPageOpsMixin:
         except Exception:
             pass
         self._ensure_listeners(page, tab_index)
+
+    def _touch_aux_page(self, tab_index: int, page) -> None:
+        """标记并触碰内部辅助 tab（不写入 session_tabs，不抢会话当前页）。"""
+        self._read_session().aux_tabs.add(tab_index)
+        self._touch_page(tab_index, page)
 
     def _cleanup_expired_tabs(self) -> None:
         """回收超过 TAB_IDLE_TIMEOUT 无活动的 tab。
@@ -419,7 +426,6 @@ class BrowserPageOpsMixin:
                     sess.session_tabs.pop(key, None)
             if tab_index == self._tabs.active:
                 self._tabs.active = None
-            self._tabs.pages[tab_index] = (page, time.time())
             self._tabs.mark_free(tab_index)
 
         if tabs_to_close:
@@ -476,6 +482,7 @@ class BrowserPageOpsMixin:
                     sess.session_tabs[key] = fallback
                 else:
                     sess.session_tabs.pop(key, None)
+            sess.aux_tabs.discard(tab_index)
         self._listener_pages.discard(id(page))
         self._snapshot_refs = {k: v for k, v in self._snapshot_refs.items() if k[0] != tab_index}
         self._snapshot_gen = {k: v for k, v in self._snapshot_gen.items() if k[0] != tab_index}

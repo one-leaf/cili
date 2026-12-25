@@ -64,6 +64,8 @@ def test_reports_last_request_and_turn():
     assert "prompt 1,000 + output 500 = 1,500 / 10,000 (15.0%)" in text
     assert "remaining ~8,500" in text
     assert "Agent: master (session sess123)" in text
+    assert "Model: m" in text
+    assert "last response from" not in text
     assert "Iterations this turn: 12 / 200 used" in text
     assert "elapsed 1h12m" in text
     assert (

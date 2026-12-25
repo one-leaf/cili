@@ -416,6 +416,12 @@ class TestWrapperMapping:
         assert tool.execute(action="route", sub_action="mock").error
         assert tool.execute(action="route", sub_action="offline").error
         tool._actions.execute.assert_not_called()
+        assert "network_state" in tool.execute(action="route", sub_action="bogus").output
+        tool.execute(action="route", sub_action="online", tab_index=3)
+        tool._actions.execute.assert_called_once_with(
+            action="set_offline", offline=False, tab_index=3,
+        )
+        tool._actions.reset_mock()
         tool.execute(action="network_state", state="offline", tab_index=2)
         tool._actions.execute.assert_called_once_with(
             action="set_offline", offline=True, tab_index=2,

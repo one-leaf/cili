@@ -226,6 +226,48 @@ class TestPrompts:
         after = _render_memory_section(mem)
         assert "fresh detail" in after
 
+    def test_memory_section_generated_date_only(self, tmp_path):
+        """记忆段生成时间只到日期（完整时间戳会让 system prompt 每次都变）。"""
+        from core.memory.memory_store import MemoryStore
+        from core.prompt.prompt_sections import _render_memory_section
+
+        mem = tmp_path / "memory"
+        (mem / "entries").mkdir(parents=True)
+        MemoryStore(str(mem)).store(type_="fact", name="a", title="A", content="body")
+
+        text = _render_memory_section(mem)
+        m = re.search(r"generated: ([^ ]+)", text)
+        assert m and re.fullmatch(r"\d{4}-\d{2}-\d{2}", m.group(1))
+
+    def test_memory_section_frozen_within_turn(self, monkeypatch):
+        """同一回合内记忆段冻结（不随记忆读写重渲染）；换回合后刷新。"""
+        from types import SimpleNamespace
+
+        from core.prompt.prompt_builder import build_system_prompt
+
+        calls = []
+
+        def fake(workspace_uuid, tool_names):
+            calls.append(workspace_uuid)
+            return f"MEM-{len(calls)}"
+
+        monkeypatch.setattr(
+            "core.prompt.prompt_sections.build_memory_section", fake)
+        runner = SimpleNamespace(
+            role="master",
+            tools=[SimpleNamespace(name="memory", description="mem")],
+            role_cfg=SimpleNamespace(system_prompt={"blocks": [{"type": "memory"}]}),
+            workspace_uuid="w1",
+            current_turn_id="t1",
+            _prompt_section_cache={},
+        )
+        assert "MEM-1" in "\n\n".join(build_system_prompt(runner))
+        assert "MEM-1" in "\n\n".join(build_system_prompt(runner))
+        assert len(calls) == 1
+        runner.current_turn_id = "t2"
+        assert "MEM-2" in "\n\n".join(build_system_prompt(runner))
+        assert len(calls) == 2
+
     def test_system_prompt_skills_block(self):
         """skills 块只给搜索指引，不常驻技能清单。"""
         from core.prompt.prompt_builder import build_system_prompt

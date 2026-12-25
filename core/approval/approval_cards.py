@@ -44,6 +44,7 @@ from .approval_labels import (  # noqa: E402 —— 常量与流程分离，见�
     REJECT_LABEL,
     REMEMBER_LABEL,
 )
+from .permission_text import mask_secrets  # noqa: E402
 
 APPROVAL_META_KEY = "pending_approval"
 DECISION_APPROVE = "approve"
@@ -463,8 +464,8 @@ def _apply_permission_side_effects(
     permission_store=None,
     permission_rules=None,
     session=None,
-) -> tuple[bool, str, str]:
-    """按决策更新会话批准/规则。返回 (persisted, rule_id, reason)。"""
+) -> tuple[bool, str, str, list[dict]]:
+    """按决策更新会话批准/规则。返回 (persisted, rule_id, reason, saved_rules)。"""
     store = permission_store
     rules = permission_rules
     did = str(permission.get("decision_id", ""))
@@ -475,6 +476,7 @@ def _apply_permission_side_effects(
         persisted = False
         rule_id = ""
         reason = ""
+        added: list[dict] = []
         scope_key = str(permission.get("scope_key") or "")
         if scope_key:
             # 没有规则类型的动作（MCP 写工具）：记住 = 本会话放行整类动作，
@@ -483,7 +485,7 @@ def _apply_permission_side_effects(
                 store.approve(scope_key, command, kind=kind)
                 store.approve(did, command, kind=kind)
                 approve_targets(store, permission)
-            return True, "", "本会话放行整类动作"
+            return True, "", "本会话放行整类动作", added
         if rules is not None:
             built = build_granted_rule(
                 kind=kind, tool=permission.get("tool", "*"), action=command,
@@ -495,7 +497,6 @@ def _apply_permission_side_effects(
             if kind == "mcp" and not built.rule:
                 reason = "MCP 操作不支持持久规则，已按会话放行"
             if built.rule:
-                added: list[dict] = []
                 for rule in built.rules:
                     saved = rules.add_rule(rule)
                     if saved:
@@ -526,7 +527,7 @@ def _apply_permission_side_effects(
         if store is not None:
             store.approve(did, command, kind=kind)
             approve_targets(store, permission)
-        return persisted, rule_id, reason
+        return persisted, rule_id, reason, added
 
     if decision == DECISION_APPROVE:
         if store is not None:
@@ -535,13 +536,13 @@ def _apply_permission_side_effects(
             # 区内危险路径也按目标 decision_id 放行，不能只批越界目标。
             approve_targets(store, permission)
         logger.info(f"[approval] 用户批准高风险命令(本次会话): {command[:80]}")
-        return False, "", ""
+        return False, "", "", []
 
     if decision == DECISION_DENY:
         logger.info(f"[approval] 用户拒绝高风险命令: {command[:80]}")
     else:
         logger.info(f"[approval] 用户终止任务（命令未执行）: {command[:80]}")
-    return False, "", ""
+    return False, "", "", []
 
 
 def _answer_workflow_form(session, tool_use_id: str, meta: dict,
@@ -665,7 +666,7 @@ def apply_answer(
             )
             return "expired"
 
-        persisted, rule_id, reason = _apply_permission_side_effects(
+        persisted, rule_id, reason, saved_rules = _apply_permission_side_effects(
             permission, decision, permission_store, permission_rules, session=session)
         _audit_decision(session, permission, decision, persisted=persisted,
                         rule_id=rule_id, reason=reason)
@@ -679,7 +680,21 @@ def apply_answer(
             if persisted and permission.get("scope_key"):
                 remember_text = "用户已允许本会话内该类操作（含其它参数），未写入持久规则。可以继续执行。"
             elif persisted:
+                rule_info = []
+                for rule in (saved_rules or []):
+                    label = mask_secrets(str(rule.get("display") or "")).strip()
+                    if not label:
+                        continue
+                    rid = str(rule.get("id") or "").strip()
+                    mtype = str((rule.get("match") or {}).get("type") or "").strip()
+                    meta = "，".join(x for x in (rid, mtype) if x)
+                    rule_info.append(f"{label}（{meta}）" if meta else label)
                 remember_text = REMEMBER_TEXT
+                if rule_info:
+                    remember_text += (
+                        f"\n\n（系统提示：已保存的规则：{'；'.join(rule_info)}。"
+                        "只有匹配这些规则的操作会自动放行，其他操作仍需确认。）"
+                    )
             else:
                 remember_text = APPROVE_TEXT + "\n\n（系统提示：该操作无法生成持久规则，仅本次会话放行。）"
             settle_placeholder(session, tool_use_id, remember_text, outcome="remembered",

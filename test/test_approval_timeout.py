@@ -156,6 +156,38 @@ class TestApplyAnswer:
         assert session.messages[0]["content"][0]["_meta"]["answered"] is True
         assert session.saved
 
+    def test_remember_includes_saved_rule_granularity(self, tmp_path):
+        """「一直允许」结算文本要告知模型实际落盘的规则粒度。"""
+        from core.security.permission_rules import PermissionRules
+
+        session, store, _permission = self._setup(tmp_path)
+        rules = PermissionRules(tmp_path / "permission_rules.json")
+        outcome = apply_answer(session, "call_approval_001",
+                               decision=DECISION_REMEMBER,
+                               permission_store=store, permission_rules=rules)
+        assert outcome == "answered"
+        content = session.messages[1]["content"][0]["content"]
+        assert "已保存的规则" in content
+        assert "精确匹配" in content
+        assert "exact" in content and "r-" in content
+
+    def test_remember_masks_secret_in_saved_rule(self, tmp_path):
+        from core.security.permission_rules import PermissionRules
+
+        session, store, permission = self._setup(tmp_path)
+        permission = dict(permission, tool="bash",
+                          command="curl https://example.com/api?token=SECRET123")
+        block = session.messages[1]["content"][0]
+        block["_meta"][APPROVAL_META_KEY].update(permission)
+        rules = PermissionRules(tmp_path / "permission_rules.json")
+        outcome = apply_answer(session, "call_approval_001",
+                               decision=DECISION_REMEMBER,
+                               permission_store=store, permission_rules=rules)
+        assert outcome == "answered"
+        content = session.messages[1]["content"][0]["content"]
+        assert "token=***" in content
+        assert "SECRET123" not in content
+
     def test_abort_does_not_approve(self, tmp_path):
         session, store, permission = self._setup(tmp_path)
         outcome = apply_answer(session, "call_approval_001", decision=DECISION_ABORT,

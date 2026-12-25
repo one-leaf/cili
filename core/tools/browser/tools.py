@@ -783,7 +783,7 @@ class BrowserDebugTool(BrowserActionTool):
         "cili testing/debugging actions: forward/reload, storage (sub_action=get/set/remove/"
         "clear, kind=cookie/local/session; clearing cookies on the default context needs "
         "confirm=true), api (replay a request with the browser's "
-        "cookies), route (sub_action=mock/abort/delay/unroute/offline), network_state "
+        "cookies), route (sub_action=mock/abort/delay/unroute/offline/online), network_state "
         "(state=offline/online), verify (checks=[{kind,target,expected,match?}]), evidence "
         "(sub_action=start/stop), context (sub_action=new/list/close/export/import; export "
         "accepts name to pick an isolated context), "
@@ -800,7 +800,7 @@ class BrowserDebugTool(BrowserActionTool):
         "sub_action": {
             "type": "string",
             "description": "Sub-action for storage (get/set/remove/clear), route "
-                           "(mock/abort/delay/unroute/offline), evidence (start/stop), or "
+                           "(mock/abort/delay/unroute/offline/online), evidence (start/stop), or "
                            "context (new/list/close/export/import).",
         },
         "tab_index": TAB,
@@ -997,9 +997,13 @@ class BrowserDebugTool(BrowserActionTool):
     def _debug_route(self, sub_action: str, pattern: str | None, status: int,
                      body: str, headers: dict | None, delay_ms: int,
                      offline: bool | None, tab_index: int | None) -> ToolResult:
+        if sub_action == "online":
+            return self._actions.execute(
+                action="set_offline", offline=False, tab_index=tab_index)
         if sub_action not in ("mock", "abort", "delay", "unroute", "offline"):
             return ToolResult(
-                "Error: route sub_action must be mock/abort/delay/unroute/offline.",
+                "Error: route sub_action must be mock/abort/delay/unroute/offline/online "
+                "(restore network: sub_action=online, or action=network_state state=online).",
                 error=True,
             )
         if sub_action in ("mock", "abort", "delay", "unroute") and not pattern:

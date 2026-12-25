@@ -135,6 +135,56 @@ class TestNativeSnapshot:
         page.aria_snapshot.assert_called_once_with(mode="ai", depth=3, boxes=True)
 
 
+class TestFindWithoutRef:
+    """browser_find 也能搜到快照里没有 ref 的节点（如 <option>）。"""
+
+    def test_find_matches_option_without_ref(self):
+        from test.browser_actions_support import BrowserActionsTestBase
+
+        service = BrowserActionsTestBase._service()
+        page = MagicMock()
+        lines = [
+            ("", '- combobox [ref=e7]:'),
+            ("  ", '- option "选项一" [selected]'),
+            ("  ", '- option "选项三"'),
+        ]
+        service._build_snapshot = lambda page, tab, frame: (
+            lines, {"e7": {"role": "combobox", "name": ""}})
+        result = BrowserActionsTestBase._run(service, "find", page, pattern="选项三")
+        assert not result.error
+        assert "Found 1 element(s)" in result.output
+        assert "选项三" in result.output
+
+
+class TestWaitForTextGone:
+    """textGone 本来就不在页面里时，回执要说明"无需等待"而不是"已消失"。"""
+
+    def test_text_gone_absent_before_wait(self):
+        from test.browser_actions_support import BrowserActionsTestBase
+
+        service = BrowserActionsTestBase._service()
+        page = MagicMock()
+        page.evaluate.return_value = False
+        result = BrowserActionsTestBase._run(
+            service, "wait_for", page, text_gone="加载中")
+        assert not result.error
+        assert "was not present" in result.output
+        assert "disappeared" not in result.output
+        page.wait_for_function.assert_not_called()
+
+    def test_text_gone_present_waits_until_disappeared(self):
+        from test.browser_actions_support import BrowserActionsTestBase
+
+        service = BrowserActionsTestBase._service()
+        page = MagicMock()
+        page.evaluate.return_value = True
+        result = BrowserActionsTestBase._run(
+            service, "wait_for", page, text_gone="加载中")
+        assert not result.error
+        assert "disappeared" in result.output
+        page.wait_for_function.assert_called_once()
+
+
 class TestActionableGuard:
     """fill/type/select 前拒绝 text 节点或其他非表单 ref，避免 10s 超时。"""
 

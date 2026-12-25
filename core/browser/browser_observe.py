@@ -69,8 +69,8 @@ class BrowserObserveMixin:
             tab_index: 指定 tab 编号，None 表示创建新 tab
             wait_until: Playwright 的等待条件；搜索等重子资源页面可用 domcontentloaded。
             timeout_ms: 导航超时。
-            reuse_tab: tab_index 为 None 时改为本会话最近使用的页（没有则借用池里的空闲页），
-                而不是新建 tab（browser_web_search 等需要复用同一会话页的场景）。
+            reuse_tab: tab_index 为 None 时改为轮询借用页池的空闲 tab（记为辅助 tab，
+                不占用会话当前浏览页），而不是新建 tab（browser_web_search 等场景）。
 
         Returns:
             ToolResult，data 包含 tab_index 字段
@@ -114,11 +114,13 @@ class BrowserObserveMixin:
                 return error
             prev_tab = self._session_tab()
             prev_active = self._tabs.active
-            # 创建新 tab、复用本会话 tab 或使用指定 tab
+            # 创建新 tab、轮询借用辅助 tab 或使用指定 tab
             if tab_index is not None:
+                # 显式指定 tab 视为接管：从辅助 tab 恢复为会话页
+                self._read_session().aux_tabs.discard(tab_index)
                 actual_tab_index = self._ensure_page(tab_index)
             elif reuse_tab:
-                actual_tab_index = self._ensure_page(None)
+                actual_tab_index = self._ensure_aux_tab()
             else:
                 actual_tab_index = self._open_new_page()
             page = self._get_page(actual_tab_index)
@@ -415,9 +417,27 @@ class BrowserObserveMixin:
             effective_ms = max(100, min(int(raw_timeout), _WAIT_FOR_MAX_TIMEOUT_MS))
 
             def _do_wait(page):
+                parts = []
                 if selector:
                     page.wait_for_selector(selector, timeout=effective_ms)
+                    parts.append(f"element '{selector}' found")
                 if has_text:
+                    if text is None and text_gone is not None:
+                        # 先看文本此刻在不在页面里：本来就不在时立即返回并说明，
+                        # 避免回执写成 "disappeared" 误导模型（可能页面没加载完/看错了 tab）。
+                        present = page.evaluate(
+                            """(t) => {
+                                const body = (document.body && document.body.innerText) || '';
+                                return body.includes(t);
+                            }""",
+                            text_gone,
+                        )
+                        if not present:
+                            parts.append(
+                                f"text {text_gone!r} was not present on the page "
+                                "(nothing to wait for)"
+                            )
+                            return ToolResult("Waited until " + ", ".join(parts))
                     page.wait_for_function(
                         """(args) => {
                             const body = (document.body && document.body.innerText) || '';
@@ -429,13 +449,10 @@ class BrowserObserveMixin:
                         arg={"text": text, "text_gone": text_gone},
                         timeout=effective_ms,
                     )
-                parts = []
-                if selector:
-                    parts.append(f"element '{selector}' found")
-                if text is not None:
-                    parts.append(f"text {text!r} appeared")
-                if text_gone is not None:
-                    parts.append(f"text {text_gone!r} disappeared")
+                    if text is not None:
+                        parts.append(f"text {text!r} appeared")
+                    if text_gone is not None:
+                        parts.append(f"text {text_gone!r} disappeared")
                 return ToolResult("Waited until " + ", ".join(parts))
 
             return self._execute_operation(
@@ -599,8 +616,7 @@ class BrowserObserveMixin:
 
             matches: list[int] = []
             for i, (_indent, line) in enumerate(lines):
-                if "[ref=" not in line:
-                    continue
+                # 不只看带 [ref=] 的行：<option> 等无 ref 节点也应在快照里可搜到。
                 if rx:
                     if rx.search(line):
                         matches.append(i)
@@ -912,36 +928,43 @@ class BrowserObserveMixin:
             buf = self._request_buffers.get(actual_tab)
             if not buf:
                 return ToolResult("No network requests captured yet.")
-            reqs = list(buf)
+            # 保留缓冲原始下标：request(index) 按同一下标取详情，隐藏扩展请求
+            # 或过滤后列表里的编号仍可直接作为 index 使用。
+            reqs = list(enumerate(buf))
             if clear:
                 buf.clear()
             hidden_ext = 0
             if not include_extensions:
                 kept = []
-                for r in reqs:
+                for idx, r in reqs:
                     if str(r.get("url", "")).startswith("chrome-extension://"):
                         hidden_ext += 1
                     else:
-                        kept.append(r)
+                        kept.append((idx, r))
                 reqs = kept
             if since is not None:
                 cutoff = time.time() - since
-                reqs = [r for r in reqs if float(r.get("ts") or 0) >= cutoff]
+                reqs = [(i, r) for i, r in reqs
+                        if float(r.get("ts") or 0) >= cutoff]
             if filter_text:
-                reqs = [r for r in reqs if _url_matches(r.get("url", ""), filter_text)]
+                reqs = [(i, r) for i, r in reqs
+                        if _url_matches(r.get("url", ""), filter_text)]
             if method:
-                reqs = [r for r in reqs if str(r.get("method", "")).upper() == method.upper()]
+                reqs = [(i, r) for i, r in reqs
+                        if str(r.get("method", "")).upper() == method.upper()]
             if resource_type:
-                reqs = [r for r in reqs
+                reqs = [(i, r) for i, r in reqs
                         if str(r.get("resource_type", "")).lower() == resource_type.lower()]
             if failed_only:
-                reqs = [r for r in reqs if r.get("failure") or r.get("status") == 0]
+                reqs = [(i, r) for i, r in reqs
+                        if r.get("failure") or r.get("status") == 0]
             if status:
-                reqs = [r for r in reqs if _status_matches(int(r.get("status") or 0), status)]
+                reqs = [(i, r) for i, r in reqs
+                        if _status_matches(int(r.get("status") or 0), status)]
             if not reqs:
                 return ToolResult("No matching network requests.")
             total = len(reqs)
-            counts = _status_counts(reqs)
+            counts = _status_counts([r for _, r in reqs])
             limit_n = max(1, min(int(limit or 200), 1000))
             reqs = reqs[-limit_n:]
             head = (
@@ -950,8 +973,8 @@ class BrowserObserveMixin:
                 f"4xx:{counts['4xx']} 5xx:{counts['5xx']} failed:{counts['failed']}"
             )
             lines = []
-            for r in reqs:
-                line = f"{r['method']} {r['url']} {r['status']}"
+            for idx, r in reqs:
+                line = f"[{idx}] {r['method']} {r['url']} {r['status']}"
                 if r.get("route_action"):
                     line += f" [route:{r['route_action']}]"
                 if r.get("failure"):

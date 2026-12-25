@@ -300,6 +300,23 @@ class TestEnhancedActionsPage(BrowserActionsTestBase):
         assert "chrome-extension://" not in result.output
         assert "extension request(s) hidden" in result.output
 
+    def test_requests_prints_raw_indices_for_request_detail(self):
+        """隐去扩展请求后列表编号仍与 request(index) 的缓冲下标一致。"""
+        from collections import deque
+        service = self._service()
+        page = MagicMock()
+        service._request_buffers[0] = deque([
+            {"method": "GET", "url": "https://example.com/a", "status": 200},
+            {"method": "GET", "url": "chrome-extension://abc/b.js", "status": 200},
+            {"method": "GET", "url": "https://example.com/c", "status": 200},
+        ])
+        result = self._run(service, "requests", page)
+        lines = [line for line in result.output.splitlines() if line.startswith("[")]
+        assert lines == [
+            "[0] GET https://example.com/a 200",
+            "[2] GET https://example.com/c 200",
+        ]
+
     # ─── frames / cookies ─────────────────────────────────────────
 
     def test_get_frames(self):
