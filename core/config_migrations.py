@@ -25,7 +25,7 @@ def _convert_legacy_model_spec(obj: dict) -> dict:
     spec = {k: v for k, v in obj.items() if k not in _LEGACY_MODEL_SPEC_EXCLUDE}
     spec["name"] = obj.get("name", "")
     spec["max_output_tokens"] = int(obj.get("max_tokens", 128000))
-    spec["max_context_tokens"] = int(obj.get("max_context_tokens", 200000))
+    spec["max_context_tokens"] = int(obj.get("max_context_tokens", 320000))
     if "multimodal" in obj:
         spec["input"] = ["text", "image"] if obj.get("multimodal") else ["text"]
     effort = obj.get("reasoning_effort", "")
