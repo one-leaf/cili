@@ -20,7 +20,7 @@ Fetch hot searches, daily briefings, gold/forex quotes and tech/open-source news
 
 Base URL: `https://60s.viki.moe/v2`. Free, no auth, covers hot searches + finance + weather + movie/music.
 
-**Encoding (verified 2026-09-18):** every endpoint returns **UTF-8 JSON** — always `r.content.decode('utf-8')`. On Windows, `print()`ing Chinese to the terminal looks garbled (console codepage cp936); that is purely a display artifact, not the data. Write output to a file and Read it, or `json.dumps(data, ensure_ascii=False)` into a file.
+**Encoding (verified 2026-09-18):** every endpoint returns **UTF-8 JSON** — always `r.content.decode('utf-8')`. On Windows, `print()`ing Chinese to the terminal looks garbled (console codepage cp936); that is purely a display artifact, not the data. Write output to a file under `$CILI_TMP/news/` (`.cili/tmp/news/`) and Read it, or `json.dumps(data, ensure_ascii=False)` into such a file; never write scratch JSON to the workspace root.
 
 **⚠️ Single-script rule:** always fetch AND format in the **same** `python` tool call. Each python call is a fresh `stdin` with no variable persistence — `results` defined in call 1 is gone in call 2.
 

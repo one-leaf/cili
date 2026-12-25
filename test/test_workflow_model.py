@@ -155,7 +155,7 @@ def test_reads_drop_placeholders():
         "reads": [
             "runs/{run_id}/report.md",
             "data/input.csv",
-            ".research/assets/<YYYY-MM-DD>.png",
+            "docs/research/assets/<YYYY-MM-DD>.png",
         ],
     }]))
     assert workflow.steps[0].reads == ["data/input.csv"]

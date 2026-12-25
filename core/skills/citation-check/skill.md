@@ -30,8 +30,8 @@ Base directory for this skill: `$SKILL_DIR`
 
 | 格式 | 要求 | 示例 |
 |---|---|---|
-| `.bib` | 支持 `@article` / `@book` / `@inproceedings` 等常见条目；读 `title`、`author`、`year`、`doi`、`journal` / `booktitle` | `paper/references.bib` |
-| `.csv` | 列名大小写不敏感：`title`、`authors`、`year`、`doi`、`venue` | `paper/references.csv` |
+| `.bib` | 支持 `@article` / `@book` / `@inproceedings` 等常见条目；读 `title`、`author`、`year`、`doi`、`journal` / `booktitle` | `docs/paper/references.bib` |
+| `.csv` | 列名大小写不敏感：`title`、`authors`、`year`、`doi`、`venue` | `docs/paper/references.csv` |
 | `.md` / `.txt` | 每行一条；有 DOI 时优先提取 DOI，否则把整行当标题 | 参考文献列表 |
 
 ## 运行
@@ -39,7 +39,7 @@ Base directory for this skill: `$SKILL_DIR`
 用 `bash` 执行（脚本首行注释有全部参数）：
 
 ```text
-python "$SKILL_DIR/scripts/citation_check.py" --input paper/references.bib --out-md paper/review/citation_report.md --out-json paper/review/citation_report.json --mailto 你的邮箱
+python "$SKILL_DIR/scripts/citation_check.py" --input docs/paper/references.bib --out-md docs/paper/review/citation_report.md --out-json docs/paper/review/citation_report.json --mailto 你的邮箱
 ```
 
 常用参数：
@@ -53,14 +53,14 @@ python "$SKILL_DIR/scripts/citation_check.py" --input paper/references.bib --out
 - `--offline <fixture.json>`：完全离线，用 fixture 里的记录做匹配；适合复现实验与测试。
 - `--strict`：有 `NOT_FOUND` 或 `MISMATCH` 时退出码 1，适合脚本化检查。
 
-输入与输出路径限定在当前工作区内；报告建议写 `paper/review/` 或 `review/`。
+输入与输出路径限定在当前工作区内；报告建议写 `docs/paper/review/` 或 `docs/review/`。
 
 不加 `--out-md` 时报告打印到 stdout；不加 `--out-json` 时不写 JSON。
 
 ## 格式初稿
 
 ```text
-python "$SKILL_DIR/scripts/citation_format.py" --input paper/references.bib --style apa7 --out paper/references_formatted.md
+python "$SKILL_DIR/scripts/citation_format.py" --input docs/paper/references.bib --style apa7 --out docs/paper/references_formatted.md
 ```
 
 支持 `apa7` / `gb7714` / `ieee` / `chicago` / `vancouver`。这是**格式化初稿 + 缺字段检查**，不是完整样式引擎；学校/期刊模板优先。输出末尾会列缺 title/year/venue 等警告。
@@ -68,7 +68,7 @@ python "$SKILL_DIR/scripts/citation_format.py" --input paper/references.bib --st
 ## 正文审计
 
 ```text
-python "$SKILL_DIR/scripts/manuscript_audit.py" --manuscript paper/draft.md --refs paper/references.bib --out-md paper/review/manuscript_audit.md --claims-out paper/review/claim_packet.json
+python "$SKILL_DIR/scripts/manuscript_audit.py" --manuscript docs/paper/draft.md --refs docs/paper/references.bib --out-md docs/paper/review/manuscript_audit.md --claims-out docs/paper/review/claim_packet.json
 ```
 
 检查：
@@ -98,8 +98,8 @@ python "$SKILL_DIR/scripts/manuscript_audit.py" --manuscript paper/draft.md --re
 
 ## 与其他技能的交接
 
-- 写论文时由 `academic-writing` 在定稿前调用；报告放在 `paper/review/`。
-- 做文献综述时由 `literature-review` 在综合完成后调用；报告放在 `review/`。
+- 写论文时由 `academic-writing` 在定稿前调用；报告放在 `docs/paper/review/`。
+- 做文献综述时由 `literature-review` 在综合完成后调用；报告放在 `docs/review/`。
 - 审稿或导师复核时，报告可作为附件；抽查可疑引用是主要用法。
 - 需要阅读 PDF 全文时用 `file-parsing` / `pdf`；需要 Word / PDF 报告排版时用 `word` / `pdf`。
 

@@ -2,7 +2,7 @@
 
 用法：
     python manuscript_audit.py --manuscript draft.md --refs refs.bib \
-        --out-md review/manuscript_audit.md --claims-out review/claim_packet.json
+        --out-md docs/review/manuscript_audit.md --claims-out docs/review/claim_packet.json
 
 只做确定性的抽取与交叉检查；claim 是否被文献支持，由模型/人读被引文献后判定。
 仅标准库；BibTeX 解析复用同目录 citation_check.py。

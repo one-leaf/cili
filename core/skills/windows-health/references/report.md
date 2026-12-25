@@ -54,6 +54,6 @@ Markdown rules:
 - **Escape pipe characters inside table cells**: probe output uses ` | ` as field separator and shell commands contain `|` — write `\|` in cells
 - Severity uses the **P0/P1/P2** labels; the 🟢🟡🔴 cleanup tiers stay as 安全 / 需确认 / 禁区 (or keep the emoji — Markdown has no PDF font constraint)
 - Each category section = a data table + a findings paragraph referencing threshold-table entries. **Measured values only; estimates must be labeled 估算**. WinSxS: logical size and reclaimable ceiling are two separate numbers, never merged. A clean category still gets its data table — the measured state is the evidence; drop a section only when its batch didn't run
-- Only write the report to disk (`workspace/系统体检报告-YYYY-MM-DD.md`) when the user explicitly asks for a copy — never unprompted
+- Only write the report to disk (`docs/reports/系统体检报告-YYYY-MM-DD.md`) when the user explicitly asks for a copy — never unprompted
 
 If the user only asked about one category (e.g. "看看启动项"), run only the matching batch(es), output only that category as chat text, and skip the full report.

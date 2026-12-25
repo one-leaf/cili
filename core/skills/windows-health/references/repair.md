@@ -35,7 +35,7 @@ For deletions, prefer the Recycle Bin or a quarantine dir (`$env:TEMP\_winops_qu
 The elevated process's stdout is unreachable — write results to disk and read them back:
 
 ```powershell
-# 1) write the commands into a temp ps1 (the script Out-Files its results to $log)
+# 1) write the commands into "$env:CILI_TMP\winops\repair.ps1" (the script Out-Files its results to $log under "$env:CILI_TMP\winops")
 # 2) launch elevated — tell the user IMMEDIATELY to click "Yes" on UAC; ~120s without confirmation = treated as refusal
 Start-Process powershell -Verb RunAs -Wait -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File',"`"$tmp`""
 # 3) read the log back

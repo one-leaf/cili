@@ -50,7 +50,7 @@ Base directory for this skill: `$SKILL_DIR`
 - 纳入与排除标准：例如“2015 年后”“实证研究优先”“排除纯综述”等。
 - 已有材料：导师给的文献、之前下载的 PDF、必须引用的作者。
 
-不确定的项写成“待定”，不要替用户拍板。把结果写入 `review/search_log.md`。
+不确定的项写成“待定”，不要替用户拍板。把结果写入 `docs/review/search_log.md`。
 
 ### 2. 检索式
 
@@ -63,7 +63,7 @@ Base directory for this skill: `$SKILL_DIR`
 ### 3. 检索（脚本）
 
 ```text
-python "$SKILL_DIR/scripts/literature_search.py" --query 研究主题 --query 同义词 --sources openalex,crossref,semantic_scholar,arxiv,pubmed --limit 50 --out-json review/search_results.json --out-csv review/search_results.csv --mailto 你的邮箱
+python "$SKILL_DIR/scripts/literature_search.py" --query 研究主题 --query 同义词 --sources openalex,crossref,semantic_scholar,arxiv,pubmed --limit 50 --out-json docs/review/search_results.json --out-csv docs/review/search_results.csv --mailto 你的邮箱
 ```
 
 - `--query` 可重复；每个 query 会在每个来源各查一次。
@@ -71,7 +71,7 @@ python "$SKILL_DIR/scripts/literature_search.py" --query 研究主题 --query �
 - `--mailto` 用于 OpenAlex / Crossref / PubMed 的礼貌池，建议填真实邮箱。
 - 脚本默认每个请求间隔 0.2 秒；批量检索时不要并行猛打。
 - `--verify` 对前 N 条做 DOI→Crossref 标题复核；`--verify-limit` 默认 20。
-- `--offline review/fixture.json` 用于复现实验：fixture 按来源保存原始响应，格式见脚本头部说明。
+- `--offline docs/review/fixture.json` 用于复现实验：fixture 按来源保存原始响应，格式见脚本头部说明。
 - 输入与输出路径限定在当前工作区内；大批量 PDF/检索结果交 `chunked-processing`。
 - 网络失败会写进 JSON 的 `errors` 并在命令行告警；不要把它当成“没搜到”。失败的来源要在检索日志里注明。
 
@@ -83,12 +83,12 @@ python "$SKILL_DIR/scripts/literature_search.py" --query 研究主题 --query �
 
 1. 按标题/摘要初筛，标 `include` / `exclude` / `maybe`，排除要写原因（主题不符、非实证、无法获取全文等）。
 2. 边界案例交给用户确认，不要静默纳入或排除。
-3. 把筛选计数、排除原因补进 `review/search_log.md`；需要过程透明时按 `$SKILL_DIR/references/prisma_informed.md` 记录。
+3. 把筛选计数、排除原因补进 `docs/review/search_log.md`；需要过程透明时按 `$SKILL_DIR/references/prisma_informed.md` 记录。
 4. 需要全文时按用户提供的 PDF 用 `file-parsing` 读取；大量 PDF 交 `chunked-processing` 分块阅读。本技能不下载付费全文。
 
 ### 5. 证据表
 
-按 `$SKILL_DIR/references/evidence_table.md` 建 `review/evidence_table.csv`。脚本输出的 CSV 已含标题、作者、年份、DOI、期刊、摘要、链接、来源；人工补充研究问题、方法、样本、主要发现、局限、与综述问题的关系、质量备注。
+按 `$SKILL_DIR/references/evidence_table.md` 建 `docs/review/evidence_table.csv`。脚本输出的 CSV 已含标题、作者、年份、DOI、期刊、摘要、链接、来源；人工补充研究问题、方法、样本、主要发现、局限、与综述问题的关系、质量备注。
 
 - 一行一篇；空值写“未报告”，不要留空让人猜。
 - 发现优先写作者原话的概括，并标页码/章节；不要把摘要当结论。
@@ -97,7 +97,7 @@ python "$SKILL_DIR/scripts/literature_search.py" --query 研究主题 --query �
 
 ### 6. 主题综合
 
-按 `$SKILL_DIR/references/synthesis.md` 写 `review/review.md`：
+按 `$SKILL_DIR/references/synthesis.md` 写 `docs/review/review.md`：
 
 1. 按主题分节，不按“一篇一段”罗列。
 2. 每节写清共识、分歧、方法差异；分歧要解释来源（样本、测量、年代、情境）。
@@ -113,20 +113,20 @@ python "$SKILL_DIR/scripts/literature_search.py" --query 研究主题 --query �
 
 ### 7. 引用核查
 
-调用 `citation-check` 核查 `review/review.md` 和证据表中的所有引用。`NOT_FOUND` / `MISMATCH` / `UNVERIFIABLE` 的条目要么修正，要么在交付说明里列出，不要留编造引用。
+调用 `citation-check` 核查 `docs/review/review.md` 和证据表中的所有引用。`NOT_FOUND` / `MISMATCH` / `UNVERIFIABLE` 的条目要么修正，要么在交付说明里列出，不要留编造引用。
 
 ### 8. 交付
 
-- 用 `send_user_file` 交付 `review/review.md`、`review/evidence_table.csv`、`review/search_log.md`；需要 Word/PDF 排版时交 `word` / `pdf`。
+- 用 `send_user_file` 交付 `docs/review/review.md`、`docs/review/evidence_table.csv`、`docs/review/search_log.md`；需要 Word/PDF 排版时交 `word` / `pdf`。
 - 回复中说明：检索了哪些库、时间范围、纳入多少篇、主要局限、未核实项。
 - 交付前自检：每个主张有引用或标“待补”；没有把摘要当全文结论；没有把相关性写成因果。
 
 ## 输出目录
 
-默认在工作区下建 `review/`：
+默认在工作区下建 `docs/review/`：
 
 ```text
-review/
+docs/review/
   search_log.md          检索式、来源、计数、排除原因
   search_results.json    脚本原始输出（records + errors）
   search_results.csv     给 Excel / 证据表用的扁平表
@@ -134,7 +134,7 @@ review/
   review.md              综述初稿
 ```
 
-同日多主题用 `review/YYYY-MM-DD-主题/`。
+同日多主题用 `docs/review/YYYY-MM-DD-主题/`。
 
 ## 失败处理
 

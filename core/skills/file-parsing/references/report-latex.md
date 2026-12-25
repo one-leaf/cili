@@ -38,13 +38,14 @@ When the user requests generating a report, document, or publication, **prioriti
 1. bash + python (heredoc or script file): Generate .tex file with proper structure
 2. latex tool: Compile .tex → PDF
 3. Handle errors (missing packages, compilation issues)
-4. Output: report.pdf
+4. Output: docs/reports/report.pdf
 ```
 
 ## LaTeX Report Template
 
 ```python
 # bash: python - <<'PY'  (generate LaTeX report)
+import os
 tex_content = r"""\documentclass[12pt,a4paper]{article}
 
 % Packages
@@ -137,15 +138,16 @@ def hello_world():
 \end{document}
 """
 
-with open('report.tex', 'w', encoding='utf-8') as f:
+os.makedirs('docs/reports', exist_ok=True)
+with open('docs/reports/report.tex', 'w', encoding='utf-8') as f:
     f.write(tex_content)
 
-print("LaTeX 文件已生成：report.tex")
+print("LaTeX 文件已生成：docs/reports/report.tex")
 ```
 
 ```bash
 # latex tool: Compile to PDF
-latex(action='compile', tex_file='report.tex')
+latex(action='compile', tex_file='docs/reports/report.tex')
 ```
 
 ## Chinese Document Support
@@ -176,7 +178,7 @@ bib_content = """
 }
 """
 
-with open('references.bib', 'w', encoding='utf-8') as f:
+with open('docs/reports/references.bib', 'w', encoding='utf-8') as f:  # same dir as the .tex so \bibliography{references} resolves
     f.write(bib_content)
 
 # Add to .tex file:
@@ -186,9 +188,9 @@ with open('references.bib', 'w', encoding='utf-8') as f:
 
 Compile sequence for BibTeX:
 ```bash
-latex(action='compile', tex_file='report.tex')
-latex(action='compile', tex_file='report.tex')  # Second pass for references
-latex(action='compile', tex_file='report.tex')  # Third pass for TOC
+latex(action='compile', tex_file='docs/reports/report.tex')
+latex(action='compile', tex_file='docs/reports/report.tex')  # Second pass for references
+latex(action='compile', tex_file='docs/reports/report.tex')  # Third pass for TOC
 ```
 
 ## Decision Flow

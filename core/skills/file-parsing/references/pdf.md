@@ -194,7 +194,7 @@ read(file_path="document.pdf", offset=2001, limit=2000)
 ```
 
 For documents parsed with Python via bash (e.g., PDF):
-1. First use `python - <<'PY' ... PY` (in `bash`) to extract full text and save as temp file
+1. First use `python - <<'PY' ... PY` (in `bash`) to extract full text and save as a temp file under `$CILI_TMP/`
 2. Then use read tool to read the temp file in segments
 
 ```python
@@ -204,7 +204,7 @@ doc = fitz.open("long_document.pdf")
 full_text = ""
 for page in doc:
     full_text += page.get_text()
-tmp_path = os.path.join(os.environ["TEMP"], "extracted.txt")
+tmp_path = os.path.join(os.environ["CILI_TMP"], "extracted.txt")  # .cili/tmp/, not the workspace root
 with open(tmp_path, "w", encoding="utf-8") as f:
     f.write(full_text)
 print(f"Extraction complete, {len(full_text)} characters")

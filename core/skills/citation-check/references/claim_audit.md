@@ -41,7 +41,7 @@
 
 ## 5. 输出
 
-在 `paper/review/manuscript_audit.md` 的 Claim 表里填：
+在 `docs/paper/review/manuscript_audit.md` 的 Claim 表里填：
 
 | # | 句子 | 引用 | 判定 | 证据 |
 |---|---|---|---|---|

@@ -8,7 +8,7 @@ roles: [master, worker, lite]
 
 Generate valid Mermaid diagram code from text descriptions. Output is wrapped in ` ```mermaid ` code blocks.
 
-Rendering depends on the current interface: the Web UI renders mermaid blocks as diagrams natively; chat-only interfaces (QQ, WeChat) show the raw code as plain text. When replying through a chat interface and the user needs an actual image, save the diagram source to the workspace (e.g. `diagram.mmd`) and deliver it with `send_user_file` (render it to `.svg`/`.png` first if a renderer is available), and do not rely on the code block being displayed graphically.
+Rendering depends on the current interface: the Web UI renders mermaid blocks as diagrams natively; chat-only interfaces (QQ, WeChat) show the raw code as plain text. When replying through a chat interface and the user needs an actual image, save the diagram source to `docs/diagrams/` (e.g. `docs/diagrams/diagram.mmd`; create the directory if needed) and deliver it with `send_user_file` (render it to `.svg`/`.png` first if a renderer is available), and do not rely on the code block being displayed graphically.
 
 **Routing.** Use Mermaid for quick structural sketches that render inline: flowchart, sequence, state, ER, mindmap, timeline, journey. When the diagram is a finished deliverable — presentation, brand style, editorial layout, or data charts (bar, line, scatter, heatmap, Gantt, Sankey, waterfall) — use the `diagram-design` skill; for LaTeX/publication figures use `tikz`.
 

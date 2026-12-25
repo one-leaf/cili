@@ -1,6 +1,6 @@
 # 审稿意见回复信
 
-> 用法：复制到 `paper/review/response.md`。每条意见保留原文，回应要具体到修改位置与修改后文本。
+> 用法：复制到 `docs/paper/review/response.md`。每条意见保留原文，回应要具体到修改位置与修改后文本。
 
 ## 信头
 

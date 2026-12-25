@@ -240,6 +240,7 @@ def render_agents_md(
         "- 不要自动执行 git commit / push。",
         "- 工具参数用工作区相对路径；不要用 `../` 跳出工作区。",
         "- 临时文件放 `.cili/tmp/`。",
+        "- 成品文档放 `docs/<类型>/`（如 `docs/research/`、`docs/paper/`、`docs/review/`、`docs/diagrams/`、`docs/reports/`），不要散放在根目录。",
     ]
 
     if section_body is not None:

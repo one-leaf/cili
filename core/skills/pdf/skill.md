@@ -48,9 +48,9 @@ for page in doc:                      # process page by page to avoid loading ev
 ```
 
 - Metadata/page count: `doc.page_count`, `doc.metadata`.
-- Long documents: write the full text to a temp file, then read it in segments (see file-parsing §22).
-- Quick plain text: CLI `pdftotext -layout f.pdf out.txt`.
-- Render pages to images: `fitz` `page.get_pixmap()` or CLI `pdftoppm -jpeg -r 150 f.pdf page`.
+- Long documents: write the full text to a temp file under `.cili/tmp/pdf/`, then read it in segments (see file-parsing §22).
+- Quick plain text: CLI `pdftotext -layout f.pdf .cili/tmp/pdf/out.txt`.
+- Render pages to images: `fitz` `page.get_pixmap()` or CLI `pdftoppm -jpeg -r 150 f.pdf .cili/tmp/pdf/page`.
 
 ## Table Extraction
 
@@ -72,7 +72,9 @@ For complex tables or no text layer, hand off to the `pdf2markdown` tool (strong
 
 ## Creating PDFs
 
-**Formal reports/papers/formulas → `latex` tool**: write a `.tex` (Chinese uses `ctexart`; compile with `xelatex`) → `latex(action='compile', tex_file='report.tex')`. TOC/references need multiple compile passes. See the template in file-parsing §25.
+**Formal reports/papers/formulas → `latex` tool**: write a `.tex` under `docs/` (e.g. `docs/reports/report.tex`; Chinese uses `ctexart`; compile with `xelatex`) → `latex(action='compile', tex_file='docs/reports/report.tex')`. TOC/references need multiple compile passes. See the template in file-parsing §25.
+
+Output location: write the final file to the user-specified path; if none, write under `docs/` (e.g. `docs/out.pdf`), never the workspace root. Intermediates go to `.cili/tmp/pdf/`.
 
 **Programmatic simple PDFs → `reportlab`**:
 
@@ -81,7 +83,9 @@ from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import getSampleStyleSheet
 
-doc = SimpleDocTemplate('out.pdf', pagesize=A4)
+import os
+os.makedirs('docs', exist_ok=True)
+doc = SimpleDocTemplate('docs/out.pdf', pagesize=A4)   # user-specified path wins; never the workspace root
 styles = getSampleStyleSheet()
 story = [Paragraph('标题', styles['Title']), Spacer(1, 12),
          Paragraph('正文…', styles['Normal'])]

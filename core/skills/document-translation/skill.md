@@ -100,7 +100,7 @@ Mark the final todo item `completed` and report the output path.
 
 ## Key Rules
 
-1. Temp files live under `$CILI_TMP/{task_id}/`; only the final output goes to the user's path.
+1. Temp files live under `$CILI_TMP/{task_id}/`; only the final output goes to the user's path (if the user gave none, write it under `docs/`, never the workspace root).
 2. **Batch, don't spawn per block** — delegate each ~40-block batch to one Lite sub-agent that loops internally. Never launch one sub-agent per block; it burns the master's tool-call budget.
 3. Blocks are translated by sub-agents — never translate them inline in your own context.
 4. Never hardcode file content into Python string literals — read and write files.

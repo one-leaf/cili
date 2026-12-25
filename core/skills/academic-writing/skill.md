@@ -35,33 +35,33 @@ Base directory for this skill: `$SKILL_DIR`
 
 ### 1. intake — 收集信息
 
-先读工作区 `AGENTS.md` 确认输出目录；没有约定时用 `paper/`。用 `ask_user` 一次问清（最多 6 项）：论文类型（课程/学位/期刊会议/开题/研究计划或保研）、学科与题目、语言/篇幅/截止时间、目标学校或期刊及其模板、已有材料（笔记/数据/文献/导师意见）、风格样本。用户说“先给初稿”时按已给信息声明假设后继续。
+先读工作区 `AGENTS.md` 确认输出目录；没有约定时用 `docs/paper/`。用 `ask_user` 一次问清（最多 6 项）：论文类型（课程/学位/期刊会议/开题/研究计划或保研）、学科与题目、语言/篇幅/截止时间、目标学校或期刊及其模板、已有材料（笔记/数据/文献/导师意见）、风格样本。用户说“先给初稿”时按已给信息声明假设后继续。
 
 ### 2. plan — 研究设计
 
-写 `paper/plan.md`，一页内：研究问题（1–3 个，可回答）、贡献点（新数据/方法/解释/应用至少一项）、论证路线（主张 → 证据 → 反驳 → 限定）、证据现状、范围与非目标、主要风险、术语表。
+写 `docs/paper/plan.md`，一页内：研究问题（1–3 个，可回答）、贡献点（新数据/方法/解释/应用至少一项）、论证路线（主张 → 证据 → 反驳 → 限定）、证据现状、范围与非目标、主要风险、术语表。
 
 ### 3. outline — 章节结构
 
-用 `$SKILL_DIR/templates/outline.md` 生成 `paper/outline.md`。每节写清目的、核心主张、证据、引用缺口、字数预算、状态；结构模式按论文类型从 `$SKILL_DIR/references/structure.md` 选。
+用 `$SKILL_DIR/templates/outline.md` 生成 `docs/paper/outline.md`。每节写清目的、核心主张、证据、引用缺口、字数预算、状态；结构模式按论文类型从 `$SKILL_DIR/references/structure.md` 选。
 
 用 `ask_user` 请用户确认提纲；未确认不进入 draft。确认后把变更记回 outline。
 
 ### 4. draft — 逐节写作
 
-写 `paper/draft.md`，一次一节，按 outline 的字数预算控制。
+写 `docs/paper/draft.md`，一次一节，按 outline 的字数预算控制。
 
 - 每节先写 topic sentence 和证据清单，再展开；写完对照 `$SKILL_DIR/references/writing_quality.md` 自检。
 - 长节（>1500 字）或连续多节交 `agent` 委派 worker。任务必须带：类型与语言、本节目的与主张、材料与引用、字数预算、术语表、禁止编造与 `[待补]` 规则、输出格式。worker 看不到本技能，约束要写全。
-- 术语首次出现给英文；术语表维护在 `paper/plan.md`；未核实的引用不进正文，写 `[待补：主题]`。
+- 术语首次出现给英文；术语表维护在 `docs/paper/plan.md`；未核实的引用不进正文，写 `[待补：主题]`。
 
 ### 5. self-review — 自检
 
-按 `$SKILL_DIR/references/writing_quality.md` 和 `$SKILL_DIR/references/integrity.md` 检查，结果写 `paper/review/self-review.md`：每节是否回答 outline；每个主张是否有证据或 `[待补]`；论证是否跳跃、循环、以偏概全；术语、时态、人称是否一致；摘要是否含目的/方法/结果/结论；正文引用与文末条目是否对应；AI 使用是否需披露。
+按 `$SKILL_DIR/references/writing_quality.md` 和 `$SKILL_DIR/references/integrity.md` 检查，结果写 `docs/paper/review/self-review.md`：每节是否回答 outline；每个主张是否有证据或 `[待补]`；论证是否跳跃、循环、以偏概全；术语、时态、人称是否一致；摘要是否含目的/方法/结果/结论；正文引用与文末条目是否对应；AI 使用是否需披露。
 
 ### 6. citation — 引用核查
 
-调用 `citation-check` 技能核查 `paper/references.bib` 或参考文献列表，按 `FOUND` / `NOT_FOUND` / `MISMATCH` / `UNVERIFIABLE` 处理：`MISMATCH` 按报告修正元数据；`NOT_FOUND` / `UNVERIFIABLE` 不猜、不删，列给用户确认。只核查存在性与元数据，不判断观点。
+调用 `citation-check` 技能核查 `docs/paper/references.bib` 或参考文献列表，按 `FOUND` / `NOT_FOUND` / `MISMATCH` / `UNVERIFIABLE` 处理：`MISMATCH` 按报告修正元数据；`NOT_FOUND` / `UNVERIFIABLE` 不猜、不删，列给用户确认。只核查存在性与元数据，不判断观点。
 
 ### 7. format — 排版与图
 

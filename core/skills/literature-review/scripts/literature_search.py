@@ -6,7 +6,7 @@
 
 用法：
     python literature_search.py --query "文献综述" --sources openalex,crossref \
-        --limit 20 --out-json review/search.json --out-csv review/search.csv
+        --limit 20 --out-json docs/review/search.json --out-csv docs/review/search.csv
 
 离线 fixture（--offline）按来源保存原始响应：
     {"sources": {

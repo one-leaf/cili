@@ -47,20 +47,23 @@ for t in doc.tables:
 ```
 
 - TOC/heading levels: check `p.style.name` (`Heading 1`/`Heading 2`…).
-- Long documents: avoid printing everything at once; read in segments, and for oversized content write to a temp file and read it in chunks (see file-parsing skill).
+- Long documents: avoid printing everything at once; read in segments, and for oversized content write to a temp file under `.cili/tmp/word/` and read it in chunks (see file-parsing skill).
+- Output location: write the final file to the user-specified path; if none, write under `docs/` (e.g. `docs/<name>.docx`), never the workspace root. Intermediates go to `.cili/tmp/word/`.
 
 ## Creating
 
 Append piece by piece with the core API:
 
 ```python
+import os
 from docx import Document
 doc = Document()
 doc.add_heading('标题', level=1)      # use built-in Heading styles so TOC/outline work
 doc.add_paragraph('正文', style='List Bullet')  # use list styles, not hand-typed "•"
 t = doc.add_table(rows=2, cols=3, style='Table Grid')
 t.cell(0, 0).text = 'A1'
-doc.save('out.docx')
+os.makedirs('docs', exist_ok=True)
+doc.save('docs/out.docx')   # user-specified path wins; never the workspace root
 ```
 
 **Points**:

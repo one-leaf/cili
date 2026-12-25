@@ -63,6 +63,11 @@ python scripts/print.py figure.html figure-a4.pdf --paper A4
 If it reports `cili Web 服务未运行`, start cili first; assets are never read
 from `file://`.
 
+**Where files go.** Put the figure project (`build.js`, sources, `shots/`) in
+`docs/diagrams/<slug>/` — never at the workspace root. The final standalone
+HTML is the deliverable: write it to `docs/diagrams/<name>.html` (create the
+directory if needed).
+
 ## build.js contract
 
 ```js

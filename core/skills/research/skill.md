@@ -46,7 +46,7 @@ Execution flow:
 2. Targeted source discovery (lock onto Tier 0 entry points)
 3. Item-by-item verification and extraction (quote original text, record source URL)
 4. Conflict check (are there conflicting official pages?)
-5. Generate Markdown report (write to .research/ directory)
+5. Generate Markdown report (write to docs/research/ directory)
 
 Output format:
 - Filename: YYYY-MM-DD-<topic>.md
@@ -135,7 +135,7 @@ Upon receiving the research task, the Worker must execute the following flow:
   > ⚠️ **Source Conflict Warning**: OpenAI's official pricing page shows $20/month, but the API Changelog on the same date shows $25/month. Both are official domains and cannot be reconciled — both sides are presented here in parallel.
 
 ### Step 5: Generate Markdown Report
-- Write the research results to an existing `docs/`, `notes/`, or `.research/` directory in the repository. If no convention exists, create `.research/` by default and inform the user of the file path.
+- Write the research results to `docs/research/` in the workspace (create the directory if it does not exist) and inform the user of the file path.
 - Filename format: `YYYY-MM-DD-<research-topic>.md` (e.g. `2026-08-29-openai-o1-context-window.md`).
 
 ---

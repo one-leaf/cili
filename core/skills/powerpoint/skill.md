@@ -51,6 +51,7 @@ Speaker notes: `slide.notes_slide.notes_text_frame.text`. Charts are graphic obj
 ## Creating & Editing
 
 ```python
+import os
 from pptx import Presentation
 prs = Presentation()                 # 4:3 by default; prs.slide_width/height adjust to 16:9
 layout = prs.slide_layouts[1]        # pick a layout (title + content)
@@ -59,10 +60,12 @@ slide.shapes.title.text = '标题'
 box = slide.shapes.add_textbox(..., top=...); box.text_frame.text = '正文'
 slide.shapes.add_table(rows, cols, l, t, w, h)
 slide.shapes.add_picture('img.png', left, top, width=...)
-prs.save('out.pptx')
+os.makedirs('docs', exist_ok=True)
+prs.save('docs/out.pptx')   # user-specified path wins; never the workspace root
 ```
 
 **Points**:
+- Output location: write the final file to the user-specified path; if none, write under `docs/` (e.g. `docs/out.pptx`), never the workspace root. Intermediates go to `.cili/tmp/powerpoint/`.
 - Coordinates/sizes are in EMU (914400 = 1 inch); boxes that are too large or overlapping are top items for the visual check.
 - Text-box padding misaligns text with shape edges → set `margin: 0` or offset the shape to compensate.
 - Template edits: locate each shape (by `shape.name` or a text anchor), change only the target text/image, don't rebuild the layout.
@@ -84,12 +87,12 @@ prs.save('out.pptx')
 
 ## Visual Check Loop (required before delivery)
 
-1. **Render**: call `office2pdf` to export the PDF, then `pdftoppm -jpeg -r 150 out.pdf slide` to render images.
+1. **Render**: call `office2pdf` to export the PDF, then `pdftoppm -jpeg -r 150 docs/out.pdf .cili/tmp/powerpoint/slide` to render images under `.cili/tmp/powerpoint/`.
 2. **Self-check**: use `read` on each one, checking overlapping elements, overflow/truncated text, spacing <0.3", insufficient margins, inconsistent alignment, low contrast, residual placeholders.
 3. **Subagent review**: before delivery, delegate a worker via `agent` for a fresh-eyes visual check (give it image paths and expected content); a subagent without prior assumptions spots problems more easily.
 4. **Fix → re-verify**: after fixing, re-render the affected slides and check again — one fix often causes another issue. Not done until at least one fix-verify round completes.
 
-**Placeholder-residue check**: `python -m markitdown out.pptx | grep -iE "xxxx|lorem|ipsum|占位"` — fix any hits first.
+**Placeholder-residue check**: `python -m markitdown docs/out.pptx | grep -iE "xxxx|lorem|ipsum|占位"` — fix any hits first.
 
 ## Legacy .ppt: Convert to .pptx First
 

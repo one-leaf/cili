@@ -16,7 +16,7 @@
 
 ## 2. 修改计划
 
-- 每条意见对应一个或多个修改动作，写进 `paper/review/revision-plan.md`。
+- 每条意见对应一个或多个修改动作，写进 `docs/paper/review/revision-plan.md`。
 - 需要新数据/新实验的，先确认可行性和时间；做不到就如实说明并给替代方案。
 - 结构大改时先改 outline，再改正文，避免局部修补导致前后不一致。
 - 每轮修改后重新跑 self-review 和 citation。

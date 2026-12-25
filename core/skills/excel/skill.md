@@ -46,6 +46,7 @@ sheets = pd.read_excel('f.xlsx', sheet_name=None)  # all sheets → dict
 df.head(); df.info(); df.describe()
 ```
 
+- Output location: write the final file to the user-specified path; if none, write under `docs/` (e.g. `docs/out.xlsx`), never the workspace root. Intermediates go to `.cili/tmp/excel/`.
 - Be explicit about types: `dtype={'id': str}`, dates `parse_dates=['col']`, to avoid leading zeros/dates being inferred wrong.
 - Large files: `usecols` to read only needed columns, or `read_only=True`.
 - Very large CSVs use `chunksize=100000` chunked processing.
@@ -53,19 +54,21 @@ df.head(); df.info(); df.describe()
 ## Creating & Editing
 
 ```python
+import os
 from openpyxl import Workbook, load_workbook
 wb = Workbook(); ws = wb.active
 ws['A1'] = '标题'
 ws.append(['行', '数据'])
 ws['B10'] = '=SUM(B2:B9)'          # formulas first
 ws.column_dimensions['A'].width = 20
-wb.save('out.xlsx')
+os.makedirs('docs', exist_ok=True)
+wb.save('docs/out.xlsx')   # user-specified path wins; never the workspace root
 
 wb2 = load_workbook('existing.xlsx')   # editing existing: formulas, styles, merges all preserved
 ws2 = wb2['Sheet1']; ws2['A1'] = '新值'
 ws2.insert_rows(2); ws2.delete_cols(3)
 wb2.create_sheet('NewSheet')
-wb2.save('modified.xlsx')
+wb2.save('docs/modified.xlsx')
 ```
 
 **Points**:

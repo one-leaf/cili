@@ -83,7 +83,7 @@ Generate publication-quality scientific diagrams in LaTeX using TikZ. Output is 
 
 ## Output Rules
 
-1. Always produce complete compilable `.tex` files
+1. Always produce complete compilable `.tex` files; write them under `docs/diagrams/` (create it if needed), not the workspace root; scratch compile output goes to `.cili/tmp/tikz/`
 2. Use `standalone` document class for exportable figures
 3. Include all required `\usetikzlibrary` commands
 4. Use Chinese labels when user writes in Chinese
