@@ -384,44 +384,44 @@ class TestSessionBindingLifecycle:
     def test_restore_from_baseline_on_construct_and_attach(self, tmp_path):
         sessions_dir = tmp_path / "sessions"
         store = SessionStore.create_new_session(sessions_dir, "src")
-        # 预置一条表明 todo_write 已激活的基线
+        # 预置一条表明 temp 已激活的基线
         state = {
             "system": ["SYS"],
-            "tools": [_schema("bash"), _schema("todo_write")],
+            "tools": [_schema("bash"), _schema("temp")],
             "user_blocks": [],
         }
         store.append_baseline_record(baseline.make_record(state, {}))
-        runner, _ = _make_master(tmp_path, session=store, tools=["bash", "todo_write"])
+        runner, _ = _make_master(tmp_path, session=store, tools=["bash", "temp"])
 
-        assert "todo_write" in {s["name"] for s in runner.tool_schemas}
-        assert "todo_write" not in runner._deferred_names
+        assert "temp" in {s["name"] for s in runner.tool_schemas}
+        assert "temp" not in runner._deferred_names
 
         # attach 无基线新会话：旧激活清空，可见性重算无残留
         fresh = SessionStore.create_new_session(sessions_dir, "fresh")
         runner.attach_session(fresh)
         assert runner._activated_names == set()
         assert runner._last_baseline_record is None
-        assert "todo_write" not in {s["name"] for s in runner.tool_schemas}
-        assert "todo_write" in runner._deferred_names
+        assert "temp" not in {s["name"] for s in runner.tool_schemas}
+        assert "temp" in runner._deferred_names
 
         # 切回带基线的会话：恢复激活
         runner.attach_session(store)
-        assert "todo_write" in runner._activated_names
-        assert "todo_write" in {s["name"] for s in runner.tool_schemas}
+        assert "temp" in runner._activated_names
+        assert "temp" in {s["name"] for s in runner.tool_schemas}
 
     def test_activate_then_new_baseline_appends(self, tmp_path):
-        runner, session = _make_master(tmp_path, tools=["bash", "todo_write"])
+        runner, session = _make_master(tmp_path, tools=["bash", "temp"])
         rec1 = runner.ensure_baseline_record()
-        assert "todo_write" not in {s["name"] for s in runner.tool_schemas}
-        assert "todo_write" in runner._deferred_names
+        assert "temp" not in {s["name"] for s in runner.tool_schemas}
+        assert "temp" in runner._deferred_names
 
-        runner._activate_tools(["todo_write"])
-        assert "todo_write" in {s["name"] for s in runner.tool_schemas}
-        assert "todo_write" not in runner._deferred_names
+        runner._activate_tools(["temp"])
+        assert "temp" in {s["name"] for s in runner.tool_schemas}
+        assert "temp" not in runner._deferred_names
 
         rec2 = runner.ensure_baseline_record()
         assert rec2["id"] != rec1["id"]
-        assert "todo_write" in baseline.active_names_from_state(rec2["state"])
+        assert "temp" in baseline.active_names_from_state(rec2["state"])
         lines = (session.session_dir / "baseline.jsonl").read_text(encoding="utf-8").splitlines()
         assert len(lines) == 2
 
@@ -439,24 +439,24 @@ class TestSessionBindingLifecycle:
         assert runner._pending_usage_anchor is None
 
     def test_clear_then_bind_removes_activation(self, tmp_path):
-        runner, session = _make_master(tmp_path, tools=["bash", "todo_write"])
-        runner._activate_tools(["todo_write"])
-        assert "todo_write" in {s["name"] for s in runner.tool_schemas}
+        runner, session = _make_master(tmp_path, tools=["bash", "temp"])
+        runner._activate_tools(["temp"])
+        assert "temp" in {s["name"] for s in runner.tool_schemas}
         session.clear()
         runner._bind_session_runtime()
         assert runner._activated_names == set()
-        assert "todo_write" not in {s["name"] for s in runner.tool_schemas}
+        assert "temp" not in {s["name"] for s in runner.tool_schemas}
 
     def test_fork_snapshot_copies_baseline_and_restores_activation(self, tmp_path):
-        runner, session = _make_master(tmp_path, tools=["bash", "todo_write"])
-        runner._activate_tools(["todo_write"])
+        runner, session = _make_master(tmp_path, tools=["bash", "temp"])
+        runner._activate_tools(["temp"])
         runner.ensure_baseline_record()
         runner.add_message("user", "hello")
         runner.add_message("assistant", "world")
         runner.session.save(force=True)
 
         with patch("core.session.session_runner.create_tools",
-                   side_effect=_fake_tools(["bash", "todo_write"])), \
+                   side_effect=_fake_tools(["bash", "temp"])), \
              patch("core.session.session_runner.create_llm_client",
                    return_value=MagicMock()):
             result = runner.fork_session(label="branch")
@@ -466,7 +466,7 @@ class TestSessionBindingLifecycle:
         assert (loaded.session_dir / "baseline.jsonl").exists()
         last = loaded.last_baseline_record()
         assert baseline.is_valid_record(last)
-        assert "todo_write" in baseline.active_names_from_state(last["state"])
+        assert "temp" in baseline.active_names_from_state(last["state"])
 
     def test_prepare_messages_resolves_record_readonly(self, tmp_path):
         runner, session = _make_master(tmp_path)

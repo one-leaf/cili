@@ -45,7 +45,8 @@ class TestDeferredToolSplit:
         role_cfg = load_role("master")
         residents = {
             "read", "write", "edit", "bash", "glob", "grep", "agent", "skill",
-            "memory", "tool_search", "ask_user", "send_user_file",
+            "memory", "todo_write", "read_tool_result", "tool_search", "ask_user",
+            "send_user_file",
         }
         assert set(role_cfg.deferred_tools) == set(role_cfg.tools) - residents
         assert "browser_navigate" in role_cfg.deferred_tools
@@ -414,11 +415,11 @@ class TestWorkerLiteDeferred:
     """worker 有 deferred_tools（非交互工具可延迟加载），lite 无。"""
 
     def test_worker_deferred_tools(self):
-        """worker 的 deferred_tools 为除核心 10 个（含 memory）外的全部工具。"""
+        """worker 的 deferred_tools 为除核心 12 个（含 memory、todo_write、read_tool_result）外的全部工具。"""
         role_cfg = load_role("worker")
         residents = {
             "read", "write", "edit", "bash", "glob", "grep", "agent", "skill",
-            "memory", "tool_search",
+            "memory", "todo_write", "read_tool_result", "tool_search",
         }
         assert set(role_cfg.deferred_tools) == set(role_cfg.tools) - residents
         assert "memory" not in role_cfg.deferred_tools
