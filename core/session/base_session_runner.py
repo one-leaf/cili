@@ -304,7 +304,8 @@ class BaseSessionRunner:
                             pending_tool_use_id: str = "",
                             system_prompt: str | list[str] | None = None,
                             messages_snapshot: list[dict] | None = None,
-                            image_state: dict | None = None) -> str:
+                            image_state: dict | None = None,
+                            max_tokens: int | None = None) -> str:
         """Use LLM to summarize messages with cache-aware prefix sharing (delegated to TurnExecutor)."""
         return self.executor._summarize_messages(
             split_idx=split_idx,
@@ -313,6 +314,7 @@ class BaseSessionRunner:
             system_prompt=system_prompt,
             messages_snapshot=messages_snapshot,
             image_state=image_state,
+            max_tokens=max_tokens,
         )
 
     def summarize_for_handoff(self, next_steps: str, reason: str = "",

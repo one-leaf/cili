@@ -92,6 +92,8 @@ FULL_COMPACT_TOKEN_RATIO = 0.80
 IMAGE_DEMOTE_RATIO = 0.80
 CONTEXT_FORCE_COMPACT_RATIO = 1.00
 SUBAGENT_WRAPUP_RATIO = 0.90
+# 强制压缩失败后隔几轮再试（失败不锁死整回合；同一回合内避免每轮都调一次摘要）
+FORCE_COMPACT_RETRY_GAP = 3
 # 完整压缩后保留的原文上限（默认读 context.keep_tokens）
 COMPACT_KEEP_MAX_TOKENS = 32000
 # L3 应急降级请求体阈值：仅 full 模式生效（current_turn 由请求级图片预算负责）
@@ -162,6 +164,8 @@ class TurnExecutor:
         # 本轮已广播过 tool_use 的 tool_use_id：权限判定放行后会原地重执行同一
         # 调用，不能再次 on_tool_call（否则前端重复画调用卡、IM 端重复计数）
         self._announced_tool_ids: set[str] = set()
+        # 强制压缩失败后的下次可重试迭代号（见 _enforce_context_pressure）
+        self._force_compact_retry_at: int = 0
 
     # ========== 输出（收口 sink 调用点） ==========
     #
@@ -1071,7 +1075,8 @@ class TurnExecutor:
         - 80%–100%：只记录「待用户发言压缩」（每回合一次），不在回合中压缩，
           也不注入任何模型可见消息；
         - ≥100%：立即强制 full compact，使用标准 20k 尾巴切分，允许压缩当前回合
-          的早期消息；失败只记录日志，不注入收尾提示。
+          的早期消息；失败只记录日志、不注入收尾提示，隔 FORCE_COMPACT_RETRY_GAP
+          轮再试（不锁死整回合）。
 
         常规 80% 压缩仍由 maybe_full_compact_for_user_input 在用户新输入前执行。
         """
@@ -1097,14 +1102,16 @@ class TurnExecutor:
                 add_system_event(
                     self.runner,
                     f"[context] 估算上下文已用 {tokens:,} / {max_tokens:,}（{ratio:.0%}）。\n"
-                    "下一轮用户输入前会压缩历史；请把关键状态写入文件，"
-                    "或先给出阶段总结，避免细节被摘要丢失。",
+                    "下一轮用户输入前会压缩历史；若本回合内达到 100% 也会立即压缩。"
+                    "请把关键状态写入文件，或先给出阶段总结，避免细节被摘要丢失。",
                     {"context_warning": True},
                 )
             return False
 
         if self.ctx.force_compact_failed:
-            return False
+            # 失败后隔几轮再试：每轮都调摘要会反复失败、白等一次请求。
+            if self.ctx.turn_iterations < self._force_compact_retry_at:
+                return False
 
         _, user_text = self._last_user_input_message()
         instruction = self._SUMMARY_INSTRUCTION_TEMPLATE.format(split_idx=0)
@@ -1122,6 +1129,7 @@ class TurnExecutor:
             )
         except Exception as e:  # noqa: BLE001 —— 压缩失败不阻断本轮
             self.ctx.force_compact_failed = True
+            self._force_compact_retry_at = self.ctx.turn_iterations + FORCE_COMPACT_RETRY_GAP
             logger.warning(f"[上下文] 强制压缩失败: {e}")
             return False
         if after < before:
@@ -1130,6 +1138,7 @@ class TurnExecutor:
             self.runner.cache_state.on_compression(2)
             return True
         self.ctx.force_compact_failed = True
+        self._force_compact_retry_at = self.ctx.turn_iterations + FORCE_COMPACT_RETRY_GAP
         logger.warning("[上下文] 强制压缩未生效（消息不足或摘要失败）")
         return False
 
@@ -1237,6 +1246,7 @@ class TurnExecutor:
         system_prompt: str | list[str] | None = None,
         messages_snapshot: list[dict] | None = None,
         image_state: dict | None = None,
+        max_tokens: int | None = None,
     ) -> str:
         """Cache-aware 摘要（委托 compaction 提供者）。"""
         return compaction.summarize_messages(
@@ -1247,6 +1257,7 @@ class TurnExecutor:
             system_prompt=system_prompt,
             messages_snapshot=messages_snapshot,
             image_state=image_state,
+            max_tokens=max_tokens,
         )
 
     @staticmethod

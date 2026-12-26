@@ -270,13 +270,27 @@ class PermissionResolver:
         # 纯 Python 调用快速路径（与原 python 工具 script_intent 行为一致）：
         # 无 shell 级 Python 证据、无越界目标时，ai 不再白等一次判定；
         # strict/ask 仍出卡；内置技能脚本（core/skills）视为应用代码直接放行。
-        if script_analysis is not None and getattr(script_analysis, "pure", False):
+        # 前导 cd 到工作区外时（cwd_outside）按 outside.read 裁决：只有 allow 才走快速路径，
+        # 其余退回常规判定（与读目标越界同口径）。
+        if (
+            script_analysis is not None
+            and getattr(script_analysis, "pure", False)
+            and (
+                not getattr(script_analysis, "cwd_outside", False)
+                or self.config.outside.read == "allow"
+            )
+        ):
             if getattr(script_analysis, "trusted_skill", False) and not findings:
                 return PermissionVerdict("allow", "内置技能脚本")
             if not findings and self.config.default_mode == "ask":
                 return self._mode_or_judge("ask", "默认策略：人工询问")
             if not findings:
-                return PermissionVerdict("allow", "Python 静态检查通过")
+                reason = (
+                    "Python 静态检查通过（工作区外 cd）"
+                    if getattr(script_analysis, "cwd_outside", False)
+                    else "Python 静态检查通过"
+                )
+                return PermissionVerdict("allow", reason)
             # 有证据：走常规判定（ai 判定器 / ask 出卡）
 
         # 默认策略

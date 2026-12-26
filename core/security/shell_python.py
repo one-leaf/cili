@@ -8,9 +8,10 @@ bash/pwsh 是唯一的 Python 执行入口；本模块从命令文本中识别 `
 - ``sanitized_command``：把 Python 载荷（``-c`` 代码、here-doc 体）替换为
   空占位后的命令文本，供 shell 级扫描器（findings / targets / 只读判定）
   使用，避免 Python 源码里的 ``eval``、``# rm -rf /`` 等误触发 shell 证据；
-- ``pure`` / ``trusted_skill``：是否「单个可解析的 Python 调用」（允许前导
-  ``cd <工作区内目录> &&`` 与尾部只读管道 ``| head`` 等），以及是否内置技能
-  脚本（``core/skills`` 下随应用分发的只读脚本，免审批）。
+- ``pure`` / ``trusted_skill``：是否「单个可解析的 Python 调用」（允许前后
+  夹只读命令，如 ``cd <目录> &&``、``stat ...;``、尾部只读管道 ``| head``；
+  ``cd`` 到工作区外时 ``cwd_outside=True``，由裁决层按 ``outside.read`` 决定），
+  以及是否内置技能脚本（``core/skills`` 下随应用分发的只读脚本，免审批）。
 
 解析不到的形式（``-m`` 模块、管道喂 stdin、变量路径、``bash -c "python ..."``、
 ``env`` 之外的包装等）标为 ``unresolved``：不额外加证据/目标，沿用 shell 的
@@ -58,6 +59,8 @@ class ShellPythonAnalysis:
     findings: list[dict] = field(default_factory=list)
     read_targets: list = field(default_factory=list)
     pure: bool = False
+    # pure 但 Python 进程的 cwd 在工作区外（前导 cd 出去）：裁决层按 outside.read 决定
+    cwd_outside: bool = False
     trusted_skill: bool = False
     gated: bool = False
     code_display: str = ""
@@ -319,7 +322,9 @@ def analyze_shell_python(command: str, mode: str, cwd: str, initial_dir: str) ->
     from core.security.shell_targets import (
         _CD_CMDS,
         _CD_RESTORE,
+        _SHELL_LEAD_WORDS,
         _cd_target,
+        _strip_lead_words,
         normalize_shell_path,
     )
 
@@ -331,7 +336,6 @@ def analyze_shell_python(command: str, mode: str, cwd: str, initial_dir: str) ->
     cur = os.path.abspath(initial_dir or cwd)
     cwd_unknown = False
     python_segments: set[int] = set()
-    cd_segments: set[int] = set()
     python_indices: list[int] = []
     sanitized_parts: list[str] = []
     invocations: list[PythonInvocation] = []
@@ -342,26 +346,39 @@ def analyze_shell_python(command: str, mode: str, cwd: str, initial_dir: str) ->
         if not tokens:
             sanitized_parts.append(info.text)
             continue
-        # cwd 跟踪（与 shell_targets 同口径）
+        # cwd 跟踪（与 shell_targets 同口径）。管道/后台里的 cd 在子 shell 执行、
+        # 控制结构里的 cd 是条件执行，都不会改变后续段的 cwd：一律标 unknown
+        # （fail-closed），避免把 Python 脚本解析到错误的目录。
         segment_dynamic = any(t.dynamic for t in tokens)
         first = tokens[0]
         if first.kind == "word":
             c0 = first.text.lower()
             if c0 in _CD_CMDS:
+                sep_before = seps[seg_idx - 1] if seg_idx > 0 else ""
+                sep_after = seps[seg_idx] if seg_idx < len(seps) else ""
                 target = _cd_target(tokens[1:])
-                if target is None:
-                    cwd_unknown = True
-                elif target.dynamic:
+                if (
+                    target is None
+                    or target.dynamic
+                    or sep_before in ("|", "||", "&")
+                    or sep_after in ("|", "&")
+                ):
                     cwd_unknown = True
                 else:
                     cur = normalize_shell_path(target.text, cur, mode)
-                    cd_segments.add(seg_idx)
                 sanitized_parts.append(info.text)
                 continue
             if c0 in _CD_RESTORE:
                 cwd_unknown = True
                 sanitized_parts.append(info.text)
                 continue
+            if c0 in _SHELL_LEAD_WORDS:
+                lead = _strip_lead_words(tokens)
+                if lead and lead[0].kind == "word" and (
+                    lead[0].text.lower() in _CD_CMDS
+                    or lead[0].text.lower() in _CD_RESTORE
+                ):
+                    cwd_unknown = True
 
         cmd_tok, arg_start = _lead_command(tokens)
         if cmd_tok is None or cmd_tok.kind != "word" or not _PYTHON_CMD_RE.match(_command_name(cmd_tok)):
@@ -468,25 +485,28 @@ def analyze_shell_python(command: str, mode: str, cwd: str, initial_dir: str) ->
         display = display[:_MAX_CODE_DISPLAY] + f"\n...（共 {len(display)} 字符）"
     analysis.code_display = display
 
-    # pure / trusted_skill：单个可解析的 Python 调用。允许两类不改变证据/目标口径的包装：
-    # 前导 `cd <工作区内目录> &&`（模型常用写法）与尾部只读管道（`| head` 等）。
-    # 其余多段命令（`;`、`&&` 链其他命令、写文件重定向）仍按常规判定。
+    # pure / trusted_skill：单个可解析的 Python 调用，前后可夹只读命令。
+    # 允许的包装：Python 之前的只读段（`cd <目录> &&`、`stat ...;` 等，分隔符
+    # 只允许 `&&`/`;`/换行，不能是 `|`/`||`/`&` 这类子 shell 或条件分隔符）与
+    # 之后的只读段（`| head`、`&& ls`、`; echo ...` 等，不允许 `&` 后台）。
+    # 其余多段命令（链其他命令、写文件重定向）仍按常规判定。
+    # `cd` 到工作区外不再直接判非 pure：记 cwd_outside，由裁决层按 outside.read 决定。
     if len(invocations) == 1 and len(python_indices) == 1:
+        from core.security.permission_rules import is_readonly_command
+
         inv = invocations[0]
         py_idx = python_indices[0]
+        before = segments[:py_idx]
+        after = segments[py_idx + 1:]
+        before_seps = seps[:py_idx]
+        after_seps = seps[py_idx:]
         shape_ok = (
-            cd_segments == set(range(py_idx))
-            and not cwd_unknown
-            and is_path_within(os.path.realpath(inv.cwd), os.path.realpath(cwd))
-            and all(seps[i] == "&&" for i in range(py_idx))
+            not cwd_unknown
+            and all(is_readonly_command(mode, seg.header) for seg in before)
+            and all(sep in ("&&", ";", "\n") for sep in before_seps)
+            and all(is_readonly_command(mode, seg.header) for seg in after)
+            and all(sep in ("|", "&&", ";", "\n") for sep in after_seps)
         )
-        if shape_ok and py_idx < len(segments) - 1:
-            from core.security.permission_rules import is_readonly_command
-
-            shape_ok = all(
-                seps[py_idx + i] == "|" and is_readonly_command(mode, seg.header)
-                for i, seg in enumerate(segments[py_idx + 1:])
-            )
         if (
             shape_ok
             and inv.kind in ("script_file", "inline_code", "stdin_heredoc")
@@ -494,6 +514,9 @@ def analyze_shell_python(command: str, mode: str, cwd: str, initial_dir: str) ->
             and not inv.other_redirect
         ):
             analysis.pure = True
+            analysis.cwd_outside = not is_path_within(
+                os.path.realpath(inv.cwd), os.path.realpath(cwd)
+            )
             analysis.trusted_skill = bool(inv.trusted_skill) and inv.kind == "script_file"
 
     return analysis

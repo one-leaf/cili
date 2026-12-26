@@ -29,6 +29,10 @@ from core.usage import format_usage_summary
 
 logger = logging.getLogger(__name__)
 
+# 摘要请求输出预算的保留余量 / 下限（见 _summary_output_budget）
+_SUMMARY_OUTPUT_RESERVE = 1024
+_SUMMARY_OUTPUT_FLOOR = 1024
+
 SUMMARY_INSTRUCTION_TEMPLATE = """请总结以上旧区间的内容（摘要只覆盖这段旧区间，更新的消息会在摘要之后出现）。
 按以下结构用中文总结，每节用简短条目（无内容写"无"）。不要调用任何工具，只输出总结文本。
 总结正文建议 1200–2500 字；材料不足时宁可写"无"，不要省略关键决策与证据。
@@ -96,7 +100,19 @@ def _resolve_compact_split(
                 # 找不到真实 user：按全量摘要处理，不再抛 Not enough messages
                 split_idx = len(valid_messages)
     split_idx = max(0, min(int(split_idx), len(valid_messages)))
-    # 连续 user 消息在 wire 上会合并；切在合并边界前会让摘要前缀与主请求不一致
+    return _align_split(valid_messages, split_idx)
+
+
+def _align_split(valid_messages: list[dict], split_idx: int) -> int:
+    """对齐切分点：不拆开 tool_use/tool_result 轮次，不落在连续 user 合并边界前。
+
+    摘要快照分支不做悬挂 tool_use 补全，切在 assistant(tool_use) 与它的
+    tool_result 之间会把无回应的 tool_use 发给 API（400）；连续 user 在 wire
+    上会合并，切在合并边界前会让摘要前缀与主请求不一致。
+    """
+    from core.session_runner_runtime.conversation import ConversationStore
+
+    split_idx = ConversationStore.adjust_split_for_tool_rounds(valid_messages, split_idx)
     while (
         0 < split_idx < len(valid_messages)
         and valid_messages[split_idx - 1].get("role") == "user"
@@ -181,6 +197,53 @@ def _overhead_tokens(executor, record) -> int:
         return executor._prompt_overhead_tokens()
 
 
+def _summary_output_budget(
+    runner, executor, valid_messages: list[dict], split_idx: int,
+    record: dict | None, total_tokens: int, instruction: str | None = None,
+) -> int | None:
+    """摘要请求的输出上限：输入 + 输出不得超过工作预算。
+
+    100% 强制压缩时摘要请求自身已接近窗口，不设上限会让输出被窗口截断
+    （stop_reason=length → 摘要失败）。摘要请求输入 = 完整请求 − 保留尾巴 −
+    user_blocks + 摘要指令；完整请求取 usage 锚点口径（与压力检查同口径），
+    尾巴解析外置工具结果后按实际发送内容计。返回 None 表示窗口未知，
+    由客户端用模型默认上限。
+    """
+    runner = as_turn_context(runner)
+    model = getattr(runner, "model", None)
+    max_ctx = int(getattr(model, "max_context_tokens", 0) or 0)
+    if max_ctx <= 0:
+        return None
+    max_out = int(getattr(model, "max_output_tokens", 0) or 0)
+    try:
+        full = int(executor._measure_context(executor.build_projected_messages(), record))
+    except Exception:  # noqa: BLE001 —— 估算失败退回本地 total
+        full = int(total_tokens)
+    tail_msgs = valid_messages[split_idx:]
+    try:
+        resolved = executor._resolve_tool_results(copy.deepcopy(tail_msgs))
+        tail = int(runner.count_messages_tokens(resolved))
+    except Exception:  # noqa: BLE001 —— 测试替身缺能力时退回原始估算
+        try:
+            tail = int(runner.count_messages_tokens(tail_msgs))
+        except Exception:  # noqa: BLE001
+            tail = 0
+    blocks = 0
+    if record:
+        try:
+            blocks = int(baseline.overhead_breakdown(record["state"])["baseline_context_tokens"])
+        except Exception:  # noqa: BLE001
+            blocks = 0
+    instruction_tokens = count_tokens_approx(instruction) if instruction else 0
+    est_input = max(0, full - tail - blocks) + instruction_tokens
+    budget = max_ctx - est_input - _SUMMARY_OUTPUT_RESERVE
+    floor = _SUMMARY_OUTPUT_FLOOR
+    if max_out > 0:
+        budget = min(budget, max_out)
+        floor = min(floor, max_out)
+    return max(floor, budget)
+
+
 def _prefix_record(runner) -> dict | None:
     """摘要请求的基线记录：宿主基线优先，测试替身按当前 system/tools 合成。"""
     aux = getattr(runner, "baseline_for_aux", None)
@@ -257,12 +320,47 @@ def perform_full_compact(
             if next_steps
             else None
         )
+    effective_instruction = instruction or SUMMARY_INSTRUCTION_TEMPLATE.format(split_idx=split_idx)
+    budget = _summary_output_budget(
+        runner, executor, valid_messages, split_idx, record, total_tokens,
+        instruction=effective_instruction,
+    )
     summary = runner.summarize_messages(
         split_idx=split_idx,
         instruction=instruction,
         messages_snapshot=old_messages,
         image_state=executor._summary_image_state(),
+        max_tokens=budget,
     )
+    summary_err = str(getattr(executor, "_last_summary_error", "") or "")
+    if (
+        summary.startswith("(摘要生成失败")
+        or summary.startswith("（摘要生成失败")
+    ) and (summary_err.startswith("stop_reason=") or summary_err == "exception"):
+        # 摘要请求自身超窗/被截断（或调用异常）：旧区间减半重试一次，
+        # 输入变小后窗口余量变大；仍失败再放弃。
+        retry_split = _align_split(valid_messages, split_idx // 2)
+        if 0 < retry_split < split_idx:
+            logger.warning(
+                "[上下文] 摘要失败（%s），缩小旧区间重试: split %s → %s",
+                summary_err, split_idx, retry_split,
+            )
+            retry_old = baseline.filter_legacy_messages(valid_messages[:retry_split])
+            if retry_old:
+                retry_budget = _summary_output_budget(
+                    runner, executor, valid_messages, retry_split, record, total_tokens,
+                    instruction=effective_instruction,
+                )
+                summary = runner.summarize_messages(
+                    split_idx=retry_split,
+                    instruction=instruction,
+                    messages_snapshot=retry_old,
+                    image_state=executor._summary_image_state(),
+                    max_tokens=retry_budget,
+                )
+                if not summary.startswith("(摘要生成失败") and not summary.startswith("（摘要生成失败"):
+                    old_messages = retry_old
+                    split_idx = retry_split
     if summary.startswith("(摘要生成失败") or summary.startswith("（摘要生成失败"):
         logger.error("摘要生成失败，跳过压缩: %s", getattr(executor, "_last_summary_error", ""))
         return total_tokens, total_tokens
@@ -309,6 +407,15 @@ def perform_full_compact(
         total_tokens, new_tokens, invalidated_count, reason, keep_user_messages,
     )
 
+    # 压缩成功后立即 checkpoint：失效标记/摘要置顶只存在于内存，下一次
+    # checkpoint save() 可能在数十分钟后（长回合）；期间崩溃重载会丢压缩状态，
+    # 未提交尾部的外置工具结果还会退化成占位符。
+    if session is not None and callable(getattr(session, "save", None)):
+        try:
+            session.save()
+        except Exception as exc:  # noqa: BLE001 —— 落盘失败不影响压缩结果
+            logger.warning("[上下文] 压缩后 checkpoint 失败: %s", exc)
+
     logger.info(f"[Full Compact] 完成: {total_tokens:,} → {new_tokens:,} tokens")
     return total_tokens, new_tokens
 
@@ -324,6 +431,7 @@ def summarize_messages(
     system_prompt: str | list[str] | None = None,
     messages_snapshot: list[dict] | None = None,
     image_state: dict | None = None,
+    max_tokens: int | None = None,
 ) -> str:
     """Cache-aware 摘要：复用主对话的 system+tools+messages prefix 共享缓存。
 
@@ -331,6 +439,7 @@ def summarize_messages(
     ``pending_tool_use_id`` 非空时闭合快照里的当前 tool_use，不污染原消息。
     ``messages_snapshot`` 非空时只序列化该区间（全压缩 fork 旧区间用），
     ``image_state`` 复用上一请求的 (turn_id, demoted_paths, retired_ids) 快照。
+    ``max_tokens`` 为摘要输出上限（None 用模型默认），由调用方按窗口余量计算。
     """
     runner = as_turn_context(runner)
     executor._last_summary_error = ""
@@ -388,6 +497,7 @@ def summarize_messages(
             messages=api_messages,
             system=system_prompt,
             tools=tools,
+            max_tokens=max_tokens,
             session_id=runner.master_session_id,
         )
 

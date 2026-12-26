@@ -273,3 +273,246 @@ def test_summarize_handoff_closes_pending_tool_use(monkeypatch):
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
+
+
+# ─── 摘要输出预算 / 缩小旧区间重试 / 压缩后 checkpoint ───────────────
+
+
+def _budget_runner(messages, *, max_ctx=1000, max_out=400, full=900):
+    runner = _runner(
+        messages,
+        model=SimpleNamespace(
+            max_context_tokens=max_ctx, max_output_tokens=max_out, protocol="anthropic",
+        ),
+    )
+    runner._count_messages_tokens = lambda msgs: sum(
+        len(str(m.get("content", ""))) for m in msgs
+    )
+    return runner
+
+
+def test_summary_output_budget_is_window_minus_estimated_input():
+    messages = [
+        {"role": "user", "content": "x" * 200},
+        {"role": "assistant", "content": "a" * 100},
+        {"role": "user", "content": "tail"},
+    ]
+    runner = _budget_runner(messages, max_ctx=10_000, max_out=4_000)
+    executor = _executor(
+        build_projected_messages=lambda **kw: messages,
+        _measure_context=lambda msgs, record=None: 7_000,
+    )
+    # 完整请求 7000 − 尾巴（"tail" 4） − 指令（"指示" 2 汉字 → 0）= 6996
+    budget = compaction._summary_output_budget(
+        runner, executor, messages, 2, None, 7_000, instruction="指示",
+    )
+    assert budget == 10_000 - (7_000 - 4) - compaction._SUMMARY_OUTPUT_RESERVE
+    # 窗口远大于输入时受模型 max_output_tokens 限制
+    big = _budget_runner(messages, max_ctx=100_000, max_out=400)
+    executor2 = _executor(
+        build_projected_messages=lambda **kw: messages,
+        _measure_context=lambda msgs, record=None: 5_000,
+    )
+    assert compaction._summary_output_budget(
+        big, executor2, messages, 2, None, 5_000, instruction="指示",
+    ) == 400
+    # 窗口几乎用满时退回下限（不低于 floor）
+    tight = _budget_runner(messages, max_ctx=1_000, max_out=0)
+    assert compaction._summary_output_budget(
+        tight, executor2, messages, 2, None, 5_000, instruction="指示",
+    ) == compaction._SUMMARY_OUTPUT_FLOOR
+
+
+def test_summary_output_budget_none_when_window_unknown():
+    messages = [{"role": "user", "content": "q"}]
+    runner = _runner(messages, model=SimpleNamespace(max_context_tokens=0))
+    executor = _executor()
+    assert compaction._summary_output_budget(runner, executor, messages, 0, None, 10) is None
+
+
+def _valid_projection(messages):
+    return lambda **kw: [
+        m for m in messages if (m.get("_meta") or {}).get("valid") is not False
+    ]
+
+
+def test_compact_retries_with_halved_old_region_on_length_stop():
+    """摘要被截断（stop_reason=length）时旧区间减半重试一次，成功则按新切分压缩。"""
+    long1, long2, long3, long4 = ("旧" * 100, "答" * 100, "问" * 100, "复" * 100)
+    messages = [
+        {"role": "user", "content": long1},
+        {"role": "assistant", "content": long2},
+        {"role": "user", "content": long3},
+        {"role": "assistant", "content": long4},
+        {"role": "user", "content": "tail"},
+    ]
+    runner = _runner(messages)
+    runner._find_split_by_user_messages = lambda msgs, keep: 4
+    calls = []
+    executor = _executor(
+        _last_summary_error="",
+        build_projected_messages=_valid_projection(messages),
+    )
+
+    def fake_summary(**kw):
+        calls.append(kw["messages_snapshot"])
+        if len(calls) == 1:
+            executor._last_summary_error = "stop_reason=length"
+            return "（摘要生成失败，请查看完整历史）"
+        executor._last_summary_error = ""
+        return "摘要"
+
+    runner._summarize_messages = fake_summary
+
+    before, after = compaction.perform_full_compact(
+        runner, executor, keep_user_messages=1, keep_tokens=0,
+    )
+    assert len(calls) == 2
+    assert [m["content"] for m in calls[0]] == [long1, long2, long3, long4]
+    assert [m["content"] for m in calls[1]] == [long1, long2]
+    assert after < before
+    assert messages[0]["_meta"]["summary"] is True
+    # 摘要之前的旧区间按减半后的切分失效
+    assert messages[1]["_meta"]["valid"] is False
+    assert messages[2]["_meta"]["valid"] is False
+    assert messages[3]["content"] == long3
+    assert messages[3].get("_meta", {}).get("valid") is not False
+    assert messages[-1].get("_meta", {}).get("valid") is not False
+
+
+def test_compact_retry_split_aligns_to_tool_round():
+    """减半后的重试切分点对齐 tool 轮次：不能停在 assistant(tool_use) 之后。"""
+    messages = [
+        {"role": "user", "content": "task"},
+        {"role": "assistant", "content": [
+            {"type": "tool_use", "id": "A", "name": "x", "input": {}},
+            {"type": "tool_use", "id": "B", "name": "x", "input": {}},
+        ]},
+        {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "A", "content": "ok"}]},
+        {"role": "assistant", "content": [{"type": "tool_use", "id": "B", "name": "x", "input": {}}]},
+        {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "B", "content": "ok"}]},
+        {"role": "user", "content": "tail"},
+    ]
+    runner = _runner(messages)
+    runner._find_split_by_user_messages = lambda msgs, keep: 4
+    calls = []
+    executor = _executor(
+        _last_summary_error="",
+        build_projected_messages=_valid_projection(messages),
+    )
+
+    def fake_summary(**kw):
+        calls.append(kw["messages_snapshot"])
+        if len(calls) == 1:
+            executor._last_summary_error = "stop_reason=length"
+            return "（摘要生成失败，请查看完整历史）"
+        executor._last_summary_error = ""
+        return "摘要"
+
+    runner._summarize_messages = fake_summary
+
+    compaction.perform_full_compact(runner, executor, keep_user_messages=1, keep_tokens=0)
+    assert len(calls) == 2
+    # split=4 → 2 落在 assistant(tool_use) 之后，对齐后退到 1（只含 task）
+    assert [m["content"] for m in calls[1]] == ["task"]
+    # 旧区间末尾不能是带 tool_use 的 assistant（快照分支不补悬挂 tool_result）
+    last = calls[1][-1]
+    assert last["role"] == "user" or not any(
+        isinstance(b, dict) and b.get("type") == "tool_use"
+        for b in (last["content"] if isinstance(last["content"], list) else [])
+    )
+
+
+def test_align_split_keeps_tool_round_whole():
+    messages = [
+        {"role": "user", "content": "q"},
+        {"role": "assistant", "content": [{"type": "tool_use", "id": "A", "name": "x", "input": {}}]},
+        {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "A", "content": "ok"}]},
+        {"role": "user", "content": "tail"},
+    ]
+    # 2 落在 tool_use 之后 → 退到 1；3 落在 tool_result 之后但下一条是连续 user → 推到 4
+    assert compaction._align_split(messages, 2) == 1
+    assert compaction._align_split(messages, 3) == 4
+
+
+def test_compact_does_not_retry_on_empty_summary():
+    messages = [
+        {"role": "user", "content": "q1"},
+        {"role": "assistant", "content": "a1"},
+        {"role": "user", "content": "tail"},
+    ]
+    runner = _runner(messages)
+    calls = []
+
+    def fake_summary(**kw):
+        calls.append(1)
+        runner._last_summary_error = "empty_summary"
+        return "（摘要生成失败，请查看完整历史）"
+
+    runner._summarize_messages = fake_summary
+    executor = _executor()
+    before, after = compaction.perform_full_compact(
+        runner, executor, keep_user_messages=1, keep_tokens=0,
+    )
+    assert len(calls) == 1
+    assert before == after
+
+
+def test_compact_checkpoints_session_after_success():
+    """压缩成功后立即 session.save()：回合中途崩溃不会丢压缩状态。"""
+    messages = [
+        {"role": "user", "content": "q1"},
+        {"role": "assistant", "content": "a1"},
+        {"role": "user", "content": "tail"},
+    ]
+    session = MagicMock()
+    session.metadata = {}
+    runner = _runner(messages, session=session)
+    runner._summarize_messages = lambda **kw: "摘要"
+    executor = _executor(build_projected_messages=_valid_projection(messages))
+
+    compaction.perform_full_compact(runner, executor, keep_user_messages=1, keep_tokens=0)
+    session.save.assert_called_once_with()
+
+
+def test_compact_checkpoint_failure_does_not_break_compaction():
+    messages = [
+        {"role": "user", "content": "q" * 200},
+        {"role": "assistant", "content": "a" * 200},
+        {"role": "user", "content": "tail"},
+    ]
+    session = MagicMock()
+    session.metadata = {}
+    session.save.side_effect = OSError("disk full")
+    runner = _runner(messages, session=session)
+    runner._summarize_messages = lambda **kw: "摘要"
+    executor = _executor(build_projected_messages=_valid_projection(messages))
+
+    before, after = compaction.perform_full_compact(
+        runner, executor, keep_user_messages=1, keep_tokens=0,
+    )
+    assert after < before
+    assert messages[0]["_meta"]["summary"] is True
+
+
+def test_compact_passes_budget_to_summarize():
+    messages = [
+        {"role": "user", "content": "q1"},
+        {"role": "assistant", "content": "a1"},
+        {"role": "user", "content": "tail"},
+    ]
+    runner = _budget_runner(messages, max_ctx=1000, max_out=400)
+    received = {}
+
+    def fake_summary(**kw):
+        received.update(kw)
+        return "摘要"
+
+    runner._summarize_messages = fake_summary
+    executor = _executor(
+        build_projected_messages=lambda **kw: messages,
+        _measure_context=lambda msgs, record=None: 500,
+    )
+
+    compaction.perform_full_compact(runner, executor, keep_user_messages=1, keep_tokens=0)
+    assert received["max_tokens"] == 400

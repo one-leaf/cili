@@ -120,8 +120,9 @@ class TestExtract:
         assert len(a.targets) == 1
         assert Path(a.targets[0].resolved) == (sub / "out.txt").resolve()
         assert a.pure
-        # 链上还有别的命令就不是 pure
-        c = analyze_shell_python("cd sub && python a.py && ls", "bash", str(ws), str(ws))
+        # 链上还有别的只读命令仍算 pure；链上出现非只读命令（rm）就不是 pure
+        assert analyze_shell_python("cd sub && python a.py && ls", "bash", str(ws), str(ws)).pure
+        c = analyze_shell_python("cd sub && python a.py && rm -f out.txt", "bash", str(ws), str(ws))
         assert not c.pure
 
         b = analyze_shell_python("python sub/a.py", "bash", str(ws), str(ws))
@@ -130,11 +131,58 @@ class TestExtract:
         assert Path(b.targets[0].resolved) == (ws / "out.txt").resolve()
         assert [r.raw for r in b.read_targets] == ["sub/a.py"]
 
-    def test_cd_outside_workspace_not_pure(self, tmp_path):
+    def test_cd_outside_workspace_marks_cwd_outside(self, tmp_path):
         ws = tmp_path / "ws"
-        ws.mkdir()
-        a = analyze_shell_python("cd /other/dir && python a.py", "bash", str(ws), str(ws))
-        assert not a.pure
+        sub = ws / "sub"
+        sub.mkdir(parents=True)
+        (sub / "a.py").write_text("print('hi')\n", encoding="utf-8")
+        a = analyze_shell_python("cd /other/dir && python -c \"print(1)\"", "bash", str(ws), str(ws))
+        assert a.pure and a.cwd_outside
+        inside = analyze_shell_python("cd sub && python a.py", "bash", str(ws), str(ws))
+        assert inside.pure and not inside.cwd_outside
+
+    def test_readonly_segments_around_python_keep_pure(self, tmp_path):
+        ws = tmp_path
+        (ws / "a.py").write_text("print('hi')\n", encoding="utf-8")
+        for cmd in (
+            "stat a.py; python a.py",
+            "ls -la && python a.py",
+            "python a.py; echo done",
+            "python a.py && ls",
+        ):
+            assert analyze_shell_python(cmd, "bash", str(ws), str(ws)).pure, cmd
+        # 非只读段、写重定向、管道喂 stdin、多个 python 仍不是 pure
+        for cmd in (
+            "mkdir out && python a.py",
+            "python a.py; touch x",
+            "echo x > f && python a.py",
+            "echo x | python a.py",
+            "python a.py && python a.py",
+        ):
+            assert not analyze_shell_python(cmd, "bash", str(ws), str(ws)).pure, cmd
+
+    def test_cd_in_subshell_or_control_not_pure(self, tmp_path):
+        """管道/后台/控制结构里的 cd 不改变后续 cwd，不能按 cd 后的目录解析脚本。"""
+        ws = tmp_path
+        sub = ws / "sub"
+        sub.mkdir()
+        (ws / "a.py").write_text("print('root')\n", encoding="utf-8")
+        (sub / "a.py").write_text("print('sub')\n", encoding="utf-8")
+        for cmd in (
+            "cd sub | cat && python a.py",
+            "true | cd sub && python a.py",
+            "cd sub & python a.py",
+            "cd sub || python a.py",
+            "if true; then cd sub; fi; python a.py",
+            "then cd sub; python a.py",
+            "python a.py & ls",
+        ):
+            a = analyze_shell_python(cmd, "bash", str(ws), str(ws))
+            assert not a.pure, cmd
+        # 普通 cd 链仍按 cd 后的目录解析
+        ok = analyze_shell_python("cd sub && python a.py", "bash", str(ws), str(ws))
+        assert ok.pure and not ok.cwd_outside
+        assert ok.code_display == "# a.py\nprint('sub')\n"
 
     def test_pipe_to_readonly_keeps_pure(self, tmp_path):
         ws = tmp_path
@@ -336,6 +384,57 @@ class TestShellPythonGate:
         _fake_run(monkeypatch, tool)
         result = tool.execute(command="python -c \"print(1)\"")
         assert result.conclusion == Await(kind="approval")
+
+    def test_cd_outside_with_outside_read_allow_runs(self, test_workspace, tmp_path, monkeypatch):
+        """outside.read=allow：cd 到工作区外再跑纯 python 不走判定（与读目标越界同口径）。"""
+        repo = tmp_path / "repo"
+        repo.mkdir()
+        store = PermissionStore()
+        tool = _tool(test_workspace, store)
+        _fake_run(monkeypatch, tool)
+        cmd = f'cd "{repo}" && python -c "print(1)"'
+        result = tool.execute(command=cmd)
+        assert result.output == "ran"
+        assert result.conclusion is None
+
+    def test_cd_outside_with_outside_read_ask_still_asks(self, test_workspace, tmp_path, monkeypatch):
+        """outside.read=ask：cd 出工作区的纯 python 仍走常规判定（不能借快速路径绕过）。"""
+        repo = tmp_path / "repo"
+        repo.mkdir()
+        store = PermissionStore()
+        cfg = {"default_mode": "ai",
+               "outside": {"read": "ask", "write": "ai", "delete": "ai", "navigate": "allow"}}
+        tool = _tool(test_workspace, store, cfg)
+        _fake_run(monkeypatch, tool)
+        cmd = f'cd "{repo}" && python -c "print(1)"'
+        result = tool.execute(command=cmd)
+        assert result.conclusion == Await(kind="approval")
+
+    def test_cd_outside_with_outside_write_ai_still_gates(self, test_workspace, tmp_path, monkeypatch):
+        """工作区外 cd 的纯 python 若写越界目标，仍按写目标出审批卡（快速路径不放行）。"""
+        repo = tmp_path / "repo"
+        repo.mkdir()
+        out = tmp_path / "o.txt"
+        store = PermissionStore()
+        tool = _tool(test_workspace, store)
+        _fake_run(monkeypatch, tool)
+        cmd = f'cd "{repo}" && python -c "open(r\'{out}\', \'w\').write(\'x\')"'
+        result = tool.execute(command=cmd)
+        assert result.conclusion == Await(kind="approval")
+
+    def test_readonly_segments_around_python_run(self, test_workspace, monkeypatch):
+        """只读段夹着纯 python（stat ...; python）不走判定。"""
+        store = PermissionStore()
+        tool = _tool(test_workspace, store)
+        _fake_run(monkeypatch, tool)
+        for cmd in (
+            "ls -la; python -c \"print(1)\"",
+            "python -c \"print(1)\"; echo done",
+            "python -c \"print(1)\" && ls",
+        ):
+            result = tool.execute(command=cmd)
+            assert result.output == "ran", cmd
+            assert result.conclusion is None, cmd
 
     def test_disabled_permissions_skip_ask(self, test_workspace, monkeypatch):
         store = PermissionStore()
