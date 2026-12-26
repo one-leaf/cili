@@ -237,6 +237,16 @@ def workflow_tool_allowed(session) -> bool:
     return not isinstance(metadata.get("workflow"), dict)
 
 
+def ask_user_allowed(session) -> bool:
+    """``ask_user`` 对当前会话是否可见：cron 会话无人应答，隐藏。
+
+    与 workflow_tool_allowed 同款，按当前会话动态判断（runner 切会话不重建工具）。
+    """
+    from core.cron.runtime import is_cron_run
+
+    return not is_cron_run(session)
+
+
 def create_tools(
     role_cfg: RoleConfig | None = None,
     cwd: str = ".",

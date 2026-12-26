@@ -53,6 +53,9 @@ def test_master_prompt_shape():
     assert "## Tool Rules" not in prompt  # 假工具没有 guidelines
     assert "## Asking the User" not in prompt
     assert "## Session Date" in prompt
+    assert "## Clarify Before Acting" in prompt
+    assert "Use the `todo_write` tool" in prompt
+    assert "Use the `todo` tool" not in prompt
 
 
 def test_worker_and_lite_prompt_shape():
@@ -63,11 +66,14 @@ def test_worker_and_lite_prompt_shape():
     assert "## Tool Routing" in worker
     assert "## Output" in worker
 
+    assert "## Clarify Before Acting" not in worker
+
     lite = _prompt("lite")
     assert "no user-confirmation channel" in lite
     assert "## Execution" in lite
     assert "## Output" in lite
     assert "## Budget Awareness" not in lite
+    assert "## Clarify Before Acting" not in lite
 
 
 def test_prompt_budgets():

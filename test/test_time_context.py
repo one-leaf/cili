@@ -1,7 +1,9 @@
-"""time_context 提供者：时间读数注入、间隔门控、回合/步号与过滤。
+"""time_context 提供者：时间锚、按步数检查点、回合/步号与过滤。
 
-读数是一条 user 角色的 ``<system-reminder>`` 消息（英文、中性），带
-``_meta.time_context``；按会话最小间隔注入，状态存 ``session.metadata``。
+第 1 次 pre-step 注入仅时间读数；之后每 N 次（默认 50）注入时间读数 +
+精简 todo 清单 + 条件式建议。只对交互式 master、非 cron 会话生效。
+消息是 user 角色的 ``<system-reminder>``，带 ``_meta.time_context``；
+状态存 ``session.metadata["time_context"]``。
 """
 
 from datetime import datetime
@@ -36,20 +38,26 @@ def _ts(epoch: float) -> str:
     return datetime.fromtimestamp(epoch).strftime("%Y-%m-%d %H:%M:%S")
 
 
-def _session(tmp_path, *messages):
-    session = SessionStore.create_new_session(tmp_path / "sessions", "Time Context")
+def _session(tmp_path, *messages, metadata=None):
+    session = SessionStore.create_new_session(
+        tmp_path / "sessions", "Time Context", metadata=metadata
+    )
     for role, content, meta in messages:
         session.add_message(role, content, meta=meta)
     return session
 
 
-def _runner(session, *, interval=600, turn_id="t1"):
+def _runner(session, *, every=50, turn_id="t1", role="master", mode="interactive"):
     return SimpleNamespace(
+        role=role,
+        _mode=mode,
         session=session,
+        session_id=session.session_id,
+        workspace_uuid="",
         messages=session.messages,
         current_turn_id=turn_id,
         config=SimpleNamespace(
-            system=SimpleNamespace(time_context_interval_seconds=interval),
+            system=SimpleNamespace(turn_checkpoint_every_steps=every),
         ),
         add_message=lambda role, content, meta=None: session.add_message(
             role, content, meta=meta
@@ -69,6 +77,11 @@ def _text(msg) -> str:
     return str(content)
 
 
+def _inject_n(runner, n):
+    for _ in range(n):
+        tc.inject(runner)
+
+
 # ─── 注册与优先级 ───────────────────────────────────────────────────
 
 
@@ -81,7 +94,7 @@ def test_priority_order_and_registration():
     assert bus.has("agent/pre-step")
 
 
-# ─── 首次注入与间隔门控 ─────────────────────────────────────────────
+# ─── 时间锚与步数门控 ────────────────────────────────────────────────
 
 
 def test_first_injection_has_time_turn_step_and_unavailable_elapsed(tmp_path, monkeypatch):
@@ -100,6 +113,7 @@ def test_first_injection_has_time_turn_step_and_unavailable_elapsed(tmp_path, mo
     assert "<system-reminder>" in text and "</system-reminder>" in text
     assert "Time sampled while preparing turn 1, step 1:" in text
     assert "Elapsed since the preceding model-visible message: unavailable." in text
+    assert "Checkpoint" not in text
     assert msg["_meta"]["time_context"] is True
 
     state = session.metadata["time_context"]
@@ -107,49 +121,50 @@ def test_first_injection_has_time_turn_step_and_unavailable_elapsed(tmp_path, mo
     assert state["step"] == 1
     assert state["last_injection_at"] == BASE
     assert state["last_turn_injection_at"] == BASE
+    assert state["checkpoint"]["last_step"] == 0
 
 
-def test_interval_gate_and_step_context_elapsed(tmp_path, monkeypatch):
+def test_step_gate_skips_until_50_then_injects_checkpoint(tmp_path, monkeypatch):
     session = _session(tmp_path, ("user", "hi", None))
     runner = _runner(session)
     clock = {"now": BASE}
     monkeypatch.setattr(tc, "_now", lambda: clock["now"])
 
-    tc.inject(runner)
+    _inject_n(runner, 1)
     assert len(_time_messages(session)) == 1
 
-    # 599 秒内跳过，但步号照常递增
-    clock["now"] = BASE + 599
-    tc.inject(runner)
+    clock["now"] = BASE + 60
+    _inject_n(runner, 48)  # step 2..49
     assert len(_time_messages(session)) == 1
     state = session.metadata["time_context"]
-    assert state["step"] == 2
+    assert state["step"] == 49
     assert state["last_injection_at"] == BASE
 
-    # 满 600 秒注入，基线 = 本回合上次读数
-    clock["now"] = BASE + 600
-    tc.inject(runner)
+    clock["now"] = BASE + 70
+    tc.inject(runner)  # step 50
+
     messages = _time_messages(session)
     assert len(messages) == 2
     text = _text(messages[-1])
-    assert "Time sampled while preparing turn 1, step 3:" in text
-    assert "Elapsed since the preceding step context: 10m 0s." in text
-    assert session.metadata["time_context"]["last_turn_injection_at"] == BASE + 600
+    assert "Time sampled while preparing turn 1, step 50:" in text
+    assert "Elapsed since the preceding step context: 1m 10s." in text
+    assert "Checkpoint - 50 API calls in this turn." in text
+    state = session.metadata["time_context"]
+    assert state["checkpoint"]["last_step"] == 50
+    assert state["last_turn_injection_at"] == BASE + 70
 
 
-def test_interval_zero_injects_every_step(tmp_path, monkeypatch):
+def test_every_zero_only_time_anchor(tmp_path, monkeypatch):
     session = _session(tmp_path, ("user", "hi", None))
-    runner = _runner(session, interval=0)
+    runner = _runner(session, every=0)
     monkeypatch.setattr(tc, "_now", lambda: BASE)
 
-    tc.inject(runner)
-    tc.inject(runner)
+    _inject_n(runner, 60)
 
     messages = _time_messages(session)
-    assert len(messages) == 2
+    assert len(messages) == 1
     assert "step 1:" in _text(messages[0])
-    assert "step 2:" in _text(messages[1])
-    assert "Elapsed since the preceding step context: 0s." in _text(messages[1])
+    assert session.metadata["time_context"]["step"] == 60
 
 
 # ─── 新回合、基线、时钟回拨 ─────────────────────────────────────────────
@@ -171,6 +186,10 @@ def test_new_turn_resets_step_and_uses_preceding_visible_message(tmp_path, monke
         "step": 5,
         "last_injection_at": BASE + 100,
         "last_turn_injection_at": BASE + 100,
+        "checkpoint": {
+            "turn_id": "t1", "last_step": 50,
+            "last_todo_sig": "in_progress:x", "stagnant_count": 2,
+        },
     }
     runner = _runner(session, turn_id="t2")
     monkeypatch.setattr(tc, "_now", lambda: BASE + 1000)
@@ -185,32 +204,32 @@ def test_new_turn_resets_step_and_uses_preceding_visible_message(tmp_path, monke
     assert "Elapsed since the preceding model-visible message: 15m 0s." in text
     state = session.metadata["time_context"]
     assert state["turn"] == 2 and state["step"] == 1
+    assert state["checkpoint"] == {
+        "turn_id": "t2", "last_step": 0,
+        "last_todo_sig": None, "stagnant_count": 0,
+    }
 
 
-def test_new_turn_still_gated_by_session_interval(tmp_path, monkeypatch):
-    session = _session(
-        tmp_path,
-        ("user", "q1", None),
-        ("assistant", "a1", None),
-        ("user", "q2", None),
-    )
+def test_new_turn_always_injects_time_anchor(tmp_path, monkeypatch):
+    session = _session(tmp_path, ("user", "q1", None), ("user", "q2", None))
     session.metadata["time_context"] = {
         "turn_id": "t1",
         "turn": 1,
         "step": 2,
-        "last_injection_at": BASE + 900,
-        "last_turn_injection_at": BASE + 900,
+        "last_injection_at": BASE,
+        "last_turn_injection_at": BASE,
     }
     runner = _runner(session, turn_id="t2")
-    monkeypatch.setattr(tc, "_now", lambda: BASE + 1000)  # 100s < 600s
+    monkeypatch.setattr(tc, "_now", lambda: BASE)  # 同秒也注入
 
     tc.inject(runner)
 
-    assert _time_messages(session) == []
+    messages = _time_messages(session)
+    assert len(messages) == 1
+    assert "step 1:" in _text(messages[0])
     state = session.metadata["time_context"]
     assert state["turn"] == 2 and state["step"] == 1
-    assert state["last_turn_injection_at"] is None
-    assert state["last_injection_at"] == BASE + 900
+    assert state["last_turn_injection_at"] == BASE
 
 
 def test_autonomous_pinned_task_is_turn_boundary(tmp_path, monkeypatch):
@@ -226,9 +245,9 @@ def test_autonomous_pinned_task_is_turn_boundary(tmp_path, monkeypatch):
     assert "Elapsed since the preceding model-visible message: unavailable." in text
 
 
-def test_clock_backward_is_not_suppressed_and_clamps_elapsed(tmp_path, monkeypatch):
+def test_clock_backward_clamps_elapsed(tmp_path, monkeypatch):
     session = _session(tmp_path, ("user", "hi", None))
-    runner = _runner(session)
+    runner = _runner(session, every=2)
     clock = {"now": BASE}
     monkeypatch.setattr(tc, "_now", lambda: clock["now"])
 
@@ -265,6 +284,191 @@ def test_missing_created_at_yields_unavailable(tmp_path, monkeypatch):
     assert "unavailable" in _text(_time_messages(session)[0])
 
 
+# ─── 检查点内容与条件规则 ─────────────────────────────────────────────
+
+
+def _todo(content, status):
+    return {"content": content, "status": status}
+
+
+def test_checkpoint_lists_todo_summary(tmp_path, monkeypatch):
+    session = _session(tmp_path, ("user", "hi", None))
+    runner = _runner(session)
+    monkeypatch.setattr(tc, "_now", lambda: BASE)
+    monkeypatch.setattr(tc, "read_todos", lambda sid, ws="": [
+        _todo("A", "completed"), _todo("B", "in_progress"), _todo("C", "pending"),
+    ])
+
+    _inject_n(runner, 50)
+
+    text = _text(_time_messages(session)[-1])
+    assert "Checkpoint - 50 API calls in this turn. Todo: 1/3 completed; current: B (#2); next: C (#3)." in text
+    assert "reassess the approach." in text
+    assert "mark it completed with todo_write" in text
+
+
+def test_checkpoint_current_last_item_has_no_next(tmp_path, monkeypatch):
+    session = _session(tmp_path, ("user", "hi", None))
+    runner = _runner(session)
+    monkeypatch.setattr(tc, "_now", lambda: BASE)
+    monkeypatch.setattr(tc, "read_todos", lambda sid, ws="": [
+        _todo("A", "completed"), _todo("B", "in_progress"),
+    ])
+
+    _inject_n(runner, 50)
+
+    text = _text(_time_messages(session)[-1])
+    assert "Todo: 1/2 completed; current: B (#2)." in text
+    assert "next:" not in text
+
+
+def test_checkpoint_no_todo_list_line(tmp_path, monkeypatch):
+    session = _session(tmp_path, ("user", "hi", None))
+    runner = _runner(session)
+    monkeypatch.setattr(tc, "_now", lambda: BASE)
+    monkeypatch.setattr(tc, "read_todos", lambda sid, ws="": [])
+
+    _inject_n(runner, 50)
+
+    text = _text(_time_messages(session)[-1])
+    assert "Checkpoint - 50 API calls in this turn." in text
+    assert tc.NO_TODO_LINE in text
+    assert "Todo:" not in text
+    assert "reassess the approach" not in text
+
+
+def test_checkpoint_read_todos_failure_keeps_checkpoint_line(tmp_path, monkeypatch):
+    session = _session(tmp_path, ("user", "hi", None))
+    runner = _runner(session)
+    monkeypatch.setattr(tc, "_now", lambda: BASE)
+
+    def boom(sid, ws=""):
+        raise OSError("disk")
+
+    monkeypatch.setattr(tc, "read_todos", boom)
+
+    _inject_n(runner, 50)
+
+    text = _text(_time_messages(session)[-1])
+    assert "Checkpoint - 50 API calls in this turn." in text
+    assert "Todo:" not in text
+    assert tc.NO_TODO_LINE not in text
+    assert tc.ADVICE_LINES[0] in text
+
+
+def test_checkpoint_strong_hint_after_two_stagnant_checkpoints(tmp_path, monkeypatch):
+    session = _session(tmp_path, ("user", "hi", None))
+    runner = _runner(session)
+    monkeypatch.setattr(tc, "_now", lambda: BASE)
+    monkeypatch.setattr(tc, "read_todos", lambda sid, ws="": [
+        _todo("A", "in_progress"), _todo("B", "pending"),
+    ])
+
+    _inject_n(runner, 50)
+    assert tc.STAGNANT_LINE not in _text(_time_messages(session)[-1])
+    assert session.metadata["time_context"]["checkpoint"]["stagnant_count"] == 0
+
+    _inject_n(runner, 50)  # step 100
+    assert tc.STAGNANT_LINE not in _text(_time_messages(session)[-1])
+    assert session.metadata["time_context"]["checkpoint"]["stagnant_count"] == 1
+
+    _inject_n(runner, 50)  # step 150
+    text = _text(_time_messages(session)[-1])
+    assert tc.STAGNANT_LINE in text
+    assert text.index(tc.STAGNANT_LINE) < text.index(tc.ADVICE_LINES[0])
+    assert session.metadata["time_context"]["checkpoint"]["stagnant_count"] == 2
+
+
+def test_checkpoint_sig_change_resets_stagnant_count(tmp_path, monkeypatch):
+    session = _session(tmp_path, ("user", "hi", None))
+    runner = _runner(session)
+    monkeypatch.setattr(tc, "_now", lambda: BASE)
+    todos = {"items": [_todo("A", "in_progress")]}
+    monkeypatch.setattr(tc, "read_todos", lambda sid, ws="": list(todos["items"]))
+
+    _inject_n(runner, 100)  # step 50、100：未变 → stagnant=1
+    assert session.metadata["time_context"]["checkpoint"]["stagnant_count"] == 1
+
+    todos["items"] = [_todo("A", "completed"), _todo("B", "in_progress")]
+    _inject_n(runner, 50)  # step 150：变了 → 清零
+    text = _text(_time_messages(session)[-1])
+    assert tc.STAGNANT_LINE not in text
+    assert "current: B (#2)" in text
+    assert session.metadata["time_context"]["checkpoint"]["stagnant_count"] == 0
+
+
+# ─── 作用域门控 ──────────────────────────────────────────────────────
+
+
+def test_time_anchor_does_not_advance_last_step(tmp_path, monkeypatch):
+    session = _session(tmp_path, ("user", "hi", None))
+    runner = _runner(session)
+    monkeypatch.setattr(tc, "_now", lambda: BASE)
+
+    tc.inject(runner)  # step 1
+    assert session.metadata["time_context"]["checkpoint"]["last_step"] == 0
+
+    clock = {"n": 48}
+    def _now():
+        clock["n"] += 1
+        return BASE + clock["n"]
+    monkeypatch.setattr(tc, "_now", _now)
+    _inject_n(runner, 49)  # step 2..50
+
+    assert len(_time_messages(session)) == 2
+    assert "Checkpoint - 50 API calls in this turn." in _text(_time_messages(session)[-1])
+
+
+def test_worker_autonomous_not_injected(tmp_path, monkeypatch):
+    session = _session(tmp_path, ("user", "do task", {"pinned": True}))
+    runner = _runner(session, role="worker", mode="autonomous", turn_id="exec1")
+    monkeypatch.setattr(tc, "_now", lambda: BASE)
+
+    _inject_n(runner, 60)
+
+    assert _time_messages(session) == []
+    assert "time_context" not in session.metadata
+
+
+def test_non_master_interactive_not_injected(tmp_path, monkeypatch):
+    session = _session(tmp_path, ("user", "hi", None))
+    runner = _runner(session, role="lite", mode="interactive")
+    monkeypatch.setattr(tc, "_now", lambda: BASE)
+
+    _inject_n(runner, 60)
+
+    assert _time_messages(session) == []
+    assert "time_context" not in session.metadata
+
+
+def test_cron_channel_not_injected(tmp_path, monkeypatch):
+    session = _session(tmp_path, ("user", "hi", None), metadata={"channel": "cron"})
+    runner = _runner(session)
+    monkeypatch.setattr(tc, "_now", lambda: BASE)
+
+    _inject_n(runner, 60)
+
+    assert _time_messages(session) == []
+    assert "time_context" not in session.metadata
+
+
+def test_cron_run_active_contextvar_not_injected(tmp_path, monkeypatch):
+    from core.cron.runtime import cron_run_active
+
+    session = _session(tmp_path, ("user", "hi", None))
+    runner = _runner(session, role="master", mode="interactive")
+    monkeypatch.setattr(tc, "_now", lambda: BASE)
+
+    token = cron_run_active.set(True)
+    try:
+        _inject_n(runner, 50)
+    finally:
+        cron_run_active.reset(token)
+
+    assert _time_messages(session) == []
+    assert "time_context" not in session.metadata
+
+
 # ─── 格式 ────────────────────────────────────────────────────────────
 
 
@@ -292,23 +496,27 @@ def test_format_timestamp_is_iso_with_numeric_offset():
 # ─── 配置 ────────────────────────────────────────────────────────────
 
 
-def test_system_config_time_context_interval():
+def test_system_config_turn_checkpoint_every_steps():
     from core.config import SystemConfig
 
-    assert SystemConfig().time_context_interval_seconds == 600
-    assert SystemConfig.from_dict({}).time_context_interval_seconds == 600
+    assert SystemConfig().turn_checkpoint_every_steps == 50
+    assert SystemConfig.from_dict({}).turn_checkpoint_every_steps == 50
     assert SystemConfig.from_dict(
-        {"time_context_interval_seconds": 0}
-    ).time_context_interval_seconds == 0
+        {"turn_checkpoint_every_steps": 0}
+    ).turn_checkpoint_every_steps == 0
     assert SystemConfig.from_dict(
-        {"time_context_interval_seconds": -5}
-    ).time_context_interval_seconds == 0
+        {"turn_checkpoint_every_steps": -5}
+    ).turn_checkpoint_every_steps == 0
     assert SystemConfig.from_dict(
-        {"time_context_interval_seconds": "abc"}
-    ).time_context_interval_seconds == 600
-    cfg = SystemConfig.from_dict({"time_context_interval_seconds": 120})
-    assert cfg.to_dict()["time_context_interval_seconds"] == 120
-    assert SystemConfig.from_dict(cfg.to_dict()).time_context_interval_seconds == 120
+        {"turn_checkpoint_every_steps": "abc"}
+    ).turn_checkpoint_every_steps == 50
+    cfg = SystemConfig.from_dict({"turn_checkpoint_every_steps": 120})
+    assert cfg.to_dict()["turn_checkpoint_every_steps"] == 120
+    assert SystemConfig.from_dict(cfg.to_dict()).turn_checkpoint_every_steps == 120
+    # 旧字段被忽略
+    legacy = SystemConfig.from_dict({"time_context_interval_seconds": 120})
+    assert legacy.turn_checkpoint_every_steps == 50
+    assert "time_context_interval_seconds" not in legacy.to_dict()
 
 
 # ─── 过滤、持久化与投影 ──────────────────────────────────────────────────

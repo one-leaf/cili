@@ -264,7 +264,7 @@ class SystemConfig:
     max_concurrent_agents: int = 2  # 同时运行的后台子代理上限（范围 1-10）
     access_token: str = ""  # 访问令牌：非 localhost 绑定且未配置时拒绝启动；配置后 Web 请求需携带
     parallel_tools: bool = True  # 工具批内并行：无依赖的纯读工具（concurrency_safe）同一回合并行执行
-    time_context_interval_seconds: int = 600  # 时间上下文读数最小间隔（秒）；0 = 每个符合条件的步都注入
+    turn_checkpoint_every_steps: int = 50  # 交互式 master 每 N 次 API 调用注入一次时间与检查点；0 = 只注入首次时间锚
 
     @classmethod
     def from_dict(cls, data: dict) -> "SystemConfig":
@@ -282,8 +282,8 @@ class SystemConfig:
             max_concurrent_agents=max_concurrent_agents,
             access_token=data.get("access_token", ""),
             parallel_tools=bool(data.get("parallel_tools", True)),
-            time_context_interval_seconds=coerce_int(
-                data.get("time_context_interval_seconds"), 600, minimum=0
+            turn_checkpoint_every_steps=coerce_int(
+                data.get("turn_checkpoint_every_steps"), 50, minimum=0
             ),
         )
 
@@ -299,7 +299,7 @@ class SystemConfig:
             "max_concurrent_agents": self.max_concurrent_agents,
             "access_token": self.access_token,
             "parallel_tools": self.parallel_tools,
-            "time_context_interval_seconds": self.time_context_interval_seconds,
+            "turn_checkpoint_every_steps": self.turn_checkpoint_every_steps,
         }
 
 
