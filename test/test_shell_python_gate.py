@@ -154,6 +154,30 @@ class TestExtract:
         assert analyze_shell_python(
             "cd sub && python a.py 2>&1 | head -5", "bash", str(ws), str(ws)).pure
 
+    def test_gt_amp_file_redirect_not_pure(self, tmp_path):
+        """``>& file`` / ``>&file`` 写真实文件：管道下游不得走 pure 快速路径。"""
+        ws = tmp_path
+        (ws / "a.py").write_text("print('hi')\n", encoding="utf-8")
+        sub = ws / "sub"
+        sub.mkdir()
+        (sub / "a.py").write_text("print('hi')\n", encoding="utf-8")
+        for cmd in (
+            "python a.py | head >& out.txt",
+            "python a.py | head >&out.txt",
+            "python a.py | head 2>&1 >& out.txt",
+            "python a.py | head 2>&1 >&out.txt",
+        ):
+            assert not analyze_shell_python(cmd, "bash", str(ws), str(ws)).pure, cmd
+        # fd 复制 / 丢弃设备仍算无害重定向
+        for cmd in ("python a.py | head >&2", "python a.py | head >&1", "cd sub 2>&1 && python a.py"):
+            assert analyze_shell_python(cmd, "bash", str(ws), str(ws)).pure, cmd
+        # cd 段的重定向不算 python 段重定向（pure 不变），但写目标必须被收集
+        cd_redir = analyze_shell_python("cd sub >& out.txt && python a.py", "bash", str(ws), str(ws))
+        assert [t.raw for t in cd_redir.targets] == []  # 目标在 shell_targets，不在 python 分析
+        from core.security.shell_targets import collect_shell_targets
+        scan = cd_redir.sanitized_command
+        assert [t.raw for t in collect_shell_targets(scan, "bash", str(ws), str(ws))] == ["out.txt"]
+
     def test_env_prefix_and_flags(self, tmp_path):
         ws = tmp_path
         (ws / "a.py").write_text("print('hi')\n", encoding="utf-8")

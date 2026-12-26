@@ -184,14 +184,19 @@ def _strip_redirects(tokens):
             if i < len(tokens) and tokens[i].kind == "word":
                 i += 1  # 定界符
             continue
+        i += 1
         target = ""
-        if i + 1 < len(tokens) and tokens[i + 1].kind == "word":
-            target = tokens[i + 1].text
+        if i < len(tokens) and tokens[i].kind == "word":
+            target = tokens[i].text
+            i += 1
+            if target == "&" and i < len(tokens) and tokens[i].kind == "word":
+                # `>&file` / `>& file`：词法器拆成 '&' 与目标词；目标为数字/'-'
+                # 是 fd 复制，否则 bash 把 stdout+stderr 一起写入该文件
+                nxt = tokens[i].text
+                i += 1
+                target = "&" + nxt if (nxt.isdigit() or nxt == "-") else nxt
         if not _is_harmless_redirect(target):
             other = True
-        i += 1
-        if i < len(tokens) and tokens[i].kind == "word":
-            i += 1  # 重定向目标
     return clean, heredoc_ops, other
 
 

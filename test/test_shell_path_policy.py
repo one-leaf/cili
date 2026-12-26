@@ -56,6 +56,35 @@ class TestExtractBash:
     def test_redirect_dev_null_ignored(self, tmp_path):
         assert self._t("echo hi > /dev/null", str(tmp_path)) == []
 
+    def test_redirect_gt_amp_file_is_write_target(self, tmp_path):
+        """``>& file`` / ``>&file`` 写真实文件（stdout+stderr），不是 fd 复制。"""
+        ws = str(tmp_path)
+        for command in (
+            "head >& out.txt",
+            "head >&out.txt",
+            "head 2>&1 >& out.txt",
+            "cat >& out.txt",
+        ):
+            targets = self._t(command, ws)
+            writes = [t for t in targets if t.op == "write"]
+            assert [t.resolved for t in writes] == [
+                os.path.realpath(os.path.join(ws, "out.txt"))
+            ], command
+            assert not any(t.op == "read" and t.raw == "out.txt" for t in targets), command
+        # fd 复制/关闭仍不算写目标
+        for command in ("head >&2", "head >&1", "head >&-", "head 2>&1"):
+            assert self._t(command, ws) == [], command
+
+    def test_cd_segment_redirect_is_write_target(self, tmp_path):
+        """cd 段的写重定向先于 cd 生效（相对当前目录），不能因 cd 跳过。"""
+        ws = str(tmp_path)
+        targets = self._t("cd sub > out.txt && python a.py", ws)
+        writes = [t for t in targets if t.op == "write"]
+        assert [t.resolved for t in writes] == [
+            os.path.realpath(os.path.join(ws, "out.txt"))
+        ]
+        assert self._t("cd sub 2>&1 && python a.py", ws) == []
+
     def test_dynamic_target(self, tmp_path):
         targets = self._t('rm "$DIR"/x', str(tmp_path))
         assert len(targets) == 1
@@ -570,6 +599,20 @@ class TestReadTargetOptions:
         assert is_readonly_command("bash", "ls 2>&1")
         assert is_readonly_command("bash", "ls 2>&1 | head")
         assert is_readonly_command("bash", "echo x >&2")
+        assert is_readonly_command("bash", "ls >&1")
+        assert is_readonly_command("bash", "ls >&-")
+
+    def test_gt_amp_file_is_not_readonly(self):
+        """``>& file`` 写真实文件：只读白名单不得放行。"""
+        from core.security.permission_rules import is_readonly_command
+
+        for command in (
+            "ls >& out.txt",
+            "ls >&out.txt",
+            "ls 2>&1 >& out.txt",
+            "echo hi >& out.txt",
+        ):
+            assert not is_readonly_command("bash", command), command
 
     def test_combined_redirect_target_collected(self, tmp_path):
         """``&>`` / ``&>>`` 合并重定向的写目标不能丢。"""

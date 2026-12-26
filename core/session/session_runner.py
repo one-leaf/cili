@@ -1933,6 +1933,10 @@ class SessionRunner(BaseSessionRunner):
         judge = getattr(self, "permission_judge", None)
         if judge is not None:
             judge.session_dir = self.session_dir
+        # 会话级批准与待决审批属于旧会话：就地清空（工具/裁决器/判定器共享同一 store）
+        store = getattr(self, "permission_store", None)
+        if store is not None and hasattr(store, "reset"):
+            store.reset()
         self.messages = session_store.messages
         self._usage = session_store.get_usage()
         session_store.image_history_mode = self._image_history_mode()

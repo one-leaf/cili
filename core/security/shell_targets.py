@@ -266,11 +266,16 @@ def _pwsh_temp_env_path(text: str) -> str | None:
     return os.path.realpath(os.path.join(_os_temp_dir(), *parts))
 
 
+def _is_fd_dup(text: str) -> bool:
+    """``&1`` / ``&-``（fd 复制/关闭）不算写目标；``&file`` 是 ``>& file`` 的拆分。"""
+    return text.startswith("&") and (text[1:].isdigit() or text[1:] == "-")
+
+
 def _is_ignored_target(text: str, mode: str = "bash") -> bool:
     """fd 重定向 / 设备文件不当作写目标；pwsh 的 ``$null`` 是丢弃输出。"""
     if mode == "pwsh" and text.lower() == "$null":
         return True
-    return text in _DEV_NULLISH or text.startswith("&") or text.isdigit()
+    return text in _DEV_NULLISH or _is_fd_dup(text) or text.isdigit()
 
 
 def normalize_shell_path(raw: str, cur: str, mode: str = "bash") -> str:
@@ -351,12 +356,22 @@ def _bash_operands(tokens: list[_Tok]) -> tuple[list[_Tok], list[_Tok]]:
         if tok.kind == "redir":
             # 紧随其后的 word 是重定向目标/`&1` 之类 fd 记号；重定向目标由
             # ``_redirect_targets`` 单独收集，这里不能当成操作数
-            i += 2 if i + 1 < n and tokens[i + 1].kind == "word" else 1
+            i += 1
+            if i < n and tokens[i].kind == "word":
+                if (tokens[i].text == "&" and i + 1 < n
+                        and tokens[i + 1].kind == "word"):
+                    i += 2  # `>& file`：`&` 与目标词一起跳过
+                else:
+                    i += 1
             continue
         # ``2>&1`` 是 word(数字) + redir('>') + word('&1')，整段跳过
         if (tok.text.isdigit() or tok.text == "&") and i + 2 < n \
                 and tokens[i + 1].kind == "redir" and tokens[i + 2].kind == "word":
-            i += 3
+            if (tokens[i + 2].text == "&" and i + 3 < n
+                    and tokens[i + 3].kind == "word"):
+                i += 4  # `2>& file`：`&` 与目标词一起跳过
+            else:
+                i += 3
             continue
         text = tok.text
         if not stop_flags and text == "--":
@@ -541,7 +556,17 @@ def _redirect_targets(tokens: list[_Tok], cmd: str, cur: str, cwd_unknown: bool,
             for k in range(j + 1, len(tokens)):
                 nxt = tokens[k]
                 if nxt.kind == "word":
-                    if _is_ignored_target(nxt.text, mode):
+                    if nxt.text == "&":
+                        # `>& file`：词法器把 `&` 拆成独立 word；下一词是 fd 数字/- 才是复制
+                        nxt = tokens[k + 1] if k + 1 < len(tokens) and tokens[k + 1].kind == "word" else None
+                        if nxt is None or _is_fd_dup("&" + nxt.text):
+                            break
+                    elif nxt.text.startswith("&"):
+                        # `>&file`：词法器给出一个词 `&file`；去掉 `&` 后才是目标路径
+                        if _is_fd_dup(nxt.text):
+                            break
+                        nxt = _Tok("word", nxt.text[1:], nxt.dynamic, nxt.start, nxt.end)
+                    elif _is_ignored_target(nxt.text, mode):
                         break
                     targets.append(_make_target(OP_WRITE, nxt, cmd, cur, cwd_unknown, mode))
                     break
@@ -549,13 +574,26 @@ def _redirect_targets(tokens: list[_Tok], cmd: str, cur: str, cwd_unknown: bool,
 
 
 def _cd_target(tokens: list[_Tok]) -> _Tok | None:
-    for tok in tokens:
+    i = 0
+    while i < len(tokens):
+        tok = tokens[i]
+        if tok.kind == "redir":
+            i += 1  # 跳过重定向目标（紧随其后的 word）
+            if i < len(tokens) and tokens[i].kind == "word":
+                if tokens[i].text == "&" and i + 1 < len(tokens) and tokens[i + 1].kind == "word":
+                    i += 2  # `>& file`：`&` 与目标词
+                else:
+                    i += 1
+            continue
         if tok.kind != "word":
+            i += 1
             continue
         text = tok.text
         if text in ("--", "-", "&"):
+            i += 1
             continue
         if text.startswith("-"):
+            i += 1
             continue  # 跳过 -Path 等标志，其值即下一 word
         return tok
     return None
@@ -578,6 +616,8 @@ def collect_shell_targets(command: str, mode: str, cwd: str, initial_dir: str) -
             continue
         cmd = tokens[0].text.lower()
         if cmd in _CD_CMDS:
+            # cd 段的写重定向先于 cd 生效（相对当前目录），不能因为 cd 直接跳过
+            targets.extend(_redirect_targets(tokens[1:], cmd, cur, cwd_unknown, mode))
             target = _cd_target(tokens[1:])
             if target is None:
                 continue
@@ -674,6 +714,10 @@ def _bash_read_operands(cmd: str, tokens: list[_Tok]) -> list[_Tok]:
         # 重定向：紧随 redir 的 word 是重定向目标；紧邻 ``>`` 前面的纯数字是 fd，
         # ``&>`` 的 ``&`` 同理（词法器把合并重定向拆成 word('&') + redir('>')）。
         if i > 0 and tokens[i - 1].kind == "redir":
+            i += 1
+            continue
+        # ``>& file``：词法器拆成 redir('>') + word('&') + word(目标)
+        if i >= 2 and tokens[i - 1].text == "&" and tokens[i - 2].kind == "redir":
             i += 1
             continue
         if (text.isdigit() or text == "&") and i + 1 < n and tokens[i + 1].kind == "redir":

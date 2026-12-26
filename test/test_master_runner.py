@@ -281,6 +281,21 @@ class TestAttachSessionResetsServerUsage:
         runner.attach_session(store)
         assert runner._last_server_usage is None
 
+    def test_attach_resets_permission_store(self, runner, test_workspace):
+        """切会话后旧会话的批准/待决审批不能带进新会话（cron 复用 runner 尤甚）。"""
+        from pathlib import Path
+
+        from core.session.session import SessionStore
+
+        store = SessionStore.create_new_session(
+            Path(test_workspace) / "sessions-attach-perm", "切换目标"
+        )
+        runner.permission_store.approve("did-1", "rm -rf /tmp/x")
+        runner.permission_store.set_pending({"decision_id": "did-1"})
+        runner.attach_session(store)
+        assert not runner.permission_store.is_approved("did-1")
+        assert runner.permission_store.pending is None
+
 
 class TestAttachmentOnlyTurn:
     """纯附件回合没有正文：不落空 user 消息（空文本块会被 provider 拒绝）。"""

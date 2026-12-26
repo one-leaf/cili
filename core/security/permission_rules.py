@@ -598,16 +598,20 @@ def _has_write_redirect(seg: str) -> bool:
             j = i + 1
             if j < n and seg[j] == ">":
                 j += 1
-            if j < n and seg[j] == "&":
-                return False  # 2>&1 / >&2：复制 fd，不写文件
+            amp = j < n and seg[j] == "&"
+            if amp:
+                j += 1
             while j < n and seg[j].isspace():
                 j += 1
             k = j
-            while k < n and not seg[k].isspace() and seg[k] not in "|;&":
+            while k < n and not seg[k].isspace() and seg[k] not in "|;&<>":
                 k += 1
             target = seg[j:k].strip("\"'").lower()
+            if amp and (target.isdigit() or target == "-"):
+                i = k
+                continue  # 2>&1 / >&2 / >&-：复制/关闭 fd，不写文件
             if target and target not in _HARMLESS_REDIRECT_TARGETS:
-                return True
+                return True  # >& file / >&file：stdout+stderr 写入真实文件
             if not target:
                 return False  # 例如行尾的孤立 >，交给语法检查
             i = k

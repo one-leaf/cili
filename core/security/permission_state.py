@@ -96,3 +96,11 @@ class PermissionStore:
 
     def clear_pending(self) -> None:
         self.pending = None
+
+    def reset(self) -> None:
+        """清空全部会话级批准与待决审批（切换会话时调用）。
+
+        就地清空而非换新对象：工具 / 裁决器 / 判定器都持有同一个 store 引用。
+        """
+        self._approved.clear()
+        self.pending = None
