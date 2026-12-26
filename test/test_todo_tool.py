@@ -37,6 +37,25 @@ def tool():
     return TodoWriteTool(cwd=".", workspace_uuid="test-ws", session=_FakeSession())
 
 
+class TestGuidance:
+    """description 与 prompt_guidelines（长回合协作纪律）。"""
+
+    def test_description_single_in_progress_and_10_plus_threshold(self):
+        desc = TodoWriteTool.description
+        assert "in_progress: Currently working on (keep exactly one at a time)" in desc
+        assert "multiple allowed" not in desc
+        assert "10+ distinct steps" in desc
+        assert "(< 10 steps)" in desc
+        assert "3+ distinct" not in desc
+
+    def test_prompt_guidelines(self):
+        guidelines = TodoWriteTool.prompt_guidelines
+        assert len(guidelines) == 6
+        assert guidelines[0].startswith("Use `todo_write` for tasks with 10+ steps")
+        assert any("exactly one item in_progress" in g for g in guidelines)
+        assert any("reconcile" in g for g in guidelines)
+
+
 class TestValidation:
     def test_todos_must_be_array(self, tool):
         result = tool.execute(todos="not a list")

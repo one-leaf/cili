@@ -255,6 +255,9 @@ def test_message_projection_filtering_and_current_action_cutoff(tmp_path):
         _user("todo", {"todo_stale": True}),
         _user("收尾", {"agent_wrapup": True}),
         _user("附件2", {"separate": True}),
+        # 时间读数 / 检查点消息（含「stop and ask」类文本）不进判定器历史
+        _user("[系统提醒] Checkpoint - 50 API calls in this turn. Stop and ask first.",
+              {"time_context": True}),
         {"role": "user", "content": [{"type": "text", "text": "失效消息"}],
          "_meta": {"valid": False}},
         {"role": "assistant", "content": [{"type": "thinking", "thinking": "想"}]},
@@ -282,6 +285,7 @@ def test_message_projection_filtering_and_current_action_cutoff(tmp_path):
         {"assistant_summary": "[Previous conversation summary]\n\n旧内容"},
     ]
     # 当前动作所在 assistant 消息（旁白 + 同批 sibling）整条不进入历史
+    assert "Checkpoint - 50 API calls" not in "".join(ctx.transcript_blocks)
     assert "马上执行当前操作" not in "".join(ctx.transcript_blocks)
     assert "sib444" not in "".join(ctx.transcript_blocks)
     assert ctx.action_line == '{"bash":{"command":"echo hi"},"id":"cur333"}'

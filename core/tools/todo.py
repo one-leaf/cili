@@ -28,35 +28,43 @@ class TodoWriteTool(Tool):
     - status: pending | in_progress | completed
 
     When to use:
-    - Complex multi-step tasks (3+ distinct steps)
+    - Complex multi-step tasks (10+ distinct steps)
     - User provides multiple tasks
     - Non-trivial work requiring planning
 
     When NOT to use:
     - Single straightforward task
-    - Trivial tasks (< 3 steps)
+    - Trivial tasks (< 10 steps)
     - Purely conversational/informational requests
     """
 
     name = "todo_write"
     search_keywords = ("待办", "任务清单", "任务列表", "todo", "checklist")
+    prompt_guidelines = (
+        "Use `todo_write` for tasks with 10+ steps or multiple tool calls; skip it for simple questions.",
+        "Phrase each item as a concrete, verifiable outcome (e.g. 'Run pytest test/test_x.py'); include a verification step when code or config changes.",
+        "Keep exactly one item in_progress; mark it completed immediately, update the list, then start the next item.",
+        "Keep the list limited to what the user asked for: put unexpected findings or scope expansions to the user as a question instead of silently adding them.",
+        "When the plan changes, rewrite the list at once and remove obsolete items. Before your final reply, call `todo_write` once to reconcile: finished items completed, abandoned items removed, pending left only if genuinely waiting for user input (say what).",
+        "While the list is active, write 1-2 sentences when an item completes or the plan changes (what is done, what is next); if blocked or changing direction, say so briefly.",
+    )
     description = (
         "Use this tool to create and manage a structured task list for your current "
         "coding session. This helps track progress, organize complex tasks, and "
         "demonstrate thoroughness.\n\n"
         "## When to Use\n"
-        "1. Complex multi-step tasks (3+ distinct steps)\n"
+        "1. Complex multi-step tasks (10+ distinct steps)\n"
         "2. User provides multiple tasks (numbered or comma-separated)\n"
         "3. After receiving new instructions - capture requirements as todos\n"
         "4. Mark task as in_progress BEFORE starting work\n"
         "5. Mark task completed IMMEDIATELY after finishing\n\n"
         "## When NOT to Use\n"
         "- Single straightforward task\n"
-        "- Trivial tasks (< 3 steps)\n"
+        "- Trivial tasks (< 10 steps)\n"
         "- Purely conversational requests\n\n"
         "## Task States\n"
         "- pending: Not yet started\n"
-        "- in_progress: Currently working on (multiple allowed)\n"
+        "- in_progress: Currently working on (keep exactly one at a time)\n"
         "- completed: Finished successfully\n\n"
         "## Task Format\n"
         "Each task must have a 'content' field with imperative form (e.g., 'Run tests').\n\n"

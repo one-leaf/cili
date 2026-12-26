@@ -51,7 +51,7 @@ from core.tools.permission import (
     build_approved_actions_section,
     build_permission_question,
 )
-from core.tools.registry import workflow_tool_allowed
+from core.tools.registry import ask_user_allowed, workflow_tool_allowed
 from core.tools.server_web import SERVER_TOOL_NAMES
 from core.turn.exec_state import TERMINAL, ExecPhase, ExecStatus, is_terminal
 from core.turn.handoff import user_input_text
@@ -952,6 +952,7 @@ class SessionRunner(BaseSessionRunner):
             if _interface_allows(t, self._turn_interface)
             and (t.name not in SERVER_TOOL_NAMES or capabilities.tool_visible(t.name, model))
             and (t.name != "workflow" or workflow_tool_allowed(getattr(self, "session", None)))
+            and (t.name != "ask_user" or ask_user_allowed(getattr(self, "session", None)))
         ]
 
     def _activatable_deferred_names(self) -> set[str]:
@@ -1078,6 +1079,17 @@ class SessionRunner(BaseSessionRunner):
                 "type": "tool_result",
                 "tool_use_id": tool_use_id,
                 "content": f"Error: tool '{name}' is not available in this context",
+                "is_error": True,
+                "_meta": {"tool_name": name},
+            }
+        if name == "ask_user" and not ask_user_allowed(getattr(self, "session", None)):
+            logger.warning(
+                f"[SessionRunner:{self.role}] cron 会话不支持 ask_user，已拒绝"
+            )
+            return {
+                "type": "tool_result",
+                "tool_use_id": tool_use_id,
+                "content": "Error: tool 'ask_user' is not available in this context",
                 "is_error": True,
                 "_meta": {"tool_name": name},
             }
@@ -1738,7 +1750,8 @@ class SessionRunner(BaseSessionRunner):
         }
         # 手动补 assistant tool_use 块，避免悬挂 tool_result（否则 API 400 或触发 _pad_dangling_tool_results）
         self.add_message("assistant", [{"type": "tool_use", "id": ask_id, "name": "ask_user", "input": ask_input}])
-        result = self._execute_tool("ask_user", ask_input, ask_id)
+        # 走 executor 直调：绕过 SessionRunner._execute_tool 的 cron 隐藏层（系统合成审批卡不受影响）
+        result = self.executor.execute_tool("ask_user", ask_input, ask_id)
         # 审批载荷挂在占位 tool_result 上（_meta 发给 LLM 前会被剥除）：
         # 视觉上仍是 ask_user 卡，语义上可被前端/看门狗识别为审批。
         from core.approval.approval_cards import APPROVAL_META_KEY
