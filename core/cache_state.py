@@ -28,7 +28,7 @@ class CacheState:
     _TTL_MS = 4 * 60 * 1000
 
     def __init__(self) -> None:
-        # 各层压缩触发标记（首次打破缓存，之后幂等稳定）
+        # 各层压缩触发标记：只解释紧接着的一次 LLM 响应，消费后清空
         self.l1_triggered: bool = False
         self.l2_triggered: bool = False
         self.l3_triggered: bool = False
@@ -76,6 +76,12 @@ class CacheState:
                 f"(上次 cache_read={self._last_cache_read}, 本次={cache_read})"
             )
 
+        # 压缩标记只解释紧接着的这一次响应；不消费会让之后的无关失效
+        # 被旧标记误归因（如早先的 L2 标记给后续失效背锅）
+        self.l1_triggered = False
+        self.l2_triggered = False
+        self.l3_triggered = False
+
         self._last_cache_read = cache_read
         self._last_request_time = time.time()
         self.total_cache_read += cache_read
@@ -96,7 +102,7 @@ class CacheState:
         return "未知（可能是动态注入内容变化或外部因素）"
 
     def reset_after_compact(self) -> None:
-        """L2 full compact 后重置压缩标记和缓存基线。"""
+        """重置压缩标记和缓存基线（切换会话时用；累计统计保留）。"""
         self.l1_triggered = False
         self.l2_triggered = False
         self.l3_triggered = False

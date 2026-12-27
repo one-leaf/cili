@@ -276,6 +276,26 @@ class TestContextPressure:
             for m in runner.messages
         )
 
+    def test_force_compact_keeps_cache_baseline_and_marks_l2(self, runner, monkeypatch):
+        """强制压缩不清缓存基线：下一轮响应检测到失效并归因 L2，标记一次性消费。"""
+        monkeypatch.setattr(runner.model, "max_context_tokens", 1000)
+        runner.add_message("user", "旧任务")
+        runner.add_message("assistant", "旧答复")
+        runner.add_message("user", "x" * 7000)
+        cache_state = runner.cache_state
+        cache_state.on_llm_response(cache_read=50000, cache_write=0, input_tokens=100)
+
+        with patch.object(runner.runner, "_measure_context", return_value=1100), \
+             patch.object(
+                 runner.runner, "_perform_full_compact", return_value=(100, 50)
+             ):
+            runner._check_and_compress()
+
+        assert cache_state.l2_triggered is True
+        cache_state.on_llm_response(cache_read=1000, cache_write=0, input_tokens=100)
+        assert cache_state.cache_break_count == 1
+        assert cache_state.l2_triggered is False
+
     def test_force_compact_uses_standard_split(self, runner, monkeypatch):
         """100% 强制压缩包含当前回合，使用标准 20k 尾巴切分。"""
         monkeypatch.setattr(runner.model, "max_context_tokens", 1000)

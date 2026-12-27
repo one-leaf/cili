@@ -110,7 +110,7 @@ class TestMaybeFullCompactForUserInput:
         outer.model.max_context_tokens = max_context
         outer.cache_state = MagicMock()
         runner = TurnExecutor(outer)
-        runner._perform_full_compact = MagicMock()
+        runner._perform_full_compact = MagicMock(return_value=(total, total // 2))
         return runner, outer
 
     def test_below_threshold_no_compact(self):
@@ -131,8 +131,16 @@ class TestMaybeFullCompactForUserInput:
             runner._perform_full_compact.call_args.kwargs["reason"]
             == "用户新输入触发的全压缩"
         )
-        outer.cache_state.reset_after_compact.assert_called_once()
+        # 压缩后不重置缓存基线：下一轮响应据此检测压缩造成的失效并归因 L2
+        outer.cache_state.reset_after_compact.assert_not_called()
         outer.cache_state.on_compression.assert_called_once_with(2)
+
+    def test_failed_compact_does_not_mark_cache_compressed(self):
+        runner, outer = self._runner(total=9_000)
+        runner._perform_full_compact = MagicMock(return_value=(9_000, 9_000))
+        runner.maybe_full_compact_for_user_input("实现登录")
+        outer.cache_state.on_compression.assert_not_called()
+        outer.cache_state.reset_after_compact.assert_not_called()
 
 
 def test_all_roles_have_no_handoff():

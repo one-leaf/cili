@@ -10,7 +10,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from core.llm import LLMResponse, TextBlock
+from core.llm import LLMClient, LLMResponse, TextBlock
 from core.runtime.providers import compaction
 
 
@@ -516,3 +516,159 @@ def test_compact_passes_budget_to_summarize():
 
     compaction.perform_full_compact(runner, executor, keep_user_messages=1, keep_tokens=0)
     assert received["max_tokens"] == 400
+    # 预算偏小（<2048）时指令追加篇幅收窄提示
+    assert "字以内" in received["instruction"]
+
+
+def test_budget_hint_only_when_budget_small():
+    instruction = "总结指令"
+    assert compaction._with_budget_hint(instruction, None) == instruction
+    assert compaction._with_budget_hint(instruction, 4096) == instruction
+    small = compaction._with_budget_hint(instruction, 1024)
+    assert small.startswith(instruction)
+    assert "1024 token" in small
+    assert "624 字以内" in small
+
+
+def test_compact_large_budget_keeps_template_instruction():
+    messages = [
+        {"role": "user", "content": "q1"},
+        {"role": "assistant", "content": "a1"},
+        {"role": "user", "content": "tail"},
+    ]
+    runner = _runner(messages)
+    received = {}
+
+    def fake_summary(**kw):
+        received.update(kw)
+        return "摘要"
+
+    runner._summarize_messages = fake_summary
+    executor = _executor(build_projected_messages=lambda **kw: [])
+
+    compaction.perform_full_compact(runner, executor, keep_user_messages=1, keep_tokens=0)
+    assert "## 用户原始请求" in received["instruction"]
+    assert "字以内" not in received["instruction"]
+
+
+def test_summarize_uses_reasoning_off_client(monkeypatch):
+    """摘要请求关闭思考（reasoning=off），避免思考 token 挤占输出预算。"""
+    from core.config import ResolvedModel
+
+    fake_client = MagicMock()
+    fake_client.chat.return_value = LLMResponse(
+        content=[TextBlock(text="摘要")], stop_reason="end_turn",
+    )
+    created = {}
+
+    def fake_create(config, sensitive_dir=None):
+        created["config"] = config
+        created["sensitive_dir"] = sensitive_dir
+        return fake_client
+
+    monkeypatch.setattr(compaction, "create_llm_client", fake_create)
+    model = ResolvedModel(name="m", protocol="anthropic", reasoning="medium")
+    base_client = LLMClient(MagicMock(), MagicMock(), model)
+    base_client.chat = MagicMock()
+    runner = _runner([], client=base_client, model=model)
+    runner._update_usage = MagicMock()
+    executor = _executor()
+
+    out = compaction.summarize_messages(
+        runner, executor,
+        messages_snapshot=[{"role": "user", "content": "x"}],
+    )
+    assert out == "摘要"
+    assert created["config"].reasoning == "off"
+    assert created["sensitive_dir"] is None
+    base_client.chat.assert_not_called()
+    fake_client.chat.assert_called_once()
+    fake_client.close.assert_called_once_with()
+
+
+def test_summarize_reuses_client_when_thinking_already_off(monkeypatch):
+    """思考已关闭（off / chat 模型）时不重建客户端，直接沿用主客户端。"""
+    from core.config import ResolvedModel
+
+    model = ResolvedModel(name="m", protocol="anthropic", reasoning="off")
+    base_client = LLMClient(MagicMock(), MagicMock(), model)
+    base_client.chat = MagicMock(return_value=LLMResponse(
+        content=[TextBlock(text="摘要")], stop_reason="end_turn",
+    ))
+    created = []
+    monkeypatch.setattr(
+        compaction, "create_llm_client",
+        lambda *args, **kwargs: created.append(args) or MagicMock(),
+    )
+    runner = _runner([], client=base_client, model=model)
+    runner._update_usage = MagicMock()
+
+    out = compaction.summarize_messages(
+        runner, _executor(),
+        messages_snapshot=[{"role": "user", "content": "x"}],
+    )
+    assert out == "摘要"
+    assert created == []
+    base_client.chat.assert_called_once()
+
+
+def test_summarize_client_keeps_workspace_sensitive_dir(monkeypatch):
+    """摘要客户端沿用主客户端的工作区敏感词目录。"""
+    from pathlib import Path
+
+    from core.config import ResolvedModel
+
+    fake_client = MagicMock()
+    fake_client.chat.return_value = LLMResponse(
+        content=[TextBlock(text="摘要")], stop_reason="end_turn",
+    )
+    created = {}
+    sensitive = Path("ws/.cili")
+    monkeypatch.setattr(
+        compaction, "get_workspace_data_dir", lambda uuid: sensitive,
+    )
+    monkeypatch.setattr(
+        compaction, "create_llm_client",
+        lambda config, sensitive_dir=None: created.update(
+            config=config, sensitive_dir=sensitive_dir,
+        ) or fake_client,
+    )
+    model = ResolvedModel(name="m", protocol="anthropic", reasoning="medium")
+    base_client = LLMClient(MagicMock(), MagicMock(), model)
+    runner = _runner([], client=base_client, model=model)
+    runner.workspace_uuid = "ws-1"
+    runner._update_usage = MagicMock()
+
+    out = compaction.summarize_messages(
+        runner, _executor(),
+        messages_snapshot=[{"role": "user", "content": "x"}],
+    )
+    assert out == "摘要"
+    assert created["sensitive_dir"] == sensitive
+    assert created["config"].reasoning == "off"
+
+
+def test_summarize_keeps_injected_custom_client(monkeypatch):
+    """主 client 不是 LLMClient（测试替身/自定义客户端）时沿用，不按模型重建。"""
+    from core.config import ResolvedModel
+
+    client = MagicMock()
+    client.chat.return_value = LLMResponse(
+        content=[TextBlock(text="摘要")], stop_reason="end_turn",
+    )
+    created = []
+    monkeypatch.setattr(
+        compaction, "create_llm_client",
+        lambda *args, **kwargs: created.append(args) or MagicMock(),
+    )
+    model = ResolvedModel(name="m", protocol="anthropic", reasoning="medium")
+    runner = _runner([], client=client, model=model)
+    runner._update_usage = MagicMock()
+
+    out = compaction.summarize_messages(
+        runner, _executor(),
+        messages_snapshot=[{"role": "user", "content": "x"}],
+    )
+    assert out == "摘要"
+    assert created == []
+    client.chat.assert_called_once()

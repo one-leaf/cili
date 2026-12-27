@@ -1134,7 +1134,8 @@ class TurnExecutor:
             return False
         if after < before:
             self.ctx.force_compact_failed = False
-            self.runner.cache_state.reset_after_compact()
+            # 保留上一次响应的 cache_read 基线：下一轮响应据此检测压缩造成的
+            # 缓存失效并归因 L2（压缩标记只解释紧接着的一次响应）
             self.runner.cache_state.on_compression(2)
             return True
         self.ctx.force_compact_failed = True
@@ -1413,14 +1414,14 @@ class TurnExecutor:
             f"[上下文] 用户输入触发全压缩: projected={projected:,} > {threshold:,}"
         )
         try:
-            self._perform_full_compact(
+            before, after = self._perform_full_compact(
                 KEEP_USER_MESSAGES,
                 next_steps=user_text,
                 reason="用户新输入触发的全压缩",
                 record=record,
             )
-            self.runner.cache_state.reset_after_compact()
-            self.runner.cache_state.on_compression(2)
+            if after < before:
+                self.runner.cache_state.on_compression(2)
         except Exception as e:
             logger.warning(f"[上下文] 用户输入全压缩失败: {e}")
 

@@ -18,20 +18,25 @@ from __future__ import annotations
 import copy
 import logging
 import time
+from dataclasses import replace
 
 from core.compression import count_tokens_approx
 from core.kernel.turn_context import as_turn_context
-from core.llm import Message, TextBlock, ToolResultBlock
+from core.llm import LLMClient, Message, TextBlock, ToolResultBlock, create_llm_client
+from core.llm.thinking import thinking_disabled
 from core.session import baseline
 from core.time_utils import now_str
 from core.turn.handoff import build_handoff_document
 from core.usage import format_usage_summary
+from core.ws.workspaces import get_workspace_data_dir
 
 logger = logging.getLogger(__name__)
 
 # 摘要请求输出预算的保留余量 / 下限（见 _summary_output_budget）
 _SUMMARY_OUTPUT_RESERVE = 1024
 _SUMMARY_OUTPUT_FLOOR = 1024
+# 预算低于此值时收窄模板默认的 1200–2500 字要求（见 _with_budget_hint）
+_SUMMARY_SHORT_BUDGET = 2048
 
 SUMMARY_INSTRUCTION_TEMPLATE = """请总结以上旧区间的内容（摘要只覆盖这段旧区间，更新的消息会在摘要之后出现）。
 按以下结构用中文总结，每节用简短条目（无内容写"无"）。不要调用任何工具，只输出总结文本。
@@ -244,6 +249,48 @@ def _summary_output_budget(
     return max(floor, budget)
 
 
+def _with_budget_hint(instruction: str, budget: int | None) -> str:
+    """输出预算偏小时追加篇幅约束，避免默认字数上限超出 max_tokens 被截断。"""
+    if budget is None or budget >= _SUMMARY_SHORT_BUDGET:
+        return instruction
+    # 保守按 1 token ≈ 1 汉字，预扣模板结构所需的 token
+    max_chars = max(300, budget - 400)
+    return (
+        f"{instruction}\n\n注意：本次摘要输出上限约 {budget} token（超出会被截断），"
+        f"请把正文压缩到 {max_chars} 字以内，只保留最关键的信息。"
+    )
+
+
+def _build_summary_client(runner):
+    """摘要请求的客户端：关闭思考（reasoning=off），失败返回 None 退回主客户端。
+
+    思考 token 计入 max_tokens；摘要预算接近窗口余量时，思考会挤占正文
+    导致 stop_reason=length 截断重试。摘要只消费正文，关闭思考不损失信息。
+    仅当主客户端是按当前模型配置构造的 LLMClient、且当前配置确实开启思考时
+    才重建；测试替身 / 自定义客户端、模型不是可替换 dataclass 或思考已关闭时
+    返回 None（沿用主客户端）。
+    """
+    model = getattr(runner, "model", None)
+    base_client = getattr(runner, "client", None)
+    if model is None or not isinstance(base_client, LLMClient):
+        return None
+    try:
+        if thinking_disabled(model, getattr(model, "reasoning", None)):
+            return None
+        summary_model = replace(model, reasoning="off")
+    except Exception:  # noqa: BLE001 —— 非常规模型对象（测试替身等）退回主客户端
+        return None
+    try:
+        workspace_uuid = getattr(runner, "workspace_uuid", "") or ""
+        sensitive_dir = (
+            get_workspace_data_dir(workspace_uuid) if workspace_uuid else None
+        )
+        return create_llm_client(summary_model, sensitive_dir=sensitive_dir)
+    except Exception as exc:  # noqa: BLE001 —— 构造失败退回主客户端仍可完成摘要
+        logger.warning("[上下文] 构造关闭思考的摘要客户端失败，退回主客户端: %s", exc)
+        return None
+
+
 def _prefix_record(runner) -> dict | None:
     """摘要请求的基线记录：宿主基线优先，测试替身按当前 system/tools 合成。"""
     aux = getattr(runner, "baseline_for_aux", None)
@@ -320,14 +367,14 @@ def perform_full_compact(
             if next_steps
             else None
         )
-    effective_instruction = instruction or SUMMARY_INSTRUCTION_TEMPLATE.format(split_idx=split_idx)
+    base_instruction = instruction or SUMMARY_INSTRUCTION_TEMPLATE.format(split_idx=split_idx)
     budget = _summary_output_budget(
         runner, executor, valid_messages, split_idx, record, total_tokens,
-        instruction=effective_instruction,
+        instruction=base_instruction,
     )
     summary = runner.summarize_messages(
         split_idx=split_idx,
-        instruction=instruction,
+        instruction=_with_budget_hint(base_instruction, budget),
         messages_snapshot=old_messages,
         image_state=executor._summary_image_state(),
         max_tokens=budget,
@@ -349,11 +396,11 @@ def perform_full_compact(
             if retry_old:
                 retry_budget = _summary_output_budget(
                     runner, executor, valid_messages, retry_split, record, total_tokens,
-                    instruction=effective_instruction,
+                    instruction=base_instruction,
                 )
                 summary = runner.summarize_messages(
                     split_idx=retry_split,
-                    instruction=instruction,
+                    instruction=_with_budget_hint(base_instruction, retry_budget),
                     messages_snapshot=retry_old,
                     image_state=executor._summary_image_state(),
                     max_tokens=retry_budget,
@@ -440,6 +487,7 @@ def summarize_messages(
     ``messages_snapshot`` 非空时只序列化该区间（全压缩 fork 旧区间用），
     ``image_state`` 复用上一请求的 (turn_id, demoted_paths, retired_ids) 快照。
     ``max_tokens`` 为摘要输出上限（None 用模型默认），由调用方按窗口余量计算。
+    摘要请求固定关闭思考（reasoning=off）；模型配置无法构造时退回主客户端。
     """
     runner = as_turn_context(runner)
     executor._last_summary_error = ""
@@ -491,15 +539,24 @@ def summarize_messages(
         system_prompt = rec["state"]["system"] if rec else []
     tools = rec["state"]["tools"] if rec else []
 
+    summary_client = _build_summary_client(runner)
+    client = summary_client if summary_client is not None else runner.client
     try:
         call_start = time.monotonic()
-        response = runner.client.chat(
-            messages=api_messages,
-            system=system_prompt,
-            tools=tools,
-            max_tokens=max_tokens,
-            session_id=runner.master_session_id,
-        )
+        try:
+            response = client.chat(
+                messages=api_messages,
+                system=system_prompt,
+                tools=tools,
+                max_tokens=max_tokens,
+                session_id=runner.master_session_id,
+            )
+        finally:
+            if summary_client is not None:
+                try:
+                    summary_client.close()
+                except Exception:  # noqa: BLE001
+                    pass
 
         # Track usage
         if response.usage:

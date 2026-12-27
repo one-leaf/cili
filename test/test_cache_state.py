@@ -5,6 +5,8 @@
 """
 
 
+import logging
+
 from core.cache_state import CacheState
 
 
@@ -91,29 +93,54 @@ class TestCacheBreakDetection:
         cs.on_llm_response(cache_read=9900, cache_write=0, input_tokens=1100)
         assert cs.cache_break_count == 0
 
-    def test_diagnose_l2(self):
-        """L2 full compact 后缓存失效诊断。"""
+    def test_diagnose_l2(self, caplog):
+        """L2 full compact 后紧接着的缓存失效归因 L2，标记随后消费。"""
+        cs = CacheState()
+        cs.on_llm_response(cache_read=10000, cache_write=1000, input_tokens=1000)
+        cs.on_compression(2)
+        with caplog.at_level(logging.INFO, logger="core.cache_state"):
+            cs.on_llm_response(cache_read=5000, cache_write=2000, input_tokens=5000)
+        assert cs.cache_break_count == 1
+        assert "L2 full compact" in caplog.text
+        assert cs.l2_triggered is False
+
+    def test_diagnose_l1(self, caplog):
+        """L1 microcompact 后紧接着的缓存失效归因 L1。"""
+        cs = CacheState()
+        cs.on_llm_response(cache_read=10000, cache_write=1000, input_tokens=1000)
+        cs.on_compression(1)
+        with caplog.at_level(logging.INFO, logger="core.cache_state"):
+            cs.on_llm_response(cache_read=5000, cache_write=2000, input_tokens=5000)
+        assert cs.cache_break_count == 1
+        assert "L1 microcompact" in caplog.text
+
+    def test_diagnose_l3(self, caplog):
+        """L3 emergency 后紧接着的缓存失效归因 L3。"""
+        cs = CacheState()
+        cs.on_llm_response(cache_read=10000, cache_write=1000, input_tokens=1000)
+        cs.on_compression(3)
+        with caplog.at_level(logging.INFO, logger="core.cache_state"):
+            cs.on_llm_response(cache_read=5000, cache_write=2000, input_tokens=5000)
+        assert cs.cache_break_count == 1
+        assert "L3 emergency" in caplog.text
+
+    def test_compression_flag_consumed_without_break(self):
+        """压缩标记只解释紧接的一次响应：即使没检测到失效也要清空。"""
         cs = CacheState()
         cs.on_compression(2)
         cs.on_llm_response(cache_read=10000, cache_write=1000, input_tokens=1000)
-        cs.on_llm_response(cache_read=5000, cache_write=2000, input_tokens=5000)
-        assert cs.cache_break_count == 1
+        assert cs.l2_triggered is False
 
-    def test_diagnose_l1(self):
-        """L1 microcompact 后缓存失效诊断。"""
+    def test_stale_l2_flag_does_not_relabel_later_break(self, caplog):
+        """旧 L2 标记不能给之后无关的缓存失效背锅。"""
         cs = CacheState()
-        cs.on_compression(1)
+        cs.on_compression(2)
         cs.on_llm_response(cache_read=10000, cache_write=1000, input_tokens=1000)
-        cs.on_llm_response(cache_read=5000, cache_write=2000, input_tokens=5000)
+        with caplog.at_level(logging.INFO, logger="core.cache_state"):
+            cs.on_llm_response(cache_read=5000, cache_write=2000, input_tokens=5000)
         assert cs.cache_break_count == 1
-
-    def test_diagnose_l3(self):
-        """L3 emergency 后缓存失效诊断。"""
-        cs = CacheState()
-        cs.on_compression(3)
-        cs.on_llm_response(cache_read=10000, cache_write=1000, input_tokens=1000)
-        cs.on_llm_response(cache_read=5000, cache_write=2000, input_tokens=5000)
-        assert cs.cache_break_count == 1
+        assert "L2 full compact" not in caplog.text
+        assert "未知" in caplog.text
 
 
 class TestCacheStateReset:
@@ -124,16 +151,21 @@ class TestCacheStateReset:
         cs = CacheState()
         cs.on_compression(1)
         cs.on_compression(2)
-        cs.on_llm_response(cache_read=5000, cache_write=1000, input_tokens=500)
         assert cs.l1_triggered is True
         assert cs.l2_triggered is True
+        cs.on_llm_response(cache_read=5000, cache_write=1000, input_tokens=500)
+        cs.on_compression(3)
 
         cs.reset_after_compact()
         assert cs.l1_triggered is False
         assert cs.l2_triggered is False
+        assert cs.l3_triggered is False
         # 累计统计保留
         assert cs.total_cache_read == 5000
         assert cs.llm_call_count == 1
+        # 基线已清零：下一次调用不做比较
+        cs.on_llm_response(cache_read=100, cache_write=0, input_tokens=100)
+        assert cs.cache_break_count == 0
 
     def test_full_reset(self):
         """reset() 清除所有状态。"""
