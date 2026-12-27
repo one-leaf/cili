@@ -17,6 +17,7 @@ SCHEDULE_TYPES = {"at", "interval", "cron"}
 MISFIRE_POLICIES = {"once", "skip", "none"}
 DELIVERY_MODES = {"none", "origin", "session"}
 SCOPES = {"workspace", "global"}
+EXECUTORS = {"agent", "python"}
 
 
 class CronValidationError(ValueError):
@@ -175,6 +176,22 @@ class Job:
             )
         if self.content in (None, "", {}, []):
             raise CronValidationError("content is required")
+        executor = str(self.execution.get("executor") or "agent")
+        if executor not in EXECUTORS:
+            raise CronValidationError(
+                f"execution.executor 必须是 {sorted(EXECUTORS)} 之一"
+            )
+        if executor == "python":
+            # 进程内脚本绕过权限/审批系统，只允许随代码发布的受管任务使用
+            if not self.managed:
+                raise CronValidationError("脚本执行器（python）仅允许用于受管任务")
+            script = self.content.get("script") if isinstance(self.content, dict) else None
+            if not isinstance(script, str) or not script.strip():
+                raise CronValidationError("python 执行器需要 content.script")
+            from core.cron.scripts import SCRIPT_NAMES
+
+            if script not in SCRIPT_NAMES:
+                raise CronValidationError(f"未知脚本：{script!r}")
 
     def to_dict(self) -> dict[str, Any]:
         return {

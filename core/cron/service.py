@@ -220,13 +220,22 @@ def copy_job(workspace_uuid: str, job_id: str) -> Job:
     source = get_job(workspace_uuid, job_id)
     existing = {job.name for job in store.list_jobs(workspace_uuid)}
     name = _copy_name(source.name, existing)
+    content = _copy.deepcopy(source.content)
+    execution = _copy.deepcopy(source.execution)
+    if str(execution.get("executor") or "agent") == "python":
+        # 脚本执行器仅限受管任务；副本退化为 agent 任务，保留任务说明作 prompt
+        execution.pop("executor", None)
+        if isinstance(content, dict):
+            content.pop("script", None)
+            if not content:
+                content["task"] = source.description or source.name
     return create_job({
         "name": name,
         "description": source.description,
         "schedule": _copy.deepcopy(source.schedule),
         "misfire": _copy.deepcopy(source.misfire),
-        "content": _copy.deepcopy(source.content),
-        "execution": _copy.deepcopy(source.execution),
+        "content": content,
+        "execution": execution,
         "delivery": {"mode": "none"},
         "one_time": source.one_time,
         "enabled": False,

@@ -14,7 +14,7 @@ import pytest
 from core.config import get_workspace_sessions_dir
 from core.cron import delivery, migration, schedule, seeds, service, store
 from core.cron import engine as engine_mod
-from core.cron.model import CronValidationError, Job, RunResult
+from core.cron.model import CronValidationError, Job, JobState, RunResult
 from core.cron.runtime import cron_run_active
 from core.cron.sessions import ensure_cron_session
 from core.session.session import SessionStore
@@ -239,6 +239,9 @@ class TestSeeds:
         job = store.load_job("system", "memory-consolidation")
         assert job.managed and job.scope == "global"
         assert job.seed_checksum
+        assert job.execution.get("executor") == "python"
+        assert job.content.get("script") == "memory_consolidation"
+        assert job.content.get("task")  # 兜底 prompt 保留
 
     def test_reinstall_after_delete(self, cron_env):
         seeds.install_seeds()
@@ -294,14 +297,14 @@ class TestSeeds:
 
         path = seed_dir / "memory-consolidation.json"
         data = json.loads(path.read_text(encoding="utf-8"))
-        data["seed_revision"] = 2
-        data["description"] = "v2 description"
+        data["seed_revision"] = 3
+        data["description"] = "v3 description"
         path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
 
         seeds.install_seeds()
         job = store.load_job("system", "memory-consolidation")
-        assert job.description == "v2 description"
-        assert job.seed_revision == 2
+        assert job.description == "v3 description"
+        assert job.seed_revision == 3
         assert store.load_state("system", "memory-consolidation").remaining == 5
 
     def test_checksum_drift_restored(self, cron_env):
@@ -313,6 +316,30 @@ class TestSeeds:
         result = seeds.install_seeds()
         assert any(item["status"] == "restored" for item in result)
         assert store.load_job("system", "memory-consolidation").description != "tampered"
+
+    def test_copy_script_seed_degrades_to_agent_task(self, cron_env):
+        """受管脚本任务复制给用户：脚本执行器仅限受管任务，副本退化为 agent 任务。"""
+        seeds.install_seeds()
+        copied = service.copy_job("system", "memory-consolidation")
+        assert not copied.managed
+        assert copied.execution.get("executor") != "python"
+        assert "script" not in copied.content
+        assert copied.content.get("task")
+        assert copied.content.get("plan")
+
+    def test_copy_script_only_content_gets_fallback_task(self, cron_env):
+        ws = cron_env["workspace_uuid"]
+        job = Job.from_dict({
+            "id": "script-only", "name": "script-only", "managed": True,
+            "workspace_uuid": ws,
+            "schedule": {"type": "interval", "minutes": 10},
+            "content": {"script": "memory_consolidation"},
+            "execution": {"executor": "python"},
+        }, workspace_uuid=ws)
+        store.save_job(job)
+        copied = service.copy_job(ws, "script-only")
+        assert "script" not in copied.content
+        assert copied.content.get("task")
 
 
 # ─── service ────────────────────────────────────────────────────
@@ -865,3 +892,262 @@ class TestCronExecutor:
         finally:
             with executor_mod._runner_lock:
                 executor_mod._runners.pop(ws, None)
+
+
+class TestScriptExecutor:
+    def _script_job(self, *, task: str = "兜底的旧任务说明") -> Job:
+        content: dict = {"script": "memory_consolidation"}
+        if task:
+            content["task"] = task
+        return Job.from_dict(
+            {
+                "id": "script-job",
+                "name": "script-job",
+                "workspace_uuid": "system",
+                "schedule": {"type": "interval", "minutes": 120},
+                "content": content,
+                "execution": {"executor": "python", "timeout_seconds": 10},
+                "managed": True,
+            },
+            workspace_uuid="system",
+        )
+
+    def test_python_executor_requires_managed(self):
+        with pytest.raises(CronValidationError):
+            Job.from_dict({
+                "id": "j", "name": "j",
+                "schedule": {"type": "interval", "minutes": 10},
+                "content": {"script": "memory_consolidation"},
+                "execution": {"executor": "python"},
+            })
+
+    def test_script_must_be_registered(self):
+        with pytest.raises(CronValidationError):
+            Job.from_dict({
+                "id": "j", "name": "j", "managed": True,
+                "schedule": {"type": "interval", "minutes": 10},
+                "content": {"script": "no_such_script"},
+                "execution": {"executor": "python"},
+            })
+
+    def test_unknown_executor_rejected(self):
+        with pytest.raises(CronValidationError):
+            Job.from_dict({
+                "id": "j", "name": "j",
+                "schedule": {"type": "interval", "minutes": 10},
+                "content": {"task": "x"},
+                "execution": {"executor": "shell"},
+            })
+
+    def test_script_runs_without_agent_and_logs_to_cron_session(
+        self, cron_env, monkeypatch
+    ):
+        from core.cron import executor as executor_mod
+        from core.cron import scripts
+
+        monkeypatch.setitem(scripts.SCRIPTS, "memory_consolidation", lambda: "整合完成报告")
+        monkeypatch.setattr(
+            executor_mod,
+            "_get_runner",
+            lambda *a, **k: (_ for _ in ()).throw(AssertionError("不应启动 agent")),
+        )
+        result = executor_mod.execute(
+            self._script_job(), JobState(remaining=5), "slot-1",
+            "2026-12-27T10:00:00", timeout_seconds=10,
+        )
+        assert result.status == "ok"
+        assert result.final_text == "整合完成报告"
+        assert result.session_id
+        session = SessionStore.load_session(
+            result.session_id, get_workspace_sessions_dir("system")
+        )
+        assert any("整合完成报告" in str(m.get("content")) for m in session.messages)
+
+    def test_idle_script_creates_no_session(self, cron_env, monkeypatch):
+        from core.cron import executor as executor_mod
+        from core.cron import scripts
+
+        monkeypatch.setitem(scripts.SCRIPTS, "memory_consolidation", lambda: "")
+        state = JobState(remaining=5)
+        result = executor_mod.execute(
+            self._script_job(), state, "slot-2",
+            "2026-12-27T10:00:00", timeout_seconds=10,
+        )
+        assert result.status == "ok"
+        assert result.final_text == ""
+        assert result.session_id == ""
+        assert state.cron_session_id == ""
+
+    def test_script_error_falls_back_to_agent(self, cron_env, monkeypatch):
+        from core.cron import executor as executor_mod
+        from core.cron import scripts
+
+        def boom():
+            raise RuntimeError("整合崩了")
+
+        monkeypatch.setitem(scripts.SCRIPTS, "memory_consolidation", boom)
+        captured: dict = {}
+
+        def fake_agent(job, state, slot, scheduled_iso, timeout_seconds, started,
+                       fallback_error=""):
+            captured["fallback_error"] = fallback_error
+            return RunResult(
+                job_id=job.id, slot=slot, status="ok",
+                final_text="兜底完成", duration_ms=1,
+            )
+
+        monkeypatch.setattr(executor_mod, "_execute_agent", fake_agent)
+        result = executor_mod.execute(
+            self._script_job(), JobState(remaining=5), "slot-3",
+            "2026-12-27T10:00:00", timeout_seconds=10,
+        )
+        assert result.status == "ok"
+        assert result.final_text == "兜底完成"
+        assert "整合崩了" in captured["fallback_error"]
+
+    def test_script_error_without_fallback_prompt_returns_error(
+        self, cron_env, monkeypatch
+    ):
+        from core.cron import executor as executor_mod
+        from core.cron import scripts
+
+        def boom():
+            raise RuntimeError("整合崩了")
+
+        monkeypatch.setitem(scripts.SCRIPTS, "memory_consolidation", boom)
+        monkeypatch.setattr(
+            executor_mod,
+            "_execute_agent",
+            lambda *a, **k: (_ for _ in ()).throw(AssertionError("无兜底 prompt 不应起 agent")),
+        )
+        result = executor_mod.execute(
+            self._script_job(task=""), JobState(remaining=5), "slot-4",
+            "2026-12-27T10:00:00", timeout_seconds=10,
+        )
+        assert result.status == "error"
+        assert "整合崩了" in (result.error or "")
+
+    def test_call_with_timeout_returns_timed_out(self):
+        from core.cron.executor import _call_with_timeout
+
+        timed_out, text, error = _call_with_timeout(lambda: time.sleep(0.2), 0.05)
+        assert timed_out is True
+        assert text == ""
+        assert error is None
+
+    def test_running_script_marks_busy_and_blocks_overlap(self, cron_env, monkeypatch):
+        import threading
+
+        from core.cron import executor as executor_mod
+        from core.cron import scripts
+
+        started = threading.Event()
+        release = threading.Event()
+
+        def slow():
+            started.set()
+            release.wait(5)
+            return ""
+
+        monkeypatch.setitem(scripts.SCRIPTS, "memory_consolidation", slow)
+        job = self._script_job()
+        results: list[RunResult] = []
+
+        def run_once():
+            results.append(executor_mod.execute(
+                job, JobState(remaining=5), "slot-5",
+                "2026-12-27T10:00:00", timeout_seconds=5,
+            ))
+
+        worker = threading.Thread(target=run_once)
+        worker.start()
+        try:
+            assert started.wait(2)
+            assert executor_mod.any_running() is True
+            # 脚本可能跨工作区操作：任意工作区迁移预检都视为忙碌
+            assert executor_mod.any_running_for_workspace("any-ws") is True
+            overlap = executor_mod.execute(
+                job, JobState(remaining=5), "slot-6",
+                "2026-12-27T10:00:00", timeout_seconds=5,
+            )
+            assert overlap.status == "skipped"
+        finally:
+            release.set()
+            worker.join(2)
+        assert executor_mod.any_running() is False
+        assert executor_mod.any_running_for_workspace("any-ws") is False
+        assert results and results[0].status == "ok"
+
+
+class TestMemoryConsolidationScript:
+    def test_summary_idle_and_migration_skip(self, monkeypatch):
+        import core.memory.memory_pipeline as memory_pipeline
+        import core.ws.workspace_git as workspace_git
+        import core.ws.workspace_migration_state as migration_state
+        import core.ws.workspaces as workspaces
+        from core.cron import scripts
+
+        entries = [
+            {"uuid": "ws1", "workspace_name": "WS1", "git_enabled": True},
+            {"uuid": "ws2", "workspace_name": "WS2", "git_enabled": True},
+        ]
+        monkeypatch.setattr(workspaces, "load_workspaces_index", lambda: entries)
+        monkeypatch.setattr(workspaces, "memory_enabled", lambda uuid: uuid == "ws1")
+        monkeypatch.setattr(
+            migration_state, "is_workspace_migrating", lambda uuid: uuid == "ws2"
+        )
+        consolidations: list[str] = []
+
+        def fake_consolidate(uuid):
+            consolidations.append(uuid)
+            return {
+                "processed": 2,
+                "applied": [{"op": "store", "name": "a"}, {"op": "update", "name": "b"}],
+                "archived": [], "pending_after": 0,
+            }
+
+        git_calls: list[str] = []
+
+        def fake_git(uuid, **kwargs):
+            git_calls.append(uuid)
+            return True, "同步推送成功"
+
+        monkeypatch.setattr(memory_pipeline, "run_consolidation", fake_consolidate)
+        monkeypatch.setattr(workspace_git, "auto_commit_workspace", fake_git)
+        out = scripts.memory_consolidation()
+        assert consolidations == ["ws1"]  # 迁移中的 ws2 不整合
+        assert git_calls == ["ws1"]  # 迁移中的 ws2 不碰 Git
+        assert "WS1" in out and "WS2" not in out
+        assert "新建 1" in out and "更新 1" in out
+        assert "同步推送成功" in out
+
+        monkeypatch.setattr(
+            memory_pipeline,
+            "run_consolidation",
+            lambda uuid: {"processed": 0, "applied": [], "archived": [], "pending_after": 0},
+        )
+        monkeypatch.setattr(
+            workspace_git, "auto_commit_workspace", lambda *a, **k: (True, "无变更")
+        )
+        assert scripts.memory_consolidation() == ""
+
+    def test_reports_workspace_failures(self, monkeypatch):
+        import core.memory.memory_pipeline as memory_pipeline
+        import core.ws.workspace_git as workspace_git
+        import core.ws.workspace_migration_state as migration_state
+        import core.ws.workspaces as workspaces
+        from core.cron import scripts
+
+        entries = [{"uuid": "ws1", "workspace_name": "WS1", "git_enabled": True}]
+        monkeypatch.setattr(workspaces, "load_workspaces_index", lambda: entries)
+        monkeypatch.setattr(workspaces, "memory_enabled", lambda uuid: True)
+        monkeypatch.setattr(migration_state, "is_workspace_migrating", lambda uuid: False)
+        monkeypatch.setattr(
+            memory_pipeline, "run_consolidation", lambda uuid: {"error": "lite 调用失败"}
+        )
+        monkeypatch.setattr(
+            workspace_git, "auto_commit_workspace", lambda *a, **k: (False, "push 失败")
+        )
+        out = scripts.memory_consolidation()
+        assert "记忆整合失败：lite 调用失败" in out
+        assert "Git 同步失败：push 失败" in out
