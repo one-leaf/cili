@@ -34,7 +34,9 @@ class CronTool(Tool):
         "the next time the user interacts.\n\n"
         "## Rules\n"
         "- Default to one-time: unless the user explicitly wants recurring, create one_time=true tasks "
-        "(deleted after the first run); use action=\"run\" for immediate execution.\n"
+        "(deleted after the first scheduled run); action=\"run\" is an immediate extra run that does not "
+        "consume or reschedule a one-time task — its scheduled run still fires, so delete the task if "
+        "you only want the manual run.\n"
         "- Managed global tasks (managed=true) are read-only: only list/history are allowed.\n"
         "- Non-creators may only list/history/copy a task; copy creates a disabled job under your account.\n"
         "- update only touches the fields provided.\n"
@@ -219,10 +221,18 @@ class CronTool(Tool):
                     return ToolResult("Error: 'name' is required for run", error=True)
                 workspace, job = self._resolve(name, workspace_uuid)
                 slot = service.run_now(workspace, job.id)
+                note = ""
+                state = store.load_state(workspace, job.id)
+                if job.one_time and job.enabled and state.next_run:
+                    note = (
+                        "\nNote: manual runs do not consume a one-time task — its scheduled"
+                        " run still fires (and deletes it then); delete it if you only want"
+                        " this manual run."
+                    )
                 return ToolResult(
                     f"Task '{job.name}' triggered (extra run).\n"
                     f"Slot: {slot} — it runs asynchronously; call action='history' "
-                    "again in a few seconds to see the result.")
+                    f"again in a few seconds to see the result.{note}")
             if action == "delete":
                 if not name:
                     return ToolResult("Error: 'name' is required for delete", error=True)

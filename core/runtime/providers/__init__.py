@@ -3,7 +3,7 @@
 两类模块：
 
 - **挂钩子的提供者**（``loop_guard`` / ``budget_phase`` / ``notifications`` /
-  ``user_queue`` / ``error_notice``）：通过 ``register(bus)`` 向
+  ``user_queue`` / ``error_notice`` / ``cron_delivery``）：通过 ``register(bus)`` 向
   ``core.kernel.HookBus`` 注册监听器。
 - **纯函数提供者**（``llm_retry`` / ``image_budget`` / ``compaction`` /
   ``persistence`` / ``tool_result_images``）：被 loop / executor 按需直接调用。
@@ -21,6 +21,7 @@ def register_all(bus: HookBus) -> None:
     """把挂了钩子的提供者注册到总线。"""
     from core.runtime.providers import (
         budget_phase,
+        cron_delivery,
         error_notice,
         loop_guard,
         notifications,
@@ -34,3 +35,4 @@ def register_all(bus: HookBus) -> None:
     user_queue.register(bus)
     time_context.register(bus)
     error_notice.register(bus)
+    cron_delivery.register(bus)

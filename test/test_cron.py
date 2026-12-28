@@ -510,6 +510,111 @@ class TestSessionsAndDelivery:
         assert loaded.messages[-1]["content"] == "hello"
         assert loaded.messages[-1]["_meta"]["cron_delivery"]["job_id"] == job.id
 
+    def test_deliver_to_hosted_session_shares_memory_store(self, cron_env):
+        """目标会话由托管 runner 持有时，投递必须写同一 SessionStore。
+
+        另开磁盘副本会与运行中的 runner 各分各的 seq、互相覆盖 index.json：
+        同一 seq 两行，投递消息从模型提交视图里丢失。
+        """
+        from core.session.session import load_history_messages
+        from core.session.session_registry import HostedSession, registry, session_key
+
+        ws = cron_env["workspace_uuid"]
+        sessions_dir = Path(cron_env["workspace_dir"]) / ".cili" / "sessions"
+        live = SessionStore.create_new_session(sessions_dir, "Live")
+        live.add_message("user", "before")
+        live.save()
+        key = session_key(ws, live.session_id)
+        runner = SimpleNamespace(session=live, is_running=lambda: False)
+        with registry._data_lock:
+            registry._hosted[key] = HostedSession(key=key, runner=runner)
+        try:
+            job = service.create_job(
+                {
+                    "name": "live-notify",
+                    "workspace_uuid": ws,
+                    "schedule": {"type": "interval", "minutes": 10},
+                    "content": {"task": "x"},
+                },
+                origin={"workspace_uuid": ws, "session_id": live.session_id, "interface": "web"},
+            )
+            state = store.load_state(ws, job.id)
+            receipt = delivery.deliver(
+                job, state,
+                RunResult(job_id=job.id, slot="s1", status="ok", final_text="hello", duration_ms=1),
+            )
+            assert receipt["status"] == "delivered"
+            assert live.messages[-1]["content"] == "hello"
+
+            # 运行中的会话继续追加消息并保存：序号不重复，投递消息保留在提交视图
+            live.add_message("assistant", "after")
+            live.save()
+            loaded = SessionStore.load_session(live.session_id, sessions_dir)
+            assert [m["content"] for m in loaded.messages] == ["before", "hello", "after"]
+            seqs = [m["_meta"]["seq"] for m in loaded.messages]
+            assert seqs == [0, 1, 2]
+            hist = load_history_messages(sessions_dir / live.session_id)
+            assert [m["_meta"]["seq"] for m in hist] == seqs
+        finally:
+            with registry._data_lock:
+                registry._hosted.pop(key, None)
+                registry._access.pop(key, None)
+
+    def test_deliver_while_session_running_queues_until_turn_end(self, cron_env):
+        """运行中的会话正在工具批内：投递暂存，turn/end 安全边界再落盘。"""
+        from core.kernel import HookBus
+        from core.runtime.providers import cron_delivery
+        from core.session.session_registry import HostedSession, registry, session_key
+
+        ws = cron_env["workspace_uuid"]
+        sessions_dir = Path(cron_env["workspace_dir"]) / ".cili" / "sessions"
+        live = SessionStore.create_new_session(sessions_dir, "Running")
+        live.add_message("user", "before")
+        key = session_key(ws, live.session_id)
+        runner_obj = SimpleNamespace(
+            session=live, is_running=lambda: True, _mode="interactive",
+            workspace_uuid=ws,
+        )
+        with registry._data_lock:
+            registry._hosted[key] = HostedSession(key=key, runner=runner_obj)
+        try:
+            job = service.create_job(
+                {
+                    "name": "running-notify",
+                    "workspace_uuid": ws,
+                    "schedule": {"type": "interval", "minutes": 10},
+                    "content": {"task": "x"},
+                },
+                origin={"workspace_uuid": ws, "session_id": live.session_id, "interface": "web"},
+            )
+            state = store.load_state(ws, job.id)
+            receipt = delivery.deliver(
+                job, state,
+                RunResult(job_id=job.id, slot="s1", status="ok", final_text="hello", duration_ms=1),
+            )
+            assert receipt["status"] == "queued"
+            assert [m["content"] for m in live.messages] == ["before"]
+            assert live.metadata["pending_cron_deliveries"][0]["text"] == "hello"
+
+            # 回合结束（无待答卡片）：turn/end 钩子把暂存投递写入
+            bus = HookBus()
+            cron_delivery.register(bus)
+            bus.freeze()
+            bus.emit("turn/end", state=runner_obj, status="completed",
+                     summary="", outcome="completed")
+            assert [m["content"] for m in live.messages] == ["before", "hello"]
+            assert "pending_cron_deliveries" not in live.metadata
+            assert live.messages[-1]["_meta"]["cron_delivery"]["job_id"] == job.id
+
+            live.save()
+            loaded = SessionStore.load_session(live.session_id, sessions_dir)
+            assert [m["content"] for m in loaded.messages] == ["before", "hello"]
+            assert [m["_meta"]["seq"] for m in loaded.messages] == [0, 1]
+        finally:
+            with registry._data_lock:
+                registry._hosted.pop(key, None)
+                registry._access.pop(key, None)
+
     def test_missing_target_falls_back_to_cron_session(self, cron_env):
         ws = cron_env["workspace_uuid"]
         job = service.create_job(
@@ -811,6 +916,63 @@ class TestTool:
         assert not history.error
         assert "in progress" in history.output
         assert job.id in history.output
+
+    def test_run_receipt_notes_one_time_still_scheduled(self, cron_env, monkeypatch):
+        """手动 run 一次性任务：回执说明计划槽仍会触发，避免误以为已消耗。"""
+        ws = cron_env["workspace_uuid"]
+        once = service.create_job({
+            "name": "一次性回执", "workspace_uuid": ws,
+            "schedule": {"type": "interval", "minutes": 10},
+            "content": {"task": "x"},
+            "one_time": True,
+        })
+        recurring = service.create_job({
+            "name": "周期回执", "workspace_uuid": ws,
+            "schedule": {"type": "interval", "minutes": 10},
+            "content": {"task": "x"},
+            "one_time": False,
+        })
+        monkeypatch.setattr(
+            "core.cron.engine.CronEngine._submit", lambda self, dispatch: None)
+        tool = self._tool(ws)
+
+        run_once = tool.execute(action="run", name=once.id)
+        assert not run_once.error
+        assert "still fires" in run_once.output
+
+        run_recurring = tool.execute(action="run", name=recurring.id)
+        assert not run_recurring.error
+        assert "still fires" not in run_recurring.output
+
+        # 已停用的一次性任务：不会再计划触发，不应提示 "still fires"
+        disabled_job = service.create_job({
+            "name": "停用一次性", "workspace_uuid": ws,
+            "schedule": {"type": "interval", "minutes": 10},
+            "content": {"task": "x"},
+            "one_time": True,
+        })
+        service.set_enabled(ws, disabled_job.id, False)
+        run_disabled = tool.execute(action="run", name=disabled_job.id)
+        assert not run_disabled.error
+        assert "still fires" not in run_disabled.output
+
+        # 已过期的一次性任务（next_run 已清空）：同样不提示
+        expired_job = service.create_job({
+            "name": "过期一次性", "workspace_uuid": ws,
+            "schedule": {"type": "interval", "minutes": 10},
+            "content": {"task": "x"},
+            "one_time": True,
+        })
+        expired_state = store.load_state(ws, expired_job.id)
+        expired_state.next_run = None
+        store.save_state(ws, expired_job.id, expired_state)
+        engine = engine_mod.get_engine()
+        loaded = engine._jobs.get((ws, expired_job.id))
+        if loaded is not None:
+            loaded.state.next_run = None
+        run_expired = tool.execute(action="run", name=expired_job.id)
+        assert not run_expired.error
+        assert "still fires" not in run_expired.output
 
 
 class TestToolOwnership:
