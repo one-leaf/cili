@@ -22,19 +22,19 @@ BUDGET_WARN_RATIO = 0.8   # 达到 80% 时注入一次预警提示
 BUDGET_FINAL_RATIO = 0.95  # 达到 95% 时跳过检查阶段，直接兜底总结交付
 
 BUDGET_WARN_PROMPT = (
-    "## 额度预警\n\n"
-    "迭代额度已使用 {used}/{total}。请评估当前进度：\n"
-    "- 不要再扩展新的工作面\n"
-    "- 已开始的工作尽快完成，准备收尾总结"
+    "## Budget Warning\n\n"
+    "Iteration budget used: {used}/{total}. Assess your current progress:\n"
+    "- Do not start any new workstreams\n"
+    "- Finish what you have started as soon as possible and prepare your wrap-up summary"
 )
 
 BUDGET_FINAL_PROMPT = (
-    "## 额度即将耗尽\n\n"
-    "迭代额度即将用尽（{used}/{total}）。**立即停止发起新的工具调用**，"
-    "直接输出最终总结报告，必须包含：\n"
-    "1. 已完成的工作与产出位置\n"
-    "2. 未完成/未验证的部分及原因\n"
-    "3. 供父代理继续的后续建议"
+    "## Budget Nearly Exhausted\n\n"
+    "The iteration budget is nearly exhausted ({used}/{total}). **Stop making new tool calls immediately** "
+    "and output the final summary report directly; it must include:\n"
+    "1. Completed work and artifact locations\n"
+    "2. Unfinished / unverified parts and why\n"
+    "3. Suggested next steps for the parent agent to continue"
 )
 
 

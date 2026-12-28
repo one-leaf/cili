@@ -17,12 +17,20 @@ from __future__ import annotations
 
 import copy
 import logging
+import re
 import time
 from dataclasses import replace
 
 from core.compression import count_tokens_approx
 from core.kernel.turn_context import as_turn_context
-from core.llm import LLMClient, Message, TextBlock, ToolResultBlock, create_llm_client
+from core.llm import (
+    LLMClient,
+    Message,
+    TextBlock,
+    ToolCallBlock,
+    ToolResultBlock,
+    create_llm_client,
+)
 from core.llm.thinking import thinking_disabled
 from core.session import baseline
 from core.time_utils import now_str
@@ -35,52 +43,144 @@ logger = logging.getLogger(__name__)
 # 摘要请求输出预算的保留余量 / 下限（见 _summary_output_budget）
 _SUMMARY_OUTPUT_RESERVE = 1024
 _SUMMARY_OUTPUT_FLOOR = 1024
-# 预算低于此值时收窄模板默认的 1200–2500 字要求（见 _with_budget_hint）
+# 预算低于此值时收窄模板默认的 1200–2500 字符要求（见 _with_budget_hint）
 _SUMMARY_SHORT_BUDGET = 2048
 
-SUMMARY_INSTRUCTION_TEMPLATE = """请总结以上旧区间的内容（摘要只覆盖这段旧区间，更新的消息会在摘要之后出现）。
-按以下结构用中文总结，每节用简短条目（无内容写"无"）。不要调用任何工具，只输出总结文本。
-总结正文建议 1200–2500 字；材料不足时宁可写"无"，不要省略关键决策与证据。
+SUMMARY_INSTRUCTION_TEMPLATE = """CRITICAL: This is a text-only summarization task. Do NOT call any tools (no bash, read, grep, glob, or any other tool); your entire reply must be the summary document body itself. Tool calls will be rejected and will waste your only turn.
 
-## 用户原始请求（按时间顺序，尽量保留原话）
-（用户最初和后续提出的请求；首条用户请求也在旧区间内，必须保留原话，不要只写概括）
+Summarize the old region above (the summary covers only this old region; newer messages will appear after the summary).
+Follow the exact structure below; use short bullet items for each section (write "None" when there is no content).
+Keep every `## ` section heading exactly as written below — do not translate, renumber, or rename them. The body text may be in whatever language fits the material.
+The summary body should be 1200–2500 characters (when a NOTE below gives a tighter character limit, follow the NOTE); when material is insufficient, prefer "None", but do not omit key decisions and evidence.
 
-## 当前目标
-（用户的主要需求和期望结果）
+## Original User Requests
+(The user's initial and subsequent requests in chronological order; preserve the user's own words where possible — do not write only a paraphrase. The first user request is inside the old region and must be preserved verbatim.)
 
-## 成功标准
-（怎样算完成）
+## Current Goal
+(The main requirements and expected outcome of the task.)
 
-## 用户约束 / 偏好
-（用户明确提出的要求、风格偏好、禁止事项等）
+## Success Criteria
+(What counts as done.)
 
-## 已确认上下文
-（已确定的事实、关键信息）
+## User Constraints / Preferences
+(Requirements the user explicitly stated, style preferences, prohibitions, etc.)
 
-## 已完成工作
-（已完成的关键操作和结论）
+## Confirmed Context
+(Established facts and key information.)
 
-## 当前状态
-（当前在做什么，卡在哪里）
+## Completed Work
+(Key actions completed and their conclusions.)
 
-## 不要重复的尝试
-（尝试过但失败的方法，避免再次踩坑）
+## Current Status
+(What is being done now and where work is blocked.)
 
-## 被推翻的结论
-（曾经认定为 X、后经证据表明为 Y 的判断；写清推翻依据。无内容写"无"）
+## Failed Attempts to Avoid Repeating
+(Approaches that were tried and failed; avoid repeating them.)
 
-## 验证状态
-- 已验证：（已运行的命令/测试及结果）
-- 未验证：（计划但尚未执行的检查）
+## Overturned Conclusions
+(Conclusions once held as X that evidence later showed to be Y; state the evidence. Write "None" if none.)
 
-## 关键上下文
-（相关文件、工具、链接、已做决策等；凡已落盘的产物必须写明路径）
+## Verification Status
+- Verified: (commands/tests actually run and their results)
+- Unverified: (checks planned but not yet executed)
 
-## 未决问题
-（待解决的疑问或分歧）
+## Key Context
+(Relevant files, tools, links, decisions made, etc.; every artifact already written to disk must include its path.)
 
-## 下一步
-（接下来应做的具体动作，按顺序列出）"""
+## Open Questions
+(Unresolved questions or disagreements.)
+
+## Next Steps
+(Concrete next actions, listed in order.)
+
+Reminder: do NOT call any tools — start directly with the first `## ` heading and output the complete summary document."""
+
+SUMMARY_SECTION_TITLES = (
+    "Original User Requests",
+    "Current Goal",
+    "Success Criteria",
+    "User Constraints",
+    "Explicit User Requirements",
+    "Confirmed Context",
+    "Completed Work",
+    "Current Status",
+    "Verification Status",
+    "Key Context",
+    "Relevant Files",
+    "Decisions Made",
+    "Failed Attempts to Avoid Repeating",
+    "Overturned Conclusions",
+    "Open Questions",
+    "Next Steps",
+    "Next-Phase Tasks",
+    "Reason for Handoff",
+)
+_SUMMARY_MIN_SECTIONS = 4
+_SUMMARY_FAILURE_MARKER = "（摘要生成失败，请查看完整历史）"
+# 旧中文模板标题的容错别名：模型把章节名译成中文时仍算同一节
+_SUMMARY_TITLE_ALIASES = {
+    "用户原始请求": "Original User Requests",
+    "当前目标": "Current Goal",
+    "成功标准": "Success Criteria",
+    "用户约束": "User Constraints",
+    "已确认上下文": "Confirmed Context",
+    "已完成工作": "Completed Work",
+    "当前状态": "Current Status",
+    "不要重复的尝试": "Failed Attempts to Avoid Repeating",
+    "被推翻的结论": "Overturned Conclusions",
+    "验证状态": "Verification Status",
+    "关键上下文": "Key Context",
+    "未决问题": "Open Questions",
+    "下一步": "Next Steps",
+    "下一阶段任务": "Next-Phase Tasks",
+    "交接原因": "Reason for Handoff",
+}
+
+
+_HEADING_RE = re.compile(r"^#{2,3}\s+(.*)$")
+
+
+def _normalize_heading(text: str) -> str:
+    """去掉标题里的编号/强调/尾标点（`1. **Current Goal**:` → `current goal`）。"""
+    heading = text.replace("**", "").strip()
+    heading = re.sub(r"^\d+\s*[.)、]\s*", "", heading)
+    return heading.rstrip(":：").strip().lower()
+
+
+def _validate_summary(text: str) -> bool:
+    """摘要文本是否具备模板结构：命中不同章节标题（不区分大小写前缀）≥4 个。
+
+    容忍编号、加粗、`###`、尾标点等 markdown 噪声；标题仍须是模板英文标题。
+    """
+    matched: set[str] = set()
+    for raw in str(text or "").splitlines():
+        m = _HEADING_RE.match(raw.strip())
+        if not m:
+            continue
+        heading = _normalize_heading(m.group(1))
+        for title in SUMMARY_SECTION_TITLES:
+            if heading.startswith(title.lower()):
+                matched.add(title)
+                break
+        else:
+            for alias, canonical in _SUMMARY_TITLE_ALIASES.items():
+                if heading.startswith(alias):
+                    matched.add(canonical)
+                    break
+    return len(matched) >= _SUMMARY_MIN_SECTIONS
+
+
+def _has_tool_use(resp) -> bool:
+    """响应中是否包含工具调用块。"""
+    for block in getattr(resp, "content", None) or []:
+        if isinstance(block, ToolCallBlock):
+            return True
+        if isinstance(block, dict) and block.get("type") in ("tool_call", "tool_use"):
+            return True
+        if getattr(block, "type", "") in ("tool_call", "tool_use"):
+            return True
+    return False
+
 
 def _resolve_compact_split(
     runner, executor, valid_messages: list[dict], split_idx: int | None,
@@ -105,7 +205,82 @@ def _resolve_compact_split(
                 # 找不到真实 user：按全量摘要处理，不再抛 Not enough messages
                 split_idx = len(valid_messages)
     split_idx = max(0, min(int(split_idx), len(valid_messages)))
-    return _align_split(valid_messages, split_idx)
+    split_idx = _align_split(valid_messages, split_idx)
+    if 0 < split_idx and not _has_substantive_messages(
+        baseline.filter_legacy_messages(valid_messages[:split_idx])
+    ):
+        advanced = _advance_split_past_tool_round(valid_messages, split_idx)
+        if split_idx < advanced and _has_substantive_messages(
+            baseline.filter_legacy_messages(valid_messages[:advanced])
+        ):
+            logger.info(
+                "[上下文] 旧区间仅含摘要/固定消息，切分前移过工具轮: split %s → %s",
+                split_idx, advanced,
+            )
+            split_idx = advanced
+    return split_idx
+
+
+# 合成消息标记（非用户真实内容，也不算可摘要的实质内容）
+_NON_SUBSTANTIVE_META = (
+    "summary", "pinned", "dynamic_context", "time_context", "agent_wrapup",
+    "context_warning", "loop_warning", "budget", "error_notice",
+    "background_notification", "mode_change", "approval_change", "todo_stale",
+)
+
+
+def _is_substantive_message(msg: dict) -> bool:
+    """是否是可摘要的实质内容（排除摘要/固定消息/系统事件/合成注入）。"""
+    if msg.get("role") == "system":
+        return False
+    meta = msg.get("_meta") or {}
+    return not any(meta.get(key) for key in _NON_SUBSTANTIVE_META)
+
+
+def _has_substantive_messages(messages: list[dict]) -> bool:
+    """切片中是否存在摘要/固定消息之外的可摘要内容。"""
+    return any(_is_substantive_message(msg) for msg in messages)
+
+
+def _is_tool_use_message(msg: dict) -> bool:
+    content = msg.get("content")
+    return (
+        msg.get("role") == "assistant"
+        and isinstance(content, list)
+        and any(isinstance(b, dict) and b.get("type") == "tool_use" for b in content)
+    )
+
+
+def _is_tool_result_message(msg: dict) -> bool:
+    content = msg.get("content")
+    return (
+        msg.get("role") == "user"
+        and isinstance(content, list)
+        and bool(content)
+        and all(isinstance(b, dict) and b.get("type") == "tool_result" for b in content)
+    )
+
+
+def _advance_split_past_tool_round(valid_messages: list[dict], split_idx: int) -> int:
+    """旧区间只剩摘要/固定消息时，把切分点前移跳过紧随的合成消息与一整轮工具调用。
+
+    只跳过 tool_use/tool_result 与合成消息，遇到真实 user/assistant 内容即停；
+    不能把紧跟 tool_result 的真实 user 消息也吞进旧区间（它属于要保留的尾部）。
+    返回 ``len(valid_messages)`` 表示旧区间可覆盖全量（尾部只剩工具轮）。
+    """
+    from core.session_runner_runtime.conversation import ConversationStore
+
+    n = len(valid_messages)
+    idx = max(0, min(int(split_idx), n))
+    while idx < n and (
+        not _is_substantive_message(valid_messages[idx])
+        or _is_tool_use_message(valid_messages[idx])
+        or _is_tool_result_message(valid_messages[idx])
+    ):
+        idx += 1
+    if idx >= n:
+        return n
+    return ConversationStore.adjust_split_for_tool_rounds(valid_messages, idx)
 
 
 def _align_split(valid_messages: list[dict], split_idx: int) -> int:
@@ -253,11 +428,13 @@ def _with_budget_hint(instruction: str, budget: int | None) -> str:
     """输出预算偏小时追加篇幅约束，避免默认字数上限超出 max_tokens 被截断。"""
     if budget is None or budget >= _SUMMARY_SHORT_BUDGET:
         return instruction
-    # 保守按 1 token ≈ 1 汉字，预扣模板结构所需的 token
+    # 保守按 1 token ≈ 1 字符估算（中文正文接近这个比例，英文能容纳更多），
+    # 预扣模板结构/标题/标点占用的 token
     max_chars = max(300, budget - 400)
     return (
-        f"{instruction}\n\n注意：本次摘要输出上限约 {budget} token（超出会被截断），"
-        f"请把正文压缩到 {max_chars} 字以内，只保留最关键的信息。"
+        f"{instruction}\n\nNOTE: the output budget for this summary is about {budget} tokens "
+        f"(anything beyond it will be truncated). Keep the document body within {max_chars} "
+        "characters and retain only the most critical information."
     )
 
 
@@ -359,6 +536,9 @@ def perform_full_compact(
     if not old_messages:
         # Nothing to summarize
         return total_tokens, total_tokens
+    if not _has_substantive_messages(old_messages):
+        logger.info("[上下文] 旧区间仅含摘要/固定消息，跳过压缩")
+        return total_tokens, total_tokens
 
     # Cache-aware 摘要：复用主对话 prefix 共享缓存
     if instruction is None:
@@ -388,12 +568,12 @@ def perform_full_compact(
         # 输入变小后窗口余量变大；仍失败再放弃。
         retry_split = _align_split(valid_messages, split_idx // 2)
         if 0 < retry_split < split_idx:
-            logger.warning(
-                "[上下文] 摘要失败（%s），缩小旧区间重试: split %s → %s",
-                summary_err, split_idx, retry_split,
-            )
             retry_old = baseline.filter_legacy_messages(valid_messages[:retry_split])
-            if retry_old:
+            if retry_old and _has_substantive_messages(retry_old):
+                logger.warning(
+                    "[上下文] 摘要失败（%s），缩小旧区间重试: split %s → %s",
+                    summary_err, split_idx, retry_split,
+                )
                 retry_budget = _summary_output_budget(
                     runner, executor, valid_messages, retry_split, record, total_tokens,
                     instruction=base_instruction,
@@ -408,6 +588,8 @@ def perform_full_compact(
                 if not summary.startswith("(摘要生成失败") and not summary.startswith("（摘要生成失败"):
                     old_messages = retry_old
                     split_idx = retry_split
+            else:
+                logger.info("[上下文] 减半重试旧区间仅含摘要/固定消息，跳过重试")
     if summary.startswith("(摘要生成失败") or summary.startswith("（摘要生成失败"):
         logger.error("摘要生成失败，跳过压缩: %s", getattr(executor, "_last_summary_error", ""))
         return total_tokens, total_tokens
@@ -488,51 +670,48 @@ def summarize_messages(
     ``image_state`` 复用上一请求的 (turn_id, demoted_paths, retired_ids) 快照。
     ``max_tokens`` 为摘要输出上限（None 用模型默认），由调用方按窗口余量计算。
     摘要请求固定关闭思考（reasoning=off）；模型配置无法构造时退回主客户端。
+    仅文本、且须通过模板章节校验（`_validate_summary`）；首次空文本 / 只返回
+    tool_use / 结构不符时去掉工具重试一次（结构不符额外追加纠正说明）。
     """
     runner = as_turn_context(runner)
     executor._last_summary_error = ""
-    if messages_snapshot is not None:
-        snapshot = copy.deepcopy(messages_snapshot)
-        state = image_state or {}
-        api_messages = executor._messages_to_api(
-            snapshot,
-            resolve_results=True,
-            force_reference=False,
-            image_turn_id=state.get("turn_id"),
-            demoted_paths=state.get("demoted_paths"),
-            retired_ids=state.get("retired_ids"),
-            latch_budget=False,
-        )
-        text = instruction or SUMMARY_INSTRUCTION_TEMPLATE.format(
-            split_idx=split_idx
-        )
-        api_messages.append(Message(role="user", content=text))
-    elif pending_tool_use_id:
-        api_messages = executor._prepare_messages_for_llm(
-            pad_dangling=False, force_reference=True, include_baseline=False
-        )
-        executor.pad_dangling_in_messages(
-            api_messages, exclude_ids={pending_tool_use_id}
-        )
-        text = instruction or SUMMARY_INSTRUCTION_TEMPLATE.format(
-            split_idx=split_idx
-        )
-        api_messages.append(Message(role="user", content=[
-            ToolResultBlock(
-                tool_use_id=pending_tool_use_id,
-                content="[handoff: 正在生成交接文档]",
-                is_error=False,
-            ),
-            TextBlock(text=text),
-        ]))
-    else:
+
+    def build_messages(text: str) -> list[Message]:
+        if messages_snapshot is not None:
+            snapshot = copy.deepcopy(messages_snapshot)
+            state = image_state or {}
+            api_messages = executor._messages_to_api(
+                snapshot,
+                resolve_results=True,
+                force_reference=False,
+                image_turn_id=state.get("turn_id"),
+                demoted_paths=state.get("demoted_paths"),
+                retired_ids=state.get("retired_ids"),
+                latch_budget=False,
+            )
+            api_messages.append(Message(role="user", content=text))
+            return api_messages
+        if pending_tool_use_id:
+            api_messages = executor._prepare_messages_for_llm(
+                pad_dangling=False, force_reference=True, include_baseline=False
+            )
+            executor.pad_dangling_in_messages(
+                api_messages, exclude_ids={pending_tool_use_id}
+            )
+            api_messages.append(Message(role="user", content=[
+                ToolResultBlock(
+                    tool_use_id=pending_tool_use_id,
+                    content="[handoff: generating handoff document]",
+                    is_error=False,
+                ),
+                TextBlock(text=text),
+            ]))
+            return api_messages
         api_messages = executor._prepare_messages_for_llm(
             pad_dangling=True, force_reference=True, include_baseline=False
         )
-        text = instruction or SUMMARY_INSTRUCTION_TEMPLATE.format(
-            split_idx=split_idx
-        )
         api_messages.append(Message(role="user", content=text))
+        return api_messages
 
     rec = _prefix_record(runner)
     if system_prompt is None:
@@ -541,24 +720,17 @@ def summarize_messages(
 
     summary_client = _build_summary_client(runner)
     client = summary_client if summary_client is not None else runner.client
-    try:
-        call_start = time.monotonic()
-        try:
-            response = client.chat(
-                messages=api_messages,
-                system=system_prompt,
-                tools=tools,
-                max_tokens=max_tokens,
-                session_id=runner.master_session_id,
-            )
-        finally:
-            if summary_client is not None:
-                try:
-                    summary_client.close()
-                except Exception:  # noqa: BLE001
-                    pass
+    base_text = instruction or SUMMARY_INSTRUCTION_TEMPLATE.format(split_idx=split_idx)
 
-        # Track usage
+    def call_model(messages: list[Message], use_tools, budget):
+        call_start = time.monotonic()
+        response = client.chat(
+            messages=messages,
+            system=system_prompt,
+            tools=use_tools,
+            max_tokens=budget,
+            session_id=runner.master_session_id,
+        )
         if response.usage:
             runner.update_usage(
                 input_tokens=response.usage.input_tokens,
@@ -577,21 +749,60 @@ def summarize_messages(
                     getattr(runner.model, "protocol", "") or "",
                 ),
             )
+        return response, str(getattr(response, "stop_reason", "") or "")
 
-        text = response.get_text() or ""
-        stop_reason = str(getattr(response, "stop_reason", "") or "")
+    def classify(response, stop_reason: str) -> tuple[str, str]:
+        """返回 (text, error)；error 为空表示可用。"""
         if stop_reason in ("length", "max_tokens"):
-            executor._last_summary_error = f"stop_reason={stop_reason}"
             logger.error("[上下文] 摘要被截断: %s", stop_reason)
-            return "（摘要生成失败，请查看完整历史）"
-        if not text.strip():
-            executor._last_summary_error = "empty_summary"
+            return "", f"stop_reason={stop_reason}"
+        text = response.get_text() or ""
+        if not text.strip() or _has_tool_use(response):
             logger.error("[上下文] 摘要为空（可能只有 tool_use）")
-            return "（摘要生成失败，请查看完整历史）"
-        return text
+            return "", "empty_summary"
+        if not _validate_summary(text):
+            logger.warning("[上下文] 摘要结构不符（缺少模板章节标题），拒绝落盘")
+            return text, "invalid_summary"
+        return text, ""
+
+    try:
+        response, stop_reason = call_model(build_messages(base_text), tools, max_tokens)
+        text, error = classify(response, stop_reason)
+        if not error:
+            return text
+        if error in ("empty_summary", "invalid_summary"):
+            retry_text = base_text
+            if error == "invalid_summary":
+                logger.info("[上下文] 摘要结构不符（invalid_summary），追加纠正说明重试一次")
+                retry_text += (
+                    "\n\nNOTE: your previous reply was not a valid summary/handoff document "
+                    "following the template (it lacked the required section headings or read "
+                    "like an answer to the user's question). This time, follow the template "
+                    "strictly: start with the first `## ` heading and keep every heading "
+                    "exactly as written in the template (do not translate or rename them), "
+                    "cover the main sections, do not answer the user's question, do not "
+                    "call any tools, and output only the document body."
+                )
+            else:
+                logger.info("[上下文] 摘要返回工具调用/空文本，去掉工具重试一次")
+            response, stop_reason = call_model(build_messages(retry_text), None, max_tokens)
+            text, error = classify(response, stop_reason)
+            if not error:
+                logger.info("[上下文] 摘要恢复重试成功")
+                return text
+        executor._last_summary_error = error
+        if error in ("empty_summary", "invalid_summary"):
+            logger.error("[上下文] 摘要恢复重试失败: %s", error)
+        return _SUMMARY_FAILURE_MARKER
     except Exception:
         executor._last_summary_error = "exception"
         logger.error("[上下文] 摘要生成失败")
-        return "（摘要生成失败，请查看完整历史）"
+        return _SUMMARY_FAILURE_MARKER
+    finally:
+        if summary_client is not None:
+            try:
+                summary_client.close()
+            except Exception:  # noqa: BLE001
+                pass
 
 

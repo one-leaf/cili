@@ -10,8 +10,17 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from core.llm import LLMClient, LLMResponse, TextBlock
+from core.llm import LLMClient, LLMResponse, TextBlock, ToolCallBlock
 from core.runtime.providers import compaction
+from core.session_runner_runtime import prompts
+from core.turn.handoff import HANDOFF_TEMPLATE
+
+_VALID_SUMMARY = (
+    "## Original User Requests\n- q1\n\n"
+    "## Current Goal\n- goal\n\n"
+    "## Success Criteria\n- done\n\n"
+    "## Next Steps\n- continue"
+)
 
 
 def _runner(messages, *, client=None, model=None, session=None):
@@ -61,9 +70,74 @@ def _executor(**over):
 
 def test_template_has_expected_sections():
     for section in (
-        "## 用户原始请求", "## 当前目标", "## 验证状态", "## 下一步",
+        "## Original User Requests", "## Current Goal", "## Verification Status", "## Next Steps",
     ):
         assert section in compaction.SUMMARY_INSTRUCTION_TEMPLATE
+
+
+def test_handoff_template_no_tools_constraint():
+    assert compaction.SUMMARY_INSTRUCTION_TEMPLATE.startswith("CRITICAL:")
+    assert HANDOFF_TEMPLATE.startswith("CRITICAL:")
+    for template in (compaction.SUMMARY_INSTRUCTION_TEMPLATE, HANDOFF_TEMPLATE):
+        assert "Do NOT call any tools" in template
+        assert "Reminder: do NOT call any tools" in template
+        assert "in Chinese" not in template
+        assert "in English" not in template
+        assert '"None"' in template
+    assert "## Next-Phase Tasks (Execute Immediately)" in HANDOFF_TEMPLATE
+
+
+def test_prompts_english():
+    from core.runtime.providers import budget_phase
+
+    assert "Do NOT start any new tool calls" in prompts.SUBAGENT_WRAPUP_PROMPT
+    assert "Do NOT call any tools" in prompts.EXHAUSTION_SUMMARY_PROMPT
+    assert "in Chinese" not in prompts.SUBAGENT_WRAPUP_PROMPT
+    assert "in Chinese" not in prompts.EXHAUSTION_SUMMARY_PROMPT
+    assert "Budget Warning" in budget_phase.BUDGET_WARN_PROMPT
+    assert "Budget Nearly Exhausted" in budget_phase.BUDGET_FINAL_PROMPT
+    assert "额度" not in budget_phase.BUDGET_WARN_PROMPT
+    assert "额度" not in budget_phase.BUDGET_FINAL_PROMPT
+
+
+def test_template_headings_covered_by_section_titles():
+    """模板里的所有 `## ` 章节标题都必须能被 _validate_summary 识别。"""
+    import re
+
+    for template in (compaction.SUMMARY_INSTRUCTION_TEMPLATE, HANDOFF_TEMPLATE):
+        for line in template.splitlines():
+            if not line.startswith("## "):
+                continue
+            heading = line[3:].strip().lower()
+            assert any(
+                heading.startswith(title.lower())
+                for title in compaction.SUMMARY_SECTION_TITLES
+            ), line
+
+
+def test_validate_summary_tolerates_markdown_variants():
+    assert compaction._validate_summary(
+        "## Original User Requests\n- x\n"
+        "## 1. **Current Goal**\n- y\n"
+        "### Success Criteria:\n- z\n"
+        "## 下一步\n- n\n"
+    )
+    assert compaction._validate_summary(
+        "## 用户原始请求\n- x\n## 当前目标\n- y\n"
+        "## 已完成工作\n- z\n## 下一步\n- n\n"
+    )
+
+
+def test_validate_summary_rejects_non_summary_text():
+    assert not compaction._validate_summary("这是一段对话回复，回答用户的问题。")
+    assert not compaction._validate_summary(
+        "## Original User Requests\n- x\n## Current Goal\n- y\n"
+    )
+    assert not compaction._validate_summary(
+        "## Original User Requests\n- x\n## Current Goal\n- y\n"
+        "## Success Criteria\n- z\n## Current Goal\n- dup\n"
+    )
+    assert not compaction._validate_summary("")
 
 
 def test_kind_constant_matches_executor():
@@ -195,7 +269,7 @@ def test_compact_passes_only_old_region_snapshot():
 # ─── summarize_messages ─────────────────────────────────────────────
 
 
-def _complete(monkeypatch, *, summary="摘要", stop_reason="end_turn"):
+def _complete(monkeypatch, *, summary=_VALID_SUMMARY, stop_reason="end_turn"):
     client = MagicMock()
     client.chat.return_value = LLMResponse(
         content=[TextBlock(text=summary)], stop_reason=stop_reason,
@@ -219,7 +293,7 @@ def test_summarize_uses_snapshot_path(monkeypatch):
         messages_snapshot=[{"role": "user", "content": "x"}],
         image_state={"turn_id": "t1", "demoted_paths": set(), "retired_ids": set()},
     )
-    assert out == "摘要"
+    assert out == _VALID_SUMMARY
     assert seen["kw"]["image_turn_id"] == "t1"
     assert seen["kw"]["latch_budget"] is False
 
@@ -256,6 +330,87 @@ def test_summarize_returns_failure_on_exception(monkeypatch):
     assert executor._last_summary_error == "exception"
 
 
+def test_summarize_tool_use_retries_without_tools(monkeypatch):
+    client = MagicMock()
+    client.chat.side_effect = [
+        LLMResponse(
+            content=[ToolCallBlock(id="t1", name="bash", arguments="{}")],
+            stop_reason="tool_use",
+        ),
+        LLMResponse(content=[TextBlock(text=_VALID_SUMMARY)], stop_reason="end_turn"),
+    ]
+    runner = _runner([], client=client)
+    runner._update_usage = MagicMock()
+    out = compaction.summarize_messages(
+        runner, _executor(), messages_snapshot=[{"role": "user", "content": "x"}],
+    )
+    assert out == _VALID_SUMMARY
+    assert client.chat.call_count == 2
+    first_kw = client.chat.call_args_list[0].kwargs
+    second_kw = client.chat.call_args_list[1].kwargs
+    assert first_kw["tools"] == []
+    assert second_kw["tools"] is None
+    assert first_kw["messages"] == second_kw["messages"]
+
+
+def test_summarize_invalid_summary_retries_with_correction(monkeypatch):
+    client = MagicMock()
+    client.chat.side_effect = [
+        LLMResponse(content=[TextBlock(text="这是一段对话回复")], stop_reason="end_turn"),
+        LLMResponse(content=[TextBlock(text=_VALID_SUMMARY)], stop_reason="end_turn"),
+    ]
+    runner = _runner([], client=client)
+    runner._update_usage = MagicMock()
+    out = compaction.summarize_messages(
+        runner, _executor(), messages_snapshot=[{"role": "user", "content": "x"}],
+    )
+    assert out == _VALID_SUMMARY
+    assert client.chat.call_count == 2
+    first_kw = client.chat.call_args_list[0].kwargs
+    second_kw = client.chat.call_args_list[1].kwargs
+    assert second_kw["tools"] is None
+    assert (
+        "NOTE: your previous reply was not a valid summary/handoff document"
+        in second_kw["messages"][-1].content
+    )
+    assert first_kw["messages"] != second_kw["messages"]
+
+
+def test_summarize_invalid_summary_after_retry_fails(monkeypatch):
+    client = MagicMock()
+    client.chat.side_effect = [
+        LLMResponse(content=[TextBlock(text="对话回复一")], stop_reason="end_turn"),
+        LLMResponse(content=[TextBlock(text="对话回复二")], stop_reason="end_turn"),
+    ]
+    runner = _runner([], client=client)
+    runner._update_usage = MagicMock()
+    executor = _executor()
+    out = compaction.summarize_messages(
+        runner, executor, messages_snapshot=[{"role": "user", "content": "x"}],
+    )
+    assert out.startswith("（摘要生成失败")
+    assert executor._last_summary_error == "invalid_summary"
+    assert client.chat.call_count == 2
+
+
+def test_summarize_empty_after_retry_fails(monkeypatch):
+    client = MagicMock()
+    client.chat.side_effect = [
+        LLMResponse(content=[TextBlock(text="   ")], stop_reason="end_turn"),
+        LLMResponse(content=[TextBlock(text="")], stop_reason="end_turn"),
+    ]
+    runner = _runner([], client=client)
+    runner._update_usage = MagicMock()
+    executor = _executor()
+    out = compaction.summarize_messages(
+        runner, executor, messages_snapshot=[{"role": "user", "content": "x"}],
+    )
+    assert out.startswith("（摘要生成失败")
+    assert executor._last_summary_error == "empty_summary"
+    assert client.chat.call_count == 2
+    assert client.chat.call_args_list[1].kwargs["tools"] is None
+
+
 def test_summarize_handoff_closes_pending_tool_use(monkeypatch):
     """pending_tool_use_id 路径：闭合快照里的该 tool_use，不污染原消息。"""
     runner, client = _complete(monkeypatch)
@@ -268,6 +423,50 @@ def test_summarize_handoff_closes_pending_tool_use(monkeypatch):
     )
     padded.assert_called_once()
     assert padded.call_args.kwargs["exclude_ids"] == {"tu-1"}
+
+
+def test_summarize_pending_tool_use_retry_closes_tool_use_again(monkeypatch):
+    client = MagicMock()
+    client.chat.side_effect = [
+        LLMResponse(content=[TextBlock(text="对话回复")], stop_reason="end_turn"),
+        LLMResponse(content=[TextBlock(text=_VALID_SUMMARY)], stop_reason="end_turn"),
+    ]
+    runner = _runner([], client=client)
+    runner._update_usage = MagicMock()
+    padded = MagicMock()
+    executor = _executor(pad_dangling_in_messages=padded)
+    out = compaction.summarize_messages(
+        runner, executor, pending_tool_use_id="tu-1",
+        instruction="交接文档指令",
+    )
+    assert out == _VALID_SUMMARY
+    assert client.chat.call_count == 2
+    assert padded.call_count == 2
+    # 第 2 次重试的消息末尾仍是带闭环 tool_result 块的 user 消息
+    last = client.chat.call_args_list[1].kwargs["messages"][-1]
+    assert any(
+        getattr(b, "tool_use_id", "") == "tu-1" for b in last.content
+    )
+    assert (
+        client.chat.call_args_list[1].kwargs["messages"][-1].content[-1].text
+        != "交接文档指令"
+    )
+
+
+def test_summarize_invalid_then_retry_truncated_reports_stop_reason(monkeypatch):
+    client = MagicMock()
+    client.chat.side_effect = [
+        LLMResponse(content=[TextBlock(text="对话回复")], stop_reason="end_turn"),
+        LLMResponse(content=[TextBlock(text="## Original")], stop_reason="length"),
+    ]
+    runner = _runner([], client=client)
+    runner._update_usage = MagicMock()
+    executor = _executor()
+    out = compaction.summarize_messages(
+        runner, executor, messages_snapshot=[{"role": "user", "content": "x"}],
+    )
+    assert out.startswith("（摘要生成失败")
+    assert executor._last_summary_error == "stop_reason=length"
 
 
 
@@ -458,6 +657,183 @@ def test_compact_does_not_retry_on_empty_summary():
     assert before == after
 
 
+def _oversized_tool_round():
+    ids = ["t1", "t2", "t3", "t4"]
+    assistant = {
+        "role": "assistant",
+        "content": [
+            {"type": "tool_use", "id": tid, "name": "read", "input": {"file_path": f"f{i}.py"}}
+            for i, tid in enumerate(ids)
+        ],
+    }
+    results = [
+        {"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": tid, "content": "x" * 200}
+        ]}
+        for tid in ids
+    ]
+    return assistant, results
+
+
+def test_compact_skips_when_old_range_only_summary():
+    messages = [
+        {"role": "user", "content": "旧摘要", "_meta": {"summary": True}},
+        {"role": "assistant", "content": "回答"},
+        {"role": "user", "content": "tail"},
+    ]
+    runner = _runner(messages)
+    runner._find_split_by_user_messages = lambda msgs, keep: 1
+    calls = []
+    runner._summarize_messages = lambda **kw: calls.append(kw) or _VALID_SUMMARY
+    executor = _executor()
+    before, after = compaction.perform_full_compact(
+        runner, executor, keep_user_messages=1, keep_tokens=0,
+    )
+    assert calls == []
+    assert before == after
+    assert messages[0]["_meta"].get("summary") is True
+    assert messages[0]["content"] == "旧摘要"
+
+
+def test_compact_round_up_past_oversized_tool_round():
+    assistant, results = _oversized_tool_round()
+    messages = [
+        {"role": "user", "content": "旧摘要", "_meta": {"summary": True}},
+        assistant,
+        *results,
+        {"role": "assistant", "content": "读完文件，继续"},
+        {"role": "user", "content": "用户追问"},
+        {"role": "user", "content": "用户补充"},
+    ]
+    runner = _runner(messages)
+    runner._find_split_by_token_budget = lambda msgs, budget: 3  # 落在 tool_result 中间
+    snapshots = []
+
+    def fake_summary(**kw):
+        snapshots.append(kw["messages_snapshot"])
+        return _VALID_SUMMARY
+
+    runner._summarize_messages = fake_summary
+    executor = _executor(build_projected_messages=_valid_projection(messages))
+    before, after = compaction.perform_full_compact(runner, executor, keep_user_messages=1)
+    assert len(snapshots) == 1
+    snap = snapshots[0]
+    assert len(snap) == 1 + 1 + len(results)
+    assert snap[0].get("_meta", {}).get("summary") is True
+    assert snap[1]["role"] == "assistant" and snap[1]["content"][0]["type"] == "tool_use"
+    assert sum(
+        1 for m in snap if m["role"] == "user" and isinstance(m["content"], list)
+    ) == len(results)
+    assert all(m["content"] != "读完文件，继续" for m in snap)
+    assert messages[0]["_meta"].get("summary") is True
+    assert messages[0]["content"].startswith("[Previous conversation summary]")
+    assert after < before
+
+
+def test_compact_round_up_covers_tail_tool_round():
+    """旧区间只剩摘要、尾部整个是工具轮时，全量摘要该轮以解除压力（不再跳过空转）。"""
+    assistant, results = _oversized_tool_round()
+    messages = [
+        {"role": "user", "content": "旧摘要", "_meta": {"summary": True}},
+        assistant,
+        *results,
+    ]
+    runner = _runner(messages)
+    runner._find_split_by_token_budget = lambda msgs, budget: 3
+    snapshots = []
+    runner._summarize_messages = lambda **kw: snapshots.append(
+        kw["messages_snapshot"]
+    ) or _VALID_SUMMARY
+    executor = _executor(build_projected_messages=_valid_projection(messages))
+    before, after = compaction.perform_full_compact(runner, executor, keep_user_messages=1)
+    assert len(snapshots) == 1
+    assert len(snapshots[0]) == 1 + 1 + len(results)
+    assert messages[0]["_meta"].get("summary") is True
+    assert messages[0]["content"].startswith("[Previous conversation summary]")
+    assert after < before
+
+
+def test_compact_round_up_does_not_swallow_real_user_after_tool_result():
+    """tool_result 紧跟真实 user 时，切分只前移过工具轮，不能把真实 user 吞进旧区间。"""
+    messages = [
+        {"role": "user", "content": "旧摘要", "_meta": {"summary": True}},
+        {"role": "assistant", "content": [
+            {"type": "tool_use", "id": "t1", "name": "read", "input": {}},
+        ]},
+        {"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": "t1", "content": "x" * 200},
+        ]},
+        {"role": "user", "content": "真实提问"},
+        {"role": "assistant", "content": "回答"},
+        {"role": "user", "content": "tail"},
+    ]
+    runner = _runner(messages)
+    runner._find_split_by_token_budget = lambda msgs, budget: 2
+    snapshots = []
+    runner._summarize_messages = lambda **kw: snapshots.append(
+        kw["messages_snapshot"]
+    ) or _VALID_SUMMARY
+    executor = _executor(build_projected_messages=_valid_projection(messages))
+    compaction.perform_full_compact(runner, executor, keep_user_messages=1)
+    assert len(snapshots) == 1
+    snap_texts = [str(m.get("content")) for m in snapshots[0]]
+    assert all("真实提问" not in text for text in snap_texts)
+    kept = {m.get("content"): m for m in messages if isinstance(m.get("content"), str)}
+    assert kept["真实提问"].get("_meta", {}).get("valid") is not False
+    assert kept["回答"].get("_meta", {}).get("valid") is not False
+
+
+def test_compact_round_up_skips_system_event_before_tool_round():
+    """摘要 + system 事件 + 工具轮：system 事件不算实质内容，切分照样前移过工具轮。"""
+    messages = [
+        {"role": "user", "content": "旧摘要", "_meta": {"summary": True}},
+        {"role": "system", "content": "上下文已用 80%", "_meta": {"context_warning": True}},
+        {"role": "assistant", "content": [
+            {"type": "tool_use", "id": "t1", "name": "read", "input": {}},
+        ]},
+        {"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": "t1", "content": "x" * 200},
+        ]},
+        {"role": "assistant", "content": "读完文件，继续"},
+        {"role": "user", "content": "tail"},
+    ]
+    runner = _runner(messages)
+    runner._find_split_by_token_budget = lambda msgs, budget: 3  # 落在 tool_use 后、对齐回 2
+    snapshots = []
+    runner._summarize_messages = lambda **kw: snapshots.append(
+        kw["messages_snapshot"]
+    ) or _VALID_SUMMARY
+    executor = _executor(build_projected_messages=_valid_projection(messages))
+    compaction.perform_full_compact(runner, executor, keep_user_messages=1)
+    assert len(snapshots) == 1
+    assert [m["role"] for m in snapshots[0]] == ["user", "system", "assistant", "user"]
+    assert snapshots[0][0].get("_meta", {}).get("summary") is True
+    assert all(m.get("content") != "读完文件，继续" for m in snapshots[0])
+
+
+def test_compact_retry_skips_collapse_to_summary_only():
+    messages = [
+        {"role": "user", "content": "旧摘要", "_meta": {"summary": True}},
+        {"role": "assistant", "content": "回答" * 100},
+        {"role": "user", "content": "tail"},
+    ]
+    runner = _runner(messages)
+    calls = []
+    executor = _executor(_last_summary_error="")
+
+    def fake_summary(**kw):
+        calls.append(kw["messages_snapshot"])
+        executor._last_summary_error = "stop_reason=length"
+        return compaction._SUMMARY_FAILURE_MARKER
+
+    runner._summarize_messages = fake_summary
+    before, after = compaction.perform_full_compact(
+        runner, executor, keep_user_messages=1, keep_tokens=0,
+    )
+    assert len(calls) == 1
+    assert before == after
+
+
 def test_compact_checkpoints_session_after_success():
     """压缩成功后立即 session.save()：回合中途崩溃不会丢压缩状态。"""
     messages = [
@@ -517,7 +893,7 @@ def test_compact_passes_budget_to_summarize():
     compaction.perform_full_compact(runner, executor, keep_user_messages=1, keep_tokens=0)
     assert received["max_tokens"] == 400
     # 预算偏小（<2048）时指令追加篇幅收窄提示
-    assert "字以内" in received["instruction"]
+    assert "300 characters" in received["instruction"]
 
 
 def test_budget_hint_only_when_budget_small():
@@ -527,7 +903,7 @@ def test_budget_hint_only_when_budget_small():
     small = compaction._with_budget_hint(instruction, 1024)
     assert small.startswith(instruction)
     assert "1024 token" in small
-    assert "624 字以内" in small
+    assert "624 characters" in small
 
 
 def test_compact_large_budget_keeps_template_instruction():
@@ -547,8 +923,8 @@ def test_compact_large_budget_keeps_template_instruction():
     executor = _executor(build_projected_messages=lambda **kw: [])
 
     compaction.perform_full_compact(runner, executor, keep_user_messages=1, keep_tokens=0)
-    assert "## 用户原始请求" in received["instruction"]
-    assert "字以内" not in received["instruction"]
+    assert "## Original User Requests" in received["instruction"]
+    assert "output budget" not in received["instruction"]
 
 
 def test_summarize_uses_reasoning_off_client(monkeypatch):
@@ -557,7 +933,7 @@ def test_summarize_uses_reasoning_off_client(monkeypatch):
 
     fake_client = MagicMock()
     fake_client.chat.return_value = LLMResponse(
-        content=[TextBlock(text="摘要")], stop_reason="end_turn",
+        content=[TextBlock(text=_VALID_SUMMARY)], stop_reason="end_turn",
     )
     created = {}
 
@@ -578,7 +954,7 @@ def test_summarize_uses_reasoning_off_client(monkeypatch):
         runner, executor,
         messages_snapshot=[{"role": "user", "content": "x"}],
     )
-    assert out == "摘要"
+    assert out == _VALID_SUMMARY
     assert created["config"].reasoning == "off"
     assert created["sensitive_dir"] is None
     base_client.chat.assert_not_called()
@@ -593,7 +969,7 @@ def test_summarize_reuses_client_when_thinking_already_off(monkeypatch):
     model = ResolvedModel(name="m", protocol="anthropic", reasoning="off")
     base_client = LLMClient(MagicMock(), MagicMock(), model)
     base_client.chat = MagicMock(return_value=LLMResponse(
-        content=[TextBlock(text="摘要")], stop_reason="end_turn",
+        content=[TextBlock(text=_VALID_SUMMARY)], stop_reason="end_turn",
     ))
     created = []
     monkeypatch.setattr(
@@ -607,7 +983,7 @@ def test_summarize_reuses_client_when_thinking_already_off(monkeypatch):
         runner, _executor(),
         messages_snapshot=[{"role": "user", "content": "x"}],
     )
-    assert out == "摘要"
+    assert out == _VALID_SUMMARY
     assert created == []
     base_client.chat.assert_called_once()
 
@@ -620,7 +996,7 @@ def test_summarize_client_keeps_workspace_sensitive_dir(monkeypatch):
 
     fake_client = MagicMock()
     fake_client.chat.return_value = LLMResponse(
-        content=[TextBlock(text="摘要")], stop_reason="end_turn",
+        content=[TextBlock(text=_VALID_SUMMARY)], stop_reason="end_turn",
     )
     created = {}
     sensitive = Path("ws/.cili")
@@ -643,7 +1019,7 @@ def test_summarize_client_keeps_workspace_sensitive_dir(monkeypatch):
         runner, _executor(),
         messages_snapshot=[{"role": "user", "content": "x"}],
     )
-    assert out == "摘要"
+    assert out == _VALID_SUMMARY
     assert created["sensitive_dir"] == sensitive
     assert created["config"].reasoning == "off"
 
@@ -654,7 +1030,7 @@ def test_summarize_keeps_injected_custom_client(monkeypatch):
 
     client = MagicMock()
     client.chat.return_value = LLMResponse(
-        content=[TextBlock(text="摘要")], stop_reason="end_turn",
+        content=[TextBlock(text=_VALID_SUMMARY)], stop_reason="end_turn",
     )
     created = []
     monkeypatch.setattr(
@@ -669,6 +1045,6 @@ def test_summarize_keeps_injected_custom_client(monkeypatch):
         runner, _executor(),
         messages_snapshot=[{"role": "user", "content": "x"}],
     )
-    assert out == "摘要"
+    assert out == _VALID_SUMMARY
     assert created == []
     client.chat.assert_called_once()

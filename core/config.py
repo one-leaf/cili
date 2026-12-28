@@ -22,6 +22,9 @@ logger = logging.getLogger(__name__)
 # 配置保存后重载 runner 的进程内串行锁（组织同步与 Web 保存共用）。
 CONFIG_RELOAD_LOCK = threading.RLock()
 
+# 上下文工作预算的缺省值（模型条目未配置或非正数时兜底，见 ResolvedModel/ModelSpec）
+DEFAULT_MAX_CONTEXT_TOKENS = 320000
+
 
 def default_base_url(protocol: str) -> str:
     """按协议返回缺省 Base URL；权威定义在 core.llm.server_presets。
@@ -65,7 +68,7 @@ class ResolvedModel:
     credential: str = ""  # OAuth 凭证标识（"chatgpt-oauth:<account_id>"）；非秘密
     headers: dict[str, str] = field(default_factory=dict)  # 值支持 {session_id} 占位符
     max_output_tokens: int = 128000  # 单次响应最大输出 token
-    max_context_tokens: int = 320000  # 上下文工作预算（压缩阈值基数）
+    max_context_tokens: int = DEFAULT_MAX_CONTEXT_TOKENS  # 上下文工作预算（压缩阈值基数）
     model_type: str = "reasoning"  # "reasoning" | "chat"：思考选项按此设置
     input: list[str] = field(default_factory=lambda: ["text", "image"])  # 输入模态，必须含 "text"
     reasoning: str = "medium"  # 思考档位：off/minimal/low/medium/high/xhigh/max（缺省按协议可用集）
@@ -88,7 +91,7 @@ class ResolvedModel:
             credential=str(data.get("credential", "") or ""),
             headers={str(k): str(v) for k, v in (data.get("headers") or {}).items()},
             max_output_tokens=int(data.get("max_output_tokens", data.get("max_tokens", 128000))),
-            max_context_tokens=int(data.get("max_context_tokens", 320000)),
+            max_context_tokens=int(data.get("max_context_tokens", DEFAULT_MAX_CONTEXT_TOKENS)),
             model_type=data.get("model_type", "reasoning"),
             input=list(data.get("input") or ["text", "image"]),
             reasoning=data.get("reasoning", "medium"),
@@ -123,7 +126,7 @@ class ModelSpec:
     """模型条目（provider 下 models 表的值；键为自由别名，``name`` 省略时用键名作 API 模型 ID）。"""
     name: str = ""  # 发给 API 的真实模型 ID；空 = 用键名
     max_output_tokens: int = 128000  # 单次响应最大输出 token
-    max_context_tokens: int = 320000  # 上下文工作预算（压缩阈值基数）
+    max_context_tokens: int = DEFAULT_MAX_CONTEXT_TOKENS  # 上下文工作预算（压缩阈值基数）
     model_type: str = "reasoning"  # "reasoning" | "chat"
     input: list[str] = field(default_factory=lambda: ["text", "image"])
     reasoning: str = "medium"  # 思考档位（取值域见 core/llm/thinking.py）
@@ -135,7 +138,7 @@ class ModelSpec:
         return cls(
             name=str(data.get("name", "")),
             max_output_tokens=int(data.get("max_output_tokens", data.get("max_tokens", 128000))),
-            max_context_tokens=int(data.get("max_context_tokens", 320000)),
+            max_context_tokens=int(data.get("max_context_tokens", DEFAULT_MAX_CONTEXT_TOKENS)),
             model_type=data.get("model_type", "reasoning"),
             input=list(data.get("input") or ["text", "image"]),
             reasoning=data.get("reasoning", "medium"),

@@ -584,3 +584,104 @@ def test_split_inbox_empty_sender_set_trusts_nothing():
     trusted, untrusted = split_inbox_messages(msgs, set())
     assert trusted == []
     assert _contents(untrusted) == ["do X"]
+
+
+class TestEmptyResponseVisibility:
+    """空响应 / 输出截断的可观测性：用户可见提示 + WARNING 日志。"""
+
+    def test_empty_reply_writes_visible_notice_with_truncation_detail(self, runner):
+        from core.llm.types import LLMResponse, UsageData
+
+        empty = LLMResponse(
+            content=[],
+            stop_reason="max_tokens",
+            usage=UsageData(output_tokens=4096),
+            model="dgx",
+        )
+        with patch.object(runner.turn_context, "check_and_compress"), \
+             patch.object(runner.turn_context, "call_llm", return_value=empty):
+            runner.run("继续压测")
+
+        notices = [m for m in runner.session.messages
+                   if (m.get("_meta") or {}).get("error_notice")]
+        assert len(notices) == 1
+        text = notices[0]["content"]
+        assert text.startswith("错误: 模型返回空响应")
+        assert "stop_reason=max_tokens" in text
+        assert "输出 4,096 tokens" in text
+        assert "已顶到输出上限" in text
+        # error_notice 不进模型上下文
+        assert runner.session.get_valid_messages() == [] or all(
+            not (m.get("_meta") or {}).get("error_notice")
+            for m in runner.session.get_valid_messages()
+        )
+
+    def test_empty_reply_without_truncation_omits_cap_hint(self, runner):
+        from core.llm.types import LLMResponse, UsageData
+
+        empty = LLMResponse(content=[], stop_reason="end_turn",
+                            usage=UsageData(output_tokens=0), model="dgx")
+        with patch.object(runner.turn_context, "check_and_compress"), \
+             patch.object(runner.turn_context, "call_llm", return_value=empty):
+            runner.run("hi")
+        notices = [m for m in runner.session.messages
+                   if (m.get("_meta") or {}).get("error_notice")]
+        assert len(notices) == 1
+        assert "已顶到输出上限" not in notices[0]["content"]
+
+    def test_thinking_only_reply_counts_as_empty(self, runner):
+        from core.llm.types import LLMResponse, ReasoningBlock
+
+        thinking_only = LLMResponse(
+            content=[ReasoningBlock(text="let me think ...")],
+            stop_reason="max_tokens",
+            model="dgx",
+        )
+        with patch.object(runner.turn_context, "check_and_compress"), \
+             patch.object(runner.turn_context, "call_llm", return_value=thinking_only):
+            runner.run("hi")
+        notices = [m for m in runner.session.messages
+                   if (m.get("_meta") or {}).get("error_notice")]
+        assert len(notices) == 1
+
+    def test_normal_reply_writes_no_notice(self, runner):
+        from core.llm.types import LLMResponse, TextBlock
+
+        resp = LLMResponse(content=[TextBlock(text="好的")], stop_reason="end_turn",
+                           model="dgx")
+        with patch.object(runner.turn_context, "check_and_compress"), \
+             patch.object(runner.turn_context, "call_llm", return_value=resp):
+            runner.run("hi")
+        assert not [m for m in runner.session.messages
+                    if (m.get("_meta") or {}).get("error_notice")]
+
+    def test_truncated_and_empty_logged_as_warnings(self, runner, caplog):
+        import logging
+
+        from core.llm.types import LLMResponse, UsageData
+
+        empty = LLMResponse(content=[], stop_reason="max_tokens",
+                            usage=UsageData(output_tokens=4096), model="dgx")
+        with caplog.at_level(logging.WARNING, logger="core.session_runner_runtime.loop"), \
+             patch.object(runner.turn_context, "check_and_compress"), \
+             patch.object(runner.turn_context, "call_llm", return_value=empty):
+            runner.run("hi")
+        assert "模型输出被截断" in caplog.text
+        assert "模型返回空响应" in caplog.text
+        assert "stop_reason=max_tokens" in caplog.text
+        assert "output_tokens=4096" in caplog.text
+
+    def test_truncated_with_text_does_not_flag_empty(self, runner, caplog):
+        import logging
+
+        from core.llm.types import LLMResponse, TextBlock, UsageData
+
+        resp = LLMResponse(content=[TextBlock(text="被截断的正文")],
+                           stop_reason="max_tokens",
+                           usage=UsageData(output_tokens=4096), model="dgx")
+        with caplog.at_level(logging.WARNING, logger="core.session_runner_runtime.loop"), \
+             patch.object(runner.turn_context, "check_and_compress"), \
+             patch.object(runner.turn_context, "call_llm", return_value=resp):
+            runner.run("hi")
+        assert "模型输出被截断" in caplog.text
+        assert "模型返回空响应" not in caplog.text

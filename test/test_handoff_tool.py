@@ -12,7 +12,7 @@ from core.session_runner_runtime.executor import TurnExecutor
 class TestHandoffDocument:
     def test_contains_next_steps_and_reason(self):
         doc = build_handoff_document("实现登录", "并行探索")
-        assert "## 下一阶段任务（立即执行）" in doc
+        assert "## Next-Phase Tasks (Execute Immediately)" in doc
         assert "实现登录" in doc
         assert "并行探索" in doc
 
@@ -73,7 +73,11 @@ class TestSummarizeForHandoff:
     def test_instruction_includes_next_steps(self):
         response = MagicMock()
         response.usage = None
-        response.get_text.return_value = "HANDOFF"
+        handoff = (
+            "## Original User Requests\n- x\n\n## Current Goal\n- y\n\n"
+            "## Success Criteria\n- z\n\n## Next-Phase Tasks (Execute Immediately)\n- 下一阶段"
+        )
+        response.get_text.return_value = handoff
 
         outer = SimpleNamespace(
             _mode="interactive",
@@ -89,7 +93,7 @@ class TestSummarizeForHandoff:
         runner._prepare_messages_for_llm = lambda **_: []
         out = runner.summarize_for_handoff("下一阶段", "原因")
 
-        assert out == "HANDOFF"
+        assert out == handoff
         call = outer.client.chat.call_args
         instruction = call.kwargs["messages"][0].content
         assert "下一阶段" in instruction
@@ -200,7 +204,7 @@ class TestFullCompactInstruction:
 
         assert captured and captured[0]
         assert "继续登录" in captured[0]
-        assert "## 下一阶段任务（立即执行）" in captured[0]
+        assert "## Next-Phase Tasks (Execute Immediately)" in captured[0]
 
 
 class TestMasterInitialSession:

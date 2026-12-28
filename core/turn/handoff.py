@@ -6,59 +6,64 @@ from typing import Any
 
 from core.media.text_extract import message_text
 
-HANDOFF_TEMPLATE = """请把上面的对话压缩成一份交接文档，供一个新的 Agent 接手继续执行。
-只输出结构化内容，不要附上原始对话或额外解释。用中文输出。
-每节用简短条目；没有内容的写「无」。
+HANDOFF_TEMPLATE = """CRITICAL: This is a text-only summarization task. Do NOT call any tools (no bash, read, grep, glob, or any other tool); your entire reply must be the handoff document body itself. Tool calls will be rejected and will waste your only turn.
 
-## 用户原始请求（按时间顺序，尽量保留原话）
-（用户最初和后续提出的请求；不要只写概括）
+Compress the conversation above into a handoff document for a new agent to take over and continue the task.
+Output only the structured content; do not include the original conversation or any extra explanation.
+Use short bullet items for each section; write "None" if a section has no content.
+Keep every `## ` section heading exactly as written below — do not translate, renumber, or rename them. The body text may be in whatever language fits the material.
 
-## 当前目标
-（原任务的主要需求和期望结果）
+## Original User Requests
+(The user's initial and subsequent requests in chronological order; preserve the user's own words where possible — do not write only a paraphrase.)
 
-## 成功标准
-（怎样算完成）
+## Current Goal
+(The main requirements and expected outcome of the original task.)
 
-## 用户明确要求 / 偏好
-（约束、风格偏好、禁止事项）
+## Success Criteria
+(What counts as done.)
 
-## 已确认上下文
-（已验证的事实、关键信息、已有产物位置）
+## Explicit User Requirements / Preferences
+(Constraints, style preferences, prohibitions, etc.)
 
-## 已完成工作
-（已完成的关键操作和结论）
+## Confirmed Context
+(Verified facts, key information, and locations of existing artifacts.)
 
-## 当前状态
-（进行到哪里，卡在哪里）
+## Completed Work
+(Key actions completed and their conclusions.)
 
-## 验证状态
-- 已验证：（已运行的命令/测试及结果）
-- 未验证：（计划但尚未执行的检查）
+## Current Status
+(Where work has progressed and where it is blocked.)
 
-## 相关文件 / 目录 / 工具
-（路径与用途）
+## Verification Status
+- Verified: (commands/tests actually run and their results)
+- Unverified: (checks planned but not yet executed)
 
-## 已做决策
-（做过的选择及仍然重要的理由）
+## Relevant Files / Directories / Tools
+(Paths and their purpose.)
 
-## 不要重复的尝试
-（失败过的方法，避免新 agent 踩坑）
+## Decisions Made
+(Choices made and the reasoning that still matters.)
 
-## 未决问题
-（待解决的疑问或分歧）
+## Failed Attempts to Avoid Repeating
+(Approaches that failed; keep the new agent from repeating them.)
 
-## 下一阶段任务（立即执行）
+## Open Questions
+(Unresolved questions or disagreements.)
+
+## Next-Phase Tasks (Execute Immediately)
 {next_steps}
 
-## 交接原因
+## Reason for Handoff
 {reason}
+
+Reminder: do NOT call any tools — start directly with the first `## ` heading and output the complete handoff document.
 """
 
 
 def build_handoff_document(next_steps: str, reason: str = "") -> str:
     """Fill the handoff template with replace (user text may contain braces)."""
-    doc = HANDOFF_TEMPLATE.replace("{next_steps}", (next_steps or "无").strip())
-    return doc.replace("{reason}", (reason or "无").strip())
+    doc = HANDOFF_TEMPLATE.replace("{next_steps}", (next_steps or "None").strip())
+    return doc.replace("{reason}", (reason or "None").strip())
 
 
 def user_input_text(user_input: Any) -> str:

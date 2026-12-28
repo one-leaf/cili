@@ -360,10 +360,16 @@ def test_compaction_keeps_baseline_and_injects_user_blocks_into_summary_request(
     wire_workspace, monkeypatch
 ):
     (wire_workspace.cwd / "AGENTS.md").write_text("RuleComp: keep", encoding="utf-8")
+    valid_summary = (
+        "## Original User Requests\n- old user message\n\n"
+        "## Current Goal\n- SUMMARY\n\n"
+        "## Success Criteria\n- done\n\n"
+        "## Next Steps\n- after"
+    )
     runner, transport = _make_runner(
         wire_workspace,
         monkeypatch,
-        [ScriptedTransport.text("SUMMARY"), ScriptedTransport.text("after")],
+        [ScriptedTransport.text(valid_summary), ScriptedTransport.text("after")],
     )
     try:
         runner.set_turn_interface("web")

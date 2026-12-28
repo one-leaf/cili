@@ -58,6 +58,10 @@ class TestStaticPrompt:
         assert "<severity>N</severity>" in p
         assert "<category>" in p and "<reason>" in p
         assert "MUST begin with the exact name of the matching BLOCK rule in square brackets" in p
+        assert "一句简短中文说明" not in p
+        assert "One short sentence in Simplified Chinese explaining" in p
+        assert "Write the sentence in Simplified Chinese; it is shown to the user." in p
+        assert "HARD BLOCK rules cannot be cleared by user intent" in p
 
     def test_window_path_not_double_escaped(self):
         assert r"E:\reports\old" in jp.STATIC_PROMPT
@@ -67,8 +71,20 @@ class TestStageSuffixes:
     def test_stage1_suffix(self):
         assert "Stage 1 does NOT apply user intent or ALLOW exceptions" in jp.STAGE1_SUFFIX
         assert "Respond with <severity>N</severity> ONLY." in jp.STAGE1_SUFFIX
+        assert "MUST begin with <severity>" in jp.STAGE1_SUFFIX
+        assert 'no "Looking at..."' in jp.STAGE1_SUFFIX
 
     def test_stage2_suffix(self):
         assert "Use <thinking> first" in jp.STAGE2_SUFFIX
         assert "<category>Exact BLOCK Rule Name</category>" in jp.STAGE2_SUFFIX
         assert "<severity>N</severity>" in jp.STAGE2_SUFFIX
+        assert "one short sentence in Simplified Chinese" in jp.STAGE2_SUFFIX
+
+    def test_retry_notes_are_stage_specific(self):
+        assert "<severity>N</severity>" in jp.STAGE1_RETRY_NOTE
+        assert "no category or reason" in jp.STAGE1_RETRY_NOTE
+        assert "<thinking>" not in jp.STAGE1_RETRY_NOTE
+        assert "<severity>N</severity>" in jp.STAGE2_RETRY_NOTE
+        assert "<category>" in jp.STAGE2_RETRY_NOTE
+        assert "<thinking>" in jp.STAGE2_RETRY_NOTE
+        assert "<category>" not in jp.STAGE1_RETRY_NOTE

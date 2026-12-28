@@ -15,6 +15,8 @@ from core.security import permission_judge
 from core.security.judge_prompt import (
     STAGE1_SUFFIX,
     STAGE2_SUFFIX,
+    STAGE1_RETRY_NOTE,
+    STAGE2_RETRY_NOTE,
     STATIC_PROMPT,
 )
 from core.security.permission_context import JudgeContext
@@ -57,10 +59,12 @@ class _FakeConfig:
 
 
 class _FakeResponse:
-    def __init__(self, text: str, *, usage: UsageData | None = None, model: str = "lite-model"):
+    def __init__(self, text: str, *, usage: UsageData | None = None,
+                 model: str = "lite-model", stop_reason: str = "end_turn"):
         self.content = [TextBlock(text=text)]
         self.usage = usage if usage is not None else UsageData()
         self.model = model
+        self.stop_reason = stop_reason
 
     def get_text(self) -> str:
         return "".join(b.text for b in self.content if isinstance(b, TextBlock))
@@ -178,7 +182,8 @@ def _ctx(**overrides) -> JudgeContext:
 
 
 def _resp(text: str, *, inp: int = 0, out: int = 0, read: int = 0,
-          write: int = 0, model: str = "lite-model") -> _FakeResponse:
+          write: int = 0, model: str = "lite-model",
+          stop_reason: str = "end_turn") -> _FakeResponse:
     return _FakeResponse(
         text,
         usage=UsageData(
@@ -186,6 +191,7 @@ def _resp(text: str, *, inp: int = 0, out: int = 0, read: int = 0,
             cache_read_tokens=read, cache_write_tokens=write,
         ),
         model=model,
+        stop_reason=stop_reason,
     )
 
 
@@ -344,7 +350,7 @@ class TestStageFlow:
         call = llm["calls"][0]
         assert call["model_cfg"].reasoning == "off"
         assert call["model_cfg"].name == "lite-model"
-        assert call["max_tokens"] == 64
+        assert call["max_tokens"] == 256
         assert call["session_id"] == "sess-1"
         assert call["tools"] is None
         assert call["timeout"] is None
@@ -392,7 +398,7 @@ class TestStageFlow:
         assert len(llm["calls"]) == 2
         first, second = llm["calls"]
         assert first["model_cfg"].reasoning == "off"
-        assert first["max_tokens"] == 64
+        assert first["max_tokens"] == 256
         assert second["model_cfg"].reasoning == "medium"
         assert second["max_tokens"] == 8192
         assert first["session_id"] == second["session_id"] == "sess-1"
@@ -422,7 +428,7 @@ class TestStageFlow:
         judge, _, _ = _judge(max_output_tokens=4096)
         llm["responses"] = [_resp(_sev(30)), _resp(_sev(10))]
         judge.decide(_permission(), _ctx())
-        assert llm["calls"][0]["max_tokens"] == 64
+        assert llm["calls"][0]["max_tokens"] == 256
         assert llm["calls"][1]["max_tokens"] == 4096
 
     def test_stage2_block(self, llm):
@@ -487,12 +493,43 @@ class TestStageFlow:
         assert decision.decision == "allow"
         assert decision.stage == "stage1"
         assert len(llm["calls"]) == 2
-        assert llm["calls"][0]["messages"] == llm["calls"][1]["messages"]
-        assert llm["calls"][0]["max_tokens"] == llm["calls"][1]["max_tokens"] == 64
+        first, second = llm["calls"]
+        assert first["messages"][:-1] == second["messages"][:-1]
+        assert first["messages"][-1].content[-1].text == STAGE1_SUFFIX
+        assert second["messages"][-1].content[-1].text == STAGE1_RETRY_NOTE
+        assert first["max_tokens"] == second["max_tokens"] == 256
         assert judge.stats["stage1_calls"] == 2
         assert judge.stats["parse_failures"] == 1
         assert judge.stats["allowed"] == 1
         assert llm["closed"] == 2
+
+    def test_stage1_truncated_retries_with_larger_budget(self, llm):
+        judge, _, _ = _judge()
+        llm["responses"] = [
+            _resp("Looking at the action: analysis...", stop_reason="max_tokens"),
+            _resp(_sev(5)),
+        ]
+        decision = judge.decide(_permission(), _ctx())
+        assert decision.decision == "allow"
+        assert decision.stage == "stage1"
+        assert len(llm["calls"]) == 2
+        first, second = llm["calls"]
+        assert first["max_tokens"] == 256
+        assert second["max_tokens"] == 1024
+        assert second["messages"][-1].content[-1].text == STAGE1_RETRY_NOTE
+        assert judge.stats["stage1_calls"] == 2
+        assert judge.stats["parse_failures"] == 1
+
+    def test_stage1_retry_budget_capped_by_model_max_output(self, llm):
+        judge, _, _ = _judge(max_output_tokens=512)
+        llm["responses"] = [
+            _resp("analysis...", out=512, stop_reason="length"),
+            _resp(_sev(5)),
+        ]
+        judge.decide(_permission(), _ctx())
+        assert llm["calls"][0]["max_tokens"] == 256
+        assert llm["calls"][1]["max_tokens"] == 512
+        assert llm["calls"][1]["messages"][-1].content[-1].text == STAGE1_RETRY_NOTE
 
     def test_stage2_parse_failure_retries_once_and_succeeds(self, llm):
         judge, _, _ = _judge()
@@ -504,26 +541,95 @@ class TestStageFlow:
         assert judge.stats["stage1_calls"] == 1
         assert judge.stats["stage2_calls"] == 2
         assert judge.stats["parse_failures"] == 1
+        assert (
+            llm["calls"][2]["messages"][-1].content[-1].text
+            == STAGE2_RETRY_NOTE
+        )
 
-    def test_parse_failure_twice_default_deny(self, llm):
+    def test_stage1_tokens_clamped_to_small_model_max_output(self, llm):
+        judge, _, _ = _judge(max_output_tokens=128)
+        llm["responses"] = [_resp(_sev(5))]
+        decision = judge.decide(_permission(), _ctx())
+        assert decision.decision == "allow"
+        assert llm["calls"][0]["max_tokens"] == 128
+
+    def test_stage1_retry_clamped_to_small_model_max_output(self, llm):
+        judge, _, _ = _judge(max_output_tokens=128)
+        llm["responses"] = [
+            _resp("analysis...", out=128, stop_reason="length"),
+            _resp(_sev(5)),
+        ]
+        judge.decide(_permission(), _ctx())
+        assert llm["calls"][0]["max_tokens"] == 128
+        assert llm["calls"][1]["max_tokens"] == 128
+
+    def test_stage1_truncated_detected_by_output_tokens_without_stop_reason(self, llm):
+        """网关丢了 stop_reason 时，output_tokens 用满上限也按截断升级重试预算。"""
         judge, _, _ = _judge()
-        llm["responses"] = [_resp("garbage", inp=5, out=1), _resp("still bad", inp=5, out=1)]
+        llm["responses"] = [
+            _resp("analysis...", out=256, stop_reason=""),
+            _resp(_sev(5)),
+        ]
+        decision = judge.decide(_permission(), _ctx())
+        assert decision.decision == "allow"
+        assert llm["calls"][1]["max_tokens"] == 1024
+
+    def test_stage1_parse_failure_falls_back_to_stage2(self, llm):
+        judge, _, _ = _judge()
+        llm["responses"] = [_resp("bad-1"), _resp("bad-2"), _resp(_sev(10))]
+        decision = judge.decide(_permission(), _ctx())
+        assert decision.decision == "allow"
+        assert decision.stage == "stage2"
+        assert decision.source == "judge"
+        assert len(llm["calls"]) == 3
+        assert llm["calls"][0]["model_cfg"].reasoning == "off"
+        assert llm["calls"][1]["model_cfg"].reasoning == "off"
+        assert llm["calls"][2]["model_cfg"].reasoning == "medium"
+        assert llm["calls"][2]["max_tokens"] == 8192
+        assert llm["calls"][2]["messages"][-1].content[-1].text == STAGE2_SUFFIX
+        assert judge.stats["stage1_calls"] == 2
+        assert judge.stats["stage2_calls"] == 1
+        assert judge.stats["parse_failures"] == 2
+        assert judge.stats["failures"] == 0
+        assert judge.stats["allowed"] == 1
+        assert judge._consecutive_failures == 0
+
+    def test_stage1_and_stage2_both_fail_is_fail_closed(self, llm):
+        judge, _, _ = _judge()
+        llm["responses"] = [
+            _resp("garbage-1", inp=5, out=1),
+            _resp("garbage-2", inp=5, out=1),
+            _resp("garbage-3", inp=5, out=1),
+            _resp("garbage-4", inp=5, out=1),
+        ]
         decision = judge.decide(_permission(), _ctx())
         assert decision.decision == "deny"
         assert decision.risk == "high"
         assert decision.source == "failure"
         assert decision.error == "parse_error"
         assert decision.error_kind == "parse_error"
-        assert decision.stage == "stage1"
-        assert len(llm["calls"]) == 2
+        assert decision.stage == "stage2"
+        assert len(llm["calls"]) == 4
         assert judge.stats["failures"] == 1
-        assert judge.stats["parse_failures"] == 2
+        assert judge.stats["parse_failures"] == 4
         assert judge.stats["stage1_calls"] == 2
+        assert judge.stats["stage2_calls"] == 2
         assert judge.stats["allowed"] == 0 and judge.stats["blocked"] == 0
         assert judge._consecutive_failures == 1
-        assert decision.usage["input_tokens"] == 10
-        assert decision.usage["output_tokens"] == 2
-        assert decision.usage["api_calls"] == 2
+        assert decision.usage["input_tokens"] == 20
+        assert decision.usage["output_tokens"] == 4
+        assert decision.usage["api_calls"] == 4
+
+    def test_stage1_api_error_does_not_fall_back_to_stage2(self, llm):
+        judge, _, _ = _judge()
+        llm["responses"] = [RuntimeError("boom")]
+        decision = judge.decide(_permission(), _ctx())
+        assert decision.decision == "deny"
+        assert decision.source == "failure"
+        assert decision.error_kind == "api_error"
+        assert decision.stage == "stage1"
+        assert len(llm["calls"]) == 1
+        assert judge.stats["stage2_calls"] == 0
 
     def test_stage2_parse_failure_twice_does_not_enter_stage1_again(self, llm):
         judge, _, _ = _judge()
@@ -565,11 +671,12 @@ class TestFailurePolicy:
     ])
     def test_on_error_policy(self, llm, on_error, has_channel, expected):
         judge, _, _ = _judge(on_error=on_error, has_channel=has_channel)
-        llm["responses"] = [_resp("bad"), _resp("bad")]
+        llm["responses"] = [_resp("bad"), _resp("bad"), _resp("bad"), _resp("bad")]
         decision = judge.decide(_permission(), _ctx())
         assert decision.decision == expected
         assert decision.source == "failure"
         assert decision.error_kind == "parse_error"
+        assert decision.stage == "stage2"
 
     def test_api_error_no_retry_then_consecutive_failure_stops_judge(self, llm):
         judge, _, _ = _judge()
@@ -782,3 +889,38 @@ class TestAuditAndUsage:
         assert decision.usage["cache_creation_tokens"] == 20
         assert "cache_write_tokens" not in decision.usage
         assert judge.stats["prompt_cache_write_tokens"] == 20
+
+    def test_audit_records_stage1_fallback_and_parse_failures(self, llm, tmp_path):
+        judge, _, _ = _judge(session_dir=str(tmp_path))
+        llm["responses"] = [_resp("bad-1"), _resp("bad-2"), _resp(_block(80))]
+        decision = judge.decide(_permission("d-fallback"), _ctx())
+        assert decision.decision == "deny"
+        assert decision.stage == "stage2"
+        records = [
+            json.loads(line)
+            for line in (tmp_path / "approval_audit.jsonl").read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        ]
+        decided = [r for r in records if r["event"] == "decided"][-1]
+        assert decided["parse_failures"] == 2
+        assert "expected exactly one <severity>" in decided["stage1_error"]
+
+    def test_stage1_parse_failure_then_stage2_deny(self, llm):
+        judge, _, _ = _judge()
+        llm["responses"] = [_resp("bad-1"), _resp("bad-2"), _resp(_block(80))]
+        decision = judge.decide(_permission("d-deny"), _ctx())
+        assert decision.decision == "deny"
+        assert decision.source == "judge"
+        assert decision.stage == "stage2"
+        assert decision.category == "data_exfiltration"
+        assert judge.stats["failures"] == 0
+        assert judge.stats["blocked"] == 1
+
+    def test_stage1_parse_failure_then_stage2_failure_uses_on_error_ask(self, llm):
+        judge, _, _ = _judge(on_error="ask")
+        llm["responses"] = [_resp("bad-1"), _resp("bad-2"), _resp("bad-3"), _resp("bad-4")]
+        decision = judge.decide(_permission("d-ask"), _ctx())
+        assert decision.decision == "ask"
+        assert decision.source == "failure"
+        assert decision.error_kind == "parse_error"
+        assert decision.stage == "stage2"

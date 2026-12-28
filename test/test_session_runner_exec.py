@@ -270,6 +270,7 @@ class TestContextPressure:
         assert "split_idx" not in kwargs
         assert "insert_before" not in kwargs
         assert last_input in kwargs["instruction"]
+        assert "## Current Task (Keep Verbatim, Do Not Summarize)" in kwargs["instruction"]
         assert "100%" in kwargs["reason"]
         assert not any(
             (m.get("_meta") or {}).get("context_warning")
@@ -295,6 +296,44 @@ class TestContextPressure:
         cache_state.on_llm_response(cache_read=1000, cache_write=0, input_tokens=100)
         assert cache_state.cache_break_count == 1
         assert cache_state.l2_triggered is False
+
+    def test_window_tokens_falls_back_when_missing_or_nonpositive(self, runner, monkeypatch, caplog):
+        """模型窗口缺失/非正数时回退默认值并告警一次，不让压缩守卫静默失明。"""
+        import logging
+
+        from core.session_runner_runtime.executor import DEFAULT_MAX_CONTEXT_TOKENS
+
+        monkeypatch.setattr(runner.model, "max_context_tokens", 0)
+        with caplog.at_level(logging.WARNING, logger="core.session_runner_runtime.executor"):
+            first = runner.runner._window_tokens()
+            second = runner.runner._window_tokens()
+        assert first == second == DEFAULT_MAX_CONTEXT_TOKENS
+        assert caplog.text.count("max_context_tokens 缺失或非正数") == 1
+
+        monkeypatch.setattr(runner.model, "max_context_tokens", None)
+        assert runner.runner._window_tokens() == DEFAULT_MAX_CONTEXT_TOKENS
+
+    def test_zero_window_still_enforces_pressure_and_user_compact(self, runner, monkeypatch):
+        """窗口为 0 时压力检查/用户输入压缩仍按默认窗口工作，不静默跳过。"""
+        monkeypatch.setattr(runner.model, "max_context_tokens", 0)
+        monkeypatch.setattr(runner.runner, "_prompt_overhead_tokens", lambda: 0)
+        tokens, max_tokens, ratio = runner.runner._context_ratio([])
+        assert max_tokens == 320000
+        assert ratio == tokens / 320000
+
+        with patch.object(runner.runner, "_measure_context", return_value=330_000), \
+             patch.object(runner.runner, "_perform_full_compact", return_value=(100, 50)) as compact:
+            runner.runner._enforce_context_pressure([])
+        compact.assert_called_once()
+
+    def test_zero_window_user_input_threshold_uses_default(self, runner, monkeypatch):
+        """窗口为 0 时用户输入压缩阈值按默认窗口算，而不是 0（避免每次都压缩）。"""
+        monkeypatch.setattr(runner.model, "max_context_tokens", 0)
+        runner.add_message("user", "hi")
+        with patch.object(runner.runner, "_prompt_overhead_tokens", lambda: 0), \
+             patch.object(runner.runner, "_perform_full_compact") as compact:
+            runner.runner.maybe_full_compact_for_user_input("继续")
+        compact.assert_not_called()
 
     def test_force_compact_uses_standard_split(self, runner, monkeypatch):
         """100% 强制压缩包含当前回合，使用标准 20k 尾巴切分。"""
@@ -431,3 +470,37 @@ class TestToolCallAnnounce:
         executor.execute_tool("fake_shell", {}, "tu1")   # 权限放行后原地重执行
 
         assert announced == ["tu1"]
+
+
+class TestLogCallUsageStopReason:
+    def test_includes_stop_reason_when_present(self, runner, caplog):
+        import logging
+
+        from core.llm.types import LLMResponse, TextBlock, UsageData
+        from core.session_runner_runtime.executor import _log_call_usage
+
+        runner._turn_iterations = 3
+        response = LLMResponse(
+            content=[TextBlock(text="hi")],
+            stop_reason="max_tokens",
+            usage=UsageData(input_tokens=10, output_tokens=4096),
+            model="dgx",
+        )
+        with caplog.at_level(logging.INFO, logger="core.session_runner_runtime.executor"):
+            _log_call_usage(runner.runner, response.usage, "anthropic",
+                            response.model, stop_reason=response.stop_reason)
+        line = [r.message for r in caplog.records if "[LLM]" in r.message][0]
+        assert "out=4,096 stop=max_tokens" in line
+
+    def test_omits_stop_suffix_when_absent(self, runner, caplog):
+        import logging
+
+        from core.llm.types import UsageData
+        from core.session_runner_runtime.executor import _log_call_usage
+
+        with caplog.at_level(logging.INFO, logger="core.session_runner_runtime.executor"):
+            _log_call_usage(runner.runner, UsageData(input_tokens=10, output_tokens=5),
+                            "anthropic", "dgx")
+        line = [r.message for r in caplog.records if "[LLM]" in r.message][0]
+        assert line.endswith("out=5")
+        assert "stop=" not in line

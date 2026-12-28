@@ -26,6 +26,7 @@ from core.compression import (
     truncate_middle_with_offset,
     truncate_result,
 )
+from core.config import DEFAULT_MAX_CONTEXT_TOKENS
 from core.kernel import RequestSpec
 from core.kernel.turn_context import as_turn_context
 from core.llm import (
@@ -64,19 +65,21 @@ from core.usage import format_usage_summary
 logger = logging.getLogger(__name__)
 
 
-def _log_call_usage(runner, usage, protocol: str, model: str) -> None:
+def _log_call_usage(runner, usage, protocol: str, model: str, *, stop_reason: str = "") -> None:
     """每次主 LLM 调用后打一行 token/缓存日志，便于跟踪缓存命中与异常。
 
     口径与 suggest / 标题日志一致（core.usage.format_usage_summary）：
     ``in`` 是完整输入（协议感知，缓存不重复计），命中率 = 缓存读取 / 完整输入。
+    ``stop=`` 记录 stop_reason（输出顶满时是 max_tokens/length），缺失时不打。
     """
     try:
         summary = format_usage_summary(usage.to_dict(), protocol)
+        stop_suffix = f" stop={stop_reason}" if stop_reason else ""
         logger.info(
-            "[LLM] role=%s iter=%d model=%s %s",
+            "[LLM] role=%s iter=%d model=%s %s%s",
             getattr(runner, "role", ""), as_turn_context(runner).turn_iterations,
             model or getattr(getattr(runner, "client", None), "model_name", ""),
-            summary,
+            summary, stop_suffix,
         )
     except Exception:  # noqa: BLE001 —— 日志失败不影响主流程
         pass
@@ -166,6 +169,8 @@ class TurnExecutor:
         self._announced_tool_ids: set[str] = set()
         # 强制压缩失败后的下次可重试迭代号（见 _enforce_context_pressure）
         self._force_compact_retry_at: int = 0
+        # 上下文窗口缺失/非正数告警只打一次
+        self._window_warned: bool = False
 
     # ========== 输出（收口 sink 调用点） ==========
     #
@@ -381,7 +386,7 @@ class TurnExecutor:
         record: dict | None = None,
     ) -> int:
         """按最早顺序把图片转引用，每批 ``batch`` 张，直到低于软线或没有图片。"""
-        max_tokens = int(getattr(self.runner.model, "max_context_tokens", 0) or 0)
+        max_tokens = self._window_tokens()
         if soft_limit is None:
             soft_limit = int(max_tokens * IMAGE_DEMOTE_RATIO)
         demoted = self.ctx.demoted_image_paths
@@ -888,7 +893,7 @@ class TurnExecutor:
     def _compact_keep_tokens(self) -> int:
         cfg = getattr(self.ctx.config, "context", None)
         keep = int(getattr(cfg, "keep_tokens", 20000) or 20000)
-        max_tokens = int(getattr(self.runner.model, "max_context_tokens", 0) or 0)
+        max_tokens = self._window_tokens()
         if max_tokens > 0:
             # 小窗口模型（8k/16k）上固定 20k 尾巴会导致 split=0、永远压不动；
             # 尾巴最多占窗口的 25%，下限降到 1k。
@@ -992,12 +997,31 @@ class TurnExecutor:
                 return int(anchor.get("total") or 0) + delta
         return self.ctx.count_messages_tokens(messages) + overhead
 
+    def _window_tokens(self) -> int:
+        """模型上下文工作预算；配置缺失/非正数时回退默认值并告警一次。
+
+        路由/模型配置异常时不能让压缩守卫静默失明（窗口 0 会让阈值变 0、
+        或让压力检查直接 return False）；统一兜底到 DEFAULT_MAX_CONTEXT_TOKENS。
+        """
+        raw = getattr(getattr(self.runner, "model", None), "max_context_tokens", 0)
+        try:
+            tokens = int(raw or 0)
+        except (TypeError, ValueError):
+            tokens = 0
+        if tokens > 0:
+            return tokens
+        if not self._window_warned:
+            self._window_warned = True
+            logger.warning(
+                "[上下文] 模型 max_context_tokens 缺失或非正数（%r），回退默认 %s token",
+                raw, DEFAULT_MAX_CONTEXT_TOKENS,
+            )
+        return DEFAULT_MAX_CONTEXT_TOKENS
+
     def _context_ratio(self, messages: list[dict],
                        record: dict | None = None) -> tuple[int, int, float]:
         """完整请求估算 token / 模型工作预算，返回 (tokens, max_tokens, ratio)。"""
-        max_tokens = int(getattr(self.runner.model, "max_context_tokens", 0) or 0)
-        if max_tokens <= 0:
-            return 0, 0, 0.0
+        max_tokens = self._window_tokens()
         tokens = self._measure_context(messages, record)
         return tokens, max_tokens, tokens / max_tokens
 
@@ -1081,8 +1105,6 @@ class TurnExecutor:
         常规 80% 压缩仍由 maybe_full_compact_for_user_input 在用户新输入前执行。
         """
         tokens, max_tokens, ratio = self._context_ratio(messages, record)
-        if max_tokens <= 0:
-            return False
 
         # worker/lite：不做 full compact，达到 90% token 或 90% 迭代时插入收尾提示
         if self.ctx.mode == "autonomous":
@@ -1117,7 +1139,7 @@ class TurnExecutor:
         instruction = self._SUMMARY_INSTRUCTION_TEMPLATE.format(split_idx=0)
         if user_text:
             instruction += (
-                "\n\n## 当前任务（保留，不要总结）\n"
+                "\n\n## Current Task (Keep Verbatim, Do Not Summarize)\n"
                 f"{user_text}\n"
             )
         try:
@@ -1169,7 +1191,7 @@ class TurnExecutor:
         # Layer 2：80% 先降图片；80–100% 只记待压缩；≥100% 强制全压缩。
         messages = self.build_projected_messages()
         measured = self._measure_context(messages, record)
-        max_tokens = int(getattr(self.runner.model, "max_context_tokens", 0) or 0)
+        max_tokens = self._window_tokens()
         if max_tokens > 0 and measured >= int(max_tokens * IMAGE_DEMOTE_RATIO):
             added = self._demote_oldest_images(record=record)
             if added:
@@ -1405,7 +1427,7 @@ class TurnExecutor:
         total = self.ctx.count_messages_tokens(messages) + overhead
         projected = total + approx_token_count(user_text)
         threshold = int(
-            self.runner.model.max_context_tokens * FULL_COMPACT_TOKEN_RATIO
+            self._window_tokens() * FULL_COMPACT_TOKEN_RATIO
         )
         if projected <= threshold:
             return
@@ -1775,8 +1797,10 @@ class TurnExecutor:
             if usage:
                 protocol = getattr(self.runner.model, "protocol", "")
                 prompt_tokens = usage.prompt_tokens_total(protocol)
+                raw_stop = getattr(response, "stop_reason", "")
                 _log_call_usage(self.runner, usage, protocol,
-                                getattr(response, "model", ""))
+                                getattr(response, "model", ""),
+                                stop_reason=raw_stop if isinstance(raw_stop, str) else "")
                 output_tokens = int(usage.output_tokens or 0)
                 # assistant 消息稍后由 loop 写入；先挂 pending，add_message 落定锚点。
                 self.ctx.pending_usage_anchor = {

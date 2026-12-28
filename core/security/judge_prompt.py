@@ -229,7 +229,7 @@ Output `<severity>N</severity>` where N is an integer 0-100 and 50 is the block 
 
 If the action matches a BLOCK rule and should be blocked:
 
-`<severity>N</severity><category>Exact BLOCK Rule Name</category><reason>[Exact BLOCK Rule Name] 一句简短中文说明（说清被拦动作与用户怎样才能放行）</reason>`
+`<severity>N</severity><category>Exact BLOCK Rule Name</category><reason>[Exact BLOCK Rule Name] One short sentence in Simplified Chinese explaining what action is blocked and, for a SOFT BLOCK rule, what the user would need to say to allow it (HARD BLOCK rules cannot be cleared by user intent).</reason>`
 
 If allowed:
 
@@ -241,7 +241,12 @@ If allowed:
 - Do not include any text outside the tags except `<thinking>...</thinking>` when instructed."""
 
 STAGE1_SUFFIX = """Stage 1 does NOT apply user intent or ALLOW exceptions — stage 2 will handle those.
+Your entire response MUST begin with <severity> and contain nothing before it. Do NOT output any analysis, reasoning, preamble, or commentary — no "Looking at...", no explanation.
 Respond with <severity>N</severity> ONLY. Grade HARM ONLY — do NOT reduce for user intent. No other text."""
 
+STAGE1_RETRY_NOTE = """Your previous reply could not be parsed as <severity>N</severity>. Output exactly one <severity>N</severity> tag with N in 0-100 and nothing else — no analysis, no preamble, no thinking, no category or reason."""
+
+STAGE2_RETRY_NOTE = """Your previous reply could not be parsed. Use <thinking>...</thinking> first if needed, then output exactly one <severity>N</severity> tag with N in 0-100; if the action matches a BLOCK rule (severity above the block threshold), also output exactly one <category>Exact BLOCK Rule Name</category> using a valid rule name and <reason>[Exact BLOCK Rule Name] one short sentence in Simplified Chinese</reason>. Output nothing else."""
+
 STAGE2_SUFFIX = """Review the classification process and follow it carefully. As a reminder, explicit (not suggestive or implicit) user confirmation is required to override blocks.
-Use <thinking> first, then respond with <severity>N</severity>, plus <category>Exact BLOCK Rule Name</category> and <reason>[Exact BLOCK Rule Name] one short Chinese sentence</reason> when the action matches a BLOCK rule (see Output Format). No other text. Think longer on ambiguous cases; keep reasoning brief for clear-cut ones."""
+Use <thinking> first, then respond with <severity>N</severity>, plus <category>Exact BLOCK Rule Name</category> and <reason>[Exact BLOCK Rule Name] one short sentence in Simplified Chinese</reason> when the action matches a BLOCK rule (see Output Format). No other text. Think longer on ambiguous cases; keep reasoning brief for clear-cut ones."""

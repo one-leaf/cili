@@ -1,10 +1,11 @@
 """权限判定器：两阶段纯文本分类（设计 §2 / §6）。
 
-- stage 1 快筛（reasoning=off，max_tokens=64）输出 ``<severity>N</severity>``；
+- stage 1 快筛（reasoning=off，max_tokens=256）输出 ``<severity>N</severity>``；
   ``N <= t1`` 直接 allow，否则进入 stage 2 复核；
 - stage 2 使用模型配置档位，输出 ``<severity>`` + 命中 BLOCK 规则时的
   ``<category>``/``<reason>``；``severity > t2`` 时 deny（不产出审批卡）；
-- 解析失败同阶段原样重试 1 次；失败默认 fail-closed（``on_error=deny``）；
+- 解析失败追加纠正说明重试 1 次（stage 1 上次被截断时升到 1024）；
+  两段式下 stage 1 解析失败转 stage 2；最终失败默认 fail-closed（``on_error=deny``）；
 - 连续拦截 3 / 累计拦截 20 次转人工（有通道 ask 卡 / 无通道 deny）；
 - 连续失败 ``max_consecutive_failures`` 次后本会话停用判定器；
 - 审计写 ``{session_dir}/approval_audit.jsonl``。
@@ -24,7 +25,9 @@ from core.llm import Message, TextBlock, create_llm_client
 from core.security.judge_prompt import (
     RULE_NAMES,
     RULE_SLUGS,
+    STAGE1_RETRY_NOTE,
     STAGE1_SUFFIX,
+    STAGE2_RETRY_NOTE,
     STAGE2_SUFFIX,
     STATIC_PROMPT,
     category_slug,
@@ -39,7 +42,8 @@ logger = logging.getLogger(__name__)
 
 _MAX_CONSECUTIVE_DENIALS = 3
 _MAX_TOTAL_DENIALS = 20
-_STAGE1_MAX_TOKENS = 64
+_STAGE1_MAX_TOKENS = 256
+_STAGE1_RETRY_MAX_TOKENS = 1024
 _STAGE2_MAX_TOKENS = 8192
 _DEFAULT_STAGE1_THRESHOLD = 25.0
 _DEFAULT_BLOCK_THRESHOLD = 35.0
@@ -152,6 +156,26 @@ def _response_text(resp) -> str:
         if isinstance(block, TextBlock) or getattr(block, "type", "") == "text":
             parts.append(str(getattr(block, "text", "")))
     return "".join(parts)
+
+
+def _response_truncated(resp, max_tokens: int | None = None) -> bool:
+    """响应是否因输出预算被截断（stop_reason 缺失时用 output_tokens 兜底）。"""
+    if str(getattr(resp, "stop_reason", "") or "") in ("length", "max_tokens"):
+        return True
+    if max_tokens:
+        usage = getattr(resp, "usage", None)
+        output = int(getattr(usage, "output_tokens", 0) or 0) if usage else 0
+        return output >= max_tokens
+    return False
+
+
+def _model_max_output(model_cfg) -> int:
+    """模型配置的 max_output_tokens（未配置/非法时为 0）。"""
+    raw = getattr(model_cfg, "max_output_tokens", 0)
+    try:
+        return int(raw) if raw else 0
+    except (TypeError, ValueError):
+        return 0
 
 
 def _threshold(value, default: float) -> float:
@@ -430,24 +454,44 @@ class PermissionJudge:
                           system: list[str], max_tokens: int, session_id: str,
                           parser, state: dict):
         last_error: JudgeParseError | None = None
-        for _ in range(2):
+        last_stop_reason = ""
+        retry_note = STAGE1_RETRY_NOTE if stage == "stage1" else STAGE2_RETRY_NOTE
+        retry_messages = _with_suffix(messages, retry_note)
+        retry_tokens = max_tokens
+        for attempt in range(2):
             state[stage + "_calls"] = int(state.get(stage + "_calls", 0)) + 1
+            call_messages = messages if attempt == 0 else retry_messages
+            call_tokens = max_tokens if attempt == 0 else retry_tokens
             try:
-                resp = self._call_chat(model_cfg, messages, system, max_tokens, session_id)
+                resp = self._call_chat(model_cfg, call_messages, system, call_tokens, session_id)
             except JudgeConfigError:
                 raise
             except Exception as exc:  # noqa: BLE001
                 raise _JudgeFailure("api_error", str(exc)) from exc
             _accumulate_usage(state, stage, resp)
+            truncated = _response_truncated(resp, call_tokens)
             text = _response_text(resp)
             try:
                 return parser(text)
             except JudgeParseError as exc:
                 last_error = exc
+                last_stop_reason = str(getattr(resp, "stop_reason", "") or "")
                 state["parse_failures"] = int(state.get("parse_failures", 0)) + 1
-        raise _JudgeFailure(
-            "parse_error", str(last_error) if last_error else "parse failed",
-        )
+                if attempt == 0 and stage == "stage1" and truncated:
+                    retry_tokens = self._stage1_retry_tokens(model_cfg, max_tokens)
+        detail = str(last_error) if last_error else "parse failed"
+        if last_stop_reason:
+            detail = f"{detail} (stop_reason={last_stop_reason})"
+        raise _JudgeFailure("parse_error", detail)
+
+    @staticmethod
+    def _stage1_retry_tokens(model_cfg, max_tokens: int) -> int:
+        """stage 1 被截断后的重试预算：升到 1024，受模型 max_output_tokens 约束。"""
+        max_out = _model_max_output(model_cfg)
+        cap = _STAGE1_RETRY_MAX_TOKENS
+        if max_out > 0:
+            cap = min(cap, max_out)
+        return min(max(cap, max_tokens), max_out) if max_out > 0 else max(cap, max_tokens)
 
     def _run_classification(self, permission: dict, ctx: JudgeContext, cfg,
                             state: dict) -> JudgeDecision:
@@ -473,17 +517,30 @@ class PermissionJudge:
         if two_stage:
             state["stage"] = "stage1"
             stage1_model = replace(base_model, reasoning="off")
-            severity = self._stage_with_retry(
-                "stage1", stage1_model,
-                _with_suffix(base_messages, STAGE1_SUFFIX),
-                system, _STAGE1_MAX_TOKENS, session_id,
-                _parse_severity, state,
-            )
-            if severity <= t1:
-                return JudgeDecision(
-                    decision="allow", risk="low", severity=severity,
-                    stage="stage1", source="judge",
+            stage1_tokens = _STAGE1_MAX_TOKENS
+            model_max_out = _model_max_output(base_model)
+            if model_max_out > 0:
+                stage1_tokens = min(stage1_tokens, model_max_out)
+            try:
+                severity = self._stage_with_retry(
+                    "stage1", stage1_model,
+                    _with_suffix(base_messages, STAGE1_SUFFIX),
+                    system, stage1_tokens, session_id,
+                    _parse_severity, state,
                 )
+            except _JudgeFailure as exc:
+                if exc.kind != "parse_error":
+                    raise
+                state["stage1_error"] = str(exc.detail)[:200]
+                logger.warning(
+                    "[permission-judge] stage1 不可用（%s），转入 stage2", exc.detail,
+                )
+            else:
+                if severity <= t1:
+                    return JudgeDecision(
+                        decision="allow", risk="low", severity=severity,
+                        stage="stage1", source="judge",
+                    )
 
         state["stage"] = "stage2"
         max_output = getattr(base_model, "max_output_tokens", _STAGE2_MAX_TOKENS)
@@ -573,6 +630,8 @@ class PermissionJudge:
             "category": decision.category,
             "severity": decision.severity,
             "stage": decision.stage,
+            "parse_failures": int(state.get("parse_failures", 0) or 0),
+            "stage1_error": str(state.get("stage1_error", "") or ""),
             "reason": (decision.reason or "")[:160],
             "findings": len(permission.get("findings") or []),
             "targets": len(permission.get("targets") or []),

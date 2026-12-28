@@ -7,25 +7,26 @@
 from __future__ import annotations
 
 SUBAGENT_WRAPUP_PROMPT = (
-    "## 收尾交接\n\n"
-    "本次执行的额度即将用尽。**不要再发起新的工具调用**，直接在最终回复里输出"
-    "交接总结，用固定小标题组织：\n"
-    "1. 已完成的工作与产出位置\n"
-    "2. 未完成/未验证的部分及原因\n"
-    "3. 关键决策与注意事项\n"
-    "4. 验证状态（已运行/未运行的检查）\n"
-    "5. 下一步建议"
+    "## Wrap-Up Handoff\n\n"
+    "The budget for this run is nearly exhausted. **Do NOT start any new tool calls**; "
+    "output a handoff summary directly in your final reply, organized under these fixed headings:\n"
+    "1. Completed work and artifact locations\n"
+    "2. Unfinished / unverified parts and why\n"
+    "3. Key decisions and caveats\n"
+    "4. Verification status (checks run / not run)\n"
+    "5. Suggested next steps"
 )
 
 EXHAUSTION_SUMMARY_PROMPT = (
-    "## 额度耗尽：收尾总结\n\n"
-    "本次执行的迭代额度已用尽，任务循环被强制终止。请基于上方全部历史输出交接总结，"
-    "不要调用任何工具，用固定小标题组织：\n"
-    "1. 已完成的工作与产出位置\n"
-    "2. 未完成/未验证的部分及原因\n"
-    "3. 关键决策与注意事项\n"
-    "4. 验证状态（已运行/未运行的检查）\n"
-    "5. 下一步建议"
+    "## Budget Exhausted: Wrap-Up Summary\n\n"
+    "This run has exhausted its iteration budget and the task loop was forcibly stopped. "
+    "Based on the full history above, output a handoff summary. Do NOT call any tools. "
+    "Organize it under these fixed headings:\n"
+    "1. Completed work and artifact locations\n"
+    "2. Unfinished / unverified parts and why\n"
+    "3. Key decisions and caveats\n"
+    "4. Verification status (checks run / not run)\n"
+    "5. Suggested next steps"
 )
 
 # Check phase prompt (injected after main execution completes)

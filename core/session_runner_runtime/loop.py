@@ -41,12 +41,110 @@ CHECK_PROMPT = prompts.CHECK_PROMPT
 
 
 
+_TRUNCATION_STOP_REASONS = ("length", "max_tokens")
+
+
 def _response_message_meta(response) -> dict:
     """assistant 消息 _meta：真实 LLMResponse 带思考耗时，测试替身退化为 model。"""
     builder = getattr(response, "message_meta", None)
     if callable(builder):
         return builder()
     return {"model": getattr(response, "model", "")}
+
+
+def _response_text(response) -> str:
+    """响应正文（测试替身可能没有 get_text，按无正文处理）。"""
+    getter = getattr(response, "get_text", None)
+    if callable(getter):
+        value = getter()
+        if isinstance(value, str):
+            return value
+    return ""
+
+
+def _response_stop_reason(response) -> str:
+    value = getattr(response, "stop_reason", "")
+    return value if isinstance(value, str) else ""
+
+
+def _response_output_tokens(response) -> int:
+    usage = getattr(response, "usage", None)
+    value = getattr(usage, "output_tokens", 0) if usage is not None else 0
+    return value if isinstance(value, int) and not isinstance(value, bool) else 0
+
+
+def _response_model(response, runner) -> str:
+    value = getattr(response, "model", "")
+    if isinstance(value, str) and value:
+        return value
+    return str(getattr(getattr(runner, "client", None), "model_name", "") or "")
+
+
+def _response_truncated(response, runner) -> bool:
+    """响应是否被输出上限截断：stop_reason 截断，或 output_tokens 顶到 max_output_tokens。"""
+    if _response_stop_reason(response) in _TRUNCATION_STOP_REASONS:
+        return True
+    out = _response_output_tokens(response)
+    if out <= 0:
+        return False
+    raw = getattr(getattr(runner, "model", None), "max_output_tokens", 0)
+    if not (isinstance(raw, int) and not isinstance(raw, bool) and raw > 0):
+        raw = getattr(getattr(runner, "client", None), "max_tokens", 0)
+    return isinstance(raw, int) and not isinstance(raw, bool) and raw > 0 and out >= raw
+
+
+def _empty_reply_notice(response, runner=None) -> str:
+    """空响应给用户的可见提示（中文 UI；落盘为 error_notice，不进模型上下文）。"""
+    stop = _response_stop_reason(response)
+    out = _response_output_tokens(response)
+    detail = f"stop_reason={stop or '未知'}"
+    if out:
+        detail += f"，输出 {out:,} tokens"
+    if runner is not None and _response_truncated(response, runner):
+        detail += "（已顶到输出上限）"
+    return f"错误: 模型返回空响应（无正文、无工具调用；{detail}），本轮已结束，可重新发送消息重试"
+
+
+def _response_is_empty(response) -> bool:
+    """响应是否没有对用户可见的正文或工具调用（纯思考 / 空文本块也算空）。"""
+    if _response_text(response).strip():
+        return False
+    try:
+        blocks = response.content_as_dicts()
+    except Exception:  # noqa: BLE001 —— 测试替身缺方法时不判空
+        return False
+    if not isinstance(blocks, list):
+        return False  # 测试替身（MagicMock）不判空，避免误报
+    for block in blocks:
+        if not isinstance(block, dict):
+            continue
+        btype = block.get("type")
+        if btype == "text":
+            if str(block.get("text") or "").strip():
+                return False
+        elif btype not in ("thinking", "redacted_thinking"):
+            return False  # tool_use / image / server 等有效内容
+    return True
+
+
+def _log_response_anomaly(runner, ctx, n: int, response) -> None:
+    """输出截断 / 空响应的 WARNING 日志（stop_reason、output_tokens 一行可定位）。"""
+    role = getattr(runner, "role", "")
+    stop_reason = _response_stop_reason(response)
+    out_tokens = _response_output_tokens(response)
+    model = _response_model(response, runner)
+    if _response_truncated(response, runner):
+        logger.warning(
+            "[SessionRunner:%s] 模型输出被截断 (iter=%d, exec=%s, stop_reason=%s, "
+            "output_tokens=%d, model=%s)",
+            role, n, ctx.exec_id, stop_reason or "未知", out_tokens, model,
+        )
+    if _response_is_empty(response):
+        logger.warning(
+            "[SessionRunner:%s] 模型返回空响应 (iter=%d, exec=%s, stop_reason=%s, "
+            "output_tokens=%d, model=%s)",
+            role, n, ctx.exec_id, stop_reason or "未知", out_tokens, model,
+        )
 
 
 class LoopPolicy:
@@ -249,6 +347,8 @@ class Loop:
             if early is not _NO_RETURN:
                 return early
 
+            _log_response_anomaly(runner, ctx, n, response)
+
             tool_calls = response.get_tool_calls()
             if tool_calls:
                 self._record_loop_signature(state, response, tool_calls)
@@ -367,6 +467,11 @@ class Loop:
         pm = self.phase_machine
         if not autonomous:
             runner.add_message("assistant", response.content_as_dicts(), meta=_response_message_meta(response))
+            if _response_is_empty(response):
+                # 模型返回空响应（例如输出额度耗尽在思考里）：落一条 UI 可见提示，
+                # 否则回合「静默结束」用户看不到任何原因，模型上下文不含 error_notice。
+                runner.add_message("assistant", _empty_reply_notice(response, runner),
+                                   meta={"error_notice": True})
             ctx.sync_to_session()
             runner.session.save()
             # ── 排队用户消息投递（安全边界②：自然结束出口）──
@@ -780,6 +885,8 @@ class Loop:
         for msg in reversed(self.runner.messages):
             if msg.get("role") != "assistant":
                 continue
+            if (msg.get("_meta") or {}).get("error_notice"):
+                continue  # UI 错误提示不是模型正文
             text = message_text(msg.get("content"), image_placeholder="").strip()
             if text:
                 return text
