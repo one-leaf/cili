@@ -86,6 +86,17 @@ def test_session_and_state_files(org_env):
     assert store.load_state() == {}
 
 
+def test_org_store_never_touches_real_data_dir(org_env):
+    """组织状态必须落在测试隔离目录，不能写/清真实 data/cili/org。"""
+    from core import paths
+
+    real_dir = paths.data_dir() / "org"
+    store.save_session({"server_url": "https://x", "device_token": "t"})
+    assert store.org_dir() == org_env.parent / "org"
+    assert store.org_dir() != real_dir
+    assert store.load_session()["device_token"] == "t"
+
+
 def test_apply_and_restore_roles(org_env):
     state = apply_config(
         _payload(), bind_roles=["master", "worker", "lite"]

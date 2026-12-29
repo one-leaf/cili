@@ -248,6 +248,18 @@ def cron_env(monkeypatch, tmp_path):
 
 
 @pytest.fixture(autouse=True)
+def isolated_org(tmp_path, monkeypatch):
+    """隔离组织托管状态目录：org_dir 重定向到临时目录。
+
+    store.org_dir() 走 core.paths.data_dir()（真实 data/cili/org），
+    不隔离的话测试 teardown 的 clear_all() 会删掉真实设备的登录态。
+    """
+    from core.org import store as org_store_mod
+
+    monkeypatch.setattr(org_store_mod, "org_dir", lambda: tmp_path / "org")
+
+
+@pytest.fixture(autouse=True)
 def isolated_teen(tmp_path):
     """临时 TeenModeManager：状态/审计/用量重定向到临时目录，替换全局单例。
 
