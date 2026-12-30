@@ -9,7 +9,6 @@ from __future__ import annotations
 import os
 import re
 import shutil
-import subprocess
 import sys
 from pathlib import Path
 
@@ -29,6 +28,7 @@ from web.deps import (
     _get_workspace_info,
     validate_workspace_uuid,
 )
+from web.window_activate import reveal_in_explorer
 
 router = APIRouter()
 
@@ -767,16 +767,10 @@ def open_in_explorer(request: OpenInExplorerRequest, request_raw: Request = None
     if sys.platform != "win32":
         raise HTTPException(status_code=501, detail="Opening the system file explorer is only supported on Windows")
 
+    # 打开并置前：已打开同一目录则复用窗口拉到前台，否则 explorer 打开新窗口后置前。
+    # 置前是 best-effort（不抛异常），但 explorer.exe 本身起不来（OSError）仍报 500。
     try:
-        if target.is_dir():
-            subprocess.Popen(["explorer.exe", str(target)])
-        else:
-            # 文件名/路径可含空格。explorer 的 /select 语法要求引号只包住路径本体：
-            #   explorer.exe /select,"C:\a b\f.txt"
-            # 用列表传参时 Python（list2cmdline）会把整个「/select,C:\a b\f.txt」包进引号，
-            # explorer 解析失败，只会打开「文档」而不定位文件。故按原始命令行字符串传入
-            # （shell=False 时 Windows 下字符串原样交给 CreateProcess；文件名不可能含双引号，安全）。
-            subprocess.Popen(f'explorer.exe /select,"{target}"')
+        reveal_in_explorer(str(target))
     except OSError as e:
         raise HTTPException(status_code=500, detail=f"Failed to open explorer: {e}")
 

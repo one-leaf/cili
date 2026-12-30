@@ -1161,6 +1161,9 @@ const FileTree = (() => {
         if (el.copyPathBtn) {
             el.copyPathBtn.title = `复制本地路径：${localPath(state.preview.path)}`;
         }
+        if (el.explorerBtn) {
+            el.explorerBtn.title = `在资源管理器中显示：${localPath(state.preview.path)}`;
+        }
 
         const cat = categoryOf(state.preview.path);
         el.wrapBtn.hidden = !(cat === 'text' || cat === 'probe');
@@ -2176,6 +2179,7 @@ const FileTree = (() => {
             maximizeBtn: document.getElementById('preview-maximize-btn'),
             reloadBtn: document.getElementById('preview-reload-btn'),
             copyPathBtn: document.getElementById('preview-copy-path-btn'),
+            explorerBtn: document.getElementById('preview-explorer-btn'),
             downloadBtn: document.getElementById('preview-download-btn'),
             closeBtn: document.getElementById('preview-close-btn'),
         };
@@ -2212,6 +2216,11 @@ const FileTree = (() => {
         el.closeBtn.addEventListener('click', closePreview);
         el.reloadBtn.addEventListener('click', () => reloadPreview({ preserveScroll: true }));
         if (el.copyPathBtn) el.copyPathBtn.addEventListener('click', copyPreviewLocalPath);
+        if (el.explorerBtn) {
+            el.explorerBtn.addEventListener('click', () => {
+                if (state.preview.path) openInExplorer(state.preview.path);
+            });
+        }
         el.wrapBtn.addEventListener('click', toggleWrap);
         el.maximizeBtn.addEventListener('click', () => setMaximized(!isMaximized()));
         el.pane.addEventListener('keydown', (event) => {

@@ -52,7 +52,12 @@ def popen_calls(monkeypatch):
         calls.append((args, kwargs))
         return SimpleNamespace(pid=1234)
 
-    monkeypatch.setattr("web.routes_files.subprocess.Popen", fake_popen)
+    monkeypatch.setattr("web.window_activate.subprocess.Popen", fake_popen)
+    # 测试不真正枚举/置前系统窗口：没有已打开窗口，也不等新窗口出现
+    monkeypatch.setattr(
+        "web.window_activate._explorer_windows", lambda *a, **k: [],
+    )
+    monkeypatch.setattr("web.window_activate._EXPLORER_WAIT_SECONDS", 0)
     return calls
 
 
