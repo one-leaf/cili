@@ -1,6 +1,7 @@
-"""消息压缩工具：microcompact 与 token 估算，供 SessionRunner 使用。
+"""消息压缩工具：token 估算与截断，供 SessionRunner 使用。
 
-LLM 摘要（full compact / handoff）在 ``core/runtime/providers/compaction.py``。
+LLM 摘要（full compact / handoff）在 ``core/runtime/providers/compaction.py``；
+tool_use/tool_result 配对修复在 ``core/runtime/providers/message_repair.py``。
 """
 
 from __future__ import annotations
@@ -92,109 +93,6 @@ def _image_block_tokens(block: dict) -> int:
     src = block.get("source", {})
     data = src.get("data", "") if isinstance(src, dict) else ""
     return max(_IMAGE_BASE_TOKENS, len(data) // _IMAGE_DATA_BYTES_PER_TOKEN)
-
-
-def microcompact_mark_orphans(messages: list[dict]) -> int:
-    """标记孤立 tool_result 为无效（轻量压缩，不调用 LLM）。
-
-    扫描所有 role=user 消息中的 tool_result 块，若其 tool_use_id 在有效消息中
-    找不到对应的 tool_use，则将该 user 消息标记为 _meta.valid=False。
-    孤立检测依赖前序 Layer 2/3 已标记的消息（跨轮生效）。
-
-    旧错误结果对不再例行清理：错误文本本身只有几百 token，清理会改写旧消息、
-    打断 prompt cache，收益远小于缓存损失。
-
-    Args:
-        messages: 消息列表（会被原地修改）
-
-    Returns:
-        标记失效的消息数
-    """
-    return _enforce_tool_pairing(messages)
-
-
-
-def _invalidate(msg: dict) -> bool:
-    if msg.get("_meta", {}).get("valid") is False:
-        return False
-    msg.setdefault("_meta", {})["valid"] = False
-    return True
-
-
-def _enforce_tool_pairing(messages: list[dict]) -> int:
-    """保证 tool_use / tool_result 成对：孤立结果、缺失结果的 tool_use 整批失效。
-
-    Anthropic 要求每个 tool_result 都能在前一条 assistant 消息找到 tool_use；
-    多工具批量调用被部分失效时，必须整批剔除，否则请求会 400。
-    """
-    fixed = 0
-    for _ in range(3):
-        changed = 0
-        valid_assistant: dict[int, set[str]] = {}
-        valid_ids: set[str] = set()
-        for i, msg in enumerate(messages):
-            if msg.get("_meta", {}).get("valid") is False:
-                continue
-            if msg.get("role") != "assistant":
-                continue
-            content = msg.get("content")
-            if not isinstance(content, list):
-                continue
-            ids = {
-                block.get("id")
-                for block in content
-                if isinstance(block, dict)
-                and block.get("type") == "tool_use"
-                and block.get("id")
-            }
-            if ids:
-                valid_assistant[i] = ids
-                valid_ids |= ids
-
-        valid_results: dict[int, set[str]] = {}
-        for i, msg in enumerate(messages):
-            if msg.get("_meta", {}).get("valid") is False:
-                continue
-            if msg.get("role") != "user":
-                continue
-            content = msg.get("content")
-            if not isinstance(content, list):
-                continue
-            ids = {
-                block.get("tool_use_id")
-                for block in content
-                if isinstance(block, dict)
-                and block.get("type") == "tool_result"
-                and block.get("tool_use_id")
-            }
-            if not ids:
-                continue
-            if ids - valid_ids:
-                if _invalidate(msg):
-                    changed += 1
-                continue
-            valid_results[i] = ids
-
-        if changed:
-            fixed += changed
-            continue
-
-        covered: set[str] = set()
-        for ids in valid_results.values():
-            covered |= ids
-        for idx, ids in valid_assistant.items():
-            if ids <= covered:
-                continue
-            if _invalidate(messages[idx]):
-                changed += 1
-            for result_idx, result_ids in valid_results.items():
-                if result_ids & ids:
-                    if _invalidate(messages[result_idx]):
-                        changed += 1
-        fixed += changed
-        if not changed:
-            break
-    return fixed
 
 
 def _is_wide_char(c: str) -> bool:

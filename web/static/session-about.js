@@ -38,11 +38,13 @@
                 return formatNumber(meta.before_tokens) + ' → ' + formatNumber(meta.after_tokens) +
                     ' tokens · 移除 ' + formatNumber(meta.invalidated) + ' 条';
             }
-            if (layer === 3) {
+            if (layer === 1) {
                 if (meta.images_demoted != null) return '降级 ' + formatNumber(meta.images_demoted) + ' 张图片';
                 if (meta.bytes_saved != null) return '节省 ' + formatNumber(meta.bytes_saved) + ' 字节';
             }
-            if (meta.invalidated != null) return '标记 ' + formatNumber(meta.invalidated) + ' 条消息无效';
+        }
+        if (event.type === 'repair' && meta.invalidated != null) {
+            return '标记 ' + formatNumber(meta.invalidated) + ' 条消息无效';
         }
         return '';
     }

@@ -267,7 +267,7 @@ class BaseSessionRunner:
         self.context.invalidate_message_cache()
 
     def _check_and_compress(self, record: dict | None = None) -> None:
-        """3-layer compression before LLM call (delegated to TurnExecutor)."""
+        """Repair + 2-layer compression before LLM call (delegated to TurnExecutor)."""
         if record is None:
             self.executor._check_and_compress()
         else:
@@ -334,9 +334,9 @@ class BaseSessionRunner:
         """Replace old tool_result images until body < max_body_size (delegated to TurnExecutor)."""
         return self.executor._mark_old_images_invalid(max_body_size)
 
-    def _mark_all_images_invalid(self) -> None:
+    def _mark_all_images_invalid(self) -> int:
         """Replace all tool_result images with text placeholders for 413 retry (delegated to TurnExecutor)."""
-        self.executor._mark_all_images_invalid()
+        return self.executor._mark_all_images_invalid()
 
     def _demote_all_current_turn_images(self) -> int:
         """当前回合图片全部转引用（413 兜底）；历史图本已是引用（delegated）。"""

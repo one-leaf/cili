@@ -1,7 +1,7 @@
 """TurnExecutor - runner 单回合执行层（Step 3 抽取）。
 
 从 BaseSessionRunner 抽出的执行逻辑：LLM 调用（streaming/non-streaming + 413 去图重试）、
-工具执行与外部文件存储、三层压缩。持 runner 引用访问共享状态（messages/client/
+工具执行与外部文件存储、消息修复与两层压缩。持 runner 引用访问共享状态（messages/client/
 tools/回调），不自己持有会话状态 —— 会话状态归 ConversationStore。
 
 `run_round()` = 压缩 + LLM 调用，是 Loop 的回合单位；BaseSessionRunner 的 `_call_llm`
@@ -49,6 +49,7 @@ from core.runtime.providers import (
     compaction,
     image_budget,
     llm_retry,
+    message_repair,
     tool_result_images,
 )
 from core.session import baseline
@@ -99,7 +100,7 @@ SUBAGENT_WRAPUP_RATIO = 0.90
 FORCE_COMPACT_RETRY_GAP = 3
 # 完整压缩后保留的原文上限（默认读 context.keep_tokens）
 COMPACT_KEEP_MAX_TOKENS = 32000
-# L3 应急降级请求体阈值：仅 full 模式生效（current_turn 由请求级图片预算负责）
+# L1 图片压缩应急降级请求体阈值：仅 full 模式生效（current_turn 由请求级图片预算负责）
 MAX_REQUEST_BODY_EMERGENCY_BYTES = 10_000_000
 _LARGE_OUTPUT_THRESHOLD = LARGE_OUTPUT_EXTERNALIZE_BYTES
 
@@ -197,7 +198,7 @@ class TurnExecutor:
     # ========== 回合单位 ==========
 
     def run_round(self, streaming: bool = False, system_prompt: str | list[str] = "") -> LLMResponse:
-        """执行一个完整回合：flush 待发 system 事件 → 基线 → 压缩 → ``llm/pre-call`` → 调用 LLM。
+        """执行一个完整回合：flush 待发 system 事件 → 修复 → 基线 → 压缩 → ``llm/pre-call`` → 调用 LLM。
 
         基线记录在主请求前采集/比较/追加；``system``/``tools`` 以该记录为准（显式非空
         ``system_prompt`` 仅作兼容覆盖，hook 覆盖优先）。``llm/pre-call`` 分发放在压缩
@@ -208,6 +209,7 @@ class TurnExecutor:
 
         self._announced_tool_ids.clear()
         flush_pending_system_events(self.runner)
+        self._repair_messages()
         record = self._ensure_round_baseline()
         self.ctx.check_and_compress(record)
         state = record["state"] if record else None
@@ -880,7 +882,7 @@ class TurnExecutor:
     # ========== 压缩 ==========
 
     def _record_compaction_event(self, content: str, event: dict) -> None:
-        """把 L1/L3 压缩记为仅 UI 可见的事件行（有 SessionStore 时）。"""
+        """把 L1 图片压缩记为仅 UI 可见的事件行（有 SessionStore 时）。"""
         session = self.ctx.session
         append = getattr(session, "append_ui_event", None)
         if not callable(append):
@@ -1165,30 +1167,29 @@ class TurnExecutor:
         logger.warning("[上下文] 强制压缩未生效（消息不足或摘要失败）")
         return False
 
-    def _check_and_compress(self, record: dict | None = None) -> None:
-        """3-layer compression before LLM call.
+    def _repair_messages(self) -> None:
+        """正常修复环节（每轮 LLM 调用前）：修复 tool_use / tool_result 配对。
 
-        Layer 1: Microcompact（只标记孤立 tool_result）
-        Layer 2: 80% 图片降级；80–100% 只记待压缩；≥100% 强制全压缩
-        Layer 3: Emergency body size (replace old images with placeholders)
+        修复只保证消息序列满足 API 的配对要求，不缩减上下文、不记入压缩时间线；
+        悬挂 tool_use 的占位仍由 ``_prepare_messages_for_llm(pad_dangling=True)`` 补。
         """
-        from core.compression import (
-            microcompact_mark_orphans,
-        )
-
-        # Layer 1: Microcompact
-        invalidated = microcompact_mark_orphans(self.runner.messages)
+        invalidated = message_repair.repair_tool_pairs(self.runner.messages)
         if invalidated > 0:
-            logger.debug(f"[Microcompact] 标记 {invalidated} 条消息为无效")
+            logger.info(f"[消息修复] 标记 {invalidated} 条消息无效")
             self.ctx.invalidate_message_cache()
             self.ctx.reset_usage_anchor()
-            self.runner.cache_state.on_compression(1)
-            self._record_compaction_event(
-                f"[上下文压缩] L1 轻量压缩：标记 {invalidated} 条消息无效",
-                {"layer": 1, "invalidated": invalidated},
-            )
+            cache_state = getattr(self.runner, "cache_state", None)
+            on_repair = getattr(cache_state, "on_repair", None)
+            if callable(on_repair):
+                on_repair()
 
-        # Layer 2：80% 先降图片；80–100% 只记待压缩；≥100% 强制全压缩。
+    def _check_and_compress(self, record: dict | None = None) -> None:
+        """2-layer compression before LLM call.
+
+        Layer 1: 图片压缩（80% 降级旧图片；请求体应急时替换旧图片为占位）
+        Layer 2: 80–100% 只记待压缩；≥100% 强制全压缩
+        """
+        # Layer 1：80% 先降图片；80–100% 只记待压缩；≥100% 强制全压缩。
         messages = self.build_projected_messages()
         measured = self._measure_context(messages, record)
         max_tokens = self._window_tokens()
@@ -1198,11 +1199,19 @@ class TurnExecutor:
                 logger.info(
                     f"[上下文] 80% 软线图片降级: {added} 张（{measured:,} / {max_tokens:,}）"
                 )
+                self._record_compaction_event(
+                    f"[上下文压缩] L1 图片压缩：降级 {added} 张图片",
+                    {"layer": 1, "images_demoted": added},
+                )
+                cache_state = getattr(self.runner, "cache_state", None)
+                on_compression = getattr(cache_state, "on_compression", None)
+                if callable(on_compression):
+                    on_compression(1)
                 messages = self.build_projected_messages()
         if self._enforce_context_pressure(messages, record):
             messages = self.build_projected_messages()
 
-        # Layer 3: Emergency body size (only images)
+        # Layer 1（应急）：请求体过大时替换旧图片
         body_size = self._estimate_request_body_size(messages)
         logger.debug(f"[上下文] 估算请求体大小: {body_size:,} 字节 ({body_size/1024/1024:.2f} MB)")
 
@@ -1224,16 +1233,16 @@ class TurnExecutor:
             logger.info("[上下文] 请求体过大，正在降级图片为引用...")
             if self._image_mode() == "current_turn":
                 # current_turn：数量/字节预算已在上一步执行；这里只记录，不重复降级
-                logger.debug("[上下文] current_turn 模式由请求级图片预算处理，跳过 L3")
+                logger.debug("[上下文] current_turn 模式由请求级图片预算处理，跳过 L1 图片压缩")
             else:
                 saved = self._mark_old_images_invalid(max_body_size=MAX_REQUEST_BODY_EMERGENCY_BYTES)
                 if saved > 0:
                     logger.info(f"[上下文] 图片替换完成，节省 {saved} 字节")
                     self.ctx.last_usage_anchor = None
-                    self.runner.cache_state.on_compression(3)
+                    self.runner.cache_state.on_compression(1)
                     self._record_compaction_event(
-                        f"[上下文压缩] L3 紧急压缩：替换旧图片，节省 {saved} 字节",
-                        {"layer": 3, "bytes_saved": saved},
+                        f"[上下文压缩] L1 图片压缩：替换旧图片，节省 {saved} 字节",
+                        {"layer": 1, "bytes_saved": saved},
                     )
 
         # 上述各层压缩都可能原地修改 self.messages，统一失效 valid 缓存
@@ -1407,17 +1416,7 @@ class TurnExecutor:
         if not self.runner.get_valid_messages():
             return
         record = self._ensure_round_baseline()
-
-        from core.compression import microcompact_mark_orphans
-
-        invalidated = microcompact_mark_orphans(self.runner.messages)
-        if invalidated:
-            self.ctx.invalidate_message_cache()
-            self.ctx.reset_usage_anchor()
-            self._record_compaction_event(
-                f"[上下文压缩] L1 轻量压缩：标记 {invalidated} 条消息无效",
-                {"layer": 1, "invalidated": invalidated},
-            )
+        self._repair_messages()
 
         messages = self.build_projected_messages(force_reference=True)
         try:
@@ -1507,13 +1506,15 @@ class TurnExecutor:
 
         return saved
 
-    def _mark_all_images_invalid(self) -> None:
+    def _mark_all_images_invalid(self) -> int:
         """Replace all tool_result images with text placeholders for 413 retry.
 
         Replaces images in place (instead of invalidating whole messages):
         invalidating a user message here would leave the preceding assistant
         tool_use dangling, and the API would reject the next request with 400.
+        Returns the number of images replaced.
         """
+        replaced = 0
         for msg in self.runner.messages:
             content = msg.get("content", "")
             if not isinstance(content, list):
@@ -1527,6 +1528,8 @@ class TurnExecutor:
                 for sub_idx, sub in enumerate(rc):
                     if isinstance(sub, dict) and sub.get("type") == "image":
                         rc[sub_idx] = {"type": "text", "text": "[image removed to reduce request size]"}
+                        replaced += 1
+        return replaced
 
     # ========== Token 计数 & 请求体大小 ==========
 
@@ -1739,6 +1742,20 @@ class TurnExecutor:
             tools=tools, record=record,
         )
 
+    def _record_413_image_demotion(self, demoted) -> None:
+        """413 去图重试属于 L1 图片压缩：记录事件并归因 L1。"""
+        if not isinstance(demoted, int) or demoted <= 0:
+            return
+        logger.info(f"[上下文压缩] L1 图片压缩：413 降级 {demoted} 张图片")
+        self._record_compaction_event(
+            f"[上下文压缩] L1 图片压缩：降级 {demoted} 张图片",
+            {"layer": 1, "images_demoted": demoted},
+        )
+        cache_state = getattr(self.runner, "cache_state", None)
+        on_compression = getattr(cache_state, "on_compression", None)
+        if callable(on_compression):
+            on_compression(1)
+
     def _persist_before_retry(self) -> None:
         """413 去图重试前落盘：autonomous 写 exec 进度，interactive 写会话 schema。"""
         if self.ctx.mode == "autonomous":
@@ -1869,7 +1886,7 @@ class TurnExecutor:
             # 413（请求体过大）应急去图重试；图片类 400 由请求预算提前避免
             if llm_retry.is_413_error(e):
                 logger.warning("[LLM] 请求体过大，正在去图重试...")
-                llm_retry.demote_images(self.runner)
+                self._record_413_image_demotion(llm_retry.demote_images(self.runner))
                 self._persist_before_retry()
 
                 # 重新解析并按需降级当前回合图片；禁止发送 content=None。
@@ -1992,7 +2009,7 @@ class TurnExecutor:
                 # 413：去掉图片后重试（只做一次）
                 if llm_retry.is_413_error(e) and not images_stripped:
                     logger.warning("[LLM] 请求体过大，正在去掉图片重试...")
-                    llm_retry.demote_images(self.runner)
+                    self._record_413_image_demotion(llm_retry.demote_images(self.runner))
                     self._persist_before_retry()
                     self.emit_retry_clear()
                     text_parts.clear()

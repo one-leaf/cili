@@ -1911,7 +1911,14 @@ summary.tool-title {
 }
 
 .tool-icon {
+    display: inline-flex;
+    align-items: center;
+    flex: none;
     opacity: 0.85;
+}
+
+.tool-icon svg {
+    display: block;
 }
 
 .tool-detail {
@@ -1935,7 +1942,7 @@ summary.tool-title {
     color: var(--text-light);
 }
 
-/* 标题即 summary：隐藏原生三角标，改用行首的折叠箭头 */
+/* 标题即 summary：隐藏原生三角标，行首改为工具类型图标（见 tool-display.js） */
 .tool-args > summary {
     list-style: none;
     cursor: pointer;
@@ -1943,22 +1950,6 @@ summary.tool-title {
 }
 
 .tool-args > summary::-webkit-details-marker { display: none; }
-
-/* 折叠箭头：与会话分区标题的 chevron 同款（14px 描边 SVG），
-   收起时指向右，展开时指向下 */
-.tool-args > summary::before {
-    content: '';
-    flex: none;
-    width: 14px;
-    height: 14px;
-    background-color: currentColor;
-    -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2'%3E%3Cpolyline points='6 9 12 15 18 9'/%3E%3C/svg%3E") center / contain no-repeat;
-    mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2'%3E%3Cpolyline points='6 9 12 15 18 9'/%3E%3C/svg%3E") center / contain no-repeat;
-    transform: rotate(-90deg);
-    transition: transform 0.15s ease;
-}
-
-.tool-args[open] > summary::before { transform: rotate(0deg); }
 
 .tool-args pre {
     margin: 6px 0 0;
@@ -5170,6 +5161,7 @@ details.p-headers-panel .p-headers {
 .about-event.type-assistant .about-dot { background: #10b981; }
 .about-event.type-tool .about-dot { background: #f59e0b; }
 .about-event.type-compaction .about-dot { background: #a855f7; }
+.about-event.type-repair .about-dot { background: #64748b; }
 .about-event-body {
     flex: 1;
     min-width: 0;
@@ -5190,6 +5182,7 @@ details.p-headers-panel .p-headers {
     font-weight: 600;
 }
 .about-event.type-compaction .about-type { color: #a855f7; }
+.about-event.type-repair .about-type { color: #64748b; }
 .about-snippet {
     margin-top: 3px;
     font-size: 12px;
@@ -7528,6 +7521,8 @@ details.p-headers-panel .p-headers {
 :root .about-event.type-tool .about-dot { background: #b9925f; }
 :root .about-event.type-compaction .about-dot { background: #8f7fa8; }
 :root .about-event.type-compaction .about-type { color: #8f7fa8; }
+:root .about-event.type-repair .about-dot { background: #7a8794; }
+:root .about-event.type-repair .about-type { color: #7a8794; }
 
 /* ============================================================
    输入区 / 浮动控件 / toast

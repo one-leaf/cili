@@ -85,11 +85,19 @@ def test_injected_and_attachment_messages_are_not_user_events(tmp_path):
 def test_compaction_event_row_is_ui_only(tmp_path):
     sm = _make_session(tmp_path)
     sm.add_message("user", "hello", flush=True)
-    sm.append_ui_event("[上下文压缩] L1 轻量压缩：标记 2 条消息无效", {"layer": 1, "invalidated": 2})
+    sm.append_ui_event(
+        "[上下文压缩] L1 图片压缩：降级 8 张图片",
+        {"layer": 1, "images_demoted": 8},
+    )
     sm.save()
 
     rows = _jsonl_rows(sm)
     assert rows[-1]["meta"]["compaction_event"]["layer"] == 1
+
+    events = build_timeline(sm.session_dir)["events"]
+    compaction = next(e for e in events if e["type"] == "compaction")
+    assert compaction["title"] == "上下文压缩 · L1 图片压缩"
+    assert compaction["meta"]["images_demoted"] == 8
 
     loaded = SessionStore.load_session(sm.session_id, sm.sessions_dir)
     assert loaded is not None
@@ -100,6 +108,25 @@ def test_compaction_event_row_is_ui_only(tmp_path):
     assert loaded2 is not None
     assert len(loaded2.get_valid_messages()) == 1
     assert len(_jsonl_rows(loaded2)) == 2  # 事件行没有重复
+
+
+def test_legacy_compaction_events_map_to_repair_and_l1(tmp_path):
+    """旧编号事件：原 L1 microcompact 归为修复，原 L3 应急归入 L1 图片压缩。"""
+    sm = _make_session(tmp_path)
+    sm.add_message("user", "hello", flush=True)
+    sm.append_ui_event("[上下文压缩] L1 轻量压缩：标记 2 条消息无效", {"layer": 1, "invalidated": 2})
+    sm.append_ui_event("[上下文压缩] L3 紧急压缩：替换旧图片，节省 100 字节", {"layer": 3, "bytes_saved": 100})
+    sm.save()
+
+    events = build_timeline(sm.session_dir)["events"]
+    by_type = [(e["type"], e["title"]) for e in events if e["type"] in ("compaction", "repair")]
+    assert by_type == [
+        ("repair", "消息修复 · 配对修复"),
+        ("compaction", "上下文压缩 · L1 图片压缩"),
+    ]
+    compaction = next(e for e in events if e["type"] == "compaction")
+    assert compaction["meta"]["compaction_layer"] == 1
+    assert compaction["meta"]["bytes_saved"] == 100
 
 
 def test_summary_reload_does_not_duplicate(tmp_path):

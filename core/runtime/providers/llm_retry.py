@@ -43,17 +43,18 @@ def is_413_error(e: Exception) -> bool:
     return _413_TEXT_RE.search(text) is not None or "Entity Too Large" in text
 
 
-def demote_images(runner) -> None:
+def demote_images(runner) -> int:
     """413 应急：把图片降级成引用，下一轮请求体才能通过。
 
     ``current_turn`` 模式只降当前回合图片（历史图本来就是引用）；
-    ``full`` 模式全部失效。
+    ``full`` 模式全部失效。返回降级/替换的图片张数（无法统计时为 0）。
     """
     runner = as_turn_context(runner)
     if runner.image_history_mode() == "current_turn":
-        runner.demote_all_current_turn_images()
+        demoted = runner.demote_all_current_turn_images()
     else:
-        runner.mark_all_images_invalid()
+        demoted = runner.mark_all_images_invalid()
+    return demoted if isinstance(demoted, int) else 0
 
 
 def format_error(runner, e: Exception, info=None) -> str:

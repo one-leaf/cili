@@ -372,8 +372,8 @@ class TurnContext:
     def demote_all_current_turn_images(self) -> int:
         return self._delegate("_demote_all_current_turn_images")()
 
-    def mark_all_images_invalid(self) -> None:
-        self._delegate("_mark_all_images_invalid")()
+    def mark_all_images_invalid(self) -> int:
+        return self._delegate("_mark_all_images_invalid")()
 
     # ─── 运行时状态 ─────────────────────────────────────────────────
 
@@ -423,7 +423,7 @@ class TurnContext:
         return self._host._call_llm(streaming=streaming, system_prompt=system_prompt)
 
     def check_and_compress(self, record: dict | None = None) -> None:
-        """三层压缩（回合单位 ``run_round`` 在 LLM 调用前执行）。"""
+        """修复与两层压缩（回合单位 ``run_round`` 在 LLM 调用前执行）。"""
         self._delegate("_check_and_compress")(record=record)
 
     def prepare_messages_for_llm(self, **kwargs: Any) -> list:

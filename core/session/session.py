@@ -1070,7 +1070,7 @@ class SessionStore:
             return False
 
     def append_ui_event(self, content: str, event: dict[str, Any]) -> None:
-        """追加一条仅 UI 可见的事件行（如 L1/L3 压缩）。
+        """追加一条仅 UI 可见的事件行（如 L1 图片压缩）。
 
         写入 messages.jsonl，但不进入模型提交视图；重载后由 line.meta 识别。
         """

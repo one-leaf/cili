@@ -47,10 +47,10 @@ def test_other_status_not_413():
 def test_demote_current_turn_mode():
     runner = SimpleNamespace(
         _image_history_mode=lambda: "current_turn",
-        _demote_all_current_turn_images=MagicMock(),
-        _mark_all_images_invalid=MagicMock(),
+        _demote_all_current_turn_images=MagicMock(return_value=3),
+        _mark_all_images_invalid=MagicMock(return_value=0),
     )
-    llm_retry.demote_images(runner)
+    assert llm_retry.demote_images(runner) == 3
     runner._demote_all_current_turn_images.assert_called_once()
     runner._mark_all_images_invalid.assert_not_called()
 
@@ -58,10 +58,10 @@ def test_demote_current_turn_mode():
 def test_demote_full_mode():
     runner = SimpleNamespace(
         _image_history_mode=lambda: "full",
-        _demote_all_current_turn_images=MagicMock(),
-        _mark_all_images_invalid=MagicMock(),
+        _demote_all_current_turn_images=MagicMock(return_value=0),
+        _mark_all_images_invalid=MagicMock(return_value=2),
     )
-    llm_retry.demote_images(runner)
+    assert llm_retry.demote_images(runner) == 2
     runner._mark_all_images_invalid.assert_called_once()
     runner._demote_all_current_turn_images.assert_not_called()
 

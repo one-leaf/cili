@@ -5,9 +5,9 @@
 from core.compression import (
     count_messages_tokens,
     count_tokens_approx,
-    microcompact_mark_orphans,
     truncate_middle_with_offset,
 )
+from core.runtime.providers.message_repair import repair_tool_pairs
 
 
 class TestTruncateMiddleOffset:
@@ -148,7 +148,7 @@ class TestCountMessagesTokens:
 
 
 class TestMicrocompactOrphans:
-    """microcompact_mark_orphans() 任务1：标记孤立 tool_result。"""
+    """repair_tool_pairs()：修复 tool_use / tool_result 配对（标记孤立 tool_result）。"""
 
     def _make_tool_use_msg(self, tool_use_id: str) -> dict:
         return {
@@ -167,7 +167,7 @@ class TestMicrocompactOrphans:
         messages = [
             self._make_tool_result_msg("orphan_1"),  # 无对应 tool_use
         ]
-        count = microcompact_mark_orphans(messages)
+        count = repair_tool_pairs(messages)
         assert count == 1
         assert messages[0]["_meta"]["valid"] is False
 
@@ -177,7 +177,7 @@ class TestMicrocompactOrphans:
             self._make_tool_use_msg("call_1"),
             self._make_tool_result_msg("call_1"),
         ]
-        count = microcompact_mark_orphans(messages)
+        count = repair_tool_pairs(messages)
         assert count == 0
         assert not messages[1].get("_meta", {}).get("valid")
 
@@ -188,7 +188,7 @@ class TestMicrocompactOrphans:
              "_meta": {"valid": False}},
             self._make_tool_result_msg("call_1"),  # 对应 tool_use 已失效 → 孤立
         ]
-        count = microcompact_mark_orphans(messages)
+        count = repair_tool_pairs(messages)
         assert count == 1
         assert messages[1]["_meta"]["valid"] is False
 
@@ -198,12 +198,12 @@ class TestMicrocompactOrphans:
             {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "x", "content": ""}],
              "_meta": {"valid": False}},
         ]
-        count = microcompact_mark_orphans(messages)
+        count = repair_tool_pairs(messages)
         assert count == 0
 
 
 class TestMicrocompactErrors:
-    """旧错误结果对不再例行清理：避免改写历史、打断 prompt cache。"""
+    """旧错误结果对不再例行清理：修复只处理配对，避免改写历史、打断 prompt cache。"""
 
     def _make_pair(self, tool_use_id: str, is_error: bool = False) -> tuple[dict, dict]:
         use_msg = {
@@ -222,7 +222,7 @@ class TestMicrocompactErrors:
         for i in range(12):
             use, result = self._make_pair(f"call_{i}", is_error=True)
             messages.extend([use, result])
-        assert microcompact_mark_orphans(messages) == 0
+        assert repair_tool_pairs(messages) == 0
         assert all(not m.get("_meta", {}).get("valid") for m in messages)
 
     def test_non_error_results_not_affected(self):
@@ -231,10 +231,10 @@ class TestMicrocompactErrors:
         for i in range(12):
             use, result = self._make_pair(f"call_{i}", is_error=False)
             messages.extend([use, result])
-        assert microcompact_mark_orphans(messages) == 0
+        assert repair_tool_pairs(messages) == 0
 
     def test_empty_messages(self):
-        assert microcompact_mark_orphans([]) == 0
+        assert repair_tool_pairs([]) == 0
 
 class TestToolPairingConsistency:
     """多工具批量调用的成对性：不能留下孤立 tool_result / 悬空 tool_use。"""
@@ -268,7 +268,7 @@ class TestToolPairingConsistency:
             self._result("t0b"),
         ]
 
-        count = microcompact_mark_orphans(messages)
+        count = repair_tool_pairs(messages)
         assert count == 2
         assert messages[0]["_meta"]["valid"] is False   # 整条 assistant 失效
         assert messages[2]["_meta"]["valid"] is False   # 同批兄弟结果也必须失效
@@ -278,7 +278,7 @@ class TestToolPairingConsistency:
             self._use(["t1"]),
             {**self._result("t1"), "_meta": {"valid": False}},
         ]
-        count = microcompact_mark_orphans(messages)
+        count = repair_tool_pairs(messages)
         assert count == 1
         assert messages[0]["_meta"]["valid"] is False
 
@@ -288,6 +288,6 @@ class TestToolPairingConsistency:
             self._result("a"),
             self._result("b"),
         ]
-        assert microcompact_mark_orphans(messages) == 0
+        assert repair_tool_pairs(messages) == 0
         assert all(not m.get("_meta", {}).get("valid") for m in messages)
 

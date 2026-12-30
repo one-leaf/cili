@@ -105,24 +105,24 @@ class TestCacheBreakDetection:
         assert cs.l2_triggered is False
 
     def test_diagnose_l1(self, caplog):
-        """L1 microcompact 后紧接着的缓存失效归因 L1。"""
+        """L1 图片压缩后紧接着的缓存失效归因 L1。"""
         cs = CacheState()
         cs.on_llm_response(cache_read=10000, cache_write=1000, input_tokens=1000)
         cs.on_compression(1)
         with caplog.at_level(logging.INFO, logger="core.cache_state"):
             cs.on_llm_response(cache_read=5000, cache_write=2000, input_tokens=5000)
         assert cs.cache_break_count == 1
-        assert "L1 microcompact" in caplog.text
+        assert "L1 图片压缩" in caplog.text
 
-    def test_diagnose_l3(self, caplog):
-        """L3 emergency 后紧接着的缓存失效归因 L3。"""
+    def test_diagnose_repair(self, caplog):
+        """消息修复标记无效消息后紧接着的缓存失效归因修复。"""
         cs = CacheState()
         cs.on_llm_response(cache_read=10000, cache_write=1000, input_tokens=1000)
-        cs.on_compression(3)
+        cs.on_repair()
         with caplog.at_level(logging.INFO, logger="core.cache_state"):
             cs.on_llm_response(cache_read=5000, cache_write=2000, input_tokens=5000)
         assert cs.cache_break_count == 1
-        assert "L3 emergency" in caplog.text
+        assert "消息修复" in caplog.text
 
     def test_compression_flag_consumed_without_break(self):
         """压缩标记只解释紧接的一次响应：即使没检测到失效也要清空。"""
@@ -154,12 +154,12 @@ class TestCacheStateReset:
         assert cs.l1_triggered is True
         assert cs.l2_triggered is True
         cs.on_llm_response(cache_read=5000, cache_write=1000, input_tokens=500)
-        cs.on_compression(3)
+        cs.on_repair()
 
         cs.reset_after_compact()
         assert cs.l1_triggered is False
         assert cs.l2_triggered is False
-        assert cs.l3_triggered is False
+        assert cs.repair_triggered is False
         # 累计统计保留
         assert cs.total_cache_read == 5000
         assert cs.llm_call_count == 1
@@ -196,7 +196,7 @@ class TestCompressionTracking:
     """压缩事件追踪。"""
 
     def test_l1_tracking(self):
-        """L1 microcompact 触发标记。"""
+        """L1 图片压缩触发标记。"""
         cs = CacheState()
         cs.on_compression(1)
         assert cs.l1_triggered is True
@@ -209,16 +209,18 @@ class TestCompressionTracking:
         assert cs.l1_triggered is False
         assert cs.l2_triggered is True
 
-    def test_l3_tracking(self):
-        """L3 emergency 触发标记。"""
+    def test_repair_tracking(self):
+        """修复环节触发标记（独立于压缩层）。"""
         cs = CacheState()
-        cs.on_compression(3)
-        assert cs.l3_triggered is True
+        cs.on_repair()
+        assert cs.repair_triggered is True
+        assert cs.l1_triggered is False
+        assert cs.l2_triggered is False
 
     def test_multiple_layers(self):
         """多层压缩同时触发。"""
         cs = CacheState()
         cs.on_compression(1)
-        cs.on_compression(3)
+        cs.on_compression(2)
         assert cs.l1_triggered is True
-        assert cs.l3_triggered is True
+        assert cs.l2_triggered is True

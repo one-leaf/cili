@@ -22,10 +22,10 @@ _SUMMARY_MAX = 8000
 _UNTRUSTED_MARKERS = (UNTRUSTED_DATA_BEGIN, UNTRUSTED_DATA_END)
 
 _COMPACTION_TITLES = {
-    1: "上下文压缩 · L1 轻量压缩",
+    1: "上下文压缩 · L1 图片压缩",
     2: "上下文压缩 · L2 完整压缩",
-    3: "上下文压缩 · L3 紧急压缩",
 }
+_REPAIR_TITLE = "消息修复 · 配对修复"
 
 
 def _normalize_text(text: str) -> str:
@@ -65,6 +65,19 @@ def _compaction_event(seq: int, ts: str, meta: dict[str, Any], content: Any) -> 
     event_meta = meta.get("compaction_event")
     if isinstance(event_meta, dict):
         layer = int(event_meta.get("layer") or 1)
+        if layer == 3:
+            layer = 1  # 旧编号：原 L3 应急图片替换已归入 L1 图片压缩
+        is_image = "images_demoted" in event_meta or "bytes_saved" in event_meta
+        if layer == 1 and not is_image and "invalidated" in event_meta:
+            # 旧编号的 L1 microcompact 现已归入正常修复环节，不算压缩
+            return {
+                "id": f"msg:{seq}",
+                "ts": ts,
+                "type": "repair",
+                "title": _REPAIR_TITLE,
+                "snippet": _clip(_text_from_content(content), _SUMMARY_MAX),
+                "meta": {"seq": seq, **event_meta},
+            }
         return {
             "id": f"msg:{seq}",
             "ts": ts,

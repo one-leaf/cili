@@ -144,6 +144,81 @@ class TestImageDemotion:
         # 降级只改请求投影，不改原消息
         assert all(m["content"][0]["type"] == "image" for m in images)
 
+    def test_soft_line_demotion_records_l1_compaction_event(self, runner, monkeypatch):
+        """80% 软线图片降级记为 L1 图片压缩事件（时间线可见）并归因 L1。"""
+        monkeypatch.setattr(runner.model, "max_context_tokens", 1000)
+        for i in range(2):
+            runner.add_message("user", [{
+                "type": "image",
+                "id": f"img{i}",
+                "source": {"data": "base64data"},
+                "_meta": {"path": f"img{i}.png"},
+            }])
+        events = []
+        session = runner.session
+        monkeypatch.setattr(
+            session, "append_ui_event",
+            lambda content, event: events.append((content, event)),
+        )
+
+        with patch.object(runner.runner, "_image_mode", return_value="full"), \
+             patch.object(runner.runner, "_measure_context", return_value=900), \
+             patch.object(runner.runner, "_enforce_context_pressure", return_value=False):
+            runner._check_and_compress()
+
+        assert events == [
+            ("[上下文压缩] L1 图片压缩：降级 2 张图片", {"layer": 1, "images_demoted": 2})
+        ]
+        assert runner.cache_state.l1_triggered is True
+
+
+    def test_413_demotion_records_l1_event(self, runner, monkeypatch):
+        """413 去图重试同样记为 L1 图片压缩事件。"""
+        events = []
+        monkeypatch.setattr(
+            runner.session, "append_ui_event",
+            lambda content, event: events.append((content, event)),
+        )
+        runner.runner._record_413_image_demotion(3)
+        assert events == [
+            ("[上下文压缩] L1 图片压缩：降级 3 张图片", {"layer": 1, "images_demoted": 3})
+        ]
+        assert runner.cache_state.l1_triggered is True
+
+
+class TestMessageRepairStage:
+    def test_repair_marks_orphans_without_compaction_event(self, runner, monkeypatch):
+        """修复环节补占位/修配对，但不算压缩、不写压缩时间线事件。"""
+        runner.messages.clear()
+        runner.add_message("user", [{
+            "type": "tool_result", "tool_use_id": "orphan", "content": "x",
+        }])
+        events = []
+        monkeypatch.setattr(
+            runner.session, "append_ui_event",
+            lambda content, event: events.append((content, event)),
+        )
+
+        runner.runner._repair_messages()
+
+        assert runner.messages[0]["_meta"].get("valid") is False
+        assert events == []
+        assert runner.cache_state.repair_triggered is True
+        assert runner.cache_state.l1_triggered is False
+
+    def test_dangling_tool_use_padded_on_prepare(self, runner):
+        """悬挂 tool_use 的占位仍由 _prepare_messages_for_llm 的 pad_dangling 补。"""
+        runner.messages.clear()
+        runner.add_message("assistant", [{
+            "type": "tool_use", "id": "tu1", "name": "bash", "input": {},
+        }])
+        runner._prepare_messages_for_llm(include_baseline=False)
+        assert any(
+            m.get("role") == "user"
+            and (m.get("content") or [{}])[0].get("tool_use_id") == "tu1"
+            for m in runner.messages
+        )
+
 
 class TestSummaryValidation:
     def test_truncated_summary_is_rejected(self, runner):
