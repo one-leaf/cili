@@ -73,15 +73,16 @@
         rows.push(['配置版本', fmt(info.config_version)]);
         rows.push(['最近同步', fmt(info.last_sync)]);
         const workspaces = info.workspaces || [];
+        // 包一层 span：.control 是 flex 列，裸 <br> 会各自变成 flex 项，空行被撑得很大
         rows.push(['共享工作区', workspaces.length
-            ? workspaces.map(ws => {
+            ? `<span>${workspaces.map(ws => {
                 const group = ws.group_name && ws.group_name !== ws.name ? `（${esc(ws.group_name)}）` : '';
                 const title = `${esc(ws.name)}${group}：${ws.directory ? esc(ws.directory) : '—'}`;
                 const members = (ws.members || []).length
                     ? `<br><span class="muted">相关人员：${esc(ws.members.join('、'))}</span>` : '';
                 const error = ws.error ? `<br><span class="org-error">${esc(ws.error)}</span>` : '';
                 return title + members + error;
-            }).join('<br><br>')
+            }).join('<br><br>')}</span>`
             : '—']);
         if (info.last_error) rows.push(['最近错误', `<span class="org-error">${esc(info.last_error)}</span>`]);
         $('org-joined-info').innerHTML = rows.map(([label, value]) => (
