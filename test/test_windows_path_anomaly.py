@@ -6,7 +6,7 @@ from __future__ import annotations
 import pytest
 
 from core.security.path_policy import PathPolicy
-from core.security.path_target import OP_WRITE, PathTarget
+from core.security.path_target import OP_READ, OP_WRITE, PathTarget
 from core.security.path_targets_win import is_suspicious_path, suspicious_path_reason
 from core.tools.permission import PermissionStore
 
@@ -68,6 +68,27 @@ class TestPolicyIntegration:
         policy = self._policy(tmp_path, store)
         resolved = str(tmp_path / "a.txt")
         assert policy.read_status(resolved, raw=str(tmp_path / "a.txt:hidden")) == "needs_approval"
+
+    def test_unc_read_approved_after_session_approval(self, tmp_path):
+        """UNC 路径会话批准后读门放行（与写门口径一致，不再重复询问）。"""
+        store = PermissionStore()
+        policy = self._policy(tmp_path, store)
+        resolved = r"\\server\share\a.txt"
+        assert policy.read_status(resolved, raw=resolved) == "needs_approval"
+        target = PathTarget(OP_READ, resolved, "read", resolved=resolved)
+        store.approve(policy.decision_id(target), resolved, kind="path:read")
+        assert policy.read_status(resolved, raw=resolved) == "approved"
+
+    def test_unc_permission_meta_asks_human(self, tmp_path):
+        """异常路径的审批载荷直接带 ask（人工确认卡），不走判定器。"""
+        store = PermissionStore()
+        policy = self._policy(tmp_path, store)
+        resolved = r"\\server\share\a.txt"
+        target = PathTarget(OP_READ, resolved, "read", resolved=resolved)
+        meta = policy.permission_meta(target)
+        assert meta["verdict"] == "ask"
+        assert meta["mode"] == "ask"
+        assert "UNC" in meta["reason"]
 
     def test_normal_write_unaffected(self, tmp_path):
         store = PermissionStore()

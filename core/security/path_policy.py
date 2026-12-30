@@ -126,7 +126,7 @@ class PathPolicy:
             return "deny"
 
         target = PathTarget(OP_READ, raw or (resolved or ""), "read", resolved=resolved)
-        suspicious = self._suspicious_verdict(target)
+        suspicious = self._suspicious_verdict(target, self.decision_id(target))
         if suspicious is not None:
             return self._verdict_to_status(suspicious, has_channel=self._has_channel())
         verdict = self.permission_policy.path_verdict(
@@ -211,16 +211,22 @@ class PathPolicy:
         else:
             reason = f"{target.op_name or action}目标不在工作区 {self.workspace_root!r} 内"
 
-        verdict = self.permission_policy.path_verdict(
+        decision_id = self.decision_id(target)
+        # 异常路径与 status/read_status 同口径：不因 allow 规则/安全区短路，
+        # 载荷直接带 ask，走人工确认卡而非判定器。
+        suspicious = self._suspicious_verdict(target, decision_id)
+        verdict = suspicious or self.permission_policy.path_verdict(
             kind, target.resolved,
-            decision_id=self.decision_id(target), tool=tool, raw=target.raw,
+            decision_id=decision_id, tool=tool, raw=target.raw,
             static_prefix=target.static_prefix,
         )
-        if verdict.reason.startswith("危险路径"):
+        if suspicious is not None:
+            reason = suspicious.reason
+        elif verdict.reason.startswith("危险路径"):
             # 工作区内的敏感文件也要出卡：说明为什么区内仍然询问
             reason = verdict.reason
         return {
-            "decision_id": self.decision_id(target),
+            "decision_id": decision_id,
             "command": display,
             "path": display,
             "display": display,
