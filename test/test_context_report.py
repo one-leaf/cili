@@ -74,7 +74,11 @@ def test_last_request_from_runner_memory_and_ratio():
     assert report["last_request"]["total_tokens"] == 1000
     assert report["last_request"]["ratio"] == 0.1
     assert report["thresholds"]["remaining_tokens"] == 9000
-    assert report["thresholds"]["soft_context_tokens"] == 8000
+    # M=10000，模型未配 max_output_tokens → R_out=0，compact_line=10000-800=9200
+    assert report["thresholds"]["compact_threshold_tokens"] == 9200
+    assert report["thresholds"]["soft_context_tokens"] == 9200
+    assert report["thresholds"]["warn_threshold_tokens"] == 7500
+    assert report["thresholds"]["blocking_threshold_tokens"] == 9800
 
 
 def test_last_request_falls_back_to_session_metadata():
@@ -84,17 +88,6 @@ def test_last_request_falls_back_to_session_metadata():
     })
     report = build_context_report(runner=None, session=session, config=None)
     assert report["last_request"]["total_tokens"] == 600
-    assert report["last_request"]["captured_at"] == ""
-
-
-def test_last_request_falls_back_to_usage_anchor():
-    """没有服务端快照时用本轮测量锚点：anchor total 含 output。"""
-    runner = _Runner({}, model=_model())
-    runner._last_usage_anchor = {"total": 1500, "output_tokens": 500, "model": "m"}
-    report = build_context_report(runner=runner, config=None)
-    assert report["last_request"]["prompt_tokens"] == 1000
-    assert report["last_request"]["output_tokens"] == 500
-    assert report["last_request"]["total_tokens"] == 1500
     assert report["last_request"]["captured_at"] == ""
 
 

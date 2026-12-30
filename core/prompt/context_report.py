@@ -13,6 +13,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from core.context_budget import compute_budget
 from core.session.session import (
     is_real_user_input,
     read_meta,
@@ -20,7 +21,6 @@ from core.session.session import (
 )
 from core.usage import COUNTER_KEYS, add_usage, cache_hit_ratio
 
-SOFT_CONTEXT_RATIO = 0.80
 # /context 每次轮询都会取一次报告：exec 目录扫描加短 TTL，避免子代理多时 I/O 放大
 _EXEC_SCAN_TTL = 5.0
 _exec_scan_cache: dict[str, tuple[float, dict, int]] = {}
@@ -44,20 +44,7 @@ def _last_request(runner, session) -> dict | None:
         if isinstance(metadata, dict):
             raw = metadata.get("last_server_usage")
     if not isinstance(raw, dict):
-        # 没有服务端快照时回退本轮测量锚点（anchor total 含 output），
-        # 两者都没有才算「尚无请求」，不做本地估算。
-        anchor = getattr(runner, "_last_usage_anchor", None) if runner is not None else None
-        if isinstance(anchor, dict) and int(anchor.get("total") or 0) > 0:
-            output = int(anchor.get("output_tokens") or 0)
-            prompt = max(0, int(anchor["total"]) - output)
-            raw = {
-                "prompt_tokens": prompt,
-                "output_tokens": output,
-                "total_tokens": prompt + output,
-                "model": str(anchor.get("model") or ""),
-            }
-        else:
-            return None
+        return None
     prompt = int(raw.get("prompt_tokens") or 0)
     output = int(raw.get("output_tokens") or 0)
     return {
@@ -185,13 +172,22 @@ def build_context_report(runner=None, session=None, config=None) -> dict:
     usage = _usage_report(runner, session)
     usage["cache_hit_ratio"] = cache_hit_ratio(usage, protocol)
 
-    soft = int(max_tokens * SOFT_CONTEXT_RATIO)
     consumed = last_request["total_tokens"] if last_request is not None else 0
+    budget = compute_budget(
+        consumed,
+        max_tokens,
+        getattr(model, "max_output_tokens", 0) if model is not None else 0,
+    )
     thresholds = {
         "max_context_tokens": max_tokens,
-        "soft_context_tokens": soft,
+        "effective_context_tokens": budget.effective_window,
+        "output_reserve_tokens": budget.output_reserve,
+        "warn_threshold_tokens": budget.warn_line,
+        "compact_threshold_tokens": budget.compact_line,
+        "blocking_threshold_tokens": budget.block_line,
+        "soft_context_tokens": budget.compact_line,
         "hard_context_tokens": max_tokens,
-        "remaining_tokens": max(0, max_tokens - consumed) if max_tokens > 0 else 0,
+        "remaining_tokens": budget.remaining,
     }
 
     messages = []

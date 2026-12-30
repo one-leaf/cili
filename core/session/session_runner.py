@@ -206,9 +206,6 @@ class SessionRunner(BaseSessionRunner):
         # 无专属 sink 的后台/自动恢复回合，出站文件由 default_sink 兜底交付。
         self._turn_has_custom_sink = False
         self._turn_iterations = 0  # 单个用户轮次内的累计迭代（跨 ask_user/session resume 不重置）
-        # 当前回合是否已提示待压缩 / 100% 强制压缩是否已失败（每回合重置）
-        self._pending_compact_notified = False
-        self._force_compact_failed = False
         # 恢复循环互斥：后台完成回调可能来自多个线程，防止同一 runner 双循环
         self._resume_lock = threading.Lock()
         # 工具调用累计计数（每批工具调用数累加）
@@ -1395,9 +1392,6 @@ class SessionRunner(BaseSessionRunner):
         if self._mode == "interactive":
             return self._run_interactive(*args, **kwargs)
         self.current_turn_id = generate_short_id()
-        self._reset_usage_anchor()
-        self._pending_compact_notified = False
-        self._force_compact_failed = False
         self._wrapup_triggered = False
         self._demoted_image_paths.clear()
         self._retired_image_carriers.clear()
@@ -1429,12 +1423,9 @@ class SessionRunner(BaseSessionRunner):
         self._stopped = False
         self._running = True
         self._turn_iterations = 0  # 新用户轮次清零，resume 路径保留累计
-        self._pending_compact_notified = False
-        self._force_compact_failed = False
         # 新用户回合：上一回合图片转引用，当前回合图片重新嵌入。
         self.current_turn_id = generate_short_id()
         clear_turn_user_intent(self.session)  # 新回合才清；resume 同一回合需保留
-        self._reset_usage_anchor()
         self._demoted_image_paths.clear()
         self._retired_image_carriers.clear()
         self._turn_image_index.clear()
@@ -1460,7 +1451,9 @@ class SessionRunner(BaseSessionRunner):
             # 用户输入到达时先检查全压缩：把本次输入作为「下一阶段任务」
             user_text = user_input_text(user_input)
             if user_text:
-                self.executor.maybe_full_compact_for_user_input(user_text)
+                self.executor.maybe_full_compact_for_user_input(
+                    user_text, extra_messages=extra_messages
+                )
 
             # 新 user 落盘前把仅当前请求合法的尾部 system 转 pending，避免 system → user
             prepare_turn_boundary(self)
@@ -1954,7 +1947,6 @@ class SessionRunner(BaseSessionRunner):
         self._usage = session_store.get_usage()
         session_store.image_history_mode = self._image_history_mode()
         self.current_turn_id = ""
-        self._reset_usage_anchor()
         # 上一次请求的服务端实际值属于旧会话，清掉后由新会话 metadata / 下一次请求重建
         self._last_server_usage = None
         self._last_request_prefix = None

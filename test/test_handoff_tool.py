@@ -112,6 +112,7 @@ class TestMaybeFullCompactForUserInput:
         outer._get_messages_with_header.return_value = []
         outer._count_messages_tokens.return_value = total
         outer.model.max_context_tokens = max_context
+        outer.model.max_output_tokens = 0
         outer.cache_state = MagicMock()
         runner = TurnExecutor(outer)
         runner._perform_full_compact = MagicMock(return_value=(total, total // 2))
@@ -123,7 +124,8 @@ class TestMaybeFullCompactForUserInput:
         runner._perform_full_compact.assert_not_called()
 
     def test_above_threshold_uses_input_as_next_steps(self):
-        runner, outer = self._runner(total=9_000)
+        # M=10000, max_output=0 → compact_line=9200；输入本身也计入预检
+        runner, outer = self._runner(total=9_500)
         runner.maybe_full_compact_for_user_input("实现登录")
 
         runner._perform_full_compact.assert_called_once()
@@ -140,8 +142,8 @@ class TestMaybeFullCompactForUserInput:
         outer.cache_state.on_compression.assert_called_once_with(2)
 
     def test_failed_compact_does_not_mark_cache_compressed(self):
-        runner, outer = self._runner(total=9_000)
-        runner._perform_full_compact = MagicMock(return_value=(9_000, 9_000))
+        runner, outer = self._runner(total=9_500)
+        runner._perform_full_compact = MagicMock(return_value=(9_500, 9_500))
         runner.maybe_full_compact_for_user_input("实现登录")
         outer.cache_state.on_compression.assert_not_called()
         outer.cache_state.reset_after_compact.assert_not_called()

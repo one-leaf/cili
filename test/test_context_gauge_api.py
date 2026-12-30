@@ -147,8 +147,13 @@ class TestFallbackPath:
         assert data["model"]["name"] == "Model A"
         assert data["model"]["protocol"] == "anthropic"
         assert data["max_context_tokens"] == 10000
-        assert data["compact_threshold_tokens"] == 8000
-        assert data["soft_context_tokens"] == 8000
+        # M=10000，ModelSpec max_output 默认 128k → R_out=min(128k,20k,2500)=2500，
+        # W_eff=7500，compact_line=7500-min(13k,600)=6900
+        assert data["output_reserve_tokens"] == 2500
+        assert data["compact_threshold_tokens"] == 6900
+        assert data["warn_threshold_tokens"] == 5625
+        assert data["blocking_threshold_tokens"] == 7350
+        assert data["soft_context_tokens"] == 6900
         assert data["hard_context_tokens"] == 10000
         assert data["context_tokens"] > 0
         assert data["ratio"] == round(data["context_tokens"] / 10000, 4)
@@ -218,8 +223,10 @@ class TestFallbackPath:
         data = _call()
 
         assert data["max_context_tokens"] == 10000  # 回退 master 默认
-        assert data["ratio"] == 0.85
-        assert data["remaining_tokens"] == 1500
+        # 主百分比按锚点/估算口径（消息只有 hi）；last_request 仅展示自身占比
+        assert data["last_request"]["ratio"] == 0.85
+        assert data["ratio"] == round(data["used_tokens"] / 10000, 4)
+        assert data["remaining_tokens"] == 10000 - data["used_tokens"]
 
     def test_subagent_message_count_aggregated(self, monkeypatch, tmp_path):
         """会话消息数 = 主会话投影条数 + 各 exec meta 的 stats.message_count。"""
@@ -255,7 +262,8 @@ class TestFallbackPath:
 
         assert data["model"]["ref"] == "p/b"
         assert data["max_context_tokens"] == 200000
-        assert data["compact_threshold_tokens"] == 160000
+        # R_out=20000 → W_eff=180000，compact_line=180000-13000=167000
+        assert data["compact_threshold_tokens"] == 167000
 
     def test_no_model_config_still_200(self, monkeypatch):
         cfg = Config()
@@ -317,8 +325,8 @@ class TestRunnerPath:
         assert data["usage"]["main"]["api_calls"] == 1
         assert data["usage"]["subagent"]["api_calls"] == 0
 
-    def test_last_request_overrides_ratio(self, monkeypatch):
-        """有服务端实际值时，主百分比与剩余额度按它计算。"""
+    def test_last_request_kept_for_display(self, monkeypatch):
+        """last_request 保留展示；主百分比/剩余按统一预算口径（不覆盖）。"""
         cfg = _config()
         sm = _FakeSM([{"role": "user", "content": "hi"}])
         runner = _FakeRunner(sm, [{"role": "user", "content": "hi"}], cfg)
@@ -332,8 +340,10 @@ class TestRunnerPath:
         data = _call()
 
         assert data["last_request"]["total_tokens"] == 8500
-        assert data["ratio"] == 0.85
-        assert data["remaining_tokens"] == 1500
+        assert data["last_request"]["ratio"] == 0.85
+        assert data["ratio"] == round(data["used_tokens"] / 10000, 4)
+        assert data["ratio"] != 0.85
+        assert data["remaining_tokens"] == 10000 - data["used_tokens"]
         assert data["context_tokens"] == 1234  # 投影明细仍保留
 
 
@@ -350,3 +360,83 @@ class TestCacheHitRatio:
     def test_empty_usage(self):
         assert _cache_hit_ratio({}, "anthropic") == 0.0
         assert _cache_hit_ratio({"input_tokens": 0}, "openai") == 0.0
+
+
+class TestUnifiedContextBudget:
+    """两条路径统一预算口径：锚点计量 + 阈值线。"""
+
+    def test_fallback_uses_context_usage_anchor(self, monkeypatch):
+        from core.compression import count_messages_tokens
+
+        cfg = _config()
+        messages = [
+            {"role": "user", "content": "hi"},
+            {"role": "assistant", "content": "ok", "_meta": {"context_usage": {
+                "version": 1, "epoch": 0, "total": 6000, "fingerprint": "fp",
+            }}},
+            {"role": "user", "content": "补充内容" * 20},
+        ]
+        sm = _FakeSM(messages, metadata={"created_at": "", "updated_at": ""})
+        _patch(monkeypatch, cfg, sm=sm, runner=None)
+
+        data = _call()
+
+        delta = count_messages_tokens(messages[2:])
+        assert data["used_tokens"] == 6000 + delta
+        assert data["ratio"] == round((6000 + delta) / 10000, 4)
+        assert data["remaining_tokens"] == 10000 - (6000 + delta)
+        assert data["compact_threshold_tokens"] == 6900
+
+    def test_epoch_mismatch_falls_back_to_estimate(self, monkeypatch):
+        from core.compression import count_messages_tokens
+
+        cfg = _config()
+        messages = [
+            {"role": "user", "content": "hi"},
+            {"role": "assistant", "content": "ok", "_meta": {"context_usage": {
+                "version": 1, "epoch": 0, "total": 6000, "fingerprint": "fp",
+            }}},
+        ]
+        sm = _FakeSM(messages, metadata={
+            "created_at": "", "updated_at": "", "context_usage_epoch": 1,
+        })
+        _patch(monkeypatch, cfg, sm=sm, runner=None)
+
+        data = _call()
+
+        assert data["used_tokens"] == count_messages_tokens(messages)
+
+    def test_runner_path_uses_executor_budget(self, monkeypatch):
+        from core.context_budget import compute_budget
+
+        cfg = _config()
+        message = [{"role": "user", "content": "hi"}]
+        sm = _FakeSM(message)
+        runner = _FakeRunner(sm, message, cfg)
+        runner.context_budget = lambda messages, record=None: compute_budget(
+            6000, 10000, 128000, source="usage",
+        )
+        _patch(monkeypatch, cfg, sm=sm, runner=runner)
+
+        data = _call()
+
+        assert data["used_tokens"] == 6000
+        assert data["ratio"] == 0.6
+        assert data["remaining_tokens"] == 4000
+        assert data["warn_threshold_tokens"] == 5625
+        assert data["compact_threshold_tokens"] == 6900
+        assert data["blocking_threshold_tokens"] == 7350
+        assert data["output_reserve_tokens"] == 2500
+
+    def test_small_window_thresholds_positive_and_ordered(self, monkeypatch):
+        cfg = _config(max_ctx=16000)
+        sm = _FakeSM([{"role": "user", "content": "hi"}])
+        _patch(monkeypatch, cfg, sm=sm, runner=None)
+
+        data = _call()
+
+        # M=16k, max_output=128k → R_out=min(128k,20k,4k)=4k
+        assert data["output_reserve_tokens"] == 4000
+        assert 0 < data["warn_threshold_tokens"] < data["compact_threshold_tokens"] \
+            < data["blocking_threshold_tokens"] < data["max_context_tokens"]
+        assert data["thresholds"]["compact_threshold_tokens"] == data["compact_threshold_tokens"]

@@ -222,6 +222,46 @@ def collect_image_keys(
     return keys
 
 
+def collect_inline_image_entries(messages: list[dict[str, Any]]) -> list[dict[str, str]]:
+    """收集投影后仍内联发送的图片（key + 回合归属），供 context_usage 记录。"""
+    entries: list[dict[str, str]] = []
+    for msg in messages:
+        content = msg.get("content")
+        if not isinstance(content, list):
+            continue
+        for block in content:
+            if not isinstance(block, dict):
+                continue
+            if block.get("type") == "image":
+                key = image_key(block)
+                if key:
+                    meta = _block_meta(block)
+                    entries.append({
+                        "key": key,
+                        "turn_id": str(meta.get("turn_id") or ""),
+                    })
+                continue
+            if block.get("type") != "tool_result":
+                continue
+            parent_meta = _block_meta(block)
+            nested = block.get("content")
+            if not isinstance(nested, list):
+                continue
+            image_index = 0
+            for sub in nested:
+                if not isinstance(sub, dict) or sub.get("type") != "image":
+                    continue
+                key = image_key(sub, parent_meta, image_index)
+                if key:
+                    meta = _merged_image_meta(sub, parent_meta, image_index)
+                    entries.append({
+                        "key": key,
+                        "turn_id": str(meta.get("turn_id") or ""),
+                    })
+                image_index += 1
+    return entries
+
+
 def collect_current_turn_image_keys(
     messages: list[dict[str, Any]], current_turn_id: str
 ) -> list[str]:

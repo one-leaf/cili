@@ -624,8 +624,24 @@ def perform_full_compact(
     summary_msg = _insert_summary_message(runner, summary)
 
     runner.invalidate_message_cache()
-    runner.last_usage_anchor = None
-    runner.pending_usage_anchor = None
+    if session is not None:
+        # 旧周期的 usage 锚点全部失效：压缩周期编号 +1，并清掉保留尾巴里
+        # 有效 assistant 的 context_usage（双保险，index 重建也不会复活）。
+        try:
+            session.metadata["context_usage_epoch"] = (
+                int(session.metadata.get("context_usage_epoch") or 0) + 1
+            )
+        except Exception:  # noqa: BLE001 —— 元数据异常不影响压缩结果
+            pass
+        for msg in all_messages:
+            if not isinstance(msg, dict) or msg.get("role") != "assistant":
+                continue
+            meta = msg.get("_meta")
+            if isinstance(meta, dict):
+                meta.pop("context_usage", None)
+    from core.session_runner_runtime.events import clear_context_warnings
+
+    clear_context_warnings(runner)
 
     new_tokens = (
         runner.count_messages_tokens(executor.build_projected_messages())

@@ -78,7 +78,7 @@ INTERNAL_META_FIELDS = frozenset({
     # 但迁移前落盘的会话仍可能带它，留在这里免得漏给模型
     "completed",
     "id", "seq", "summary", "error_notice", "background_notification",
-    "compacted", "file_card", "model",
+    "compacted", "file_card", "model", "context_usage",
     "persist_history", "compaction", "compaction_event",
     "turn_id", "path", "attachment_id", "sha256", "width", "height",
     "reference_only", "image_refs", "image_index", "media_type",
@@ -917,6 +917,7 @@ class SessionStore:
                 "cache_creation_tokens": 0,
             },
             "agent_count": 0,
+            "context_usage_epoch": 0,
         }
         self.name: str = "New Session"
         # 由 SessionRunner 按 config.images.history_mode 设置；默认 current_turn。

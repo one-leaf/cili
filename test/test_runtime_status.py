@@ -74,12 +74,10 @@ def test_reports_last_request_and_turn():
     assert "Usage subagents" not in text
 
 
-def test_anchor_fallback_when_no_server_usage():
-    runner = _Runner()
-    runner._last_usage_anchor = {"total": 1500, "output_tokens": 500, "model": "m"}
-    text = _tool(runner).execute().output
-    assert "prompt 1,000 + output 500 = 1,500" in text
-    assert "no response yet" not in text
+def test_no_server_usage_reports_no_response():
+    """不再回退内存 usage 锚点；没有 last_server_usage 时如实报 no response yet。"""
+    text = _tool(_Runner()).execute().output
+    assert "Context (last request): no response yet" in text
 
 
 def test_model_switch_noted():

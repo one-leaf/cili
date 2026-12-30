@@ -179,3 +179,66 @@ def flush_pending_system_events(runner) -> None:
         runner.pending_system_events = []
         if texts:
             runner.add_message("system", texts, meta=merged)
+
+
+def has_context_warning(runner) -> bool:
+    """当前压缩周期是否已有上下文警告（有效上下文消息或待发事件）。"""
+    runner = as_turn_context(runner)
+    session = getattr(runner, "session", None)
+    metadata = getattr(session, "metadata", None) if session is not None else None
+    if isinstance(metadata, dict):
+        pending = metadata.get(PENDING_EVENTS_KEY) or []
+    else:
+        pending = getattr(runner, "pending_system_events", None) or []
+    for event in pending:
+        if isinstance(event, dict) and (event.get("meta") or {}).get("context_warning"):
+            return True
+    messages = getattr(session, "messages", None) if session is not None else None
+    if messages is None:
+        messages = getattr(runner, "messages", None) or []
+    for msg in messages:
+        if not isinstance(msg, dict):
+            continue
+        meta = msg.get("_meta") or {}
+        if meta.get("context_warning") and runner.is_message_in_context(msg):
+            return True
+    return False
+
+
+def clear_context_warnings(runner) -> int:
+    """L2 压缩成功：失效所有 context_warning 消息并移除待发事件。"""
+    runner = as_turn_context(runner)
+    removed = 0
+    session = getattr(runner, "session", None)
+    messages = getattr(session, "messages", None) if session is not None else None
+    if messages is None:
+        messages = getattr(runner, "messages", None) or []
+    for msg in messages:
+        if not isinstance(msg, dict):
+            continue
+        meta = msg.get("_meta")
+        if isinstance(meta, dict) and meta.get("context_warning") and meta.get("valid") is not False:
+            meta["valid"] = False
+            removed += 1
+    metadata = getattr(session, "metadata", None) if session is not None else None
+    if isinstance(metadata, dict):
+        pending = metadata.get(PENDING_EVENTS_KEY)
+        if pending:
+            kept = [
+                e for e in pending
+                if not (isinstance(e, dict) and (e.get("meta") or {}).get("context_warning"))
+            ]
+            if len(kept) != len(pending):
+                removed += len(pending) - len(kept)
+                metadata[PENDING_EVENTS_KEY] = kept
+    else:
+        pending = getattr(runner, "pending_system_events", None)
+        if pending:
+            kept = [
+                e for e in pending
+                if not (isinstance(e, dict) and (e.get("meta") or {}).get("context_warning"))
+            ]
+            if len(kept) != len(pending):
+                removed += len(pending) - len(kept)
+                runner.pending_system_events = kept
+    return removed

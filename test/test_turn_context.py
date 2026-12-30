@@ -40,10 +40,6 @@ class _Host:
         self._started_at = None
         self._budget_warn_triggered = False
         self._budget_final_triggered = False
-        self._pending_compact_notified = False
-        self._force_compact_failed = False
-        self._last_usage_anchor = None
-        self._pending_usage_anchor = None
         self._demoted_image_paths = set()
         self._retired_image_carriers = set()
         self._turn_image_index = {}
@@ -87,11 +83,6 @@ class _Host:
 
     def get_usage(self):
         return self._usage
-
-    def _reset_usage_anchor(self):
-        self._last_usage_anchor = None
-        self._pending_usage_anchor = None
-        self.calls.append(("reset_usage_anchor",))
 
     def _elapsed_seconds(self):
         return 3.0
@@ -212,23 +203,6 @@ class TestExplicitMutations:
         ctx.reset_budget_flags()
         assert host._budget_warn_triggered is False
         assert host._budget_final_triggered is False
-
-    def test_compact_flags(self):
-        host, ctx = _ctx()
-        ctx.pending_compact_notified = True
-        ctx.force_compact_failed = True
-        assert host._pending_compact_notified is True
-        assert host._force_compact_failed is True
-
-    def test_usage_anchor(self):
-        host, ctx = _ctx()
-        ctx.last_usage_anchor = {"a": 1}
-        ctx.pending_usage_anchor = {"b": 2}
-        assert host._last_usage_anchor == {"a": 1}
-        assert ctx.pending_usage_anchor == {"b": 2}
-        ctx.reset_usage_anchor()
-        assert host._last_usage_anchor is None
-        assert host.calls[-1] == ("reset_usage_anchor",)
 
     def test_turn_image_state_reset(self):
         host, ctx = _ctx()

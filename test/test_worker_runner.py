@@ -3,6 +3,7 @@
 import os
 from unittest.mock import MagicMock, patch
 
+from core.context_budget import compute_budget
 from core.output_sink import OutputSink
 from core.session.session_runner import SessionRunner
 from test.support import make_text_response as _make_text_response, make_tool_result as _make_tool_result
@@ -266,7 +267,10 @@ class TestWorkerBudgetAwareness:
         runner = self._make_runner()
         runner.max_iterations = 10
         runner._turn_iterations = 9
-        with patch.object(runner.runner, "_context_ratio", return_value=(100, 1000, 0.1)):
+        with patch.object(
+            runner.runner, "_context_budget",
+            return_value=compute_budget(0, 1000, 0),
+        ):
             assert runner.runner._enforce_context_pressure([]) is True
         assert runner._wrapup_triggered is True
 
@@ -496,15 +500,18 @@ class TestAutonomousDynamicContext:
 
 
 class TestSubagentWrapup:
-    def test_90_percent_wrapup_once_no_full_compact(self):
+    def test_warn_line_wrapup_once_no_full_compact(self):
         from unittest.mock import patch
 
         runner = _make_runner(task="t", exec_id="exec_x")
         runner.max_iterations = 10
         runner._turn_iterations = 0
 
-        with patch.object(runner.runner, "_context_ratio", return_value=(900, 1000, 0.9)), \
-             patch.object(runner.runner, "_perform_full_compact") as compact:
+        # M=1000, R_out=0 → warn_line=750；used=800 达警告线触发收尾
+        with patch.object(
+            runner.runner, "_context_budget",
+            return_value=compute_budget(800, 1000, 0),
+        ), patch.object(runner.runner, "_perform_full_compact") as compact:
             assert runner.runner._enforce_context_pressure([]) is True
             assert runner.runner._enforce_context_pressure([]) is False
 
@@ -529,7 +536,10 @@ class TestSubagentWrapup:
         add_system_event(runner, "循环警告", {"loop_warning": True, "scope": "turn"})
         assert runner.messages[-1]["role"] == "system"
 
-        with patch.object(runner.runner, "_context_ratio", return_value=(100, 1000, 0.1)):
+        with patch.object(
+            runner.runner, "_context_budget",
+            return_value=compute_budget(0, 1000, 0),
+        ):
             assert runner.runner._enforce_context_pressure([]) is True
 
         assert runner.messages[-1]["role"] == "user"
@@ -544,5 +554,8 @@ class TestSubagentWrapup:
         runner.max_iterations = 10
         runner._turn_iterations = 9
 
-        with patch.object(runner.runner, "_context_ratio", return_value=(100, 1000, 0.1)):
+        with patch.object(
+            runner.runner, "_context_budget",
+            return_value=compute_budget(0, 1000, 0),
+        ):
             assert runner.runner._enforce_context_pressure([]) is True

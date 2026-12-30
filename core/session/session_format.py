@@ -38,6 +38,7 @@ LINE_META_KEYS = (
     "attachment", "separate", "agent_wrapup", "context_warning",
     "loop_warning", "budget", "mode_change", "approval_change", "todo_stale",
     "background_notification", "time_context",
+    "context_usage",
 )
 
 

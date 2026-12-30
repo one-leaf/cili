@@ -43,8 +43,6 @@ def _runner(messages, *, client=None, model=None, session=None):
         _invalidate_message_cache=lambda: None,
         _build_system_prompt=lambda: ["sys"],
         context=SimpleNamespace(is_message_in_context=lambda m: True),
-        _last_usage_anchor=None,
-        _pending_usage_anchor=None,
         _last_request_prefix=None,
     )
 

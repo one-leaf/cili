@@ -429,14 +429,10 @@ class TestSessionBindingLifecycle:
         runner, session = _make_master(tmp_path)
         runner._last_server_usage = {"total_tokens": 1}
         runner._last_request_prefix = {"baseline_id": "bl_x"}
-        runner._last_usage_anchor = {"total": 1}
-        runner._pending_usage_anchor = {"total": 2}
         fresh = SessionStore.create_new_session(tmp_path / "sessions", "fresh")
         runner.attach_session(fresh)
         assert runner._last_server_usage is None
         assert runner._last_request_prefix is None
-        assert runner._last_usage_anchor is None
-        assert runner._pending_usage_anchor is None
 
     def test_attach_rebinds_judge_session_dir(self, tmp_path):
         """切会话后判定器审计目录必须跟随，否则 judge 事件写进旧会话目录。"""

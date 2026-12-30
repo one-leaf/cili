@@ -19,6 +19,7 @@ from typing import Any, Callable
 
 from core.cache_state import CacheState
 from core.config import Config
+from core.context_budget import ContextBudget
 from core.kernel.turn_context import TurnContext
 from core.llm import LLMClient, LLMResponse, Message
 from core.media.image_pipeline import ensure_user_image_meta, read_image_budget
@@ -112,11 +113,7 @@ class BaseSessionRunner:
         # 统一基线内存状态（完整实现见 SessionRunner；BaseSessionRunner 仅占位）
         self._last_baseline_record: dict | None = None
 
-        # usage 锚点：上一次主请求的完整 prompt token + assistant 写入后的消息数。
-        # _pending 由 _capture_request_prefix 写入，assistant 消息落盘后转成 _last。
-        self._last_usage_anchor: dict | None = None
-        self._pending_usage_anchor: dict | None = None
-        # 最后一次主回合请求的服务端实际用量；不随 _reset_usage_anchor 清空。
+        # 最后一次主回合请求的服务端实际用量（/context 的 last_request 展示用）
         self._last_server_usage: dict | None = None
 
         # Tools
@@ -192,27 +189,6 @@ class BaseSessionRunner:
                 elif block.get("type") == "tool_result":
                     block.setdefault("_meta", {}).setdefault("turn_id", self.current_turn_id)
         self.context.add_message(role, content, meta)
-        if role == "assistant":
-            self._finalize_usage_anchor()
-
-    def _finalize_usage_anchor(self) -> None:
-        """assistant 消息写入后落定 usage 锚点（含 output，避免下一轮双计）。"""
-        anchor = self._pending_usage_anchor
-        if not anchor:
-            return
-        self._pending_usage_anchor = None
-        try:
-            # 只数消息条数：不要 build_projected_messages()，否则每轮都会重读
-            # 外置工具结果并重建图片预算，长会话热点变慢。
-            anchor["message_count"] = len(self._get_messages_with_header())
-        except Exception:  # noqa: BLE001 —— 锚点失败不影响主流程
-            return
-        self._last_usage_anchor = anchor
-
-    def _reset_usage_anchor(self) -> None:
-        """新回合/切会话/图片投影变化后清空锚点，下一次退回全量估算。"""
-        self._last_usage_anchor = None
-        self._pending_usage_anchor = None
 
     def insert_message(self, index: int, role: str, content: Any,
                        meta: dict | None = None) -> None:
@@ -232,6 +208,13 @@ class BaseSessionRunner:
     def build_projected_messages(self, *, force_reference: bool = False) -> list[dict]:
         """构建与实际请求一致的投影消息（委托 TurnExecutor）。"""
         return self.executor.build_projected_messages(force_reference=force_reference)
+
+    def context_budget(self, messages: list[dict] | None = None,
+                       record: dict | None = None) -> ContextBudget:
+        """当前上下文预算（usage 锚点计量 + 阈值线；供 /context 等只读路径）。"""
+        if messages is None:
+            messages = self.build_projected_messages()
+        return self.executor._context_budget(messages, record)
 
     def save_messages(self, metadata: dict | None = None) -> None:
         """Save messages (delegated to ConversationStore)."""
@@ -326,9 +309,13 @@ class BaseSessionRunner:
         """迭代额度耗尽时的兜底交接总结（单次无工具 LLM 调用，delegated to TurnExecutor）。"""
         return self.executor.summarize_for_exhaustion()
 
-    def maybe_full_compact_for_user_input(self, user_text: str) -> None:
+    def maybe_full_compact_for_user_input(
+        self, user_text: str, extra_messages: list[dict] | None = None,
+    ) -> None:
         """Full compact before a new user turn (delegated to TurnExecutor)."""
-        return self.executor.maybe_full_compact_for_user_input(user_text)
+        return self.executor.maybe_full_compact_for_user_input(
+            user_text, extra_messages=extra_messages
+        )
 
     def _mark_old_images_invalid(self, max_body_size: int = 3_000_000) -> int:
         """Replace old tool_result images until body < max_body_size (delegated to TurnExecutor)."""

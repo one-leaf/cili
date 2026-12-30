@@ -121,7 +121,6 @@ def _bare_host(bus, responses):
     host._build_system_prompt = lambda: ["sys"]
     host._get_messages_with_header = lambda: list(host.messages)
     host._invalidate_message_cache = lambda: None
-    host._reset_usage_anchor = lambda: None
     host._sync_to_session = lambda: None
     host._pad_dangling_tool_results = lambda: None
     host._save_progress = lambda *a, **k: None

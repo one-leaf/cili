@@ -12,9 +12,6 @@
 
 (function () {
 
-const CONTEXT_LEVEL_WARN = 0.60;   // 注意
-const CONTEXT_LEVEL_DANGER = 0.80; // 自动压缩阈值
-
 let _ctxInitialized = false;
 let _ctxSeq = 0;        // 丢弃过期响应
 let _ctxReport = null;  // 最近一次成功响应
@@ -119,30 +116,43 @@ function _hideGauge() {
 
 // ── 胶囊渲染 ──────────────────────────────────────────────────────────
 
+// 与后端阈值线同步：警告线 / 自动压缩线（无阈值数据时保持普通态）
+function _ctxLevel(data) {
+    const ratio = Number(data.ratio) || 0;
+    const compactRatio = Number(data.compact_threshold_ratio) || 0;
+    const warnRatio = Number(data.warn_threshold_ratio) || 0;
+    if (compactRatio > 0 && ratio >= compactRatio) return 'danger';
+    if (warnRatio > 0 && ratio >= warnRatio) return 'warn';
+    return 'normal';
+}
+
+function _ctxUsedTokens(data) {
+    if (data.used_tokens != null) return Number(data.used_tokens) || 0;
+    const last = data.last_request || null;
+    if (last) return Number(last.total_tokens) || 0;
+    if (data.total_context_tokens != null) return Number(data.total_context_tokens) || 0;
+    return Number(data.context_tokens) || 0;
+}
+
 function _renderGauge(data) {
     const ratio = Number(data.ratio) || 0;
     const pct = Math.round(ratio * 100);
     const maxTokens = Number(data.max_context_tokens) || 0;
-    const messageTokens = Number(data.context_tokens) || 0;
-    const last = data.last_request || null;
-    const tokens = last
-        ? Number(last.total_tokens) || 0
-        : (data.total_context_tokens != null
-            ? Number(data.total_context_tokens) : messageTokens);
+    const tokens = _ctxUsedTokens(data);
 
     _ctxBtn.hidden = false;
-    if (ratio >= CONTEXT_LEVEL_DANGER) {
-        _ctxBtn.dataset.level = 'danger';
-    } else if (ratio >= CONTEXT_LEVEL_WARN) {
-        _ctxBtn.dataset.level = 'warn';
-    } else {
+    const level = _ctxLevel(data);
+    if (level === 'normal') {
         _ctxBtn.removeAttribute('data-level');
+    } else {
+        _ctxBtn.dataset.level = level;
     }
 
     const ringPct = Math.max(0, Math.min(100, pct));
     _ctxBar.style.strokeDashoffset = String(100 - ringPct);
     _ctxPct.textContent = pct < 1 && tokens > 0 ? '<1%' : `${pct}%`;
 
+    const last = data.last_request || null;
     const staleNote = data.stale ? '（已压缩，下一轮请求后更新）' : '';
     const switchNote = last && last.note ? `（${last.note}）` : '';
     const label = maxTokens > 0
@@ -170,28 +180,27 @@ function _renderPopover(data) {
     const pct = Math.round(ratio * 100);
     const messageTokens = Number(data.context_tokens) || 0;
     const last = data.last_request || null;
-    const tokens = last
-        ? Number(last.total_tokens) || 0
-        : (data.total_context_tokens != null
-            ? Number(data.total_context_tokens) : messageTokens);
+    const tokens = _ctxUsedTokens(data);
     const maxTokens = Number(data.max_context_tokens) || 0;
     const usage = data.usage || {};
     const sess = data.session || {};
     const model = data.model || {};
-    const level = ratio >= CONTEXT_LEVEL_DANGER ? 'danger'
-        : ratio >= CONTEXT_LEVEL_WARN ? 'warn' : 'normal';
+    const level = _ctxLevel(data);
     const barWidth = Math.max(0, Math.min(100, pct));
-    const thresholdPct = Math.round((Number(data.compact_threshold_ratio) || 0.8) * 100);
-    const overThreshold = maxTokens > 0 && tokens >= Number(data.compact_threshold_tokens || 0);
+    const thresholdPct = Math.round((Number(data.compact_threshold_ratio) || 0) * 100);
+    const thresholdTokens = Number(data.compact_threshold_tokens) || 0;
+    const warnTokens = Number(data.warn_threshold_tokens) || 0;
+    const warnPct = Math.round((Number(data.warn_threshold_ratio) || 0) * 100);
+    const overCompact = maxTokens > 0 && thresholdTokens > 0 && tokens >= thresholdTokens;
+    const overWarn = maxTokens > 0 && warnTokens > 0 && tokens >= warnTokens;
 
     const sourceTag = !last && data.estimated
         ? '<span class="ctx-tag">存盘估算</span>' : '';
     const modelLabel = escapeHtml(model.name || '—')
         + (model.protocol ? ` · ${escapeHtml(model.protocol)}` : '');
-    const thresholdTokens = Number(data.compact_threshold_tokens) || 0;
     const thresholdLabel = thresholdTokens > 0
-        ? ` · 压缩阈值 ${thresholdPct}%（${_fmtInt(thresholdTokens)} tokens）`
-        : ` · 压缩阈值 ${thresholdPct}%`;
+        ? ` · 自动压缩阈值 ${thresholdPct}%（${_fmtInt(thresholdTokens)} tokens）`
+        : '';
 
     // 仅在多模型时展示分桶明细（单模型已在上方「模型」行体现）
     const buckets = Object.entries(usage.models || {}).filter(([, b]) => b && typeof b === 'object');
@@ -207,9 +216,11 @@ function _renderPopover(data) {
         ? `（主 ${_fmtInt(sess.main_message_count)} + 子代理 ${_fmtInt(sess.subagent_message_count)}）`
         : '';
 
-    const warning = overThreshold
-        ? `<div class="ctx-warning">已达 80% 软线（${thresholdPct}%）：先降级图片，下一轮用户输入前压缩早期历史</div>`
-        : '';
+    const warning = overCompact
+        ? `<div class="ctx-warning">已达自动压缩线（${thresholdPct}%）：下一次请求前将压缩早期历史</div>`
+        : (overWarn
+            ? `<div class="ctx-warning">已达警告线（${warnPct}%）：即将自动压缩历史，请保存关键状态</div>`
+            : '');
 
     _ctxPopover.innerHTML = `
         <div class="ctx-head">
@@ -218,7 +229,7 @@ function _renderPopover(data) {
         </div>
         <div class="ctx-bar" data-level="${level}">
             <div class="ctx-bar-fill" style="width:${barWidth}%"></div>
-            <div class="ctx-bar-mark" style="left:${thresholdPct}%" title="自动压缩阈值 ${thresholdPct}%（${_fmtInt(thresholdTokens)} tokens）"></div>
+            <div class="ctx-bar-mark" style="left:${Math.min(100, thresholdPct)}%" title="自动压缩阈值 ${thresholdPct}%（${_fmtInt(thresholdTokens)} tokens）"></div>
         </div>
         <div class="ctx-bar-meta">
             已用 ${_fmtInt(tokens)} / ${_fmtInt(maxTokens)} tokens · 剩余 ${_fmtInt(data.remaining_tokens)}${thresholdLabel}

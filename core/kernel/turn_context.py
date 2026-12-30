@@ -8,8 +8,7 @@
 - **只读访问器**：``messages`` / ``model`` / ``tool_schemas`` / ``is_stopped`` /
   ``budget_triggered(kind)`` 等。返回内部对象的引用（消息列表、工具 schema）
   是刻意为之——内核要就地改写消息，复制会让宿主与内核看到两份状态。
-- **显式变更方法**：``mark_budget_triggered(kind)`` / ``reset_usage_anchor()`` /
-  ``reset_turn_image_state()`` 等。写状态必须显式命名，读代码时能看出「这里是副作用」。
+- **显式变更方法**：``mark_budget_triggered(kind)`` / ``reset_turn_image_state()`` 等。写状态必须显式命名，读代码时能看出「这里是副作用」。
 
 实现是一个适配器（``TurnContext(host)``），知道宿主当前的属性名；宿主负责构造。
 本模块零 IO：不读文件、不读配置、不碰网络。
@@ -295,43 +294,6 @@ class TurnContext:
     def reset_budget_flags(self) -> None:
         self._host._budget_warn_triggered = False
         self._host._budget_final_triggered = False
-
-    @property
-    def pending_compact_notified(self) -> bool:
-        return bool(getattr(self._host, "_pending_compact_notified", False))
-
-    @pending_compact_notified.setter
-    def pending_compact_notified(self, value: bool) -> None:
-        self._host._pending_compact_notified = bool(value)
-
-    @property
-    def force_compact_failed(self) -> bool:
-        return bool(getattr(self._host, "_force_compact_failed", False))
-
-    @force_compact_failed.setter
-    def force_compact_failed(self, value: bool) -> None:
-        self._host._force_compact_failed = bool(value)
-
-    # ─── usage 锚点（写成员）───────────────────────────────────────
-
-    @property
-    def last_usage_anchor(self) -> dict | None:
-        return getattr(self._host, "_last_usage_anchor", None)
-
-    @last_usage_anchor.setter
-    def last_usage_anchor(self, value: dict | None) -> None:
-        self._host._last_usage_anchor = value
-
-    @property
-    def pending_usage_anchor(self) -> dict | None:
-        return getattr(self._host, "_pending_usage_anchor", None)
-
-    @pending_usage_anchor.setter
-    def pending_usage_anchor(self, value: dict | None) -> None:
-        self._host._pending_usage_anchor = value
-
-    def reset_usage_anchor(self) -> None:
-        self._host._reset_usage_anchor()
 
     # ─── 图片状态（写成员）─────────────────────────────────────────
 

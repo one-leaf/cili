@@ -1,0 +1,344 @@
+"""上下文预算：usage 锚点计量、阈值线、警告生命周期与 /context 一致口径。"""
+
+from __future__ import annotations
+
+from unittest.mock import patch
+
+from core.compression import count_messages_tokens
+from core.context_budget import (
+    IMAGE_REFERENCE_SAVING_TOKENS,
+    compute_budget,
+    find_usage_anchor,
+    measure_context,
+)
+
+
+class TestComputeBudget:
+    def test_large_window_buffers(self):
+        # M=200k, max_output=128k → R_out=20k, W_eff=180k
+        b = compute_budget(0, 200_000, 128_000)
+        assert b.output_reserve == 20_000
+        assert b.effective_window == 180_000
+        assert b.l1_line == 130_000
+        assert b.l1_target == 121_000
+        assert b.warn_line == 147_000
+        assert b.compact_line == 167_000
+        assert b.block_line == 177_000
+
+    def test_small_window_clamps_buffers_and_keeps_order(self):
+        # M=32k, max_output=128k → R_out=8k, W_eff=24k
+        b = compute_budget(0, 32_000, 128_000)
+        assert b.output_reserve == 8_000
+        assert b.effective_window == 24_000
+        # 0.30/0.25/0.08/0.02 钳制
+        assert b.l1_line == 24_000 - 7_200
+        assert b.warn_line == 24_000 - 6_000
+        assert b.compact_line == 24_000 - 1_920
+        assert b.block_line == 24_000 - 480
+        assert b.l1_line < b.warn_line < b.compact_line < b.block_line < 24_000
+        assert 0 < b.l1_target < b.l1_line
+
+    def test_tiny_window_reserve_capped_at_quarter(self):
+        # M=16k, max_output=128k → R_out=min(128k,20k,4k)=4k，阈值恒正且有序
+        b = compute_budget(0, 16_000, 128_000)
+        assert b.output_reserve == 4_000
+        assert b.effective_window == 12_000
+        assert 0 < b.l1_line < b.warn_line < b.compact_line < b.block_line
+
+    def test_small_max_output_lowers_reserve(self):
+        b = compute_budget(0, 100_000, 4_096)
+        assert b.output_reserve == 4_096
+        assert b.effective_window == 100_000 - 4_096
+
+    def test_missing_window_returns_zero_lines(self):
+        b = compute_budget(123, 0, 128_000)
+        assert b.max_tokens == 0
+        assert b.ratio == 0.0
+        assert b.remaining == 0
+        assert b.compact_line == 0
+
+    def test_remaining_clamped_at_zero(self):
+        b = compute_budget(120, 100, 0)
+        assert b.remaining == 0
+
+
+class TestMeasureContext:
+    @staticmethod
+    def _assistant_usage(usage):
+        return {"role": "assistant", "content": "ok", "_meta": {"context_usage": usage}}
+
+    def test_anchor_plus_delta(self):
+        raw = [
+            {"role": "user", "content": "q"},
+            self._assistant_usage({"total": 5000, "epoch": 0, "fingerprint": "fp"}),
+            {"role": "user", "content": "new message"},
+        ]
+        projected = [
+            {"role": "user", "content": "q"},
+            {"role": "assistant", "content": "ok"},
+            {"role": "user", "content": "new message"},
+        ]
+        used, source = measure_context(
+            projected, raw_messages=raw, fingerprint="fp", epoch=0, overhead=999,
+        )
+        assert source == "usage"
+        assert used == 5000 + count_messages_tokens(projected[2:])
+
+    def test_fallback_when_fingerprint_or_epoch_mismatch(self):
+        raw = [
+            self._assistant_usage({"total": 5000, "epoch": 0, "fingerprint": "fp"}),
+            {"role": "user", "content": "x"},
+        ]
+        projected = [{"role": "assistant", "content": "ok"}, {"role": "user", "content": "x"}]
+        for fingerprint, epoch in (("other", 0), ("fp", 1), (None, 5)):
+            used, source = measure_context(
+                projected, raw_messages=raw,
+                fingerprint=fingerprint if fingerprint != "other" else "other",
+                epoch=epoch, overhead=42,
+            )
+            assert source == "estimate"
+            assert used == count_messages_tokens(projected) + 42
+
+    def test_fallback_when_messages_shorter_than_anchor(self):
+        raw = [
+            {"role": "user", "content": "q"},
+            {"role": "assistant", "content": "ok", "_meta": {"context_usage": {
+                "total": 5000, "epoch": 0, "fingerprint": "fp",
+            }}},
+        ]
+        used, source = measure_context(
+            raw[:1], raw_messages=raw, fingerprint="fp", epoch=0, overhead=10,
+        )
+        assert source == "estimate"
+        assert used == count_messages_tokens(raw[:1]) + 10
+
+    def test_last_valid_anchor_selected(self):
+        msgs = [
+            {"role": "assistant", "content": "a0", "_meta": {"context_usage": {
+                "total": 100, "epoch": 0, "fingerprint": "fp",
+            }}},
+            {"role": "assistant", "content": "a1", "_meta": {"context_usage": {
+                "total": 200, "epoch": 0, "fingerprint": "fp",
+            }}},
+            {"role": "assistant", "content": "synthetic", "_meta": {"error_notice": True}},
+        ]
+        anchor = find_usage_anchor(msgs, fingerprint="fp", epoch=0)
+        assert anchor is not None
+        assert anchor[0] == 1
+        assert anchor[1]["total"] == 200
+
+    def test_fingerprint_exception_forces_estimate(self, runner):
+        """指纹算不出来时必须退回全量估算，不能把 None 当跳过校验接受旧锚点。"""
+        record = runner.ensure_baseline_record()
+        fp = runner.runner._prefix_fingerprint(
+            record["state"]["system"], record, record["state"]["tools"],
+        )
+        runner.add_message("user", "旧消息")
+        runner.add_message("assistant", "答复", meta={"context_usage": {
+            "version": 1, "epoch": 0, "total": 1000, "fingerprint": fp,
+        }})
+        messages = runner.build_projected_messages()
+        expected = (
+            count_messages_tokens(messages)
+            + runner.runner._prompt_overhead_tokens(record)
+        )
+        with patch.object(
+            runner.runner, "_prefix_fingerprint", side_effect=RuntimeError("boom"),
+        ):
+            assert runner.runner._measure_fingerprint(record) == ""
+            assert runner.runner._measure_context(messages, record) == expected
+
+    def test_inline_image_projection_deducts_fixed_tokens(self):
+        usage = {
+            "total": 5000, "epoch": 0, "fingerprint": "fp",
+            "inline_images": [
+                {"key": "a.png", "turn_id": "t1"},
+                {"key": "b.png", "turn_id": "t1"},
+            ],
+        }
+        raw = [self._assistant_usage(usage)]
+        projected = [{"role": "assistant", "content": "ok"}]
+        used, _ = measure_context(
+            projected, raw_messages=raw, fingerprint="fp", epoch=0,
+            demoted_paths={"a.png"}, image_mode="full",
+        )
+        assert used == 5000 - IMAGE_REFERENCE_SAVING_TOKENS
+        # current_turn 模式下旧回合图片也算变引用
+        used2, _ = measure_context(
+            projected, raw_messages=raw, fingerprint="fp", epoch=0,
+            image_mode="current_turn", current_turn_id="t2",
+        )
+        assert used2 == 5000 - 2 * IMAGE_REFERENCE_SAVING_TOKENS
+        # force_reference 全部计为引用
+        used3, _ = measure_context(
+            projected, raw_messages=raw, fingerprint="fp", epoch=0,
+            image_mode="full", force_reference=True,
+        )
+        assert used3 == 5000 - 2 * IMAGE_REFERENCE_SAVING_TOKENS
+        # 给出当前仍内联的 key 集合：差集即被引用（覆盖请求级预算退役等）
+        used4, _ = measure_context(
+            projected, raw_messages=raw, fingerprint="fp", epoch=0,
+            inline_keys={"a.png"},
+        )
+        assert used4 == 5000 - IMAGE_REFERENCE_SAVING_TOKENS
+
+
+class TestCaptureUsage:
+    def test_capture_writes_context_usage_and_message_meta(self, runner):
+        from core.llm.types import LLMResponse, TextBlock, UsageData
+        from core.session_runner_runtime.loop import _response_message_meta
+
+        record = runner.ensure_baseline_record()
+        response = LLMResponse(
+            content=[TextBlock(text="ok")],
+            usage=UsageData(
+                input_tokens=100, cache_read_tokens=20,
+                cache_write_tokens=5, output_tokens=10,
+            ),
+            model="dgx",
+        )
+        runner.runner._capture_request_prefix(
+            record["state"]["system"], response, record=record,
+            tools=record["state"]["tools"],
+            inline_images=[{"key": "a.png", "turn_id": "t1"}],
+        )
+        cu = response.context_usage
+        assert cu["total"] == 135
+        assert cu["prompt_tokens"] == 125
+        assert cu["output_tokens"] == 10
+        assert cu["epoch"] == 0
+        assert cu["fingerprint"] == runner.runner._measure_fingerprint(record)
+        assert cu["inline_images"] == [{"key": "a.png", "turn_id": "t1"}]
+        assert response.message_meta()["context_usage"] == cu
+        assert _response_message_meta(response)["context_usage"] == cu
+
+    def test_capture_skips_zero_usage_and_stopped(self, runner):
+        from core.llm.types import LLMResponse, TextBlock, UsageData
+
+        record = runner.ensure_baseline_record()
+        empty = LLMResponse(content=[TextBlock(text="")], usage=UsageData(), model="dgx")
+        runner.runner._capture_request_prefix(
+            record["state"]["system"], empty, record=record,
+            tools=record["state"]["tools"],
+        )
+        assert empty.context_usage is None
+        assert "context_usage" not in empty.message_meta()
+
+        stopped = LLMResponse(
+            content=[TextBlock(text="cut")],
+            usage=UsageData(input_tokens=100, output_tokens=5),
+            stop_reason="stopped", model="dgx",
+        )
+        runner.runner._capture_request_prefix(
+            record["state"]["system"], stopped, record=record,
+            tools=record["state"]["tools"],
+        )
+        assert stopped.context_usage is None
+
+
+class TestInlineImageEntries:
+    def test_collects_top_level_and_tool_result_images(self):
+        from core.media.image_view import collect_inline_image_entries
+
+        messages = [
+            {"role": "user", "content": [
+                {"type": "image", "source": {"data": "x"},
+                 "_meta": {"path": "a.png", "turn_id": "t1"}},
+                {"type": "text", "text": "hi"},
+            ]},
+            {"role": "user", "content": [{
+                "type": "tool_result",
+                "_meta": {"turn_id": "t2", "image_refs": [{"path": "b.png"}]},
+                "content": [
+                    {"type": "image", "source": {"data": "y"}},
+                    {"type": "text", "text": "out"},
+                ],
+            }]},
+        ]
+        assert collect_inline_image_entries(messages) == [
+            {"key": "a.png", "turn_id": "t1"},
+            {"key": "b.png", "turn_id": "t2"},
+        ]
+
+
+class TestWarningLifecycle:
+    def test_clear_warning_message_and_pending_event(self, runner):
+        from core.session_runner_runtime.events import (
+            add_system_event,
+            clear_context_warnings,
+            has_context_warning,
+        )
+
+        runner.add_message("user", "hi")
+        add_system_event(runner, "[context] warn1", {"context_warning": True})
+        assert has_context_warning(runner)
+        runner.add_message("assistant", "ok")
+        add_system_event(runner, "[context] warn2", {"context_warning": True})
+        pending = runner.session.metadata.get("pending_system_events") or []
+        assert any((e.get("meta") or {}).get("context_warning") for e in pending)
+
+        assert clear_context_warnings(runner) >= 2
+        assert not has_context_warning(runner)
+        pending = runner.session.metadata.get("pending_system_events") or []
+        assert not any((e.get("meta") or {}).get("context_warning") for e in pending)
+        warnings = [
+            m for m in runner.messages
+            if (m.get("_meta") or {}).get("context_warning")
+        ]
+        assert warnings and all(
+            m["_meta"].get("valid") is False for m in warnings
+        )
+
+    def test_epoch_blocks_stale_usage_after_index_rebuild(self, tmp_path):
+        from core.context_budget import find_usage_anchor
+        from core.session.session import SessionStore, rebuild_view_from_jsonl
+
+        sm = SessionStore.create_new_session(tmp_path, "epoch")
+        sm.metadata["context_usage_epoch"] = 1
+        sm.add_message("user", "q")
+        sm.add_message("assistant", "old reply", meta={"context_usage": {
+            "version": 1, "epoch": 0, "total": 5000, "fingerprint": "fp",
+        }})
+        sm.save()
+        assert rebuild_view_from_jsonl(sm.session_dir) is True
+        loaded = SessionStore.load_session(sm.session_id, tmp_path)
+        msgs = loaded.messages
+        # jsonl 重建后 meta 仍在，但旧周期 epoch 不匹配，不能复活成锚点
+        assert any(
+            (m.get("_meta") or {}).get("context_usage") for m in msgs
+        )
+        assert find_usage_anchor(
+            msgs, fingerprint=None, epoch=int(loaded.metadata["context_usage_epoch"])
+        ) is None
+        assert find_usage_anchor(msgs, fingerprint=None, epoch=0) is not None
+
+    def test_compaction_bumps_epoch_clears_usage_and_warning(self, runner):
+        from core.session_runner_runtime.executor import TurnExecutor
+
+        runner.add_message("user", "旧问题" * 20)
+        runner.add_message(
+            "assistant", "旧回答" * 20,
+            meta={"context_usage": {"version": 1, "epoch": 0, "total": 999}},
+        )
+        runner.add_message("user", "[context] warn", meta={"context_warning": True})
+        runner.add_message("user", "tail")
+
+        with patch.object(TurnExecutor, "_prompt_overhead_tokens", lambda self, record=None: 0), \
+             patch.object(runner.executor, "_summarize_messages", return_value="摘要"):
+            before, after = runner.executor._perform_full_compact(
+                keep_user_messages=1, keep_tokens=0,
+            )
+
+        assert after < before
+        assert runner.session.metadata["context_usage_epoch"] == 1
+        assert all(
+            "context_usage" not in ((m.get("_meta") or {}))
+            for m in runner.messages
+        )
+        warnings = [
+            m for m in runner.messages
+            if (m.get("_meta") or {}).get("context_warning")
+        ]
+        assert warnings and all(
+            m["_meta"].get("valid") is False for m in warnings
+        )

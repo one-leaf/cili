@@ -45,9 +45,6 @@ def drain(runner) -> int:
     user_input, meta, extra_messages = merge_queued_turns(items)
     # 排队批次是新的用户输入：开启新回合，旧回合图片转引用。
     runner.current_turn_id = generate_short_id()
-    runner.reset_usage_anchor()
-    runner.pending_compact_notified = False
-    runner.force_compact_failed = False
     runner.reset_turn_image_state()
 
     from core.session_runner_runtime.events import prepare_turn_boundary

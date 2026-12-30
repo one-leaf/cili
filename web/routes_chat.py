@@ -18,10 +18,12 @@ from core.approval.approval_cards import find_pending_ask_user
 from core.attachment_context import attachment_messages
 from core.compression import count_messages_tokens, count_prompt_overhead
 from core.config import load_config
+from core.context_budget import compute_budget, measure_context
 from core.editor_context import expand_file_mentions
 from core.event_bus import get_event_bus
 from core.media.image_pipeline import (
     DEFAULT_MAX_BYTES,
+    collect_image_keys,
     ensure_user_image_meta,
     normalize_base64_image,
     project_images_for_request,
@@ -38,10 +40,7 @@ from core.session.session import (
 )
 from core.session.session_owner import is_mine, owner_label
 from core.session_runner_runtime.conversation import ConversationStore
-from core.session_runner_runtime.executor import (
-    FULL_COMPACT_TOKEN_RATIO,
-    estimate_request_body_size,
-)
+from core.session_runner_runtime.executor import estimate_request_body_size
 from core.stream_executor import get_stream_executor
 from core.teen.teen_mode import TeenModeDenied, get_teen_mode
 from core.tool_output import read_tool_output_chunk, resolve_tool_results_for_context
@@ -844,6 +843,11 @@ def build_session_context_payload(workspace_uuid: str, session_id: str) -> dict:
     key = session_key(workspace_uuid, session_id)
     runner = registry.get(key)
     prompt_overhead = None
+    counter = None
+    inline_keys: set[str] | None = None
+    history_mode = getattr(
+        getattr(config, "images", None), "history_mode", "current_turn"
+    )
 
     if runner is not None:
         # 与主循环真实的请求投影同口径（历史图片按引用、工具结果已解析）
@@ -877,11 +881,9 @@ def build_session_context_payload(workspace_uuid: str, session_id: str) -> dict:
             workspace_uuid=workspace_uuid,
             key=session_id,
         )
-        history_mode = getattr(
-            getattr(config, "images", None), "history_mode", "current_turn"
-        )
         if history_mode != "full":
             messages = project_images_for_request(messages, "", force_reference=True)
+        inline_keys = set(collect_image_keys(messages))
         context_tokens = count_messages_tokens(messages)
         payload = _model_payload(config, sm)
         model_ref = payload.get("current_ref") or ""
@@ -893,6 +895,7 @@ def build_session_context_payload(workspace_uuid: str, session_id: str) -> dict:
         estimated = True
 
     max_tokens = int(getattr(model, "max_context_tokens", 0) or 0)
+    max_output_tokens = int(getattr(model, "max_output_tokens", 0) or 0) if model is not None else 0
     protocol = getattr(model, "protocol", "") or ""
     metadata = getattr(sm, "metadata", {}) if sm is not None else {}
     if not isinstance(metadata, dict):
@@ -931,21 +934,57 @@ def build_session_context_payload(workspace_uuid: str, session_id: str) -> dict:
         if max_tokens > 0:
             total_ratio = round(total_context_tokens / max_tokens, 4)
 
-    # 压缩与 UI 使用同一口径：有 overhead 时 ratio 按完整请求算
-    effective_tokens = (
-        total_context_tokens if total_context_tokens is not None else context_tokens
+    # 统一预算口径：usage 锚点 + 增量（无锚点退回全量估算），与执行器触发同源
+    budget = None
+    budget_fn = getattr(runner, "context_budget", None) if runner is not None else None
+    if callable(budget_fn):
+        try:
+            budget = budget_fn(messages, None)
+        except Exception:  # noqa: BLE001 —— 测量失败退回存盘估算
+            budget = None
+    if budget is None:
+        overhead_tokens = (
+            int(prompt_overhead["overhead_tokens"]) if prompt_overhead is not None else 0
+        )
+        try:
+            epoch = int(metadata.get("context_usage_epoch") or 0)
+        except (TypeError, ValueError):
+            epoch = 0
+        used, source = measure_context(
+            messages,
+            raw_messages=messages,
+            fingerprint=None,
+            epoch=epoch,
+            overhead=overhead_tokens,
+            image_mode=history_mode,
+            current_turn_id=(
+                str(getattr(runner, "current_turn_id", "") or "")
+                if runner is not None else ""
+            ),
+            force_reference=(runner is None and history_mode != "full"),
+            inline_keys=inline_keys if runner is None else None,
+            count=counter if callable(counter) else count_messages_tokens,
+        )
+        budget = compute_budget(used, max_tokens, max_output_tokens, source=source)
+    if budget.max_tokens > 0:
+        max_tokens = budget.max_tokens
+
+    ratio = round(budget.used / max_tokens, 4) if max_tokens > 0 else 0.0
+    compact_ratio = (
+        round(budget.compact_line / max_tokens, 4) if max_tokens > 0 else 0.0
     )
-    ratio = round(effective_tokens / max_tokens, 4) if max_tokens > 0 else 0.0
+    warn_ratio = round(budget.warn_line / max_tokens, 4) if max_tokens > 0 else 0.0
+    blocking_ratio = (
+        round(budget.block_line / max_tokens, 4) if max_tokens > 0 else 0.0
+    )
     if last_request is not None and max_tokens > 0:
-        # 主百分比用最后一次请求的服务端实际值（已含 system/tools，不再加 overhead）。
-        # 用本路由解析出的窗口重算，避免会话存的历史 model_ref 失效时报告给 0。
-        effective_tokens = last_request["total_tokens"]
-        ratio = round(effective_tokens / max_tokens, 4)
-        last_request["ratio"] = ratio
+        # last_request 仅作展示：按当前窗口重算自身占比，不再覆盖主百分比
+        last_request["ratio"] = round(last_request["total_tokens"] / max_tokens, 4)
         # 模型切换后旧请求值按新窗口重算：超 100% 时标注旧值仅参考
         current_name = getattr(model, "name", "") or ""
         if (current_name and last_request.get("model")
-                and last_request["model"] != current_name and ratio > 1.0):
+                and last_request["model"] != current_name
+                and last_request["ratio"] > 1.0):
             last_request["model_changed"] = True
             last_request["note"] = "模型已切换，旧值仅参考"
 
@@ -958,6 +997,7 @@ def build_session_context_payload(workspace_uuid: str, session_id: str) -> dict:
             "max_context_tokens": max_tokens,
         },
         "context_tokens": context_tokens,
+        "used_tokens": budget.used,
         "max_context_tokens": max_tokens,
         "ratio": ratio,
         "system_prompt_tokens": (
@@ -979,11 +1019,17 @@ def build_session_context_payload(workspace_uuid: str, session_id: str) -> dict:
         "total_context_tokens": total_context_tokens,
         "total_ratio": total_ratio,
         "overhead_estimated": prompt_overhead is not None,
-        "compact_threshold_tokens": int(max_tokens * FULL_COMPACT_TOKEN_RATIO),
-        "compact_threshold_ratio": FULL_COMPACT_TOKEN_RATIO,
-        "soft_context_tokens": int(max_tokens * FULL_COMPACT_TOKEN_RATIO),
+        "warn_threshold_tokens": budget.warn_line,
+        "warn_threshold_ratio": warn_ratio,
+        "compact_threshold_tokens": budget.compact_line,
+        "compact_threshold_ratio": compact_ratio,
+        "blocking_threshold_tokens": budget.block_line,
+        "blocking_threshold_ratio": blocking_ratio,
+        "output_reserve_tokens": budget.output_reserve,
+        "effective_context_tokens": budget.effective_window,
+        "soft_context_tokens": budget.compact_line,
         "hard_context_tokens": max_tokens,
-        "remaining_tokens": max(0, max_tokens - effective_tokens),
+        "remaining_tokens": budget.remaining,
         "body_size": estimate_request_body_size(messages),
         "estimated": estimated,
         "running": running,
@@ -992,9 +1038,14 @@ def build_session_context_payload(workspace_uuid: str, session_id: str) -> dict:
         "compacted_at": report.get("compacted_at", ""),
         "thresholds": {
             "max_context_tokens": max_tokens,
-            "soft_context_tokens": int(max_tokens * FULL_COMPACT_TOKEN_RATIO),
+            "effective_context_tokens": budget.effective_window,
+            "output_reserve_tokens": budget.output_reserve,
+            "warn_threshold_tokens": budget.warn_line,
+            "compact_threshold_tokens": budget.compact_line,
+            "blocking_threshold_tokens": budget.block_line,
+            "soft_context_tokens": budget.compact_line,
             "hard_context_tokens": max_tokens,
-            "remaining_tokens": max(0, max_tokens - effective_tokens),
+            "remaining_tokens": budget.remaining,
         },
         "usage": usage,
         "session": {

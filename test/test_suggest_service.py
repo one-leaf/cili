@@ -429,12 +429,14 @@ class TestRealRunnerIntegration:
         assert prefix["session_id"] == runner.master_session_id
         assert prefix["cache_read"] == 5
         assert prefix["cache_write"] == 7
-        # 锚点指纹包含基线状态/发送前缀/model/base_url
-        assert runner._pending_usage_anchor["fingerprint"] == (
+        # usage 锚点写在 response.context_usage 上，指纹含基线状态/发送前缀/model/base_url
+        assert response.context_usage["fingerprint"] == (
             runner.runner._prefix_fingerprint(
                 ["sys"], record, runner.tool_schemas,
             )
         )
+        assert response.context_usage["total"] == 22
+        assert response.message_meta()["context_usage"]["epoch"] == 0
 
 
 class TestMcpSorting:

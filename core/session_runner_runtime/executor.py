@@ -27,6 +27,15 @@ from core.compression import (
     truncate_result,
 )
 from core.config import DEFAULT_MAX_CONTEXT_TOKENS
+from core.context_budget import (
+    CONTEXT_USAGE_VERSION,
+    MAX_CONSECUTIVE_COMPACT_FAILURES,
+    ContextBudget,
+    approx_messages_tokens,
+    compute_budget,
+    find_usage_anchor,
+    measure_context,
+)
 from core.kernel import RequestSpec
 from core.kernel.turn_context import as_turn_context
 from core.llm import (
@@ -41,6 +50,7 @@ from core.llm.types import ImageBlock
 from core.media.image_pipeline import (
     collect_current_turn_image_keys,
     collect_image_keys,
+    collect_inline_image_entries,
     image_ref_text,
     project_images_for_request,
 )
@@ -90,20 +100,19 @@ def _log_call_usage(runner, usage, protocol: str, model: str, *, stop_reason: st
 # 兜底锁：仅用于不继承 Tool 基类的鸭子类型工具（如测试替身），真实工具均有 _exec_lock
 _FALLBACK_EXEC_LOCK = threading.Lock()
 
-# 压缩常量
+# 压缩常量（阈值线与缓冲见 core/context_budget.py）
 KEEP_USER_MESSAGES = 3
-FULL_COMPACT_TOKEN_RATIO = 0.80
-# 80% 软线：图片降级 + 用户发言压缩；100% 硬线：强制全压缩
-IMAGE_DEMOTE_RATIO = 0.80
-CONTEXT_FORCE_COMPACT_RATIO = 1.00
+# 子代理（worker/lite）迭代额度达到该比例时插入收尾提示
 SUBAGENT_WRAPUP_RATIO = 0.90
-# 强制压缩失败后隔几轮再试（失败不锁死整回合；同一回合内避免每轮都调一次摘要）
-FORCE_COMPACT_RETRY_GAP = 3
 # 完整压缩后保留的原文上限（默认读 context.keep_tokens）
 COMPACT_KEEP_MAX_TOKENS = 32000
 # L1 图片压缩应急降级请求体阈值：仅 full 模式生效（current_turn 由请求级图片预算负责）
 MAX_REQUEST_BODY_EMERGENCY_BYTES = 10_000_000
 _LARGE_OUTPUT_THRESHOLD = LARGE_OUTPUT_EXTERNALIZE_BYTES
+
+
+class ContextBlockedError(RuntimeError):
+    """上下文已达阻断线且自动压缩未生效：不发主请求，回合以错误终态结束。"""
 
 # tool_use_id 白名单：只允许字母、数字、下划线、短横线，防止恶意 ID 路径穿越
 _SAFE_ID_PATTERN = re.compile(r"^[a-zA-Z0-9_-]+$")
@@ -169,10 +178,15 @@ class TurnExecutor:
         # 本轮已广播过 tool_use 的 tool_use_id：权限判定放行后会原地重执行同一
         # 调用，不能再次 on_tool_call（否则前端重复画调用卡、IM 端重复计数）
         self._announced_tool_ids: set[str] = set()
-        # 强制压缩失败后的下次可重试迭代号（见 _enforce_context_pressure）
-        self._force_compact_retry_at: int = 0
         # 上下文窗口缺失/非正数告警只打一次
         self._window_warned: bool = False
+        # L2 连续失败熔断（成功后或模型/端点/会话切换后清零）
+        self._compact_failures: int = 0
+        self._compact_failure_scope: str = ""
+        # 同一请求轮次内 L2 最多执行一次
+        self._l2_attempted_round: bool = False
+        # 最近一次计量的来源（usage | estimate），供 _context_budget 读取
+        self._measure_source: str = "estimate"
 
     # ========== 输出（收口 sink 调用点） ==========
     #
@@ -302,6 +316,25 @@ class TurnExecutor:
             latch_budget=False,
         )
 
+    def _project_images(
+        self, messages: list[dict], *, force_reference: bool = False,
+        latch_budget: bool = False,
+    ) -> list[dict]:
+        """图片投影 + 请求级预算（不剥 meta），与 _messages_to_api 同口径。"""
+        mode = self._image_mode()
+        demoted = self.ctx.demoted_image_paths or set()
+        if mode == "current_turn" or force_reference or demoted:
+            turn_id = self._effective_turn_id() if mode == "current_turn" else ""
+            messages = project_images_for_request(
+                messages,
+                turn_id,
+                force_reference=force_reference,
+                demoted_paths=demoted,
+            )
+        if not force_reference:
+            messages = self._apply_image_budget(messages, latch=latch_budget)
+        return messages
+
     def _project_resolved_messages(
         self, messages: list[dict], *, force_reference: bool = False,
         latch_budget: bool = True,
@@ -311,15 +344,9 @@ class TurnExecutor:
         ``latch_budget=False`` 用于 UI/估算等只读路径：预算照常计算，
         但不把新退役的载体写入 runner 状态。
         """
-        if self._image_mode() == "current_turn" or force_reference:
-            messages = project_images_for_request(
-                messages,
-                self._effective_turn_id(),
-                force_reference=force_reference,
-                demoted_paths=self.ctx.demoted_image_paths or set(),
-            )
-        if not force_reference:
-            messages = self._apply_image_budget(messages, latch=latch_budget)
+        messages = self._project_images(
+            messages, force_reference=force_reference, latch_budget=latch_budget,
+        )
         return self._strip_meta_from_messages(messages)
 
     def _apply_image_budget(
@@ -361,8 +388,6 @@ class TurnExecutor:
             if key not in demoted:
                 demoted.add(key)
                 added += 1
-        if added:
-            self.ctx.reset_usage_anchor()
         return added
 
     def _demote_all_current_turn_images(self) -> int:
@@ -372,26 +397,29 @@ class TurnExecutor:
         return self._demote_current_turn_images(max_body_size=0)
 
     def _collect_inline_image_keys(self) -> list[str]:
-        """收集请求投影后仍内联的图片 key（80% 降级用）。"""
+        """收集请求投影后仍内联的图片 key（L1 降级与锚点图片扣减用）。"""
         resolved = copy.deepcopy(self._resolved_messages())
-        if self._image_mode() == "current_turn":
-            resolved = project_images_for_request(
-                resolved,
-                self._effective_turn_id(),
-                force_reference=False,
-                demoted_paths=self.ctx.demoted_image_paths or set(),
-            )
-        resolved = self._apply_image_budget(resolved, latch=False)
+        resolved = self._project_images(
+            resolved, force_reference=False, latch_budget=False,
+        )
         return collect_image_keys(resolved, turn_id=None)
 
     def _demote_oldest_images(
         self, batch: int = 8, soft_limit: int | None = None,
-        record: dict | None = None,
+        *, target: int | None = None, record: dict | None = None,
     ) -> int:
-        """按最早顺序把图片转引用，每批 ``batch`` 张，直到低于软线或没有图片。"""
-        max_tokens = self._window_tokens()
+        """按最早顺序把图片转引用，每批 ``batch`` 张，直到降到目标线或没有图片。
+
+        ``soft_limit`` 缺省取当前预算的 L1 线、``target`` 取 L1 滞回目标线；
+        显式传 ``soft_limit`` 而不传 ``target`` 时以 ``soft_limit`` 为目标。
+        """
         if soft_limit is None:
-            soft_limit = int(max_tokens * IMAGE_DEMOTE_RATIO)
+            budget = self._context_budget(self.build_projected_messages(), record)
+            soft_limit = budget.l1_line
+            if target is None:
+                target = budget.l1_target
+        elif target is None:
+            target = soft_limit
         demoted = self.ctx.demoted_image_paths
         if not isinstance(demoted, set):
             demoted = set()
@@ -408,9 +436,8 @@ class TurnExecutor:
                 demoted.add(key)
                 added += 1
             del keys[:batch]
-            self.ctx.reset_usage_anchor()
             messages = self.build_projected_messages()
-            if self._measure_context(messages, record) < soft_limit:
+            if self._measure_context(messages, record) <= target:
                 break
         return added
 
@@ -969,36 +996,93 @@ class TurnExecutor:
         except Exception:
             return 0
 
-    def _measure_context(self, messages: list[dict], record: dict | None = None) -> int:
-        """完整请求 token 估算：usage 锚点 + 新增消息；不满足条件时全量估算。"""
+    def _context_epoch(self) -> int:
+        """当前压缩周期编号（meta.json 持有；L2 成功后 +1）。"""
+        session = self.ctx.session
+        metadata = getattr(session, "metadata", None) if session is not None else None
+        if isinstance(metadata, dict):
+            try:
+                return int(metadata.get("context_usage_epoch") or 0)
+            except (TypeError, ValueError):
+                return 0
+        return 0
+
+    def _measure_fingerprint(self, rec: dict | None) -> str:
+        """计量时的请求前缀指纹（与写入 usage 时的 _prefix_fingerprint 同口径）。
+
+        计算失败返回空串（正常指纹是 sha256 十六进制，永不匹配），让计量退回
+        全量估算；不能用 None——None 在 measure_context 里表示「跳过指纹校验」。
+        """
+        try:
+            if rec is not None and baseline.is_valid_record(rec):
+                state = rec["state"]
+                return self._prefix_fingerprint(
+                    state.get("system"), rec, state.get("tools") or []
+                )
+            return self._prefix_fingerprint("", None, [])
+        except Exception:  # noqa: BLE001 —— 指纹失败退回全量估算
+            return ""
+
+    def _measure_usage(self, messages: list[dict], record: dict | None = None) -> tuple[int, str]:
+        """返回 (used, source)：最后一条带 usage 的 assistant 锚点 + 其后增量。"""
         rec = self._resolve_baseline_record(record)
         try:
             overhead = self._prompt_overhead_tokens(rec)
         except TypeError:
             # 兼容测试中替换成零参数 callable 的 _prompt_overhead_tokens
             overhead = self._prompt_overhead_tokens()
-        anchor = self.ctx.last_usage_anchor
-        client = self.runner.client
-        if rec and anchor and len(messages) >= int(anchor.get("message_count") or 0):
-            try:
-                state = rec["state"]
-                same_prefix = (
-                    anchor.get("fingerprint") == self._prefix_fingerprint(
-                        state.get("system"), rec, state.get("tools") or []
-                    )
-                    and anchor.get("model") == str(getattr(client, "model_name", "") or "")
-                    and anchor.get("base_url") == str(getattr(client, "base_url", "") or "")
-                )
-            except Exception:  # noqa: BLE001 —— 指纹失败退回全量
-                same_prefix = False
-            if same_prefix:
-                delta = self.ctx.count_messages_tokens(
-                    messages[int(anchor["message_count"]):]
-                )
-                # anchor.total 是 provider 的完整 prompt（已含 system/tools），
-                # 这里不能再加 overhead，否则阈值会提前触发。
-                return int(anchor.get("total") or 0) + delta
-        return self.ctx.count_messages_tokens(messages) + overhead
+        try:
+            raw = self.ctx.get_messages_with_header()
+        except Exception:  # noqa: BLE001 —— 取不到原始视图时退回全量估算
+            raw = None
+        raw_messages = raw if isinstance(raw, list) else None
+        fingerprint = self._measure_fingerprint(rec)
+        epoch = self._context_epoch()
+        inline_keys: set[str] | None = None
+        try:
+            anchor = find_usage_anchor(
+                raw_messages if raw_messages is not None else messages,
+                fingerprint=fingerprint,
+                epoch=epoch,
+            )
+            if anchor is not None and anchor[1].get("inline_images"):
+                inline_keys = set(self._collect_inline_image_keys())
+        except Exception:  # noqa: BLE001 —— 取不到当前内联集合时退回规则判断
+            inline_keys = None
+        try:
+            used, source = measure_context(
+                messages,
+                raw_messages=raw_messages,
+                fingerprint=fingerprint,
+                epoch=epoch,
+                overhead=int(overhead or 0),
+                demoted_paths=self.ctx.demoted_image_paths or set(),
+                image_mode=self._image_mode(),
+                current_turn_id=self._effective_turn_id(),
+                inline_keys=inline_keys,
+                count=self.ctx.count_messages_tokens,
+            )
+        except Exception:  # noqa: BLE001 —— 计量异常退回全量估算
+            used, source = self.ctx.count_messages_tokens(messages) + int(overhead or 0), "estimate"
+        self._measure_source = source
+        return used, source
+
+    def _measure_context(self, messages: list[dict], record: dict | None = None) -> int:
+        """完整请求 token 估算：usage 锚点 + 新增消息；不满足条件时全量估算。"""
+        used, _ = self._measure_usage(messages, record)
+        return used
+
+    def _context_budget(self, messages: list[dict],
+                        record: dict | None = None) -> ContextBudget:
+        """当前上下文预算（计量 + 阈值线）；触发、日志、/context 共用。"""
+        self._measure_source = "estimate"
+        used = self._measure_context(messages, record)
+        return compute_budget(
+            used,
+            self._window_tokens(),
+            getattr(getattr(self.runner, "model", None), "max_output_tokens", 0),
+            source=getattr(self, "_measure_source", "estimate"),
+        )
 
     def _window_tokens(self) -> int:
         """模型上下文工作预算；配置缺失/非正数时回退默认值并告警一次。
@@ -1072,13 +1156,14 @@ class TurnExecutor:
     def _last_user_input_text(self) -> str:
         return self._last_user_input_message()[1]
 
-    def _maybe_subagent_wrapup(self, ratio: float) -> bool:
-        """worker/lite 的 90% 收尾提示（token 或迭代任一达到 90%，每次执行一次）。"""
+    def _maybe_subagent_wrapup(self, budget: ContextBudget) -> bool:
+        """worker/lite 收尾提示（用量达到警告线或迭代额度 90%，每次执行一次）。"""
         runner = self.runner
         iterations = int(self.ctx.turn_iterations or 0)
         max_iter = int(getattr(runner, "max_iterations", 0) or 0)
         iter_ratio = iterations / max_iter if max_iter > 0 else 0.0
-        if ratio < SUBAGENT_WRAPUP_RATIO and iter_ratio < SUBAGENT_WRAPUP_RATIO:
+        token_hit = budget.max_tokens > 0 and budget.used >= budget.warn_line
+        if not token_hit and iter_ratio < SUBAGENT_WRAPUP_RATIO:
             return False
         if self.ctx.wrapup_triggered:
             return False
@@ -1091,53 +1176,43 @@ class TurnExecutor:
         prepare_turn_boundary(runner)
         runner.add_message("user", SUBAGENT_WRAPUP_PROMPT, meta={"agent_wrapup": True})
         logger.info(
-            f"[上下文] 子代理收尾提示: tokens={ratio:.0%} iterations={iterations}/{max_iter}"
+            f"[上下文] 子代理收尾提示: used={budget.used:,} warn_line={budget.warn_line:,} "
+            f"iterations={iterations}/{max_iter}"
         )
         return True
 
-    def _enforce_context_pressure(self, messages: list[dict],
-                                  record: dict | None = None) -> bool:
-        """回合中途的上下文压力处理；返回消息是否被修改（需要重新投影）。
+    def _sync_compact_breaker_scope(self) -> None:
+        """模型/端点/会话切换后清零 L2 连续失败计数。"""
+        client = getattr(self.runner, "client", None)
+        scope = "|".join([
+            str(getattr(client, "model_name", "") or ""),
+            str(getattr(client, "base_url", "") or ""),
+            str(getattr(self.runner, "master_session_id", "") or ""),
+        ])
+        if scope != self._compact_failure_scope:
+            self._compact_failure_scope = scope
+            self._compact_failures = 0
 
-        - 80%–100%：只记录「待用户发言压缩」（每回合一次），不在回合中压缩，
-          也不注入任何模型可见消息；
-        - ≥100%：立即强制 full compact，使用标准 20k 尾巴切分，允许压缩当前回合
-          的早期消息；失败只记录日志、不注入收尾提示，隔 FORCE_COMPACT_RETRY_GAP
-          轮再试（不锁死整回合）。
+    def _maybe_emit_context_warning(self, budget: ContextBudget) -> None:
+        """达到警告线且本压缩周期未发过时，插入一条模型可见 [context] 警告。"""
+        from core.session_runner_runtime.events import (
+            add_system_event,
+            has_context_warning,
+        )
 
-        常规 80% 压缩仍由 maybe_full_compact_for_user_input 在用户新输入前执行。
-        """
-        tokens, max_tokens, ratio = self._context_ratio(messages, record)
+        if has_context_warning(self.runner):
+            return
+        ratio = budget.ratio
+        add_system_event(
+            self.runner,
+            f"[context] 估算上下文已用 {budget.used:,} / {budget.max_tokens:,}（{ratio:.0%}），"
+            f"剩余 {budget.remaining:,}。\n"
+            "即将自动压缩历史；请把关键状态写入文件，或先给出阶段总结，避免细节被摘要丢失。",
+            {"context_warning": True},
+        )
 
-        # worker/lite：不做 full compact，达到 90% token 或 90% 迭代时插入收尾提示
-        if self.ctx.mode == "autonomous":
-            return self._maybe_subagent_wrapup(ratio)
-
-        if ratio < IMAGE_DEMOTE_RATIO:
-            self.ctx.pending_compact_notified = False
-            return False
-
-        logger.info(f"[上下文] 压力检查: {tokens:,} / {max_tokens:,} ({ratio:.0%})")
-
-        if ratio < CONTEXT_FORCE_COMPACT_RATIO:
-            if not self.ctx.pending_compact_notified:
-                self.ctx.pending_compact_notified = True
-                from core.session_runner_runtime.events import add_system_event
-
-                add_system_event(
-                    self.runner,
-                    f"[context] 估算上下文已用 {tokens:,} / {max_tokens:,}（{ratio:.0%}）。\n"
-                    "下一轮用户输入前会压缩历史；若本回合内达到 100% 也会立即压缩。"
-                    "请把关键状态写入文件，或先给出阶段总结，避免细节被摘要丢失。",
-                    {"context_warning": True},
-                )
-            return False
-
-        if self.ctx.force_compact_failed:
-            # 失败后隔几轮再试：每轮都调摘要会反复失败、白等一次请求。
-            if self.ctx.turn_iterations < self._force_compact_retry_at:
-                return False
-
+    def _auto_compact_instruction(self) -> str:
+        """L2 压缩指令：摘要模板 + 当前任务原文（防回合中途压缩丢失当前目标）。"""
         _, user_text = self._last_user_input_message()
         instruction = self._SUMMARY_INSTRUCTION_TEMPLATE.format(split_idx=0)
         if user_text:
@@ -1145,28 +1220,80 @@ class TurnExecutor:
                 "\n\n## Current Task (Keep Verbatim, Do Not Summarize)\n"
                 f"{user_text}\n"
             )
+        return instruction
+
+    def _try_auto_compact(self, record: dict | None = None) -> bool:
+        """L2 full compact；成功返回 True（同一请求轮次最多执行一次）。"""
+        self._sync_compact_breaker_scope()
+        if self._compact_failures >= MAX_CONSECUTIVE_COMPACT_FAILURES:
+            logger.warning(
+                "[上下文] L2 自动压缩连续失败 %d 次，跳过本次尝试",
+                self._compact_failures,
+            )
+            return False
+        if self._l2_attempted_round:
+            return False
+        self._l2_attempted_round = True
         try:
             before, after = self._perform_full_compact(
                 KEEP_USER_MESSAGES,
-                reason="上下文达到 100% 强制压缩",
-                instruction=instruction,
+                reason="上下文达到 L2 自动压缩线",
+                instruction=self._auto_compact_instruction(),
                 record=record,
             )
-        except Exception as e:  # noqa: BLE001 —— 压缩失败不阻断本轮
-            self.ctx.force_compact_failed = True
-            self._force_compact_retry_at = self.ctx.turn_iterations + FORCE_COMPACT_RETRY_GAP
-            logger.warning(f"[上下文] 强制压缩失败: {e}")
+        except Exception as e:  # noqa: BLE001 —— 压缩失败不直接中断，交给阻断线兜底
+            self._compact_failures += 1
+            logger.warning(f"[上下文] L2 自动压缩失败: {e}")
             return False
         if after < before:
-            self.ctx.force_compact_failed = False
+            self._compact_failures = 0
+            from core.session_runner_runtime.events import clear_context_warnings
+
+            clear_context_warnings(self.runner)
             # 保留上一次响应的 cache_read 基线：下一轮响应据此检测压缩造成的
             # 缓存失效并归因 L2（压缩标记只解释紧接着的一次响应）
             self.runner.cache_state.on_compression(2)
             return True
-        self.ctx.force_compact_failed = True
-        self._force_compact_retry_at = self.ctx.turn_iterations + FORCE_COMPACT_RETRY_GAP
-        logger.warning("[上下文] 强制压缩未生效（消息不足或摘要失败）")
+        self._compact_failures += 1
+        logger.warning("[上下文] L2 自动压缩未生效（消息不足或摘要失败）")
         return False
+
+    @staticmethod
+    def _context_blocked_message(budget: ContextBudget) -> str:
+        return (
+            f"上下文已满且自动压缩未生效（已用 {budget.used:,} / {budget.max_tokens:,}），"
+            "请清理历史、手动压缩或换模型"
+        )
+
+    def _enforce_context_pressure(self, messages: list[dict],
+                                  record: dict | None = None,
+                                  budget: ContextBudget | None = None) -> bool:
+        """请求前上下文阈值处理；返回消息是否被修改（需要重新投影）。
+
+        - worker/lite：不做警告/L2/阻断，满足警告线或迭代 90% 时插入收尾提示；
+        - master：达到警告线发一次 [context] 警告；达到 L2 线立即全压缩（允许回合
+          中途）；达到阻断线且无法完成压缩时抛 ContextBlockedError（不发主请求）。
+        """
+        if budget is None:
+            budget = self._context_budget(messages, record)
+
+        if self.ctx.mode == "autonomous":
+            return self._maybe_subagent_wrapup(budget)
+
+        self._sync_compact_breaker_scope()
+        if budget.max_tokens > 0 and budget.used >= budget.warn_line:
+            self._maybe_emit_context_warning(budget)
+
+        changed = False
+        if budget.max_tokens > 0 and budget.used >= budget.compact_line:
+            changed = self._try_auto_compact(record)
+            if changed:
+                refreshed = self.build_projected_messages()
+                budget = self._context_budget(refreshed, record)
+
+        if budget.max_tokens > 0 and budget.used >= budget.block_line:
+            raise ContextBlockedError(self._context_blocked_message(budget))
+        return changed
 
     def _repair_messages(self) -> None:
         """正常修复环节（每轮 LLM 调用前）：修复 tool_use / tool_result 配对。
@@ -1178,27 +1305,31 @@ class TurnExecutor:
         if invalidated > 0:
             logger.info(f"[消息修复] 标记 {invalidated} 条消息无效")
             self.ctx.invalidate_message_cache()
-            self.ctx.reset_usage_anchor()
             cache_state = getattr(self.runner, "cache_state", None)
             on_repair = getattr(cache_state, "on_repair", None)
             if callable(on_repair):
                 on_repair()
 
     def _check_and_compress(self, record: dict | None = None) -> None:
-        """2-layer compression before LLM call.
+        """每次主请求前的两层压缩。
 
-        Layer 1: 图片压缩（80% 降级旧图片；请求体应急时替换旧图片为占位）
-        Layer 2: 80–100% 只记待压缩；≥100% 强制全压缩
+        L1：达到 L1 线时按最早顺序降级图片（8 张一批，直到滞回目标线或无图）；
+        master：警告线发 [context] 警告、L2 线立即全压缩、阻断线抛错不发请求；
+        worker/lite：仅 L1 + 收尾提示（见 _enforce_context_pressure）。
+        请求体超 10MB 的应急图片替换保留作兜底。
         """
-        # Layer 1：80% 先降图片；80–100% 只记待压缩；≥100% 强制全压缩。
+        self._l2_attempted_round = False
         messages = self.build_projected_messages()
-        measured = self._measure_context(messages, record)
-        max_tokens = self._window_tokens()
-        if max_tokens > 0 and measured >= int(max_tokens * IMAGE_DEMOTE_RATIO):
-            added = self._demote_oldest_images(record=record)
+        budget = self._context_budget(messages, record)
+
+        if budget.max_tokens > 0 and budget.used >= budget.l1_line:
+            added = self._demote_oldest_images(
+                record=record, soft_limit=budget.l1_line, target=budget.l1_target,
+            )
             if added:
                 logger.info(
-                    f"[上下文] 80% 软线图片降级: {added} 张（{measured:,} / {max_tokens:,}）"
+                    f"[上下文] L1 图片降级: {added} 张（used={budget.used:,} / "
+                    f"{budget.max_tokens:,}，线 {budget.l1_line:,} → 目标 {budget.l1_target:,}）"
                 )
                 self._record_compaction_event(
                     f"[上下文压缩] L1 图片压缩：降级 {added} 张图片",
@@ -1209,7 +1340,9 @@ class TurnExecutor:
                 if callable(on_compression):
                     on_compression(1)
                 messages = self.build_projected_messages()
-        if self._enforce_context_pressure(messages, record):
+                budget = self._context_budget(messages, record)
+
+        if self._enforce_context_pressure(messages, record, budget=budget):
             messages = self.build_projected_messages()
 
         # Layer 1（应急）：请求体过大时替换旧图片
@@ -1239,7 +1372,6 @@ class TurnExecutor:
                 saved = self._mark_old_images_invalid(max_body_size=MAX_REQUEST_BODY_EMERGENCY_BYTES)
                 if saved > 0:
                     logger.info(f"[上下文] 图片替换完成，节省 {saved} 字节")
-                    self.ctx.last_usage_anchor = None
                     self.runner.cache_state.on_compression(1)
                     self._record_compaction_event(
                         f"[上下文压缩] L1 图片压缩：替换旧图片，节省 {saved} 字节",
@@ -1410,7 +1542,9 @@ class TurnExecutor:
         runner.add_message("assistant", text, meta={"model": model})
         return text
 
-    def maybe_full_compact_for_user_input(self, user_text: str) -> None:
+    def maybe_full_compact_for_user_input(
+        self, user_text: str, extra_messages: list[dict] | None = None,
+    ) -> None:
         """Compact before a new user turn, using the input as the next task."""
         if not user_text or not user_text.strip():
             return
@@ -1419,21 +1553,26 @@ class TurnExecutor:
         record = self._ensure_round_baseline()
         self._repair_messages()
 
-        messages = self.build_projected_messages(force_reference=True)
-        try:
-            overhead = self._prompt_overhead_tokens(record)
-        except TypeError:
-            overhead = self._prompt_overhead_tokens()
-        total = self.ctx.count_messages_tokens(messages) + overhead
-        projected = total + approx_token_count(user_text)
-        threshold = int(
-            self._window_tokens() * FULL_COMPACT_TOKEN_RATIO
+        messages = self.build_projected_messages()
+        budget = self._context_budget(messages, record)
+        projected = (
+            budget.used
+            + approx_token_count(user_text)
+            + approx_messages_tokens(extra_messages)
         )
-        if projected <= threshold:
+        if projected < budget.compact_line:
             return
 
+        self._sync_compact_breaker_scope()
+        if self._compact_failures >= MAX_CONSECUTIVE_COMPACT_FAILURES:
+            logger.warning(
+                "[上下文] L2 自动压缩连续失败 %d 次，跳过用户输入前的压缩尝试",
+                self._compact_failures,
+            )
+            return
         logger.info(
-            f"[上下文] 用户输入触发全压缩: projected={projected:,} > {threshold:,}"
+            f"[上下文] 用户输入触发 L2 全压缩: projected={projected:,} >= "
+            f"{budget.compact_line:,}（used={budget.used:,} {budget.source}）"
         )
         try:
             before, after = self._perform_full_compact(
@@ -1442,10 +1581,18 @@ class TurnExecutor:
                 reason="用户新输入触发的全压缩",
                 record=record,
             )
-            if after < before:
-                self.runner.cache_state.on_compression(2)
         except Exception as e:
+            self._compact_failures += 1
             logger.warning(f"[上下文] 用户输入全压缩失败: {e}")
+            return
+        if after < before:
+            self._compact_failures = 0
+            from core.session_runner_runtime.events import clear_context_warnings
+
+            clear_context_warnings(self.runner)
+            self.runner.cache_state.on_compression(2)
+        else:
+            self._compact_failures += 1
 
     def _mark_old_images_invalid(self, max_body_size: int = 3_000_000) -> int:
         """Replace old tool_result images with text placeholders until body < max_body_size.
@@ -1636,6 +1783,7 @@ class TurnExecutor:
         force_reference: bool = False,
         include_baseline: bool = True,
         record: dict | None = None,
+        inline_images_out: list[dict] | None = None,
     ) -> list[Message]:
         """Build Message objects for the LLM API from runner.messages.
 
@@ -1660,6 +1808,7 @@ class TurnExecutor:
             messages,
             resolve_results=resolve_results,
             force_reference=force_reference,
+            inline_images_out=inline_images_out,
         )
 
     def _messages_to_api(
@@ -1672,6 +1821,7 @@ class TurnExecutor:
         demoted_paths: set[str] | None = None,
         retired_ids: set[str] | None = None,
         latch_budget: bool = True,
+        inline_images_out: list[dict] | None = None,
     ) -> list[Message]:
         """消息列表 → API Message 对象；主请求与摘要快照共用同一条管道。"""
         if resolve_results:
@@ -1700,6 +1850,8 @@ class TurnExecutor:
         if "image" not in (self.runner.model.input or []):
             # 先降级再剥 meta：降级文本要读 _meta.path
             messages = self._strip_images_from_messages(messages)
+        if inline_images_out is not None:
+            inline_images_out[:] = collect_inline_image_entries(messages)
         if resolve_results:
             messages = self._strip_meta_from_messages(messages)
         return self._convert_to_message_objects(messages)
@@ -1814,11 +1966,13 @@ class TurnExecutor:
 
     def _capture_request_prefix(self, system_prompt, response, *,
                                 record: dict | None = None,
-                                tools: list[dict] | None = None) -> None:
-        """记录本次请求的基线 id / 缓存统计 / 图片状态（system/tools 真相在基线）。
+                                tools: list[dict] | None = None,
+                                inline_images: list[dict] | None = None) -> None:
+        """记录本次请求的基线 id / 缓存统计 / 图片状态 / usage 锚点。
 
         必须捕获而不是事后重算：回合结束路由会把接口重置为 None，接口专属工具与
         system 的 interface_caps 段会变，重算出来的字节与上一次请求不同会静默 miss。
+        usage 锚点写入 ``response.context_usage``，由 loop 随 assistant 消息 meta 落盘。
         """
         try:
             client = self.runner.client
@@ -1850,22 +2004,36 @@ class TurnExecutor:
                                 getattr(response, "model", ""),
                                 stop_reason=raw_stop if isinstance(raw_stop, str) else "")
                 output_tokens = int(usage.output_tokens or 0)
-                # assistant 消息稍后由 loop 写入；先挂 pending，add_message 落定锚点。
-                self.ctx.pending_usage_anchor = {
-                    "total": prompt_tokens + output_tokens,
-                    "fingerprint": self._prefix_fingerprint(
-                        system_prompt, rec, prefix_tools or []
-                    ),
-                    "model": str(getattr(client, "model_name", "") or ""),
-                    "base_url": str(getattr(client, "base_url", "") or ""),
-                    "output_tokens": output_tokens,
-                }
+                total = prompt_tokens + output_tokens
+                if total > 0 and raw_stop != "stopped":
+                    context_usage = {
+                        "version": CONTEXT_USAGE_VERSION,
+                        "epoch": self._context_epoch(),
+                        "total": total,
+                        "prompt_tokens": prompt_tokens,
+                        "output_tokens": output_tokens,
+                        "input_tokens": int(usage.input_tokens or 0),
+                        "cache_read_tokens": int(usage.cache_read_tokens or 0),
+                        "cache_write_tokens": int(usage.cache_write_tokens or 0),
+                        "model": str(getattr(client, "model_name", "") or ""),
+                        "base_url": str(getattr(client, "base_url", "") or ""),
+                        "protocol": protocol,
+                        "fingerprint": self._prefix_fingerprint(
+                            system_prompt, rec, prefix_tools or []
+                        ),
+                        "inline_images": list(inline_images or []),
+                        "captured_at": now_str(),
+                    }
+                    try:
+                        response.context_usage = context_usage
+                    except Exception:  # noqa: BLE001 —— 测试替身可能不支持赋值
+                        pass
                 # 最后一次主回合请求的服务端实际值（/context 与 runtime_status 共用）。
                 # 摘要/handoff 请求不经过这里，不会覆盖主会话的展示口径。
                 server_usage = {
                     "prompt_tokens": prompt_tokens,
                     "output_tokens": output_tokens,
-                    "total_tokens": prompt_tokens + output_tokens,
+                    "total_tokens": total,
                     "input_tokens": int(usage.input_tokens or 0),
                     "cache_read_tokens": int(usage.cache_read_tokens or 0),
                     "cache_write_tokens": int(usage.cache_write_tokens or 0),
@@ -1891,9 +2059,11 @@ class TurnExecutor:
     ) -> LLMResponse:
         """Non-streaming LLM call。``messages`` 非 None 时用它替代现算的请求体。"""
         call_tools = tools if tools is not None else self.runner.tool_schemas
+        inline_images: list[dict] = []
         message_objects = (
             messages if messages is not None else self._prepare_messages_for_llm(
                 include_baseline=True, record=record,
+                inline_images_out=inline_images,
             )
         )
 
@@ -1923,6 +2093,7 @@ class TurnExecutor:
             )
             self._capture_request_prefix(
                 system_prompt, response, record=record, tools=call_tools,
+                inline_images=inline_images,
             )
             return response
         except Exception as e:
@@ -1933,8 +2104,10 @@ class TurnExecutor:
                 self._persist_before_retry()
 
                 # 重新解析并按需降级当前回合图片；禁止发送 content=None。
+                retry_inline_images: list[dict] = []
                 retry_message_objects = self._prepare_messages_for_llm(
                     pad_dangling=False, include_baseline=True, record=record,
+                    inline_images_out=retry_inline_images,
                 )
                 try:
                     retry_start = time.monotonic()
@@ -1950,6 +2123,7 @@ class TurnExecutor:
                     )
                     self._capture_request_prefix(
                         system_prompt, response, record=record, tools=call_tools,
+                        inline_images=retry_inline_images,
                     )
                     return response
                 except Exception as retry_e:
@@ -2001,9 +2175,11 @@ class TurnExecutor:
             thinking_end_at[0] = time.monotonic()
             self.emit_thinking_delta(thinking)
 
+        inline_images: list[dict] = []
         message_objects = (
             messages if messages is not None else self._prepare_messages_for_llm(
                 include_baseline=True, record=record,
+                inline_images_out=inline_images,
             )
         )
 
@@ -2073,8 +2249,10 @@ class TurnExecutor:
                     images_stripped = True
 
                     # 重新组装；当前模式只降级当前回合图片，历史图已是引用。
+                    inline_images = []
                     message_objects = self._prepare_messages_for_llm(
                         pad_dangling=False, include_baseline=True, record=record,
+                        inline_images_out=inline_images,
                     )
                 else:
                     # 统一 taxonomy（三态之二/三）：非瞬态（quota/auth/context_length/
@@ -2108,6 +2286,7 @@ class TurnExecutor:
 
         self._capture_request_prefix(
             system_prompt, response, record=record, tools=call_tools,
+            inline_images=inline_images,
         )
         return response
 
