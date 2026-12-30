@@ -75,10 +75,12 @@
         const workspaces = info.workspaces || [];
         rows.push(['共享工作区', workspaces.length
             ? workspaces.map(ws => {
-                const title = `${esc(ws.name)}（${esc(ws.group_name || '组织')}）`;
-                const path = ws.directory ? `<br><span class="muted">${esc(ws.directory)}</span>` : '';
+                const group = ws.group_name && ws.group_name !== ws.name ? `（${esc(ws.group_name)}）` : '';
+                const title = `${esc(ws.name)}${group}：${ws.directory ? esc(ws.directory) : '—'}`;
+                const members = (ws.members || []).length
+                    ? `<br><span class="muted">相关人员：${esc(ws.members.join('、'))}</span>` : '';
                 const error = ws.error ? `<br><span class="org-error">${esc(ws.error)}</span>` : '';
-                return title + path + error;
+                return title + members + error;
             }).join('<br><br>')
             : '—']);
         if (info.last_error) rows.push(['最近错误', `<span class="org-error">${esc(info.last_error)}</span>`]);

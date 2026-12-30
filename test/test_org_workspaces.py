@@ -56,6 +56,7 @@ def test_sync_reasserts_git_settings(tmp_path, monkeypatch):
     results = org_ws.apply_workspaces(
         [{
             "key": "rd-shared", "name": "研发共享", "group_id": "g", "group_name": "研发",
+            "members": ["李四", "王五", ""],
             "git": {"remote_url": str(remote), "branch": "main", "username": "org",
                     "password": "dev-token", "sync_mode": "remote_wins"},
         }],
@@ -63,6 +64,7 @@ def test_sync_reasserts_git_settings(tmp_path, monkeypatch):
     )
     item = results[0]
     assert item["status"] == "ok", item
+    assert item["members"] == ["李四", "王五"]
     uuid = item["uuid"]
     meta = get_workspace_meta(uuid)
     meta["git_enabled"] = False

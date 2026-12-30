@@ -90,6 +90,11 @@ def apply_workspaces(
         password = str(git.get("password") or token)
         group_id = str(raw.get("group_id") or "")
         group_name = str(raw.get("group_name") or "")
+        raw_members = raw.get("members")
+        members = [
+            str(m).strip() for m in raw_members
+            if isinstance(m, str) and str(m).strip()
+        ] if isinstance(raw_members, list) else []
         memory_enabled = bool(raw.get("memory_enabled", True))
 
         entry = _find_managed(org_id, key) or {}
@@ -112,6 +117,7 @@ def apply_workspaces(
                 "org_workspace_key": key,
                 "org_group_id": group_id,
                 "org_group_name": group_name,
+                "org_members": members,
                 "org_managed": True,
                 "org_active": True,
                 "git_sync_mode": str(git.get("sync_mode") or "remote_wins"),
@@ -127,6 +133,7 @@ def apply_workspaces(
             "name": name,
             "group_id": group_id,
             "group_name": group_name,
+            "members": members,
             "directory": str(directory),
             "branch": branch,
             "remote_url": remote,
