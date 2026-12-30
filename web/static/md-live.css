@@ -1,0 +1,101 @@
+/* md-live.css —— 预览面板内嵌 Markdown 实时编辑器（md-live-editor.js）的桥接样式。
+   md-live/ 下是 Online-Markdown-Editor（Apache-2.0）的实时编辑内核，变量作用域在
+   .md-live-root 内；这里把宿主预览面板的尺寸与 cili 全局规则对齐。 */
+
+.preview-body.has-live {
+    padding: 0;
+    overflow: hidden;
+}
+
+.md-live-root {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+    min-height: 0;
+    /* 预览面板较窄：铺满宽度、字号与 .preview-md 一致 */
+    --doc-width: 100%;
+    --preview-font-size: 13px;
+    --font-ui: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Microsoft YaHei', sans-serif;
+    --font-doc: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Microsoft YaHei', sans-serif;
+    --font-mono: Consolas, 'Courier New', monospace;
+    --font-code: Consolas, 'Courier New', monospace;
+    --font-math: 'Times New Roman', serif;
+}
+
+.md-live-root .md-live-source {
+    display: none;
+}
+
+.md-live-root .live-scroll {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+}
+
+.md-live-root .live-doc {
+    max-width: none;
+    padding: 16px 18px 96px;
+}
+
+/* cili 全局规则（style.css）会渗入编辑器内部，这里纠正 */
+.md-live-root ul,
+.md-live-root ol {
+    list-style-position: outside;
+}
+
+.md-live-root textarea {
+    background: transparent;
+    border: 0;
+    color: var(--text-control);
+}
+
+.md-live-root .lv-code-input {
+    color: transparent;
+}
+
+/* 选区格式工具条（md-live-editor.js） */
+.md-live-root .md-live-selbar {
+    position: fixed;
+    z-index: 1000;
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    padding: 4px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    background: var(--surface);
+    box-shadow: var(--shadow-pop);
+    color: var(--text);
+    animation: md-live-selbar-in 0.12s ease-out;
+}
+
+.md-live-root .md-live-selbar[hidden] {
+    display: none;
+}
+
+@keyframes md-live-selbar-in {
+    from { opacity: 0; transform: translateY(-4px); }
+}
+
+.md-live-root .md-live-selbar button {
+    width: 30px;
+    height: 30px;
+    padding: 0;
+    display: inline-grid;
+    place-items: center;
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    box-shadow: none;
+    color: var(--text-control);
+    cursor: pointer;
+}
+
+.md-live-root .md-live-selbar button:hover {
+    background: var(--hover-strong);
+}
+
+.md-live-root .md-live-selbar button[aria-pressed="true"] {
+    background: var(--pressed);
+    color: var(--accent);
+}

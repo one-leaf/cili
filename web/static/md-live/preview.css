@@ -1,0 +1,870 @@
+/* ==========================================================================
+   Rendered Markdown preview
+   ========================================================================== */
+
+.preview-scroll {
+    position: relative;
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    overflow-x: hidden;
+}
+
+/* Width, fonts and line spacing come from the typography settings; code
+   (here, and in the source editor) uses the chosen code font */
+.markdown-preview {
+    --font-mono: var(--font-code);
+    max-width: var(--preview-width);
+    margin: 0 auto;
+    padding: 28px 44px 56px;
+    font-family: var(--font-doc);
+    font-size: var(--preview-font-size);
+    line-height: var(--doc-line-height);
+    color: var(--text-body);
+    overflow-wrap: break-word;
+    /* HTML in the document that borrows a fixed position from the
+       editor's own classes (class="toast") stays inside the document's
+       scroll view instead of covering the top bar (markdown.js takes
+       position: fixed out of style attributes) */
+    contain: layout;
+}
+
+.markdown-preview > :first-child {
+    margin-top: 0;
+}
+
+.markdown-preview > :last-child {
+    margin-bottom: 0;
+}
+
+.markdown-preview ::selection {
+    background: var(--selection);
+}
+
+/* --- Headings ------------------------------------------------------------ */
+/* .lv-h1 … .lv-h6: a heading being edited in live mode looks the same */
+
+.markdown-preview h1,
+.markdown-preview h2,
+.markdown-preview h3,
+.markdown-preview h4,
+.markdown-preview h5,
+.markdown-preview h6,
+.markdown-preview .lv-heading {
+    margin: 1.9em 0 0.75em;
+    font-weight: 600;
+    line-height: 1.3;
+    color: var(--text-strong);
+    scroll-margin-top: 16px;
+}
+
+.markdown-preview h1,
+.markdown-preview .lv-h1 {
+    margin: 1.2em 0 0.4em;
+    font-size: 2.2em;
+    line-height: 1.2;
+    letter-spacing: -0.02em;
+}
+
+.markdown-preview h2,
+.markdown-preview .lv-h2 {
+    padding-bottom: 0.45em;
+    border-bottom: 1px solid var(--rule);
+    font-size: 1.42em;
+    letter-spacing: -0.01em;
+}
+
+.markdown-preview h3, .markdown-preview .lv-h3 { font-size: 1.2em; }
+.markdown-preview h4, .markdown-preview .lv-h4 { font-size: 1.06em; }
+.markdown-preview h5, .markdown-preview .lv-h5 { font-size: 1em; }
+.markdown-preview h6, .markdown-preview .lv-h6 { font-size: 0.94em; color: var(--muted); }
+
+/* --- Blocks -------------------------------------------------------------- */
+
+.markdown-preview p,
+.markdown-preview ul,
+.markdown-preview ol,
+.markdown-preview dl,
+.markdown-preview blockquote,
+.markdown-preview .code-block,
+.markdown-preview .table-wrap,
+.markdown-preview .math-block {
+    margin: 0 0 1em;
+}
+
+.markdown-preview strong {
+    font-weight: 600;
+    color: var(--text-strong);
+}
+
+.markdown-preview a {
+    color: var(--link);
+    text-decoration: underline;
+    text-decoration-thickness: 1px;
+    text-decoration-color: color-mix(in oklab, var(--link) 40%, transparent);
+    text-underline-offset: 3px;
+    transition: color 0.15s ease, text-decoration-color 0.15s ease;
+}
+
+.markdown-preview a:hover {
+    color: var(--link-hover);
+    text-decoration-color: currentColor;
+}
+
+/* <a> without an address (an anchor, or one whose javascript: address was
+   taken out) is plain text */
+.markdown-preview a:not([href]) {
+    color: inherit;
+    text-decoration: none;
+}
+
+.markdown-preview mark {
+    padding: 1px 4px;
+    border-radius: 4px;
+    background: var(--mark-bg);
+    color: var(--mark-fg);
+}
+
+.markdown-preview hr {
+    height: 6px;
+    margin: 28px 0;
+    border: 0;
+    background-image: radial-gradient(var(--dot) 1.2px, transparent 1.7px);
+    background-size: 10px 6px;
+    background-position: center;
+}
+
+.markdown-preview img {
+    max-width: 100%;
+    height: auto;
+    border-radius: var(--radius);
+}
+
+/* --- Lists --------------------------------------------------------------- */
+
+.markdown-preview ul,
+.markdown-preview ol {
+    padding-left: 22px;
+}
+
+.markdown-preview ul { list-style-type: disc; }
+.markdown-preview ol { list-style-type: decimal; }
+.markdown-preview ul ul { list-style-type: circle; }
+.markdown-preview ul ul ul { list-style-type: square; }
+.markdown-preview ol ol { list-style-type: lower-alpha; }
+.markdown-preview ol ol ol { list-style-type: lower-roman; }
+
+.markdown-preview li {
+    margin: 0.15em 0;
+}
+
+.markdown-preview li::marker {
+    color: var(--marker);
+}
+
+.markdown-preview li > ul,
+.markdown-preview li > ol {
+    margin: 0.15em 0 0;
+}
+
+.markdown-preview .task-list-item {
+    list-style: none;
+    margin-left: -22px;
+}
+
+.markdown-preview .task-list-item > ul,
+.markdown-preview .task-list-item > ol {
+    margin-left: 28px;
+}
+
+.markdown-preview .task-check {
+    appearance: none;
+    -webkit-appearance: none;
+    width: 18px;
+    height: 18px;
+    margin: 0 10px 0 0;
+    vertical-align: -3px;
+    border: 1.5px solid var(--border-strong);
+    border-radius: 5px;
+    background: var(--surface);
+    opacity: 1;
+}
+
+.markdown-preview .task-check:checked {
+    border-color: var(--ink);
+    background: var(--ink) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='white' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m5 12 5 5 9-10'/%3E%3C/svg%3E") center / 12px no-repeat;
+}
+
+:root[data-theme="dark"] .markdown-preview .task-check:checked {
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%230E1213' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m5 12 5 5 9-10'/%3E%3C/svg%3E");
+}
+
+.markdown-preview .task-list-item.is-done {
+    color: var(--muted-2);
+    text-decoration: line-through;
+    text-decoration-color: var(--dot);
+}
+
+/* --- Blockquote ---------------------------------------------------------- */
+/* .lv-quote: a quote being edited in live mode */
+
+.markdown-preview blockquote,
+.markdown-preview .lv-quote {
+    position: relative;
+    padding: 14px 18px 14px 50px;
+    border-radius: 14px;
+    background: var(--surface-muted);
+    color: var(--text-soft);
+}
+
+.markdown-preview blockquote::before,
+.markdown-preview .lv-quote::before {
+    content: "";
+    position: absolute;
+    left: 18px;
+    top: calc(14px + (1.85em - 20px) / 2);
+    width: 20px;
+    height: 20px;
+    background: var(--accent);
+    -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M7 7h4v4c0 3-1.5 5-4 6'/%3E%3Cpath d='M14 7h4v4c0 3-1.5 5-4 6'/%3E%3C/svg%3E") center / contain no-repeat;
+    mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M7 7h4v4c0 3-1.5 5-4 6'/%3E%3Cpath d='M14 7h4v4c0 3-1.5 5-4 6'/%3E%3C/svg%3E") center / contain no-repeat;
+}
+
+.markdown-preview blockquote > :last-child {
+    margin-bottom: 0;
+}
+
+.markdown-preview blockquote blockquote {
+    margin-top: 0.6em;
+    background: var(--surface);
+}
+
+/* --- Inline code --------------------------------------------------------- */
+
+.markdown-preview code {
+    padding: 2px 6px;
+    margin: 0 1px;
+    border-radius: 6px;
+    background: var(--inline-code-bg);
+    color: var(--warm);
+    font-family: var(--font-mono);
+    font-size: 0.86em;
+}
+
+/* --- Code blocks --------------------------------------------------------- */
+
+.markdown-preview .code-block {
+    overflow: hidden;
+    border: 1px solid var(--code-border);
+    border-radius: 14px;
+    background: var(--code-bg);
+}
+
+.code-block-head {
+    height: 40px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 6px 0 16px;
+    border-bottom: 1px solid var(--code-head-border);
+    font-size: 12.5px;
+    line-height: 1;
+    color: var(--muted);
+}
+
+.code-lang {
+    font-family: var(--font-mono);
+}
+
+.code-copy {
+    height: 32px;
+    padding: 0 10px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: var(--text-soft);
+    font-size: 12.5px;
+}
+
+.code-copy:hover {
+    background: var(--hover);
+}
+
+.code-copy.is-copied {
+    color: var(--accent);
+}
+
+.code-block-body {
+    display: flex;
+    padding: 12px 0;
+    font-family: var(--font-mono);
+    font-size: 0.87em;
+    line-height: 24px;
+}
+
+.code-block-body .line-numbers {
+    flex: none;
+    min-width: 44px;
+    padding: 0 14px 0 10px;
+    text-align: right;
+    color: var(--faint);
+    white-space: pre;
+    user-select: none;
+}
+
+.code-block-body pre {
+    flex: 1;
+    min-width: 0;
+    margin: 0;
+    padding: 0 16px 0 0;
+    overflow-x: auto;
+    font: inherit;
+    color: var(--text-control);
+}
+
+.markdown-preview pre code {
+    display: block;
+    padding: 0;
+    margin: 0;
+    border-radius: 0;
+    background: transparent;
+    color: inherit;
+    font-size: inherit;
+}
+
+/* highlight.js theme, matched to the design palette */
+.hljs-comment,
+.hljs-quote {
+    color: var(--muted);
+    font-style: italic;
+}
+
+.hljs-keyword,
+.hljs-selector-tag,
+.hljs-literal,
+.hljs-doctag,
+.hljs-name,
+.hljs-meta .hljs-keyword {
+    color: var(--accent);
+}
+
+.hljs-string,
+.hljs-regexp,
+.hljs-addition,
+.hljs-meta .hljs-string,
+.hljs-template-tag,
+.hljs-template-variable {
+    color: var(--warm);
+}
+
+.hljs-number,
+.hljs-symbol,
+.hljs-bullet,
+.hljs-variable.constant_,
+.hljs-attr,
+.hljs-attribute {
+    color: var(--number);
+}
+
+.hljs-title,
+.hljs-title.function_,
+.hljs-title.class_,
+.hljs-section,
+.hljs-type,
+.hljs-built_in {
+    font-weight: 500;
+    color: var(--text-strong);
+}
+
+.hljs-meta,
+.hljs-selector-class,
+.hljs-selector-id,
+.hljs-property {
+    color: var(--link);
+}
+
+.hljs-deletion {
+    color: var(--danger);
+}
+
+.hljs-emphasis {
+    font-style: italic;
+}
+
+.hljs-strong {
+    font-weight: 600;
+}
+
+/* --- HTML blocks (html-frames.js) ---------------------------------------- */
+/* A sandboxed frame; zoom and full screen bottom right, and a grip in the
+   corner that sets the height by hand */
+
+.markdown-preview .html-block {
+    position: relative;
+    margin: 0 0 1em;
+    overflow: hidden;
+    border: 1px solid var(--code-border);
+    border-radius: 14px;
+    background: var(--surface);
+    cursor: default;
+}
+
+.html-view {
+    height: 160px;
+}
+
+.html-frame {
+    display: block;
+    width: 100%;
+    height: 100%;
+    border: 0;
+    background: transparent;
+}
+
+/* Dragging the grip: the frame mustn't take the pointer */
+.html-block.is-resizing {
+    user-select: none;
+    -webkit-user-select: none;
+}
+
+.html-block.is-resizing .html-frame {
+    pointer-events: none;
+}
+
+.html-tools {
+    position: absolute;
+    right: 10px;
+    bottom: 10px;
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    padding: 3px;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    background: var(--surface);
+    box-shadow: var(--shadow-segment);
+    font-family: var(--font-ui);
+    font-size: 12px;
+    line-height: 1;
+    color: var(--text-control);
+}
+
+.html-tool,
+.html-zoom {
+    height: 28px;
+    flex: none;
+    padding: 0;
+    display: inline-grid;
+    place-items: center;
+    border: 0;
+    border-radius: 7px;
+    background: transparent;
+    color: inherit;
+}
+
+.html-tool {
+    width: 28px;
+}
+
+.html-zoom {
+    min-width: 40px;
+    padding: 0 2px;
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
+}
+
+.html-tool:hover,
+.html-zoom:hover {
+    background: var(--hover-strong);
+}
+
+.html-tool[aria-disabled="true"] {
+    background: transparent;
+    color: var(--faint);
+    cursor: default;
+}
+
+.html-sep {
+    width: 1px;
+    height: 18px;
+    flex: none;
+    margin: 0 3px;
+    background: var(--border);
+}
+
+.html-grip {
+    position: absolute;
+    right: 3px;
+    bottom: 3px;
+    width: 12px;
+    height: 12px;
+    border-right: 2px solid var(--dot);
+    border-bottom: 2px solid var(--dot);
+    border-radius: 0 0 4px 0;
+    cursor: ns-resize;
+    touch-action: none;
+}
+
+.html-grip::before {
+    content: "";
+    position: absolute;
+    inset: -2px -3px -3px -2px;
+}
+
+/* (the box's round corner would cut an outline off) */
+.html-grip:focus-visible {
+    outline: none;
+    border-color: var(--accent);
+}
+
+.html-grip:focus-visible::before {
+    border-radius: 3px 3px 6px 3px;
+    background: var(--accent-soft-strong);
+}
+
+/* Its code being edited (live mode), the frame waits there, hidden */
+.markdown-preview .html-block.is-parked {
+    display: none;
+}
+
+/* Numbers of the annotations inside (the frame's text can't be marked) */
+.html-marks {
+    position: absolute;
+    top: 8px;
+    left: 8px;
+    display: flex;
+    gap: 4px;
+    pointer-events: none;
+}
+
+.html-marks:empty {
+    display: none;
+}
+
+.markdown-preview .html-marks .ann-mark {
+    margin: 0;
+    vertical-align: baseline;
+    pointer-events: auto;
+}
+
+/* Full screen; where the browser has none (an iPhone) the frame covers
+   the window instead, with a close button */
+.markdown-preview .html-block.is-fullscreen {
+    margin: 0;
+    border: 0;
+    border-radius: 0;
+}
+
+.html-block.is-fullscreen .html-view {
+    height: 100% !important;
+}
+
+.html-edit {
+    display: contents;
+}
+
+.html-block.is-fullscreen .html-grip,
+.html-block.is-fullscreen .html-edit {
+    display: none;
+}
+
+.markdown-preview .html-block.is-expanded {
+    position: fixed;
+    inset: 0;
+    z-index: 90;
+}
+
+.html-close {
+    position: absolute;
+    top: 10px;
+    right: 10px;
+    width: 36px;
+    height: 36px;
+    padding: 0;
+    display: none;
+    place-items: center;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    background: var(--surface);
+    box-shadow: var(--shadow-segment);
+    color: var(--text-control);
+}
+
+.html-block.is-expanded .html-close {
+    display: grid;
+}
+
+@media (pointer: coarse) {
+    .html-tool {
+        width: 36px;
+    }
+
+    .html-tool,
+    .html-zoom {
+        height: 36px;
+    }
+
+    .html-grip::before {
+        inset: -8px -3px -3px -8px;
+    }
+}
+
+/* --- Tables -------------------------------------------------------------- */
+
+.markdown-preview .table-wrap {
+    overflow-x: auto;
+    border: 1px solid var(--code-border);
+    border-radius: var(--radius);
+}
+
+.markdown-preview table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 0.94em;
+}
+
+.markdown-preview th,
+.markdown-preview td {
+    padding: 10px 16px;
+    text-align: left;
+    border-bottom: 1px solid var(--code-border);
+}
+
+.markdown-preview th[align="center"],
+.markdown-preview td[align="center"] {
+    text-align: center;
+}
+
+.markdown-preview th[align="right"],
+.markdown-preview td[align="right"] {
+    text-align: right;
+}
+
+.markdown-preview th + th,
+.markdown-preview td + td {
+    border-left: 1px solid var(--code-border);
+}
+
+.markdown-preview thead tr {
+    background: var(--surface-muted);
+}
+
+.markdown-preview th {
+    font-weight: 600;
+    color: var(--text-strong);
+    /* Short CJK headers would otherwise break one character per line */
+    white-space: nowrap;
+}
+
+.markdown-preview tbody tr:last-child td {
+    border-bottom: 0;
+}
+
+/* --- Table of contents --------------------------------------------------- */
+
+.markdown-preview .toc {
+    margin: 0 0 28px;
+    padding: 14px 18px 12px;
+    border: 1px solid var(--border-soft);
+    border-radius: var(--radius-md);
+    background: var(--surface-muted);
+}
+
+.toc-title {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 4px;
+    font-size: 13px;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    line-height: 1.6;
+    color: var(--muted);
+}
+
+.markdown-preview .toc ul {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    font-size: 0.94em;
+    line-height: 1.95;
+}
+
+.markdown-preview .toc ul ul {
+    padding-left: 18px;
+    font-size: 1em;
+}
+
+.markdown-preview .toc li {
+    margin: 0;
+}
+
+.markdown-preview .toc > ul > li > a {
+    font-weight: 500;
+}
+
+.markdown-preview .toc a {
+    position: relative;
+    color: var(--text-body);
+    text-decoration: none;
+}
+
+.markdown-preview .toc a:hover {
+    color: var(--link-hover);
+}
+
+.markdown-preview .toc a.is-active::before {
+    content: "";
+    position: absolute;
+    left: -14px;
+    top: 50%;
+    width: 6px;
+    height: 6px;
+    margin-top: -3px;
+    border-radius: 50%;
+    background: var(--accent);
+}
+
+/* --- Math (KaTeX) -------------------------------------------------------- */
+
+/* TeX source, shown until KaTeX has loaded */
+.math-pending {
+    font-family: var(--font-mono);
+    font-size: 0.88em;
+    color: var(--muted);
+}
+
+.math-pending.is-display {
+    display: block;
+    padding: 18px 0;
+    margin: 0.5em 0;
+    text-align: center;
+    white-space: pre-wrap;
+}
+
+.katex-display {
+    position: relative;
+    overflow-x: auto;
+    overflow-y: hidden;
+    padding: 18px 0;
+    margin: 0.5em 0;
+    text-align: center;
+}
+
+.katex {
+    font-size: 1.3em !important;
+    color: var(--text-strong);
+}
+
+.katex-display .katex {
+    font-size: 1.4em !important;
+}
+
+.katex-display > .katex {
+    display: block;
+    text-align: center;
+    white-space: nowrap;
+}
+
+.katex .base {
+    display: inline-block;
+}
+
+.katex:not(.katex-display) {
+    margin: 0 0.1em;
+}
+
+.katex-error {
+    display: inline-block;
+    padding: 10px;
+    border: 1px solid var(--danger);
+    border-radius: var(--radius-sm);
+    background: color-mix(in oklab, var(--danger) 8%, transparent);
+    color: var(--danger) !important;
+    font-size: 1em !important;
+}
+
+/* --- Small screens ------------------------------------------------------- */
+
+@media (max-width: 860px) {
+    .markdown-preview {
+        padding: 20px 18px 36px;
+    }
+}
+
+/* --- Annotations -------------------------------------------------------------- */
+/* Annotated passages (CSS Custom Highlight API, from annotate.js): a tint
+   and a line under them; the current one stronger. A number goes before
+   each passage. The line is just under the tint, like the canvas's 2px
+   border: the document fonts reach 0.24–0.27em under the baseline.
+   Headings have no room there (their line is about as tall as the text,
+   an h1's even a little shorter, and a live block cuts off what is
+   outside it), so their line is at the tint's bottom edge. The line goes
+   on under descenders (a solid line, like the border). html-frames.js
+   tints the text in HTML blocks the same way. */
+
+::highlight(mde-ann) {
+    background-color: var(--accent-soft);
+    text-decoration: underline 2px var(--accent-mid);
+    text-decoration-skip-ink: none;
+    text-underline-offset: 0.26em;
+}
+
+::highlight(mde-ann-current) {
+    background-color: var(--accent-soft-strong);
+    text-decoration: underline 2px var(--accent);
+    text-decoration-skip-ink: none;
+    text-underline-offset: 0.26em;
+}
+
+.markdown-preview :is(h1, h2, h3, h4, h5, h6, .lv-heading)::highlight(mde-ann),
+.markdown-preview :is(h1, h2, h3, h4, h5, h6, .lv-heading)::highlight(mde-ann-current) {
+    text-underline-offset: calc(0.22em - 2px);
+}
+
+/* A formula a passage reaches into: its text is KaTeX's hidden MathML, so
+   all of it is marked (a formula on a line of its own: its whole box) */
+.markdown-preview .katex.ann-math {
+    border-radius: 3px;
+    background-color: var(--accent-soft);
+    border-bottom: 2px solid var(--accent-mid);
+}
+
+.markdown-preview .katex-display.ann-math {
+    border-radius: 8px;
+    background-color: var(--accent-soft);
+    box-shadow: inset 0 -2px var(--accent-mid);
+}
+
+.markdown-preview .ann-math.ann-math-current {
+    background-color: var(--accent-soft-strong);
+    border-bottom-color: var(--accent);
+}
+
+.markdown-preview .katex-display.ann-math.ann-math-current {
+    box-shadow: inset 0 -2px var(--accent);
+}
+
+/* The number of a passage that starts in such a formula */
+.markdown-preview .katex-display .ann-mark.is-corner {
+    position: absolute;
+    top: 8px;
+    left: 8px;
+    margin: 0;
+    vertical-align: baseline;
+}
+
+.markdown-preview .ann-mark {
+    margin-right: 3px;
+    vertical-align: 0.45em;
+    cursor: pointer;
+    user-select: none;
+    -webkit-user-select: none;
+}
+
+.markdown-preview .ann-mark.is-current {
+    box-shadow: 0 0 0 2px var(--accent-ring);
+}

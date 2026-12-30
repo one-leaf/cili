@@ -2948,6 +2948,17 @@ html:not([data-theme="dark"]) .message.thinking {
     text-overflow: ellipsis;
 }
 
+.input-chip.is-previewable,
+.user-attachment.is-previewable {
+    cursor: pointer;
+}
+
+.input-chip.is-previewable:hover,
+.user-attachment.is-previewable:hover {
+    border-color: var(--primary-color);
+    color: var(--text-color);
+}
+
 .input-chip-remove {
     border: none;
     background: transparent;

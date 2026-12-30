@@ -81,6 +81,10 @@ const FileTree = (() => {
             dirty: false,
             baselineMtimeNs: null,   // 进入编辑时从预览拿到的 mtime_ns（字符串）
             baselineSize: null,      // 进入编辑时的 size
+            live: null,              // Markdown 实时编辑器控制器（md-live-editor.js）
+            lastContext: null,       // 关闭预览时保留的最后上下文（关闭预览不自动移除附件）
+            lastContextWs: null,     // lastContext 所属工作区 uuid
+            contextWs: null,         // 当前预览内容所属工作区 uuid
         },
     };
 
@@ -855,6 +859,12 @@ const FileTree = (() => {
                 reloadPreview({ preserveScroll: true });
             }
         }
+        if (state.preview.lastContext && state.preview.lastContext.path) {
+            const mapped = map(state.preview.lastContext.path);
+            if (mapped !== state.preview.lastContext.path) {
+                state.preview.lastContext = { ...state.preview.lastContext, path: mapped };
+            }
+        }
         restoreExpansion();
         scheduleSaveTreeState();
     }
@@ -870,6 +880,11 @@ const FileTree = (() => {
         if (state.preview.path && inside(state.preview.path)) {
             state.preview.path = null;
             closePreview();
+        }
+        if (state.preview.lastContext && inside(state.preview.lastContext.path)) {
+            state.preview.lastContext = null;
+            state.preview.lastContextWs = null;
+            notifyEditorContextChanged();
         }
         scheduleSaveTreeState();
     }
@@ -998,6 +1013,21 @@ const FileTree = (() => {
         input.click();
     }
 
+    // 文件树右键「添加到对话」：把当前文件加入输入区附件 chip（与「+ → 添加文件」同一套流程）
+    function addFileToConversation(path) {
+        const rel = normalizePath(path);
+        if (!rel) return;
+        if (typeof attachFilePath === 'function') {
+            attachFilePath(rel);
+        } else if (typeof pendingAttachments !== 'undefined') {
+            if (!pendingAttachments.some((a) => a.path === rel)) {
+                pendingAttachments.push({ path: rel, name: basename(rel), media_type: '' });
+            }
+            if (typeof renderComposerAttachments === 'function') renderComposerAttachments();
+            if (typeof updateComposerButtons === 'function') updateComposerButtons();
+        }
+    }
+
     function showContextMenu(x, y, item) {
         closeContextMenu();
         const menu = document.createElement('div');
@@ -1005,10 +1035,11 @@ const FileTree = (() => {
 
         const entries = item.is_file
             ? [
-                ['下载', () => window.open(fileUrl(item.path), '_blank', 'noopener')],
-                ['-', null],
                 ['在文件资源管理器中显示', () => openInExplorer(item.path)],
                 ['复制相对路径', () => copyPath(item.path)],
+                ['-', null],
+                ['添加到对话', () => addFileToConversation(item.path)],
+                ['下载', () => window.open(fileUrl(item.path), '_blank', 'noopener')],
                 ['-', null],
                 ['重命名', () => renameEntry(item.path)],
                 ['删除', () => deleteEntry(item.path, false)],
@@ -1099,6 +1130,16 @@ const FileTree = (() => {
     function closePreview() {
         if (!state.preview.open) return;
         if (state.preview.editing && state.preview.dirty && !confirmDiscard()) return;
+        // 关闭预览不自动移除附件：保留最后一次选区上下文供输入区 chip 继续引用
+        // （仅打开预览、没有选区时不产生附件）
+        const wsUuid = state.ws?.uuid || null;
+        if (state.preview.contextWs === wsUuid) {
+            const closedCtx = getEditorContext();
+            if (closedCtx && closedCtx.selection) {
+                state.preview.lastContext = closedCtx;
+                state.preview.lastContextWs = wsUuid;
+            }
+        }
         exitEditingState();
         state.preview.open = false;
         state.preview.requestToken += 1;
@@ -1137,6 +1178,7 @@ const FileTree = (() => {
             state.preview.truncated = false;
         }
         state.preview.path = clean;
+        state.preview.contextWs = state.ws?.uuid || null;
         state.preview.mtime = item?.modified ?? null;
         state.preview.requestToken += 1;
         if (changed && !opts.restore) state.preview.scrollTop = 0;
@@ -1335,6 +1377,24 @@ const FileTree = (() => {
     }
 
     function renderTextData(data, path) {
+        // 实时编辑中：自动刷新保留编辑器实例，只同步磁盘内容
+        if (state.preview.editing && state.preview.live && data.kind !== 'binary' && !data.truncated) {
+            const meta = [
+                path,
+                formatSize(data.size ?? 0),
+                String(data.encoding || 'utf-8').toUpperCase(),
+            ];
+            el.previewPath.textContent = meta.join(' · ');
+            const normalized = String(data.content ?? '').replace(/\r\n?/g, '\n');
+            if (normalized !== state.preview.live.getValue()) {
+                if (state.preview.dirty) showExternalChangeHint();
+                else state.preview.live.setValue(normalized);
+            }
+            updateEditButtons();
+            restorePreviewScroll();
+            return;
+        }
+
         clearPreviewBody();
         el.body.classList.remove('media');
 
@@ -1366,7 +1426,12 @@ const FileTree = (() => {
         if (!data.content) {
             if (state.preview.editing) {
                 // 编辑态下文件变空：保持可编辑
-                if (!mountCodeView('', path, { editable: true })) exitEditingState();
+                if (canLiveEdit()) {
+                    el.body.classList.add('has-live');
+                    mountLiveEditor();
+                } else if (!mountCodeView('', path, { editable: true })) {
+                    exitEditingState();
+                }
                 updateEditButtons();
                 restorePreviewScroll();
                 return;
@@ -1475,8 +1540,17 @@ const FileTree = (() => {
         if (el && el.body) el.body.classList.remove('has-code');
     }
 
+    function destroyLiveEditor() {
+        if (state.preview.live) {
+            try { state.preview.live.destroy(); } catch (e) { /* ignore */ }
+            state.preview.live = null;
+        }
+        if (el && el.body) el.body.classList.remove('has-live');
+    }
+
     function clearPreviewBody() {
         destroyCodeView();
+        destroyLiveEditor();
         if (el && el.body) el.body.textContent = '';
     }
 
@@ -1581,6 +1655,7 @@ const FileTree = (() => {
     function exitEditingState() {
         state.preview.editing = false;
         state.preview.dirty = false;
+        destroyLiveEditor();
         clearExternalChangeHint();
         updateEditButtons();
     }
@@ -1608,9 +1683,34 @@ const FileTree = (() => {
         return p === path || p.startsWith(path + '/');
     }
 
+    function canLiveEdit() {
+        return categoryOf(state.preview.path || '') === 'markdown'
+            && window.CiliMdLive && window.MDE && window.MDE.createLive
+            && extOf(basename(state.preview.path || '')) !== 'mmd';
+    }
+
+    function mountLiveEditor() {
+        const baseDir = state.preview.path.split('/').slice(0, -1).join('/');
+        state.preview.live = window.CiliMdLive.create({
+            container: el.body,
+            content: state.preview.content ?? '',
+            workspace: state.ws?.uuid || '',
+            baseDir,
+            onChange: markDirty,
+            onToast: toast,
+            onScroll: () => {
+                if (!state.preview.live) return;
+                state.preview.scrollTop = state.preview.live.getScrollTop();
+                clearTimeout(previewScrollTimer);
+                previewScrollTimer = setTimeout(savePreviewState, 300);
+            },
+        });
+    }
+
     function startEditing() {
         if (state.preview.editing || !canEditCurrent()) return;
-        if (!window.CiliCodeMirror) {
+        const live = canLiveEdit();
+        if (!live && !window.CiliCodeMirror) {
             toast('代码编辑器未加载，无法编辑');
             return;
         }
@@ -1620,8 +1720,17 @@ const FileTree = (() => {
         state.preview.baselineMtimeNs = state.preview.mtimeNs;
         state.preview.baselineSize = state.preview.size;
         destroyCodeView();
+        destroyLiveEditor();
         el.body.textContent = '';
         el.body.classList.remove('media', 'pdf');
+        if (live) {
+            el.body.classList.add('has-live');
+            mountLiveEditor();
+            el.wrapBtn.hidden = true;
+            updateEditButtons();
+            if (state.preview.live) state.preview.live.focus();
+            return;
+        }
         mountCodeView(state.preview.content ?? '', state.preview.path, { editable: true });
         el.wrapBtn.hidden = false;
         el.wrapBtn.classList.toggle('active', state.preview.wrap);
@@ -1632,6 +1741,7 @@ const FileTree = (() => {
     function cancelEditing() {
         if (!state.preview.editing) return;
         if (state.preview.dirty && !window.confirm('放弃未保存的修改？')) return;
+        if (state.preview.live) state.preview.scrollTop = state.preview.live.getScrollTop();
         exitEditingState();
         renderPreviewBody();
     }
@@ -1647,6 +1757,7 @@ const FileTree = (() => {
         state.preview.truncated = false;
         state.preview.dirty = false;
         clearExternalChangeHint();
+        if (state.preview.live && content != null) state.preview.live.setBaseline(content);
         updateEditButtons();
     }
 
@@ -1657,9 +1768,16 @@ const FileTree = (() => {
         return null;
     }
 
+    function currentEditingContent() {
+        if (state.preview.live) return state.preview.live.getValue();
+        if (state.preview.editor) return state.preview.editor.state.doc.toString();
+        return null;
+    }
+
     async function saveEditing() {
-        if (!state.preview.editing || !state.ws || !state.preview.editor) return;
-        const content = state.preview.editor.state.doc.toString();
+        if (!state.preview.editing || !state.ws) return;
+        const content = currentEditingContent();
+        if (content === null) return;
         const body = {
             workspace_uuid: state.ws.uuid,
             path: state.preview.path,
@@ -1746,7 +1864,8 @@ const FileTree = (() => {
         const target = state.preview.scrollTop || 0;
         requestAnimationFrame(() => {
             if (!el || !state.preview.open) return;
-            if (state.preview.editor) state.preview.editor.scrollDOM.scrollTop = target;
+            if (state.preview.live) state.preview.live.setScrollTop(target);
+            else if (state.preview.editor) state.preview.editor.scrollDOM.scrollTop = target;
             else el.body.scrollTop = target;
         });
     }
@@ -1765,9 +1884,11 @@ const FileTree = (() => {
         }
         clearExternalChangeHint();
         if (opts.preserveScroll !== false) {
-            state.preview.scrollTop = state.preview.editor
-                ? state.preview.editor.scrollDOM.scrollTop
-                : el.body.scrollTop;
+            state.preview.scrollTop = state.preview.live
+                ? state.preview.live.getScrollTop()
+                : state.preview.editor
+                    ? state.preview.editor.scrollDOM.scrollTop
+                    : el.body.scrollTop;
         }
         const cat = categoryOf(state.preview.path);
         if (cat === 'image' || cat === 'pdf' || cat === 'audio' || cat === 'video' || cat === 'html') {
@@ -1779,6 +1900,7 @@ const FileTree = (() => {
     }
 
     function toggleWrap() {
+        if (state.preview.live) return;
         state.preview.wrap = !state.preview.wrap;
         el.wrapBtn.classList.toggle('active', state.preview.wrap);
         const CM = window.CiliCodeMirror;
@@ -2028,9 +2150,14 @@ const FileTree = (() => {
             el.searchBtn.setAttribute('aria-pressed', 'false');
         }
 
+        const hadRetainedContext = !!state.preview.lastContext;
+        state.preview.lastContext = null;
+        state.preview.lastContextWs = null;
         if (state.preview.open && !first) {
             closePreview();
             if (!state.preview.open) state.preview.path = null;
+        } else if (hadRetainedContext) {
+            notifyEditorContextChanged();
         }
 
         updateSectionState();
@@ -2236,6 +2363,7 @@ const FileTree = (() => {
                 event.preventDefault();
                 saveEditing();
             } else if (event.key === 'Escape') {
+                if (state.preview.live && state.preview.live.containsFocus()) return;
                 event.preventDefault();
                 cancelEditing();
             }
@@ -2281,7 +2409,14 @@ const FileTree = (() => {
 
     // 供聊天发送时采集"当前文件 + 选区"（1-based 行；单独光标不采集）
     function getEditorContext() {
-        if (!state.preview.open || !state.preview.path) return null;
+        if (!state.preview.open || !state.preview.path) {
+            // 关闭预览后保留最后上下文（同一工作区内），直到用户移除或发送
+            const uuid = state.ws?.uuid || null;
+            if (state.preview.lastContext && state.preview.lastContextWs === uuid) {
+                return state.preview.lastContext;
+            }
+            return null;
+        }
         let selection = null;
         const editor = state.preview.editor;
         if (editor && window.CiliCodeMirror) {

@@ -148,6 +148,20 @@ function stopToolStreaming(toolUseId) {
 }
 
 
+// 工作区内相对路径才可在预览面板打开（绝对路径 / UNC 不走工作区预览）
+function _isWorkspaceRelativePath(path) {
+    const p = String(path || '');
+    if (!p) return false;
+    return !/^[A-Za-z]:[\\/]/.test(p) && !p.startsWith('/') && !p.startsWith('\\\\');
+}
+
+function _openAttachmentPreview(path) {
+    if (!_isWorkspaceRelativePath(path)) return;
+    if (window.FileTree && typeof window.FileTree.openPreview === 'function') {
+        window.FileTree.openPreview(path);
+    }
+}
+
 // 输入框底部左侧：附件 chip（预览选区 + Ctrl+V 上传文件）
 function renderComposerAttachments() {
     _syncEditorChipWorkspace();
@@ -160,19 +174,24 @@ function renderComposerAttachments() {
         ? window.FileTree.getEditorContext()
         : null;
     _editorContextChip.ctx = ctx;
-    if (ctx && !(_editorContextChip.suppressedKey && _editorContextChip.suppressedKey === _editorContextKey(ctx))) {
+    // 仅选中文本才自动附带编辑器上下文；仅打开预览不自动添加附件
+    const editorVisible = !!(ctx && ctx.selection) && !(_editorContextChip.suppressedKey
+        && _editorContextChip.suppressedKey === _editorContextKey(ctx));
+    if (editorVisible) {
         const sel = ctx.selection;
         items.push({
             kind: 'editor',
+            path: ctx.path,
             label: sel ? `@${ctx.path}:${sel.startLine}-${sel.endLine}` : `@${ctx.path}`,
             title: sel ? `${ctx.path}:${sel.startLine}-${sel.endLine}` : ctx.path,
         });
     }
     pendingAttachments.forEach((att, idx) => {
-        if (ctx && att.path === ctx.path) return;
+        if (editorVisible && att.path === ctx.path) return;
         // 粘贴文本用「粘贴的内容 · 4.9 KB · 128 行」，普通附件用 @文件名，技能用「技能：中文名」
         items.push({
             kind: 'file', idx,
+            path: att.path || '',
             label: att.label || `@${att.name}`,
             title: att.path || att.skill || '',
         });
@@ -193,6 +212,11 @@ function renderComposerAttachments() {
         text.className = 'input-chip-text';
         text.textContent = item.label;
         text.title = item.title;
+        if (_isWorkspaceRelativePath(item.path)) {
+            chip.classList.add('is-previewable');
+            text.title = `${item.title}（点击预览）`;
+            text.addEventListener('click', () => _openAttachmentPreview(item.path));
+        }
         const remove = document.createElement('button');
         remove.type = 'button';
         remove.className = 'input-chip-remove';
@@ -259,14 +283,14 @@ function _editorContextKey(ctx) {
 function suppressEditorContextChip() {
     if (!(window.FileTree && typeof window.FileTree.getEditorContext === 'function')) return;
     const ctx = window.FileTree.getEditorContext();
-    if (ctx) _suppressEditorContext(_editorContextKey(ctx));
+    if (ctx && ctx.selection) _suppressEditorContext(_editorContextKey(ctx));
 }
 
 function getActiveEditorContext() {
     if (!(window.FileTree && typeof window.FileTree.getEditorContext === 'function')) return null;
     _syncEditorChipWorkspace();
     const ctx = window.FileTree.getEditorContext();
-    if (!ctx) return null;
+    if (!ctx || !ctx.selection) return null;
     if (_editorContextChip.suppressedKey && _editorContextChip.suppressedKey === _editorContextKey(ctx)) {
         return null;
     }
@@ -420,6 +444,11 @@ function _renderUserAttachmentChips(container, attachments) {
         }
         chip.textContent = label;
         chip.title = path;
+        if (_isWorkspaceRelativePath(path)) {
+            chip.classList.add('is-previewable');
+            chip.title = `${path}（点击预览）`;
+            chip.addEventListener('click', () => _openAttachmentPreview(path));
+        }
         row.appendChild(chip);
     });
     // 附件 chip 在正文下方（与消息块顺序一致：正文在前、附件在后）
