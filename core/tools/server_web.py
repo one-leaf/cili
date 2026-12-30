@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import ipaddress
 import logging
+import re
 from dataclasses import dataclass, field, replace
 from typing import Any, Callable
 from urllib.parse import urlparse
@@ -155,6 +156,48 @@ def _is_capability_missing(text: str) -> bool:
         any(hint in lowered for hint in _CAPABILITY_TOOL_HINTS)
         and any(neg in lowered for neg in _CAPABILITY_NEGATIVE)
     )
+
+
+# 主请求 400 里指向具体工具索引的写法：Anthropic / litellm JSON / 校验器
+_TOOL_INDEX_PATTERNS = (
+    re.compile(r"tools\[(\d+)\]"),
+    re.compile(r"\btools\.(\d+)\b"),
+)
+
+
+def classify_rejected_server_tool(exc: BaseException, tool_schemas=None) -> str | None:
+    """主请求 400 是否由服务端联网工具引起；是则返回工具名（web_search / web_fetch）。
+
+    两类证据（都只在 HTTP 400 时生效）：
+    - 错误按索引点名工具（``tools[18].type``）：索引映射回实际下发的 ``tool_schemas``，
+      命中服务端联网工具即认定。典型场景：网关把普通 function 工具 ``web_search``
+      误改写成内置 ``web_search_preview``，上游拒绝。
+    - 错误文本按能力缺失判定（``_is_capability_missing``）且提到某个服务端工具名。
+    """
+    response = getattr(exc, "response", None)
+    status = getattr(response, "status_code", None)
+    if isinstance(status, int) and status != 400:
+        return None
+    text = _exception_text(exc)
+    lowered = text.lower()
+    if not lowered:
+        return None
+    schemas = tool_schemas if isinstance(tool_schemas, list) else []
+    for pattern in _TOOL_INDEX_PATTERNS:
+        match = pattern.search(lowered)
+        if not match:
+            continue
+        idx = int(match.group(1))
+        if 0 <= idx < len(schemas):
+            item = schemas[idx]
+            name = item.get("name") if isinstance(item, dict) else None
+            # 索引 authoritative：点名的不是服务端联网工具就不再按文本猜
+            return name if name in SERVER_TOOL_NAMES else None
+    if _is_capability_missing(text):
+        hits = [n for n in ("web_search", "web_fetch") if n in lowered]
+        if len(hits) == 1:
+            return hits[0]
+    return None
 
 
 # ── 响应解析 ─────────────────────────────────────────────────────

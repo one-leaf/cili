@@ -60,6 +60,7 @@ from core.tool_limits import LARGE_OUTPUT_EXTERNALIZE_BYTES
 from core.tools.base import Tool
 from core.tools.permission import META_KEY as PERMISSION_META_KEY
 from core.tools.result import Await, ToolResult
+from core.tools.server_web import classify_rejected_server_tool
 from core.turn.handoff import build_handoff_document
 from core.usage import format_usage_summary
 
@@ -1742,6 +1743,36 @@ class TurnExecutor:
             tools=tools, record=record,
         )
 
+    def _drop_rejected_server_tool(self, exc: Exception, call_tools: list[dict]) -> str | None:
+        """主请求 400 点名服务端联网工具（如网关误改写成 web_search_preview）时，
+        把该工具在当前模型下标为不支持并重算可见性；返回被摘除的工具名（可重试），
+        未命中返回 None。
+
+        主请求不经过 ``server_web._run`` 的能力缺失处理，网关在对话请求这一层拒绝
+        时没人能摘掉它；这里补上兜底，避免基线恢复的激活工具让每回合都 400。
+        """
+        from core.llm import server_web_capabilities as capabilities
+
+        name = classify_rejected_server_tool(exc, call_tools)
+        if name is None:
+            return None
+        if not any(isinstance(s, dict) and s.get("name") == name for s in call_tools):
+            return None  # 本次请求里已经没有它（已摘除过），不再重复标记
+        model = getattr(self.runner, "model", None)
+        if not capabilities.mark_tool_unsupported(model, name):
+            return None
+        logger.warning(
+            f"[LLM] 当前模型不支持服务端联网工具 {name!r}（主请求 400），"
+            f"已摘除并重试一次: {str(exc)[:200]}"
+        )
+        fn = getattr(self.runner, "_apply_tool_visibility", None)
+        if callable(fn):
+            try:
+                fn()
+            except Exception:  # noqa: BLE001 —— 刷新失败不阻断重试
+                logger.exception("[LLM] 刷新工具可见性失败")
+        return name
+
     def _record_413_image_demotion(self, demoted) -> None:
         """413 去图重试属于 L1 图片压缩：记录事件并归因 L1。"""
         if not isinstance(demoted, int) or demoted <= 0:
@@ -1868,13 +1899,25 @@ class TurnExecutor:
 
         try:
             call_start = time.monotonic()
-            response = self.runner.client.chat(
-                messages=message_objects,
-                system=system_prompt,
-                tools=call_tools,
-                max_tokens=max_tokens,
-                session_id=self.runner.master_session_id,
-            )
+            while True:
+                try:
+                    response = self.runner.client.chat(
+                        messages=message_objects,
+                        system=system_prompt,
+                        tools=call_tools,
+                        max_tokens=max_tokens,
+                        session_id=self.runner.master_session_id,
+                    )
+                    break
+                except Exception as drop_e:
+                    # 主请求 400 点名服务端联网工具：标为不支持、摘除后原地重试一次
+                    dropped = self._drop_rejected_server_tool(drop_e, call_tools)
+                    if dropped is None:
+                        raise
+                    call_tools = [
+                        s for s in call_tools
+                        if not (isinstance(s, dict) and s.get("name") == dropped)
+                    ]
             llm_retry.track_usage(
                 self.runner, response, duration=time.monotonic() - call_start,
             )
@@ -1976,16 +2019,30 @@ class TurnExecutor:
                 first_delta_at[0] = None
                 first_thinking_at[0] = None
                 thinking_end_at[0] = None
-                response = self.runner.client.chat_stream(
-                    messages=message_objects,
-                    system=system_prompt,
-                    tools=call_tools,
-                    max_tokens=max_tokens,
-                    on_text=on_text_delta,
-                    on_thinking=on_thinking_delta,
-                    stop_check=lambda: self.ctx.is_stopped,
-                    session_id=self.runner.master_session_id,
-                )
+                while True:
+                    try:
+                        response = self.runner.client.chat_stream(
+                            messages=message_objects,
+                            system=system_prompt,
+                            tools=call_tools,
+                            max_tokens=max_tokens,
+                            on_text=on_text_delta,
+                            on_thinking=on_thinking_delta,
+                            stop_check=lambda: self.ctx.is_stopped,
+                            session_id=self.runner.master_session_id,
+                        )
+                        break
+                    except Exception as drop_e:
+                        # 主请求 400 点名服务端联网工具：标为不支持、摘除后原地重试。
+                        # 典型：网关把普通 function 工具 web_search 误改写成
+                        # web_search_preview。每轮摘掉一个，工具不在列表即跳出。
+                        dropped = self._drop_rejected_server_tool(drop_e, call_tools)
+                        if dropped is None:
+                            raise
+                        call_tools = [
+                            s for s in call_tools
+                            if not (isinstance(s, dict) and s.get("name") == dropped)
+                        ]
                 if first_thinking_at[0] is not None:
                     ended = thinking_end_at[0] or time.monotonic()
                     response.thinking_duration_ms = max(

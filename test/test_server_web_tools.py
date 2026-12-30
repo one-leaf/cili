@@ -1735,3 +1735,158 @@ class TestRunnerVisibility:
         assert out["is_error"] is True
         assert out["tool_use_id"] == "t1"
         assert "not available" in out["content"]
+
+# ========== 主请求 400 兜底（网关误改写成 web_search_preview） ==========
+
+_LITELLM_RESPONSES_400 = (
+    '{"type":"error","error":{"type":"invalid_request_error","message":'
+    '"litellm.BadRequestError: OpenAIException - {\\"error\\":{\\"message\\":'
+    '\\"Failed to deserialize the JSON body into the target type: tools[1].type: '
+    'unknown variant `web_search_preview`, expected `function` or `namespace` '
+    'at line 1 column 594385\\",\\"type\\":\\"Bad Request\\",'
+    '\\"param\\":\\"body.tools.1.type\\",\\"code\\":400}}}}'
+)
+
+
+def _http_400(body: str):
+    import httpx
+
+    req = httpx.Request("POST", "http://gateway/v1/messages")
+    resp = httpx.Response(status_code=400, request=req, content=body.encode("utf-8"))
+    return httpx.HTTPStatusError(f"HTTP 400: {body[:80]}", request=req, response=resp)
+
+
+def _schemas():
+    return [
+        {"name": "bash", "description": "run", "input_schema": {"type": "object"}},
+        {"name": "web_search", "description": "search", "input_schema": {"type": "object"}},
+        {"name": "read", "description": "read", "input_schema": {"type": "object"}},
+    ]
+
+
+class TestClassifyRejectedServerTool:
+    def test_index_points_at_web_search(self):
+        exc = _http_400(_LITELLM_RESPONSES_400)
+        assert sw.classify_rejected_server_tool(exc, _schemas()) == "web_search"
+
+    def test_index_points_at_other_tool_returns_none(self):
+        body = _LITELLM_RESPONSES_400.replace("tools[1]", "tools[0]")
+        exc = _http_400(body)
+        assert sw.classify_rejected_server_tool(exc, _schemas()) is None
+
+    def test_no_index_falls_back_to_capability_text(self):
+        exc = _http_400('{"error":{"message":"Invalid tool type: web_search"}}')
+        assert sw.classify_rejected_server_tool(exc, _schemas()) == "web_search"
+
+    def test_non_400_is_ignored(self):
+        exc = _http_400(_LITELLM_RESPONSES_400)
+        exc.response.status_code = 500
+        assert sw.classify_rejected_server_tool(exc, _schemas()) is None
+
+    def test_unrelated_400_is_none(self):
+        exc = _http_400('{"error":{"message":"max_tokens too large"}}')
+        assert sw.classify_rejected_server_tool(exc, _schemas()) is None
+
+
+class TestMainRequestFallback:
+    """主请求被网关点名服务端联网工具时：标不支持、摘除工具并重试一次。"""
+
+    @staticmethod
+    def _runner(monkeypatch, chat_impl, model=None):
+        from unittest.mock import MagicMock
+
+        from core.output_sink import OutputSink
+        from core.session_runner_runtime.executor import TurnExecutor
+
+        model = model or _model(name="dgx", protocol="anthropic",
+                                base_url="http://ai.bg114.com.cn/llm")
+        agent = MagicMock()
+        agent.model = model
+        agent.client = MagicMock()
+        agent.client.base_url = model.base_url
+        agent.sink = OutputSink()
+        agent._stopped = False
+        agent._session_id = "sess"
+        agent.chat_calls = []
+        agent.chat_stream_calls = []
+
+        def _chat(**kw):
+            agent.chat_calls.append(kw)
+            return chat_impl(kw)
+
+        def _stream(**kw):
+            agent.chat_stream_calls.append(kw)
+            return chat_impl(kw)
+
+        agent.client.chat.side_effect = _chat
+        agent.client.chat_stream.side_effect = _stream
+        executor = TurnExecutor(agent)
+        executor._prepare_messages_for_llm = MagicMock(return_value=[])
+        monkeypatch.setattr(
+            "core.session_runner_runtime.executor.time.sleep", lambda *a, **k: None
+        )
+        return executor, agent
+
+    @staticmethod
+    def _ok():
+        return LLMResponse(content=[TextBlock(text="ok")], stop_reason="end_turn")
+
+    def test_streaming_drops_web_search_and_retries(self, monkeypatch):
+        calls = {"n": 0}
+
+        def impl(kw):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                assert [s["name"] for s in kw["tools"]] == ["bash", "web_search", "read"]
+                raise _http_400(_LITELLM_RESPONSES_400)
+            assert [s["name"] for s in kw["tools"]] == ["bash", "read"]
+            return self._ok()
+
+        executor, agent = self._runner(monkeypatch, impl)
+        resp = executor._call_llm_streaming("sys", tools=_schemas())
+
+        assert resp.get_text() == "ok"
+        assert len(agent.chat_stream_calls) == 2
+        model = agent.model
+        assert not tool_visible("web_search", model)
+        assert tool_visible("web_fetch", model)
+
+    def test_non_streaming_drops_web_search_and_retries(self, monkeypatch):
+        calls = {"n": 0}
+
+        def impl(kw):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise _http_400(_LITELLM_RESPONSES_400)
+            assert [s["name"] for s in kw["tools"]] == ["bash", "read"]
+            return self._ok()
+
+        executor, agent = self._runner(monkeypatch, impl)
+        resp = executor._call_llm_non_streaming("sys", tools=_schemas())
+
+        assert resp.get_text() == "ok"
+        assert len(agent.chat_calls) == 2
+        assert not tool_visible("web_search", agent.model)
+
+    def test_other_tool_400_not_dropped(self, monkeypatch):
+        body = _LITELLM_RESPONSES_400.replace("tools[1]", "tools[0]")
+
+        def impl(kw):
+            raise _http_400(body)
+
+        executor, agent = self._runner(monkeypatch, impl)
+        with pytest.raises(RuntimeError):
+            executor._call_llm_streaming("sys", tools=_schemas())
+        assert len(agent.chat_stream_calls) == 1
+        assert tool_visible("web_search", agent.model)
+
+
+class TestMarkToolUnsupported:
+    def test_disables_all_candidate_dialects(self):
+        model = _deepseek_anthropic()
+        assert caps.mark_tool_unsupported(model, "web_search") is True
+        assert not tool_visible("web_search", model)
+        assert tool_visible("web_fetch", model)
+
+    def test_unknown_tool_returns_false(self):
+        assert caps.mark_tool_unsupported(_model(), "bash") is False

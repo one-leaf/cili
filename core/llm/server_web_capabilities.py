@@ -192,6 +192,24 @@ def mark_unsupported(model_name: str, dialect: str, tool: str) -> None:
         _disabled[key] = time.monotonic() + _DISABLED_TTL_SECONDS
 
 
+def mark_tool_unsupported(model, tool_name: str) -> bool:
+    """禁用某服务端联网工具在当前模型下的全部候选方言。
+
+    主请求被网关拒绝时用（如 litellm 把普通 function 工具 ``web_search`` 误改写成
+    内置 ``web_search_preview``）：模型/端点整体不认这个服务端工具，禁用全部候选，
+    ``tool_visible`` 随即变 False。未命中的工具名或当前模型本就没有候选返回 False。
+    """
+    role = _SERVER_TOOL_ROLES.get(tool_name)
+    if model is None or role is None:
+        return False
+    dialects = _dialects_for_role(model, role)
+    if not dialects:
+        return False
+    for dialect in dialects:
+        mark_unsupported(model.name, dialect, role)
+    return True
+
+
 def is_unsupported(model_name: str, dialect: str, tool: str) -> bool:
     """某 (模型, 方言, 工具) 是否已被标记为不支持（过期自动失效）。"""
     key = _cache_key(model_name, dialect, tool)
