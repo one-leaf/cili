@@ -31,7 +31,7 @@ from core.llm import (
     ToolResultBlock,
     create_llm_client,
 )
-from core.llm.thinking import thinking_disabled
+from core.llm.thinking import resolve_level, supported_levels
 from core.session import baseline
 from core.time_utils import now_str
 from core.turn.handoff import build_handoff_document
@@ -439,22 +439,29 @@ def _with_budget_hint(instruction: str, budget: int | None) -> str:
 
 
 def _build_summary_client(runner):
-    """摘要请求的客户端：关闭思考（reasoning=off），失败返回 None 退回主客户端。
+    """摘要请求的客户端：思考降到最低开启档位，失败返回 None 退回主客户端。
 
-    思考 token 计入 max_tokens；摘要预算接近窗口余量时，思考会挤占正文
-    导致 stop_reason=length 截断重试。摘要只消费正文，关闭思考不损失信息。
-    仅当主客户端是按当前模型配置构造的 LLMClient、且当前配置确实开启思考时
-    才重建；测试替身 / 自定义客户端、模型不是可替换 dataclass 或思考已关闭时
-    返回 None（沿用主客户端）。
+    不能把思考关掉（reasoning=off）：关闭思考时适配器会丢弃全部历史 thinking 块，
+    摘要请求的消息前缀从第一条 assistant 起就与主请求分叉，prompt cache 只剩
+    system+tools。降到最低非 off 档位既保留历史 thinking 块（与主请求前缀一致，
+    是后续缓存复用的前提），又尽量少生成思考 token。
+    仅当主客户端是按当前模型配置构造的 LLMClient、且主请求当前档位高于该最低
+    档位时才重建；测试替身 / 自定义客户端、模型不是可替换 dataclass、主请求
+    已关闭思考或本就处于最低档位时返回 None（沿用主客户端）。
     """
     model = getattr(runner, "model", None)
     base_client = getattr(runner, "client", None)
     if model is None or not isinstance(base_client, LLMClient):
         return None
     try:
-        if thinking_disabled(model, getattr(model, "reasoning", None)):
+        enabled = [lv for lv in supported_levels(model) if lv != "off"]
+        if not enabled:
             return None
-        summary_model = replace(model, reasoning="off")
+        lowest = enabled[0]
+        current = resolve_level(model, getattr(model, "reasoning", None))
+        if current == "off" or current == lowest:
+            return None
+        summary_model = replace(model, reasoning=lowest)
     except Exception:  # noqa: BLE001 —— 非常规模型对象（测试替身等）退回主客户端
         return None
     try:
@@ -464,7 +471,7 @@ def _build_summary_client(runner):
         )
         return create_llm_client(summary_model, sensitive_dir=sensitive_dir)
     except Exception as exc:  # noqa: BLE001 —— 构造失败退回主客户端仍可完成摘要
-        logger.warning("[上下文] 构造关闭思考的摘要客户端失败，退回主客户端: %s", exc)
+        logger.warning("[上下文] 构造摘要客户端失败，退回主客户端: %s", exc)
         return None
 
 
@@ -699,7 +706,8 @@ def summarize_messages(
     ``messages_snapshot`` 非空时只序列化该区间（全压缩 fork 旧区间用），
     ``image_state`` 复用上一请求的 (turn_id, demoted_paths, retired_ids) 快照。
     ``max_tokens`` 为摘要输出上限（None 用模型默认），由调用方按窗口余量计算。
-    摘要请求固定关闭思考（reasoning=off）；模型配置无法构造时退回主客户端。
+    摘要请求思考降到最低开启档位（保留历史 thinking 块以对齐主请求缓存前缀）；
+    模型配置无法构造或主请求已关闭思考时退回主客户端。
     仅文本、且须通过模板章节校验（`_validate_summary`）；首次空文本 / 只返回
     tool_use / 结构不符时去掉工具重试一次（结构不符额外追加纠正说明）。
     """

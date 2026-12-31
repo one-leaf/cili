@@ -29,6 +29,12 @@ def _int(value: Any) -> int:
         return 0
 
 
+def _cache_write(usage: dict[str, Any]) -> int:
+    """缓存写入 token：UsageData.to_dict() 用 cache_write_tokens，会话统计字典用
+    cache_creation_tokens；两种口径都认，避免日志漏计写入。"""
+    return _int(usage.get("cache_creation_tokens")) or _int(usage.get("cache_write_tokens"))
+
+
 def cache_hit_ratio(usage: dict[str, Any], protocol: str) -> float:
     """缓存比 = 缓存读取 / 全部输入 token。
 
@@ -42,7 +48,7 @@ def cache_hit_ratio(usage: dict[str, Any], protocol: str) -> float:
     if protocol in ("openai", "openai-compatible", "openai-responses"):
         total = inp
     else:
-        total = inp + read + _int(usage.get("cache_creation_tokens"))
+        total = inp + read + _cache_write(usage)
     return round(read / total, 4) if total > 0 else 0.0
 
 
@@ -53,15 +59,16 @@ def format_usage_summary(usage: dict[str, Any], protocol: str) -> str:
     ``in`` 是协议感知的完整输入（缓存不重复计），命中率与 :func:`cache_hit_ratio` 同分母。
     """
     counters = {key: _int(usage.get(key)) for key in COUNTER_KEYS}
+    write = _cache_write(usage)
     read = counters["cache_read_tokens"]
     inp = counters["input_tokens"]
     if protocol in ("openai", "openai-compatible", "openai-responses"):
         total = inp
     else:
-        total = inp + read + counters["cache_creation_tokens"]
+        total = inp + read + write
     hit = cache_hit_ratio(usage, protocol)
     return (
-        f"in={total:,} cache={read:,}({hit:.0%}) cw={counters['cache_creation_tokens']:,} "
+        f"in={total:,} cache={read:,}({hit:.0%}) cw={write:,} "
         f"out={counters['output_tokens']:,}"
     )
 

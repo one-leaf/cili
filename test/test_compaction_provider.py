@@ -973,8 +973,8 @@ def test_compact_large_budget_keeps_template_instruction():
     assert "output budget" not in received["instruction"]
 
 
-def test_summarize_uses_reasoning_off_client(monkeypatch):
-    """摘要请求关闭思考（reasoning=off），避免思考 token 挤占输出预算。"""
+def test_summarize_lowers_thinking_level_to_keep_history(monkeypatch):
+    """摘要请求降到最低开启档位，保留历史 thinking 块（不关思考以免前缀分叉）。"""
     from core.config import ResolvedModel
 
     fake_client = MagicMock()
@@ -1001,11 +1001,37 @@ def test_summarize_uses_reasoning_off_client(monkeypatch):
         messages_snapshot=[{"role": "user", "content": "x"}],
     )
     assert out == _VALID_SUMMARY
-    assert created["config"].reasoning == "off"
+    assert created["config"].reasoning == "low"
     assert created["sensitive_dir"] is None
     base_client.chat.assert_not_called()
     fake_client.chat.assert_called_once()
     fake_client.close.assert_called_once_with()
+
+
+def test_summarize_reuses_client_at_lowest_thinking_level(monkeypatch):
+    """主请求已处于最低开启档位时沿用主客户端（前缀与参数完全一致）。"""
+    from core.config import ResolvedModel
+
+    model = ResolvedModel(name="m", protocol="anthropic", reasoning="low")
+    base_client = LLMClient(MagicMock(), MagicMock(), model)
+    base_client.chat = MagicMock(return_value=LLMResponse(
+        content=[TextBlock(text=_VALID_SUMMARY)], stop_reason="end_turn",
+    ))
+    created = []
+    monkeypatch.setattr(
+        compaction, "create_llm_client",
+        lambda *args, **kwargs: created.append(args) or MagicMock(),
+    )
+    runner = _runner([], client=base_client, model=model)
+    runner._update_usage = MagicMock()
+
+    out = compaction.summarize_messages(
+        runner, _executor(),
+        messages_snapshot=[{"role": "user", "content": "x"}],
+    )
+    assert out == _VALID_SUMMARY
+    assert created == []
+    base_client.chat.assert_called_once()
 
 
 def test_summarize_reuses_client_when_thinking_already_off(monkeypatch):
@@ -1067,7 +1093,7 @@ def test_summarize_client_keeps_workspace_sensitive_dir(monkeypatch):
     )
     assert out == _VALID_SUMMARY
     assert created["sensitive_dir"] == sensitive
-    assert created["config"].reasoning == "off"
+    assert created["config"].reasoning == "low"
 
 
 def test_summarize_keeps_injected_custom_client(monkeypatch):

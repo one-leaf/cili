@@ -59,6 +59,14 @@ class TestFormatUsageSummary:
             "in=35,826 cache=35,712(100%) cw=0 out=115"
         )
 
+    def test_accepts_usage_data_cache_write_key(self):
+        """UsageData.to_dict() 用 cache_write_tokens，日志不得漏计写入与分母。"""
+        usage = {"input_tokens": 9, "output_tokens": 182,
+                 "cache_read_tokens": 15232, "cache_write_tokens": 76160}
+        assert format_usage_summary(usage, "anthropic") == (
+            "in=91,401 cache=15,232(17%) cw=76,160 out=182"
+        )
+
     def test_empty_usage(self):
         assert format_usage_summary({}, "anthropic") == "in=0 cache=0(0%) cw=0 out=0"
 

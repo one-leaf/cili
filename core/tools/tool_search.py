@@ -39,7 +39,10 @@ class ToolSearchTool(Tool):
         "- Group queries such as \"browser\" / \"browser tools\" / \"浏览器\" load the whole browser tool group.\n"
         "Deferred tools are activated on first load and stay active for the rest of the session; "
         "already-active tools are returned too. Use this to discover a tool before calling it "
-        "or to remind yourself of a tool's parameters."
+        "or to remind yourself of a tool's parameters.\n"
+        "Batch every tool you expect to need into one query (e.g. `select:a,b,c` or a "
+        "prefix/group query) instead of loading tools one call at a time: each load changes "
+        "the tool set, which invalidates the prompt cache for the next request."
     )
 
     # Injected by Agent._rebuild_tools after instantiation

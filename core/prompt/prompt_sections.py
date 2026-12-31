@@ -66,6 +66,7 @@ def _build_deferred_tools_section(deferred_tools: list) -> str:
         "The following tools are available but not loaded by default.",
         "Use `tool_search(query='select:<name>')` or a keyword query to load a tool's full schema before using it.",
         "Once loaded, the tool becomes active for the rest of the session.",
+        "Batch all tools you expect to need into one query (e.g. `select:A,B,C` or a prefix/group query): each load changes the tool set and invalidates the prompt cache for the next request.",
         "",
     ]
     for tool in sorted(deferred_tools, key=lambda t: t.name):
