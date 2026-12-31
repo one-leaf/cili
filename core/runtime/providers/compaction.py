@@ -489,6 +489,18 @@ def _prefix_record(runner) -> dict | None:
         return None
 
 
+def _request_view_prefix(valid_messages: list[dict], split_idx: int) -> list[dict]:
+    """旧区间按主请求同口径取前缀：对前缀本身做 turn 级投影。
+
+    投影边界取前缀内最后一个真实 user 回合，正好是历史那次主请求结束在
+    split 边界时的投影结果；若对全量消息投影，后续回合的真实 user 会把
+    旧区间内本属于当时请求的 scope:"turn" 合成消息也丢掉，反而与历史缓存前缀错位。
+    """
+    from core.session_runner_runtime.conversation import _project_request_messages
+
+    return _project_request_messages(valid_messages[:split_idx])
+
+
 def perform_full_compact(
     runner,
     executor,
@@ -532,7 +544,7 @@ def perform_full_compact(
     # succeeds. Invalidating before summarizing would permanently hide the
     # old history if the summary LLM call fails.
     # 摘要载荷取纯消息副本：旧注入块 / 旧 diff / 旧环境 system 不进摘要。
-    old_messages = baseline.filter_legacy_messages(valid_messages[:split_idx])
+    old_messages = baseline.filter_legacy_messages(_request_view_prefix(valid_messages, split_idx))
     if not old_messages:
         # Nothing to summarize
         return total_tokens, total_tokens
@@ -568,7 +580,9 @@ def perform_full_compact(
         # 输入变小后窗口余量变大；仍失败再放弃。
         retry_split = _align_split(valid_messages, split_idx // 2)
         if 0 < retry_split < split_idx:
-            retry_old = baseline.filter_legacy_messages(valid_messages[:retry_split])
+            retry_old = baseline.filter_legacy_messages(
+                _request_view_prefix(valid_messages, retry_split)
+            )
             if retry_old and _has_substantive_messages(retry_old):
                 logger.warning(
                     "[上下文] 摘要失败（%s），缩小旧区间重试: split %s → %s",
@@ -691,10 +705,17 @@ def summarize_messages(
     """
     runner = as_turn_context(runner)
     executor._last_summary_error = ""
+    rec = _prefix_record(runner)
+    user_blocks = rec["state"].get("user_blocks") if rec else []
 
     def build_messages(text: str) -> list[Message]:
         if messages_snapshot is not None:
             snapshot = copy.deepcopy(messages_snapshot)
+            # 与主请求前缀对齐：主请求在首条可锚定 user 消息上虚拟注入基线
+            # user_blocks（项目指令等）；快照漏注入会让消息前缀从第 0 条起就
+            # 与缓存不一致，prompt cache 只命中 system+tools 段。
+            if user_blocks and baseline.has_anchorable_user(snapshot):
+                snapshot = baseline.inject_user_blocks(snapshot, user_blocks)
             state = image_state or {}
             api_messages = executor._messages_to_api(
                 snapshot,
@@ -729,7 +750,6 @@ def summarize_messages(
         api_messages.append(Message(role="user", content=text))
         return api_messages
 
-    rec = _prefix_record(runner)
     if system_prompt is None:
         system_prompt = rec["state"]["system"] if rec else []
     tools = rec["state"]["tools"] if rec else []

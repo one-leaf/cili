@@ -242,6 +242,60 @@ class TestSummaryValidation:
         assert "摘要生成失败" in result
         assert runner.runner._last_summary_error == "stop_reason=length"
 
+    def test_summary_snapshot_keeps_main_request_prefix_for_cache(self, runner, monkeypatch):
+        """摘要快照必须与主请求消息前缀一致（含基线 user_blocks 注入），否则 cache 失配。"""
+        from core.llm import LLMResponse, TextBlock
+        from core.runtime.providers import compaction
+        from core.session import baseline
+
+        monkeypatch.setattr(
+            runner, "_build_user_layer_blocks",
+            lambda: [{"kind": "project_instructions",
+                      "text": "<system-reminder>INSTRUCTIONS</system-reminder>"}],
+        )
+        rec = runner.ensure_baseline_record()
+        assert rec["state"]["user_blocks"]
+
+        runner.messages.clear()
+        runner.add_message("user", "第一条用户消息")
+        runner.add_message("assistant", "回复一")
+        runner.add_message("user", "第二条用户消息")
+        main_msgs = runner.runner._prepare_messages_for_llm(include_baseline=True, record=rec)
+        old = baseline.filter_legacy_messages(runner.get_valid_messages(strip_meta=False)[:2])
+
+        captured = {}
+
+        class _Client:
+            model_name = "fake"
+            base_url = "https://example.invalid"
+
+            def chat(self, **kwargs):
+                captured.update(kwargs)
+                return LLMResponse(
+                    content=[TextBlock(text=(
+                        "## Original User Requests\n- q\n\n## Current Goal\n- g\n\n"
+                        "## Success Criteria\n- s\n\n## Next Steps\n- n"
+                    ))],
+                    stop_reason="end_turn",
+                )
+
+        runner.client = _Client()
+        with patch.object(compaction, "_build_summary_client", return_value=None), \
+             patch.object(compaction, "_prefix_record", return_value=rec):
+            out = compaction.summarize_messages(
+                runner, runner.runner, instruction="SUMMARIZE",
+                messages_snapshot=old,
+                image_state=runner.runner._summary_image_state(),
+            )
+        assert out.startswith("## Original User Requests")
+        sum_msgs = captured["messages"]
+        # 摘要在旧区间（2 条）之后追加一条指令消息
+        assert len(sum_msgs) == 3
+        for main_msg, sum_msg in zip(main_msgs[:2], sum_msgs[:2]):
+            a = main_msg.to_dict() if hasattr(main_msg, "to_dict") else main_msg
+            b = sum_msg.to_dict() if hasattr(sum_msg, "to_dict") else sum_msg
+            assert a == b
+
 
 class TestUsageAnchor:
     @staticmethod

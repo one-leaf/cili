@@ -145,6 +145,19 @@ def test_kind_constant_matches_executor():
     assert TurnExecutor._SUMMARY_INSTRUCTION_TEMPLATE is compaction.SUMMARY_INSTRUCTION_TEMPLATE
 
 
+def test_request_view_prefix_drops_previous_turn_scoped_messages():
+    """旧区间前缀按主请求同口径投影：上一回合 scope:"turn" 合成消息不进摘要。"""
+    messages = [
+        {"role": "user", "content": "q1", "_meta": {}},
+        {"role": "system", "content": "[budget] warn", "_meta": {"scope": "turn"}},
+        {"role": "assistant", "content": "a1"},
+        {"role": "user", "content": "q2", "_meta": {}},
+        {"role": "assistant", "content": "a2"},
+    ]
+    prefix = compaction._request_view_prefix(messages, 5)
+    assert [m["content"] for m in prefix] == ["q1", "a1", "q2", "a2"]
+
+
 # ─── perform_full_compact ───────────────────────────────────────────
 
 

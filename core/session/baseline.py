@@ -334,6 +334,11 @@ def _is_anchorable_user(msg: Any) -> bool:
     return True
 
 
+def has_anchorable_user(messages: list[dict]) -> bool:
+    """消息列表里是否有可承载 user_blocks 注入的 user 消息。"""
+    return any(_is_anchorable_user(m) for m in messages or [])
+
+
 def inject_user_blocks(messages: list[dict], user_blocks: Any) -> list[dict]:
     """在首条可锚定 user 的 content 前注入 user_blocks（虚拟、不写 meta 标记）。
 
