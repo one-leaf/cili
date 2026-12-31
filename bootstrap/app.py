@@ -270,11 +270,11 @@ def start_core_services() -> None:
     except Exception as e:
         logger.warning(f"Teen mode startup check failed (ignored): {e}")
 
-    # 启动定时自动升级（后台线程：启动后半小时首次检查，之后每天检查一次）
+    # 启动定时自动升级（后台线程：启动后 5 分钟首次检查，之后每天检查一次）
     from core.platform.updater import start_auto_upgrade
     if auto_update_enabled():
         start_auto_upgrade()
-        logger.info("自动升级已启动（启动后 30 分钟首次检查，之后每天一次；"
+        logger.info("自动升级已启动（启动后 5 分钟首次检查，之后每天一次；"
                     "可在 setting.json 设 system.auto_update=false 关闭）")
     else:
         logger.info("自动升级已关闭（system.auto_update=false）")

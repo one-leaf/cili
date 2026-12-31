@@ -2,7 +2,7 @@
 
 - 下载（download_upgrade_zip，由启动后台线程与 Web UI 升级按钮触发）：
   检查 GitHub 远端版本，有更新则把代码包 zip 下载到脚本目录（项目根，
-  cili-update.zip），不动本地代码。后台线程按「启动后半小时首次检查、之后
+  cili-update.zip），不动本地代码。后台线程按「启动后 5 分钟首次检查、之后
   每 24 小时一次」静默定时检查，用户不需要手动触发。
 - 手动脚本（scripts/upgrade.ps1）是独立的一条路：纯 PowerShell 下载并立即
   解压覆盖（不经过 Python，便携 Python / 依赖环境损坏时仍能用），成功后删除
@@ -33,7 +33,7 @@ CILI_LAUNCH_RESTART=1 抑制浏览器自动打开）。直接 python main.py 启
 
 用法:
     from .updater import start_auto_upgrade
-    start_auto_upgrade()      # 后台线程：启动后半小时首次检查，之后每天检查一次
+    start_auto_upgrade()      # 后台线程：启动后 5 分钟首次检查，之后每天检查一次
     apply_pending_upgrade()   # 启动早期调用：应用脚本目录下已下载的升级包
 """
 
@@ -955,8 +955,8 @@ def apply_pending_upgrade() -> dict | None:
     return result
 
 
-# 自动升级节奏：启动后等待半小时再首次检查（避开启动高峰），之后每 24 小时检查一次
-AUTO_UPGRADE_STARTUP_DELAY = 30 * 60
+# 自动升级节奏：启动后等待 5 分钟再首次检查（避开启动高峰），之后每 24 小时检查一次
+AUTO_UPGRADE_STARTUP_DELAY = 5 * 60
 AUTO_UPGRADE_INTERVAL = 24 * 60 * 60
 
 # 后台线程句柄与停止信号（停止信号供测试/关停使用，正常运行随进程退出）

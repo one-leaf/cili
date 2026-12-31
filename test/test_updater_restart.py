@@ -263,8 +263,8 @@ class TestAutoUpgradeSchedule:
     """后台定时升级：启动延迟后首次检查，之后按间隔循环"""
 
     def test_default_cadence(self):
-        """默认节奏：启动后 30 分钟首次检查，之后每 24 小时一次"""
-        assert updater.AUTO_UPGRADE_STARTUP_DELAY == 30 * 60
+        """默认节奏：启动后 5 分钟首次检查，之后每 24 小时一次"""
+        assert updater.AUTO_UPGRADE_STARTUP_DELAY == 5 * 60
         assert updater.AUTO_UPGRADE_INTERVAL == 24 * 60 * 60
 
     def test_single_check_downloads_and_schedules_restart(self, monkeypatch):
