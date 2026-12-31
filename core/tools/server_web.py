@@ -438,7 +438,10 @@ class ServerWebToolBase(Tool):
                 except Exception as e:  # noqa: BLE001 —— 统一转成工具错误结果，不打断回合
                     text = _exception_text(e)
                     if _is_capability_missing(text):
-                        capabilities.mark_unsupported(model.name, dialect, self.tool_role)
+                        capabilities.mark_unsupported(
+                            model.name, dialect, self.tool_role,
+                            base_url=getattr(model, "base_url", "") or "",
+                        )
                         logger.warning(
                             f"[{self.name}] 模型 {model.name!r} 不支持服务端联网方言 {dialect}，已禁用: "
                             f"{text[:300]}"

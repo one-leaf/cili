@@ -99,6 +99,75 @@ class TestMeasureContext:
             assert source == "estimate"
             assert used == count_messages_tokens(projected) + 42
 
+    def test_relaxed_anchor_when_only_prefix_changed(self):
+        """工具集/系统前缀变化导致指纹失配时，同端点锚点按 overhead 差额修正。"""
+        raw = [
+            self._assistant_usage({
+                "total": 100_000, "epoch": 0, "fingerprint": "old-fp",
+                "model": "dgx", "base_url": "http://gw/llm/", "overhead_tokens": 20_000,
+            }),
+            {"role": "user", "content": "x"},
+        ]
+        projected = [
+            {"role": "assistant", "content": "ok"},
+            {"role": "user", "content": "x"},
+        ]
+        used, source = measure_context(
+            projected, raw_messages=raw, fingerprint="new-fp", epoch=0,
+            overhead=21_000, model="dgx", base_url="http://gw/llm",
+        )
+        assert source == "usage"
+        assert used == 100_000 - 20_000 + 21_000 + count_messages_tokens(projected[1:])
+
+    def test_relaxed_anchor_requires_same_endpoint(self):
+        """换模型/端点，或旧锚点没记端点信息时，不采用松弛锚点。"""
+        raw = [
+            self._assistant_usage({
+                "total": 100_000, "epoch": 0, "fingerprint": "old-fp",
+                "model": "dgx", "base_url": "http://gw/llm", "overhead_tokens": 20_000,
+            }),
+        ]
+        projected = [{"role": "assistant", "content": "ok"}]
+        for model, base_url in (
+            ("other", "http://gw/llm"),
+            ("dgx", "http://other/llm"),
+            ("", ""),
+        ):
+            used, source = measure_context(
+                projected, raw_messages=raw, fingerprint="new-fp", epoch=0,
+                overhead=21_000, model=model, base_url=base_url,
+            )
+            assert source == "estimate"
+            assert used == count_messages_tokens(projected) + 21_000
+        # 旧锚点缺 model/base_url 字段：不松弛
+        legacy = [self._assistant_usage({"total": 100_000, "epoch": 0, "fingerprint": "old-fp"})]
+        _, source = measure_context(
+            projected, raw_messages=legacy, fingerprint="new-fp", epoch=0,
+            overhead=21_000, model="dgx", base_url="http://gw/llm",
+        )
+        assert source == "estimate"
+
+    def test_most_recent_eligible_anchor_selected(self):
+        """取最新的可用锚点：更新的松弛锚点优于更早的指纹一致锚点。"""
+        anchor = {
+            "epoch": 0, "model": "dgx", "base_url": "http://gw/llm",
+            "overhead_tokens": 20_000,
+        }
+        raw = [
+            self._assistant_usage({**anchor, "total": 10_000, "fingerprint": "fp"}),
+            self._assistant_usage({**anchor, "total": 30_000, "fingerprint": "old-fp"}),
+        ]
+        projected = [
+            {"role": "assistant", "content": "ok"},
+            {"role": "assistant", "content": "ok"},
+        ]
+        used, source = measure_context(
+            projected, raw_messages=raw, fingerprint="fp", epoch=0,
+            overhead=20_000, model="dgx", base_url="http://gw/llm",
+        )
+        assert source == "usage"
+        assert used == 30_000
+
     def test_fallback_when_messages_shorter_than_anchor(self):
         raw = [
             {"role": "user", "content": "q"},

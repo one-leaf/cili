@@ -1038,12 +1038,18 @@ class TurnExecutor:
         raw_messages = raw if isinstance(raw, list) else None
         fingerprint = self._measure_fingerprint(rec)
         epoch = self._context_epoch()
+        client = getattr(self.runner, "client", None)
+        model_name = str(getattr(client, "model_name", "") or "")
+        base_url = str(getattr(client, "base_url", "") or "")
         inline_keys: set[str] | None = None
         try:
             anchor = find_usage_anchor(
                 raw_messages if raw_messages is not None else messages,
                 fingerprint=fingerprint,
                 epoch=epoch,
+                model=model_name,
+                base_url=base_url,
+                allow_relaxed=True,
             )
             if anchor is not None and anchor[1].get("inline_images"):
                 inline_keys = set(self._collect_inline_image_keys())
@@ -1061,6 +1067,8 @@ class TurnExecutor:
                 current_turn_id=self._effective_turn_id(),
                 inline_keys=inline_keys,
                 count=self.ctx.count_messages_tokens,
+                model=model_name,
+                base_url=base_url,
             )
         except Exception:  # noqa: BLE001 —— 计量异常退回全量估算
             used, source = self.ctx.count_messages_tokens(messages) + int(overhead or 0), "estimate"
@@ -2006,6 +2014,11 @@ class TurnExecutor:
                 output_tokens = int(usage.output_tokens or 0)
                 total = prompt_tokens + output_tokens
                 if total > 0 and raw_stop != "stopped":
+                    try:
+                        overhead_tokens = int(self._prompt_overhead_tokens(rec) or 0)
+                    except TypeError:
+                        # 测试中替换成零参数 callable 的 _prompt_overhead_tokens
+                        overhead_tokens = 0
                     context_usage = {
                         "version": CONTEXT_USAGE_VERSION,
                         "epoch": self._context_epoch(),
@@ -2021,6 +2034,7 @@ class TurnExecutor:
                         "fingerprint": self._prefix_fingerprint(
                             system_prompt, rec, prefix_tools or []
                         ),
+                        "overhead_tokens": overhead_tokens,
                         "inline_images": list(inline_images or []),
                         "captured_at": now_str(),
                     }

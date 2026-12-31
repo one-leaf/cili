@@ -1890,3 +1890,13 @@ class TestMarkToolUnsupported:
 
     def test_unknown_tool_returns_false(self):
         assert caps.mark_tool_unsupported(_model(), "bash") is False
+
+    def test_mark_tool_unsupported_scoped_to_endpoint(self):
+        """同名模型的不同端点互不牵连：网关 A 不支持不影响端点 B。"""
+        a = _model(name="dgx", base_url="http://a.example/llm")
+        b = _model(name="dgx", base_url="http://b.example/llm")
+        assert caps.mark_tool_unsupported(a, "web_search") is True
+        assert not tool_visible("web_search", a)
+        assert tool_visible("web_search", b)
+        assert is_unsupported("dgx", ANTHROPIC_WEB_SEARCH, TOOL_SEARCH, base_url=a.base_url)
+        assert not is_unsupported("dgx", ANTHROPIC_WEB_SEARCH, TOOL_SEARCH, base_url=b.base_url)

@@ -328,6 +328,41 @@ def test_summarize_returns_failure_on_exception(monkeypatch):
     assert executor._last_summary_error == "exception"
 
 
+def test_summarize_retries_without_tools_when_gateway_rejects_server_tool():
+    """网关拒收 web_search 工具 schema（400）时，摘要去 tools 重试一次。"""
+    import httpx
+
+    from core.session import baseline
+
+    state = baseline.normalize_state({
+        "system": ["sys"],
+        "tools": [{"name": "bash"}, {"name": "web_search"}],
+        "user_blocks": [],
+    })
+    rec = baseline.make_record(state, {"model": "m", "base_url": "u", "interface": "web"})
+    req = httpx.Request("POST", "http://gateway/v1/messages")
+    resp = httpx.Response(
+        400, request=req,
+        content=b'{"error":{"message":"tools[1].type: unknown variant `web_search_preview`"}}',
+    )
+    exc = httpx.HTTPStatusError("HTTP 400 Bad Request", request=req, response=resp)
+    client = MagicMock()
+    client.chat.side_effect = [
+        exc,
+        LLMResponse(content=[TextBlock(text=_VALID_SUMMARY)], stop_reason="end_turn"),
+    ]
+    runner = _runner([], client=client)
+    runner._update_usage = MagicMock()
+    runner.baseline_for_aux = lambda: rec
+    out = compaction.summarize_messages(
+        runner, _executor(), messages_snapshot=[{"role": "user", "content": "x"}],
+    )
+    assert out == _VALID_SUMMARY
+    assert client.chat.call_count == 2
+    assert client.chat.call_args_list[0].kwargs["tools"]
+    assert client.chat.call_args_list[1].kwargs["tools"] is None
+
+
 def test_summarize_tool_use_retries_without_tools(monkeypatch):
     client = MagicMock()
     client.chat.side_effect = [

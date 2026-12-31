@@ -782,7 +782,15 @@ def summarize_messages(
         return text, ""
 
     try:
-        response, stop_reason = call_model(build_messages(base_text), tools, max_tokens)
+        try:
+            response, stop_reason = call_model(build_messages(base_text), tools, max_tokens)
+        except Exception as exc:  # noqa: BLE001 —— 网关拒收工具 schema 时去 tools 重试
+            from core.tools.server_web import classify_rejected_server_tool
+
+            if not tools or not classify_rejected_server_tool(exc, tools):
+                raise
+            logger.warning("[上下文] 摘要请求被网关拒收服务端联网工具，去掉 tools 重试一次")
+            response, stop_reason = call_model(build_messages(base_text), None, max_tokens)
         text, error = classify(response, stop_reason)
         if not error:
             return text

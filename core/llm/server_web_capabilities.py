@@ -12,8 +12,9 @@
 - ``search_dialects`` / ``read_url_dialects``：按协议 + 模型给出候选订单（纯函数）。
 - ``available_search_dialects`` / ``available_read_url_dialects``：过滤掉已被标记不支持
   ``(模型名, 方言, 工具)`` 的候选；``tool_visible`` / ``visible_server_tools`` 据此决定模型可见性。
-- ``mark_unsupported``：某方言收到能力缺失错误后按 (模型, 方言, 工具) 记入进程级禁用集合，
-  搜索与读页互不牵连。禁用带 TTL，到期后重新探测一次（上游可能随时段/网关切换恢复能力）。
+- ``mark_unsupported``：某方言收到能力缺失错误后按 (模型, 端点, 方言, 工具) 记入进程级
+  禁用集合，搜索与读页互不牵连、不同端点的同名模型互不牵连。禁用带 TTL，到期后重新
+  探测一次（上游可能随时段/网关切换恢复能力）；换端点/模型立即重新探测。
 """
 
 from __future__ import annotations
@@ -22,11 +23,13 @@ import threading
 import time
 from urllib.parse import urlparse
 
-# 禁用缓存 TTL：同名模型背后的上游可能随时段/网关切换而变，到期后重新探测一次。
-_DISABLED_TTL_SECONDS = 30 * 60
+# 禁用缓存 TTL：到期后重新探测一次（上游可能随时段切换恢复能力）；
+# 端点变化走 key 里的 base_url，不靠 TTL 过期，故 TTL 取长一些避免会话中途反复 400。
+_DISABLED_TTL_SECONDS = 6 * 60 * 60
 
-# 进程级降级缓存：(模型名小写, 方言, 工具) → 到期时间（time.monotonic）
-_disabled: dict[tuple[str, str, str], float] = {}
+# 进程级降级缓存：(模型名小写, 端点 base_url 小写, 方言, 工具) → 到期时间（time.monotonic）
+# base_url 为空串表示通配（旧调用/测试直接 mark 时未给端点）。
+_disabled: dict[tuple[str, str, str, str], float] = {}
 _lock = threading.Lock()
 
 # 方言标识
@@ -159,9 +162,11 @@ def _available(model, role: str) -> list[str]:
     if model is None:
         return []
     key = _model_key(model)
+    base = _model_base_url(model)
     return [
         d for d in _dialects_for_role(model, role)
-        if not is_unsupported(key, d, role)
+        if not is_unsupported(key, d, role, base_url=base)
+        and not (base and is_unsupported(key, d, role, base_url=""))
     ]
 
 
@@ -183,9 +188,10 @@ def tool_visible(name: str, model) -> bool:
     return bool(_available(model, role))
 
 
-def mark_unsupported(model_name: str, dialect: str, tool: str) -> None:
-    """记录某模型某方言某工具不支持（进程级，线程安全，带 TTL）。"""
-    key = _cache_key(model_name, dialect, tool)
+def mark_unsupported(model_name: str, dialect: str, tool: str, *,
+                     base_url: str = "") -> None:
+    """记录某模型某端点某方言某工具不支持（进程级，线程安全，带 TTL）。"""
+    key = _cache_key(model_name, dialect, tool, base_url)
     if key is None:
         return
     with _lock:
@@ -205,24 +211,39 @@ def mark_tool_unsupported(model, tool_name: str) -> bool:
     dialects = _dialects_for_role(model, role)
     if not dialects:
         return False
+    base_url = _model_base_url(model)
     for dialect in dialects:
-        mark_unsupported(model.name, dialect, role)
+        mark_unsupported(model.name, dialect, role, base_url=base_url)
     return True
 
 
-def is_unsupported(model_name: str, dialect: str, tool: str) -> bool:
-    """某 (模型, 方言, 工具) 是否已被标记为不支持（过期自动失效）。"""
-    key = _cache_key(model_name, dialect, tool)
-    if key is None:
+def is_unsupported(model_name: str, dialect: str, tool: str, *,
+                   base_url: str | None = None) -> bool:
+    """某 (模型, 端点, 方言, 工具) 是否已被标记为不支持（过期自动失效）。
+
+    ``base_url`` 为 None 时不限端点：该模型名下任一端点被禁用即返回 True（查询/测试用）；
+    传具体值（含空串）只查该端点的标记。
+    """
+    name = (model_name or "").strip().lower()
+    if not name or not dialect or not tool:
         return False
+    fixed_key = None if base_url is None else _cache_key(model_name, dialect, tool, base_url)
+    if base_url is not None and fixed_key is None:
+        return False
+    now = time.monotonic()
     with _lock:
-        expiry = _disabled.get(key)
-        if expiry is None:
-            return False
-        if expiry > time.monotonic():
-            return True
-        _disabled.pop(key, None)
-        return False
+        if fixed_key is not None:
+            keys = [fixed_key]
+        else:
+            keys = [(name, b, dialect, tool) for b in _base_urls_of(name)]
+        for key in keys:
+            expiry = _disabled.get(key)
+            if expiry is None:
+                continue
+            if expiry > now:
+                return True
+            _disabled.pop(key, None)
+    return False
 
 
 def reset_unsupported_cache() -> None:
@@ -231,13 +252,25 @@ def reset_unsupported_cache() -> None:
         _disabled.clear()
 
 
-def _cache_key(model_name: str, dialect: str, tool: str) -> tuple[str, str, str] | None:
+def _cache_key(model_name: str, dialect: str, tool: str,
+               base_url: str = "") -> tuple[str, str, str, str] | None:
     name = (model_name or "").strip().lower()
     if not name or not dialect or not tool:
         return None
-    return (name, dialect, tool)
+    base = (base_url or "").strip().rstrip("/").lower()
+    return (name, base, dialect, tool)
+
+
+def _base_urls_of(name: str) -> list[str]:
+    """调用方需持锁：该模型名下已有禁用记录的全部端点键。"""
+    return [k[1] for k in _disabled if k[0] == name]
 
 
 def _model_key(model) -> str:
     name = getattr(model, "name", "")
     return name.strip().lower() if isinstance(name, str) else ""
+
+
+def _model_base_url(model) -> str:
+    base = getattr(model, "base_url", "")
+    return base.strip().rstrip("/").lower() if isinstance(base, str) else ""

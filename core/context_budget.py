@@ -5,7 +5,10 @@
 
 计量口径：最后一条带有效 ``_meta.context_usage`` 的 assistant 消息的
 provider 实际 total，加上其后新增消息的估算增量；图片投影变化按固定
-``IMAGE_REFERENCE_SAVING_TOKENS`` / 张扣减。没有可用锚点时退回全量估算
+``IMAGE_REFERENCE_SAVING_TOKENS`` / 张扣减。同 epoch 内指纹不一致（延迟工具
+激活 / 网关摘工具导致 system+tools 前缀变化）时，退回最近一条「同模型 + 同端点」
+锚点并按两端 overhead 差额修正，而不是整段回退到全量估算（全量估算对中文内容
+常低估一半以上，会让请求越过窗口才触发压缩）。没有可用锚点时退回全量估算
 （消息投影 token + overhead）。
 """
 
@@ -96,15 +99,30 @@ def compute_budget(
     )
 
 
+def _same_endpoint(usage: dict, model: str, base_url: str) -> bool:
+    """松弛锚点匹配：同模型 + 同端点（前缀指纹不同也可比，只差 overhead）。"""
+    if not model or not base_url:
+        return False
+    u_model = str(usage.get("model") or "").strip()
+    u_base = str(usage.get("base_url") or "").strip().rstrip("/").lower()
+    cur_base = base_url.strip().rstrip("/").lower()
+    return bool(u_model) and bool(u_base) and u_model == model.strip() and u_base == cur_base
+
+
 def find_usage_anchor(
     messages: list[dict],
     *,
     fingerprint: str | None,
     epoch: int,
+    model: str = "",
+    base_url: str = "",
+    allow_relaxed: bool = False,
 ) -> tuple[int, dict] | None:
     """从原始消息视图尾部向前找最后一条带有效 context_usage 的 assistant 消息。
 
     ``fingerprint`` 为 None 时跳过指纹校验（无 runner 的只读路径）。
+    ``allow_relaxed`` 时，指纹不一致但「同模型 + 同端点」的锚点也可用（取最新
+    的可用锚点；前缀变化由调用方按 overhead 差额修正）。
     """
     target_epoch = int(epoch or 0)
     for idx in range(len(messages) - 1, -1, -1):
@@ -119,11 +137,12 @@ def find_usage_anchor(
             continue
         if int(usage.get("epoch") or 0) != target_epoch:
             continue
-        if fingerprint is not None and usage.get("fingerprint") != fingerprint:
-            continue
         if int(usage.get("total") or 0) <= 0:
             continue
-        return idx, usage
+        if fingerprint is None or usage.get("fingerprint") == fingerprint:
+            return idx, usage
+        if allow_relaxed and _same_endpoint(usage, model, base_url):
+            return idx, usage
     return None
 
 
@@ -180,14 +199,23 @@ def measure_context(
     force_reference: bool = False,
     inline_keys: set[str] | None = None,
     count: Callable[[list[dict]], int] | None = None,
+    model: str = "",
+    base_url: str = "",
 ) -> tuple[int, str]:
     """返回 (used, source)。锚点在 ``raw_messages``（保留 _meta）上定位，
-    delta 在投影后的 ``messages`` 同下标切片上估算。"""
+    delta 在投影后的 ``messages`` 同下标切片上估算。
+
+    同 epoch 内找不到指纹一致的锚点时，若给了 ``model`` / ``base_url``，退回
+    同端点的松弛锚点：按「锚点 total - 锚点 overhead + 当前 overhead」修正前缀
+    变化（需锚点记录了 ``overhead_tokens``）。"""
     counter = count or count_messages_tokens
     anchor = find_usage_anchor(
         raw_messages if raw_messages is not None else messages,
         fingerprint=fingerprint,
         epoch=epoch,
+        model=model,
+        base_url=base_url,
+        allow_relaxed=True,
     )
     if anchor is not None:
         idx, usage = anchor
@@ -202,6 +230,11 @@ def measure_context(
                 inline_keys=inline_keys,
             )
             total = int(usage.get("total") or 0)
+            exact = fingerprint is None or usage.get("fingerprint") == fingerprint
+            if not exact:
+                anchor_overhead = int(usage.get("overhead_tokens") or 0)
+                if anchor_overhead > 0 and overhead:
+                    total = total - anchor_overhead + int(overhead)
             return max(0, total + delta - saving), "usage"
     return counter(messages) + int(overhead or 0), "estimate"
 
