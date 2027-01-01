@@ -7,17 +7,17 @@
 from core.session import baseline
 
 
-def _meta(msg: dict) -> dict:
-    return msg.get("_meta") or {}
+def meta_of(msg: dict) -> dict:
+    return msg.get("meta") or {}
 
 
 class TestFilterLegacyMessages:
     def test_drops_dynamic_context_messages(self):
         msgs = [
             {"role": "user", "content": "你好"},
-            {"role": "system", "content": "ENV", "_meta": {"dynamic_context": "baseline"}},
+            {"role": "system", "content": "ENV", "meta": {"dynamic_context": "baseline"}},
             {"role": "assistant", "content": "好的"},
-            {"role": "user", "content": "diff", "_meta": {"dynamic_context": "diff"}},
+            {"role": "user", "content": "diff", "meta": {"dynamic_context": "diff"}},
         ]
         out = baseline.filter_legacy_messages(msgs)
         assert [m["content"] for m in out] == ["你好", "好的"]
@@ -28,7 +28,7 @@ class TestFilterLegacyMessages:
                 {"type": "text", "text": "记忆"},
                 {"type": "text", "text": "项目指令"},
                 {"type": "text", "text": "真实输入"},
-            ], "_meta": {
+            ], "meta": {
                 "injected_blocks": [0],
                 "user_layer_blocks": [1],
                 "real_input_block": 2,
@@ -39,14 +39,14 @@ class TestFilterLegacyMessages:
         out = baseline.filter_legacy_messages(msgs)
         first = out[0]
         assert [b["text"] for b in first["content"]] == ["真实输入"]
-        meta = _meta(first)
+        meta = meta_of(first)
         for key in baseline.OLD_BASELINE_META_KEYS:
             assert key not in meta
         assert meta["attachment"] == {"path": "a.py"}
         assert meta["separate"] is True
         # 原消息不被修改
         assert len(msgs[0]["content"]) == 3
-        assert "injected_blocks" in msgs[0]["_meta"]
+        assert "injected_blocks" in msgs[0]["meta"]
 
     def test_old_summary_keeps_only_summary_block(self):
         msgs = [{
@@ -55,7 +55,7 @@ class TestFilterLegacyMessages:
                 {"type": "text", "text": "旧注入"},
                 {"type": "text", "text": "[Previous conversation summary]\n\n摘要文本"},
             ],
-            "_meta": {
+            "meta": {
                 "summary": True,
                 "persist_history": True,
                 "injected_blocks": [0],
@@ -68,32 +68,32 @@ class TestFilterLegacyMessages:
         assert first["content"] == [
             {"type": "text", "text": "[Previous conversation summary]\n\n摘要文本"}
         ]
-        assert _meta(first).get("summary") is True
-        assert "summary_block" not in _meta(first)
+        assert meta_of(first).get("summary") is True
+        assert "summary_block" not in meta_of(first)
 
     def test_keeps_attachment_tool_result_and_events(self):
         msgs = [
             {"role": "user", "content": "hi"},
             {"role": "user", "content": [
                 {"type": "text", "text": "<ide_opened_file>a.py</ide_opened_file>"},
-            ], "_meta": {"attachment": {"path": "a.py"}, "separate": True}},
+            ], "meta": {"attachment": {"path": "a.py"}, "separate": True}},
             {"role": "user", "content": [
                 {"type": "tool_result", "tool_use_id": "t1", "content": "ok"},
             ]},
-            {"role": "system", "content": "警告", "_meta": {"loop_warning": True, "scope": "turn"}},
-            {"role": "user", "content": "time", "_meta": {"time_context": "x"}},
+            {"role": "system", "content": "警告", "meta": {"loop_warning": True, "scope": "turn"}},
+            {"role": "user", "content": "time", "meta": {"time_context": "x"}},
         ]
         out = baseline.filter_legacy_messages(msgs)
         assert len(out) == len(msgs)
-        assert _meta(out[3])["loop_warning"] is True
-        assert _meta(out[4])["time_context"] == "x"
+        assert meta_of(out[3])["loop_warning"] is True
+        assert meta_of(out[4])["time_context"] == "x"
 
     def test_idempotent(self):
         msgs = [
             {"role": "user", "content": [
                 {"type": "text", "text": "注入"},
                 {"type": "text", "text": "正文"},
-            ], "_meta": {"injected_blocks": [0], "real_input_block": 1}},
+            ], "meta": {"injected_blocks": [0], "real_input_block": 1}},
         ]
         once = baseline.filter_legacy_messages(msgs)
         twice = baseline.filter_legacy_messages(once)
@@ -103,7 +103,7 @@ class TestFilterLegacyMessages:
 class TestInjectUserBlocks:
     def test_injects_before_first_anchor_without_touching_original(self):
         msgs = [
-            {"role": "user", "content": "第一句", "_meta": {"x": 1}},
+            {"role": "user", "content": "第一句", "meta": {"x": 1}},
             {"role": "assistant", "content": "答"},
         ]
         blocks = [
@@ -114,12 +114,12 @@ class TestInjectUserBlocks:
             {"type": "text", "text": "<system-reminder>规则</system-reminder>"},
             {"type": "text", "text": "第一句"},
         ]
-        assert "injected_blocks" not in _meta(out[0])
+        assert "injected_blocks" not in meta_of(out[0])
         assert msgs[0]["content"] == "第一句"  # 原消息不变
 
     def test_skips_attachment_and_tool_result_anchors(self):
         msgs = [
-            {"role": "user", "content": "att", "_meta": {"attachment": {"path": "a"}, "separate": True}},
+            {"role": "user", "content": "att", "meta": {"attachment": {"path": "a"}, "separate": True}},
             {"role": "user", "content": [
                 {"type": "tool_result", "tool_use_id": "t1", "content": "ok"},
             ]},
@@ -144,7 +144,7 @@ class TestInjectUserBlocks:
         msgs = [{
             "role": "user",
             "content": "[Previous conversation summary]\n\n摘要",
-            "_meta": {"summary": True},
+            "meta": {"summary": True},
         }]
         out = baseline.inject_user_blocks(msgs, [{"kind": "x", "text": "BLOCK"}])
         assert out[0]["content"][0]["text"] == "BLOCK"
@@ -163,8 +163,8 @@ class TestRequestView:
             {"role": "user", "content": [
                 {"type": "text", "text": "旧注入"},
                 {"type": "text", "text": "问题"},
-            ], "_meta": {"injected_blocks": [0]}},
-            {"role": "system", "content": "旧环境", "_meta": {"dynamic_context": "baseline"}},
+            ], "meta": {"injected_blocks": [0]}},
+            {"role": "system", "content": "旧环境", "meta": {"dynamic_context": "baseline"}},
         ]
         state = {
             "system": ["SYS"],

@@ -233,7 +233,7 @@ def _is_substantive_message(msg: dict) -> bool:
     """是否是可摘要的实质内容（排除摘要/固定消息/系统事件/合成注入）。"""
     if msg.get("role") == "system":
         return False
-    meta = msg.get("_meta") or {}
+    meta = msg.get("meta") or {}
     return not any(meta.get(key) for key in _NON_SUBSTANTIVE_META)
 
 
@@ -306,12 +306,12 @@ def _invalidate_compact_range(
     runner, all_messages: list[dict], valid_messages: list[dict], split_idx: int
 ) -> int:
     """把切分点之前的消息标为 valid=False（pinned 消息永久保留），返回失效条数。"""
-    # Mark messages before split as invalid (using _meta.valid).
+    # Mark messages before split as invalid (using meta.valid).
     # 用游标在 all_messages 中按有效视图索引对齐后标记（跳过谓词共用）；
     # pinned 消息永不标记失效（任务/检查提示等核心锚点）。
     pinned_positions = {
         pos for pos, msg in enumerate(valid_messages[:split_idx])
-        if msg.get("_meta", {}).get("pinned")
+        if msg.get("meta", {}).get("pinned")
     }
     invalidated_count = max(0, split_idx - len(pinned_positions))
     cursor = 0
@@ -321,9 +321,9 @@ def _invalidate_compact_range(
         if not runner.is_message_in_context(msg):
             continue
         if cursor not in pinned_positions:
-            if "_meta" not in msg:
-                msg["_meta"] = {}
-            msg["_meta"]["valid"] = False
+            if "meta" not in msg:
+                msg["meta"] = {}
+            msg["meta"]["valid"] = False
         cursor += 1
     return invalidated_count
 
@@ -346,7 +346,7 @@ def _make_new_summary_message(summary: str) -> dict:
     return {
         "role": "user",
         "content": "[Previous conversation summary]\n\n" + summary,
-        "_meta": {
+        "meta": {
             "id": generate_short_id(),
             "created_at": now_str(),
             "summary": True,
@@ -367,7 +367,7 @@ def _collect_new_kept_messages(
 
     pinned_positions = {
         pos for pos, msg in enumerate(valid_messages[:split_idx])
-        if (msg.get("_meta") or {}).get("pinned")
+        if (msg.get("meta") or {}).get("pinned")
     }
     kept_msgs: list[dict] = []
     cursor = 0
@@ -377,7 +377,7 @@ def _collect_new_kept_messages(
             continue
         if not runner.is_message_in_context(msg):
             continue
-        meta = msg.setdefault("_meta", {})
+        meta = msg.setdefault("meta", {})
         if not isinstance(meta.get("id"), str) or not meta.get("id"):
             meta["id"] = generate_short_id()
         if cursor < split_idx:
@@ -389,9 +389,9 @@ def _collect_new_kept_messages(
         cursor += 1
     invalidated_count = max(0, split_idx - pinned_count)
     kept_ids = [
-        str((msg.get("_meta") or {}).get("id"))
+        str((msg.get("meta") or {}).get("id"))
         for msg in kept_msgs
-        if isinstance((msg.get("_meta") or {}).get("id"), str)
+        if isinstance((msg.get("meta") or {}).get("id"), str)
     ]
     return kept_msgs, kept_ids, invalidated_count
 
@@ -409,15 +409,15 @@ def _attach_compaction_meta(
         "invalidated": invalidated_count,
         "reason": reason or "threshold",
         "keep_user_messages": keep_user_messages,
-        "first_invalid_seq": (valid_messages[0].get("_meta") or {}).get("seq"),
+        "first_invalid_seq": (valid_messages[0].get("meta") or {}).get("seq"),
         "kept_from_seq": (
-            (valid_messages[split_idx].get("_meta") or {}).get("seq")
+            (valid_messages[split_idx].get("meta") or {}).get("seq")
             if split_idx < len(valid_messages) else None
         ),
     }
     try:
-        if isinstance(summary_msg, dict) and (summary_msg.get("_meta") or {}).get("summary"):
-            summary_msg.setdefault("_meta", {})["compaction"] = compaction_meta
+        if isinstance(summary_msg, dict) and (summary_msg.get("meta") or {}).get("summary"):
+            summary_msg.setdefault("meta", {})["compaction"] = compaction_meta
     except Exception as exc:  # noqa: BLE001
         logger.warning("[上下文] 记录完整压缩元数据失败: %s", exc)
 
@@ -737,7 +737,7 @@ def perform_full_compact(
         )
         session.add_checkpoint(
             reason="compaction",
-            summary_id=str((summary_msg.get("_meta") or {}).get("id") or ""),
+            summary_id=str((summary_msg.get("meta") or {}).get("id") or ""),
             kept_ids=kept_ids,
             compaction=compaction_meta,
             reset_invalidated=False,
@@ -762,7 +762,7 @@ def perform_full_compact(
             for msg in all_messages:
                 if not isinstance(msg, dict) or msg.get("role") != "assistant":
                     continue
-                meta = msg.get("_meta")
+                meta = msg.get("meta")
                 if isinstance(meta, dict):
                     meta.pop("context_usage", None)
         clear_context_warnings(runner)

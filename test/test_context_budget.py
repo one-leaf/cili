@@ -66,7 +66,7 @@ class TestComputeBudget:
 class TestMeasureContext:
     @staticmethod
     def _assistant_usage(usage):
-        return {"role": "assistant", "content": "ok", "_meta": {"context_usage": usage}}
+        return {"role": "assistant", "content": "ok", "meta": {"context_usage": usage}}
 
     def test_anchor_plus_delta(self):
         raw = [
@@ -88,10 +88,10 @@ class TestMeasureContext:
     def test_server_usage_anchor_message_id_positions_delta(self):
         """新格式锚点带消息 id：后续无 usage 的 assistant 不影响增量起点。"""
         raw = [
-            {"role": "user", "content": "q", "_meta": {"id": "m1"}},
-            {"role": "assistant", "content": "a1", "_meta": {"id": "m2"}},
-            {"role": "assistant", "content": "a2", "_meta": {"id": "m3"}},
-            {"role": "user", "content": "new", "_meta": {"id": "m4"}},
+            {"role": "user", "content": "q", "meta": {"id": "m1"}},
+            {"role": "assistant", "content": "a1", "meta": {"id": "m2"}},
+            {"role": "assistant", "content": "a2", "meta": {"id": "m3"}},
+            {"role": "user", "content": "new", "meta": {"id": "m4"}},
         ]
         projected = [
             {"role": "user", "content": "q"},
@@ -113,8 +113,8 @@ class TestMeasureContext:
     def test_server_usage_anchor_message_id_missing_falls_back_estimate(self):
         """锚点消息已被 revert/压缩移除时不再拿其它 assistant 位置硬套 usage。"""
         raw = [
-            {"role": "user", "content": "q", "_meta": {"id": "m1"}},
-            {"role": "assistant", "content": "a1", "_meta": {"id": "m2"}},
+            {"role": "user", "content": "q", "meta": {"id": "m1"}},
+            {"role": "assistant", "content": "a1", "meta": {"id": "m2"}},
         ]
         projected = [
             {"role": "user", "content": "q"},
@@ -218,7 +218,7 @@ class TestMeasureContext:
     def test_fallback_when_messages_shorter_than_anchor(self):
         raw = [
             {"role": "user", "content": "q"},
-            {"role": "assistant", "content": "ok", "_meta": {"context_usage": {
+            {"role": "assistant", "content": "ok", "meta": {"context_usage": {
                 "total": 5000, "epoch": 0, "fingerprint": "fp",
             }}},
         ]
@@ -230,13 +230,13 @@ class TestMeasureContext:
 
     def test_last_valid_anchor_selected(self):
         msgs = [
-            {"role": "assistant", "content": "a0", "_meta": {"context_usage": {
+            {"role": "assistant", "content": "a0", "meta": {"context_usage": {
                 "total": 100, "epoch": 0, "fingerprint": "fp",
             }}},
-            {"role": "assistant", "content": "a1", "_meta": {"context_usage": {
+            {"role": "assistant", "content": "a1", "meta": {"context_usage": {
                 "total": 200, "epoch": 0, "fingerprint": "fp",
             }}},
-            {"role": "assistant", "content": "synthetic", "_meta": {"error_notice": True}},
+            {"role": "assistant", "content": "synthetic", "meta": {"error_notice": True}},
         ]
         anchor = find_usage_anchor(msgs, fingerprint="fp", epoch=0)
         assert anchor is not None
@@ -331,9 +331,9 @@ class TestCaptureUsage:
         assert "context_usage" not in response.message_meta()
         meta = _response_message_meta(response)
         assert "context_usage" not in meta
-        assert meta["_usage_anchor_pending"] is True
+        assert meta["usage_anchor_pending"] is True
         runner.add_message("assistant", "ok", meta=meta)
-        anchor_id = runner.session.messages[-1]["_meta"]["id"]
+        anchor_id = runner.session.messages[-1]["meta"]["id"]
         assert runner.session.get_server_usage()["anchor_message_id"] == anchor_id
         assert runner.runner.ctx.last_server_usage is None
 
@@ -389,12 +389,12 @@ class TestInlineImageEntries:
         messages = [
             {"role": "user", "content": [
                 {"type": "image", "source": {"data": "x"},
-                 "_meta": {"path": "a.png", "turn_id": "t1"}},
+                 "meta": {"path": "a.png", "turn_id": "t1"}},
                 {"type": "text", "text": "hi"},
             ]},
             {"role": "user", "content": [{
                 "type": "tool_result",
-                "_meta": {"turn_id": "t2", "image_refs": [{"path": "b.png"}]},
+                "meta": {"turn_id": "t2", "image_refs": [{"path": "b.png"}]},
                 "content": [
                     {"type": "image", "source": {"data": "y"}},
                     {"type": "text", "text": "out"},
@@ -429,10 +429,10 @@ class TestWarningLifecycle:
         assert not any((e.get("meta") or {}).get("context_warning") for e in pending)
         warnings = [
             m for m in runner.messages
-            if (m.get("_meta") or {}).get("context_warning")
+            if (m.get("meta") or {}).get("context_warning")
         ]
         assert warnings and all(
-            m["_meta"].get("valid") is False for m in warnings
+            m["meta"].get("valid") is False for m in warnings
         )
 
     def test_state_usage_epoch_mismatch_falls_back_to_estimate(self, runner):
@@ -471,8 +471,8 @@ class TestWarningLifecycle:
         runner.session.set_server_usage({
             "version": 1, "epoch": 0, "total": 999, "fingerprint": "old",
         })
-        warn_id = runner.messages[2]["_meta"]["id"]
-        tail_id = runner.messages[3]["_meta"]["id"]
+        warn_id = runner.messages[2]["meta"]["id"]
+        tail_id = runner.messages[3]["meta"]["id"]
         sdir = runner.session.session_dir
         from core.session.session import MESSAGES_FILE, load_history_messages, read_jsonl
         from core.session.session_format import read_checkpoints
@@ -487,15 +487,15 @@ class TestWarningLifecycle:
 
         assert after < before
         # 新格式：内存视图 = 摘要 + kept；警告消息留在 kept 列表但被阶段失效
-        assert runner.messages[0]["_meta"]["summary"] is True
+        assert runner.messages[0]["meta"]["summary"] is True
         assert runner.messages[0]["content"].startswith("[Previous conversation summary]")
         assert runner.messages[-1]["content"] == "tail"
         warning_msgs = [
             m for m in runner.messages
-            if (m.get("_meta") or {}).get("context_warning")
+            if (m.get("meta") or {}).get("context_warning")
         ]
         assert warning_msgs and all(
-            m["_meta"].get("valid") is False for m in warning_msgs
+            m["meta"].get("valid") is False for m in warning_msgs
         )
         ctx = runner.session.get_context_state()
         assert ctx["epoch"] == 1
@@ -503,7 +503,7 @@ class TestWarningLifecycle:
         # 旧 usage 锚点保留但 epoch 已过期；消息行不再写 context_usage
         assert runner.session.get_server_usage()["epoch"] == 0
         assert all(
-            "context_usage" not in ((m.get("_meta") or {}))
+            "context_usage" not in ((m.get("meta") or {}))
             for m in runner.messages
         )
         state, issues = read_state(runner.session.session_dir)

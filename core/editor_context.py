@@ -4,7 +4,7 @@
 块由 ``core.attachment_context`` 转成独立的 user attachment 消息，**不并入真实
 用户发言**；文件正文不预附，由模型按需 ``read``。
 
-块级 ``_meta.attachment`` 仅供前端渲染时隐藏（模型仍可见文本）。
+块级 ``meta.attachment`` 仅供前端渲染时隐藏（模型仍可见文本）。
 """
 
 from __future__ import annotations
@@ -72,7 +72,7 @@ def format_attachment(att: dict | None) -> dict | None:
                 "type": "text",
                 "id": f"att_{secrets.token_hex(4)}",
                 "text": "\n".join(lines),
-                "_meta": {
+                "meta": {
                     "attachment": {
                         "path": path,
                         "selection": {"startLine": start, "endLine": end},
@@ -84,7 +84,7 @@ def format_attachment(att: dict | None) -> dict | None:
         "type": "text",
         "id": f"att_{secrets.token_hex(4)}",
         "text": f"<ide_opened_file>{_xml_escape(path)}</ide_opened_file>",
-        "_meta": {
+        "meta": {
             "attachment": {
                 "path": path,
                 "media_type": media_type or ("image" if is_image else "file"),
@@ -183,6 +183,6 @@ def expand_file_mentions(
         blocks.append({
             "type": "text",
             "text": f"[File mention] `{rel}` lines {start}-{end}:\n```text\n{body}\n```",
-            "_meta": {"file_mention": True},
+            "meta": {"file_mention": True},
         })
     return blocks

@@ -60,8 +60,8 @@ def _messages():
     return [
         {"role": "user",
          "content": "我的 API key 是 sk-abcdef1234567890xyz，请记住我偏好简洁回复",
-         "_meta": {"id": "m1"}},
-        {"role": "assistant", "content": "好的，已记住。", "_meta": {"id": "m2"}},
+         "meta": {"id": "m1"}},
+        {"role": "assistant", "content": "好的，已记住。", "meta": {"id": "m2"}},
     ]
 
 
@@ -79,7 +79,7 @@ class TestExtractionInput:
                     {"type": "text", "text": "<project_instructions>项目规则</project_instructions>"},
                     {"type": "text", "text": "帮我重构登录模块"},
                 ],
-                "_meta": {"injected_blocks": [0, 1], "real_input_block": 2},
+                "meta": {"injected_blocks": [0, 1], "real_input_block": 2},
             },
             {"role": "assistant", "content": "好的"},
         ]
@@ -94,11 +94,11 @@ class TestExtractionInput:
         from core.memory.memory_pipeline import _build_extraction_input
 
         msgs = [
-            {"role": "user", "content": "真实输入", "_meta": {"id": "m1"}},
+            {"role": "user", "content": "真实输入", "meta": {"id": "m1"}},
             {"role": "user", "content": "<ide_opened_file>a.py</ide_opened_file>",
-             "_meta": {"attachment": {"path": "a.py"}, "separate": True}},
+             "meta": {"attachment": {"path": "a.py"}, "separate": True}},
             {"role": "user", "content": "<system-reminder>[block 0] 记忆更新</system-reminder>",
-             "_meta": {"dynamic_context": "diff"}},
+             "meta": {"dynamic_context": "diff"}},
         ]
         prompt = _build_extraction_input(msgs)
         assert prompt
@@ -211,7 +211,7 @@ class TestExtraction:
 
         msgs = _messages()
         run_extraction("ws1", "s1", msgs, extractor=fake_extractor)
-        run_extraction("ws1", "s1", msgs + [{"role": "user", "content": "新消息", "_meta": {"id": "m3"}}],
+        run_extraction("ws1", "s1", msgs + [{"role": "user", "content": "新消息", "meta": {"id": "m3"}}],
                        extractor=fake_extractor)
         assert len(seen) == 2
         assert "新消息" in seen[1]

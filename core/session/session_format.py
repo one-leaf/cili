@@ -48,7 +48,7 @@ PERSIST_MSG_META_KEYS = (
     "loop_warning", "budget", "thinking_duration_ms", "after_id",
 )
 
-# 新格式块级 _meta 白名单（总纲 §3.1，35 键）。
+# 新格式块级 meta 白名单（总纲 §3.1，35 键）。
 PERSIST_BLOCK_META_KEYS = (
     "turn_id", "tool_name", "file_size", "truncated", "outcome", "url",
     "kind", "awaiting_approval", "pending_approval", "workflow_inputs",
@@ -77,7 +77,7 @@ _STATE_KNOWN_KEYS = frozenset({
 })
 _UNSET = object()
 
-# 只在内存消息里存在、永不落盘的 _meta 键（值不是 JSON 原生类型）。
+# 只在内存消息里存在、永不落盘的 meta 键（值不是 JSON 原生类型）。
 MEMORY_ONLY_META = frozenset({"conclusion"})
 
 # 只属于 messages.jsonl 行、不写入 commits 的压缩元数据。
@@ -85,7 +85,7 @@ HISTORY_ONLY_META = frozenset({
     "summary", "persist_history", "compaction", "compaction_event",
 })
 
-# 行级 _meta 白名单：索引重建 / UI 回放 / 搜索仍要识别的注入标记。
+# 行级 meta 白名单：索引重建 / UI 回放 / 搜索仍要识别的注入标记。
 LINE_META_KEYS = (
     "scope", "dynamic_context", "dynamic_kind",
     "injected_blocks", "user_layer_blocks", "real_input_block", "summary_block",
@@ -101,6 +101,52 @@ def generate_short_id() -> str:
     return secrets.token_hex(4)
 
 
+def _migrate_legacy_meta_key(mapping: dict) -> bool:
+    """旧版 `_meta` 键并入 `meta`（两者同存时新键优先）；返回是否改动。"""
+    if "_meta" not in mapping:
+        return False
+    legacy = mapping.pop("_meta")
+    if isinstance(legacy, dict):
+        current = mapping.get("meta")
+        if isinstance(current, dict):
+            merged = dict(legacy)
+            merged.update(current)
+            mapping["meta"] = merged
+        else:
+            mapping["meta"] = legacy
+    elif "meta" not in mapping and legacy is not None:
+        mapping["meta"] = legacy
+    return True
+
+
+def _normalize_legacy_block_meta(block: dict) -> bool:
+    changed = _migrate_legacy_meta_key(block)
+    if block.get("type") == "tool_result":
+        nested = block.get("content")
+        if isinstance(nested, list):
+            for sub in nested:
+                if isinstance(sub, dict) and _normalize_legacy_block_meta(sub):
+                    changed = True
+    return changed
+
+
+def normalize_legacy_message_meta(msg: dict) -> bool:
+    """兼容旧会话/旧导出：把消息级与块级 `_meta` 迁到 `meta`（原地）。
+
+    只处理消息顶层与 content/content.tool_result.content 里的 content block；
+    不递归 tool_use 的 input 参数，避免误改用户数据里的同名键。
+    """
+    if not isinstance(msg, dict):
+        return False
+    changed = _migrate_legacy_meta_key(msg)
+    content = msg.get("content")
+    if isinstance(content, list):
+        for block in content:
+            if isinstance(block, dict) and _normalize_legacy_block_meta(block):
+                changed = True
+    return changed
+
+
 def write_jsonl(path, lines: list[dict]) -> None:
     """整体重写 jsonl（原子；仅 revert/clear 等显式销毁操作使用）。"""
     atomic_write_text(
@@ -110,7 +156,7 @@ def write_jsonl(path, lines: list[dict]) -> None:
 
 
 def strip_block_meta(content: Any) -> Any:
-    """深拷贝 content 并移除各 block 的 _meta（jsonl 只存内容历史）。"""
+    """深拷贝 content 并移除各 block 的 meta（jsonl 只存内容历史）。"""
     if not isinstance(content, list):
         return content
     out = []
@@ -119,20 +165,24 @@ def strip_block_meta(content: Any) -> Any:
             out.append(block)
             continue
         b = dict(block)
+        b.pop("meta", None)
         b.pop("_meta", None)
         out.append(b)
     return out
 
 
 def extract_block_meta(content: Any) -> dict:
-    """从 content blocks 提取 block 级 _meta，键为 block id（tool_use_id/id）。"""
+    """从 content blocks 提取 block 级 meta，键为 block id（tool_use_id/id）。"""
     blocks: dict = {}
     if not isinstance(content, list):
         return blocks
     for block in content:
         if not isinstance(block, dict):
             continue
-        bm = block.get("_meta")
+        bm = block.get("meta")
+        if not isinstance(bm, dict) or not bm:
+            legacy_bm = block.get("_meta")
+            bm = legacy_bm if isinstance(legacy_bm, dict) else None
         if not bm:
             continue
         key = block.get("tool_use_id") or block.get("tool_call_id") or block.get("id")
@@ -144,7 +194,7 @@ def extract_block_meta(content: Any) -> dict:
 
 
 def merge_block_meta(content: Any, blocks: dict | None) -> None:
-    """把 commits 的 block 级 _meta 合并回消息的 blocks（原地）。"""
+    """把 commits 的 block 级 meta 合并回消息的 blocks（原地）。"""
     if not isinstance(content, list) or not blocks:
         return
     for block in content:
@@ -152,15 +202,18 @@ def merge_block_meta(content: Any, blocks: dict | None) -> None:
             continue
         key = block.get("tool_use_id") or block.get("tool_call_id") or block.get("id")
         if key and key in blocks:
-            block["_meta"] = dict(blocks[key])
+            block["meta"] = dict(blocks[key])
 
 
 def jsonl_line(msg: dict, seq: int, image_mode: str = "full") -> dict:
-    """把内存消息序列化为 jsonl 行（含 id + created_at，剥离 _meta）。
+    """把内存消息序列化为 jsonl 行（含 id + created_at，剥离 meta）。
 
     ``image_mode=current_turn`` 时把图片块替换为引用文本；full 保持旧行为。
     """
-    meta = msg.get("_meta") or {}
+    meta = msg.get("meta")
+    if not isinstance(meta, dict):
+        legacy_meta = msg.get("_meta")
+        meta = legacy_meta if isinstance(legacy_meta, dict) else {}
     content = msg.get("content")
     if image_mode == "current_turn":
         content = sanitize_images_for_persistence(content)
@@ -170,7 +223,7 @@ def jsonl_line(msg: dict, seq: int, image_mode: str = "full") -> dict:
         "role": msg.get("role"),
         "content": strip_block_meta(content),
     }
-    # 压缩信息需要跨重载识别；只保存白名单键，避免把内部 _meta 写进 jsonl
+    # 压缩信息需要跨重载识别；只保存白名单键，避免把内部 meta 写进 jsonl
     line_meta: dict[str, Any] = {}
     event_meta = meta.get("compaction_event")
     if isinstance(event_meta, dict):
@@ -194,33 +247,40 @@ def jsonl_line(msg: dict, seq: int, image_mode: str = "full") -> dict:
     if not created_at:
         # 兜底注入（agent.add_message 等未走 session.add_message 的路径）
         created_at = now_str()
-        if "_meta" not in msg:
-            msg["_meta"] = {}
-        msg["_meta"]["created_at"] = created_at
+        if not isinstance(msg.get("meta"), dict):
+            msg["meta"] = meta if isinstance(meta, dict) else {}
+        msg["meta"]["created_at"] = created_at
     line["created_at"] = created_at
     return line
 
 
 def message_from_line(line: dict, msg_meta: dict | None, seq: int) -> dict:
-    """从 jsonl 行 + 消息级 _meta 重建内存消息。"""
+    """从 jsonl 行 + 消息级 meta 重建内存消息（兼容旧版 `_meta` 键）。"""
     meta = dict(msg_meta or {})
     line_meta = line.get("meta")
     if isinstance(line_meta, dict):
         meta.update(line_meta)
+    legacy_line_meta = line.get("_meta")
+    if isinstance(legacy_line_meta, dict):
+        merged = dict(legacy_line_meta)
+        merged.update(meta)
+        meta = merged
     meta["id"] = line.get("id") or meta.get("id") or generate_short_id()
     meta["seq"] = seq
     created_at = line.get("created_at")
     if created_at:
         meta["created_at"] = created_at
-    return {"role": line.get("role"), "content": line.get("content"), "_meta": meta}
+    msg = {"role": line.get("role"), "content": line.get("content"), "meta": meta}
+    normalize_legacy_message_meta(msg)
+    return msg
 
 
 def commit_for_message(msg: dict, seq: int) -> dict:
-    """普通消息 → 提交记录（内容读 jsonl，_meta 内嵌）。
+    """普通消息 → 提交记录（内容读 jsonl，meta 内嵌）。
 
     压缩元数据只存 messages.jsonl 行，不写入 commits；重载时从行恢复。
     """
-    meta = msg.get("_meta") or {}
+    meta = msg.get("meta") or {}
     msg_meta = {
         k: v for k, v in meta.items()
         if k not in ("id", "seq") and k not in HISTORY_ONLY_META
@@ -237,7 +297,7 @@ def commit_for_message(msg: dict, seq: int) -> dict:
 
 def summary_commit(msg: dict) -> dict:
     """压缩摘要消息 → 内嵌 summary 提交记录（不进 jsonl）。"""
-    meta = msg.get("_meta") or {}
+    meta = msg.get("meta") or {}
     return {
         "summary": msg.get("content"),
         "role": msg.get("role"),
@@ -253,7 +313,7 @@ def message_from_summary_commit(commit: dict) -> dict:
     return {
         "role": commit.get("role", "user"),
         "content": commit.get("summary", ""),
-        "_meta": meta,
+        "meta": meta,
     }
 
 
@@ -296,20 +356,28 @@ def filter_msg_meta(meta: Any) -> dict:
 
 
 def filter_block_meta(meta: Any) -> dict:
-    """块级 _meta 白名单裁剪（新格式落盘用）。"""
+    """块级 meta 白名单裁剪（新格式落盘用）。"""
     return _filter_meta(meta, _PERSIST_BLOCK_META_SET)
 
 
 def format_message_line(msg: dict, seq: int) -> dict:
     """新格式自描述消息行：{seq,id,role,content,created_at,meta?}。
 
-    ``content`` 顶层块保留裁剪后的块级 ``_meta``；消息级 meta 按白名单裁剪；
+    ``content`` 顶层块保留裁剪后的块级 ``meta``；消息级 meta 按白名单裁剪；
     ``False``/``0``/空列表/空对象不会被当作无值跳过。不修改入参。
-    缺少 created_at 时补当前时间并回写 msg['_meta']（沿用旧 jsonl_line 行为）。
+    缺少 created_at 时补当前时间并回写 msg['meta']（沿用旧 jsonl_line 行为）。
     """
-    meta = msg.get("_meta") if isinstance(msg.get("_meta"), dict) else {}
-    if "_meta" not in msg:
-        msg["_meta"] = meta
+    meta = msg.get("meta") if isinstance(msg.get("meta"), dict) else {}
+    legacy_meta = msg.get("_meta")
+    if isinstance(legacy_meta, dict):
+        if meta:
+            merged = dict(legacy_meta)
+            merged.update(meta)
+            meta = merged
+        else:
+            meta = legacy_meta
+    if not isinstance(msg.get("meta"), dict):
+        msg["meta"] = meta
     created_at = meta.get("created_at")
     if not created_at:
         created_at = now_str()
@@ -323,10 +391,18 @@ def format_message_line(msg: dict, seq: int) -> dict:
                 blocks.append(copy.deepcopy(block))
                 continue
             copied = copy.deepcopy(block)
-            bm = copied.pop("_meta", None)
+            bm = copied.pop("meta", None)
+            legacy_bm = copied.pop("_meta", None)
+            if isinstance(legacy_bm, dict):
+                merged_bm = dict(legacy_bm)
+                if isinstance(bm, dict):
+                    merged_bm.update(bm)
+                bm = merged_bm
+            elif bm is None and legacy_bm is not None:
+                bm = legacy_bm
             filtered = filter_block_meta(bm)
             if filtered:
-                copied["_meta"] = filtered
+                copied["meta"] = filtered
             blocks.append(copied)
         content = blocks
     else:
@@ -371,11 +447,20 @@ def reply_json_path(session_dir: Path | str, tool_use_id: str) -> Path:
     return derive_tool_result_path(session_dir, tool_use_id, "json")
 
 
+def _block_meta_dict(block: dict) -> dict:
+    """读取块级 meta（兼容旧版 `_meta` 键）。"""
+    meta = block.get("meta")
+    if isinstance(meta, dict):
+        return meta
+    legacy = block.get("_meta")
+    return legacy if isinstance(legacy, dict) else {}
+
+
 def image_carrier_ids(content: Any) -> list[str]:
     """按出现顺序提取消息 content 里的图片载体 id。
 
     载体 = 含图 tool_result（id 取 ``tool_use_id``，旧格式 ``tool_call_id`` 兜底，
-    再兜底块 id）或旧会话顶层图片块（id 取块 id/``_meta.id``）。新会话顶层
+    再兜底块 id）或旧会话顶层图片块（id 取块 id/``meta.id``）。新会话顶层
     不产生图片块，仅旧格式兼容读取。
     """
     carriers: list[str] = []
@@ -386,7 +471,7 @@ def image_carrier_ids(content: Any) -> list[str]:
             continue
         if block.get("type") == "tool_result":
             nested = block.get("content")
-            meta = block.get("_meta") if isinstance(block.get("_meta"), dict) else {}
+            meta = _block_meta_dict(block)
             has_nested_image = isinstance(nested, list) and any(
                 isinstance(sub, dict) and sub.get("type") == "image"
                 for sub in nested
@@ -404,7 +489,7 @@ def image_carrier_ids(content: Any) -> list[str]:
                 if cid:
                     carriers.append(cid)
         elif block.get("type") == "image":
-            meta = block.get("_meta") if isinstance(block.get("_meta"), dict) else {}
+            meta = _block_meta_dict(block)
             source = block.get("source") if isinstance(block.get("source"), dict) else {}
             cid = str(
                 block.get("id") or meta.get("id")
@@ -453,6 +538,132 @@ def resolve_inside_session(session_dir: Path | str, rel: str | Path) -> Path | N
         return candidate
     except Exception:  # noqa: BLE001 —— 非法路径按不可解析处理
         return None
+
+
+# ─── sidecar 孤儿清理（revert / clear 后调用） ─────────────────────────
+
+
+def _path_after_segment(value: str, segment: str) -> str:
+    """取路径中最后一个 ``segment`` 之后的相对部分（找不到返回空串）。"""
+    parts = [p for p in str(value or "").replace("\\", "/").split("/") if p and p != "."]
+    for idx in range(len(parts) - 1, -1, -1):
+        if parts[idx] == segment:
+            rest = parts[idx + 1:]
+            if rest and ".." not in rest:
+                return "/".join(rest)
+            return ""
+    return ""
+
+
+def _collect_sidecar_refs(
+    node: Any,
+    attachments: set[str],
+    tool_results: set[str],
+    tool_ids: set[str],
+) -> None:
+    """递归收集节点里引用的附件相对路径、工具输出路径与 tool id。"""
+    if isinstance(node, dict):
+        btype = node.get("type")
+        if btype in ("tool_use", "tool_call"):
+            tid = node.get("id")
+            if isinstance(tid, str) and tid:
+                tool_ids.add(tid)
+        elif btype == "tool_result":
+            for key in ("tool_use_id", "tool_call_id"):
+                tid = node.get(key)
+                if isinstance(tid, str) and tid:
+                    tool_ids.add(tid)
+        for key, value in node.items():
+            if isinstance(value, str):
+                if key in ("tool_use_id", "tool_call_id") and value:
+                    tool_ids.add(value)
+                elif key == "output_path" and value:
+                    rel = _path_after_segment(value, TOOL_RESULTS_DIR)
+                    if rel:
+                        tool_results.add(rel)
+                    name = value.replace("\\", "/").rsplit("/", 1)[-1]
+                    if name:
+                        tool_results.add(name)
+                elif key in ("path", "rel_path", "file_path", "image_path") and value:
+                    rel_a = _path_after_segment(value, ATTACHMENTS_DIR)
+                    if rel_a:
+                        attachments.add(rel_a)
+                    rel_t = _path_after_segment(value, TOOL_RESULTS_DIR)
+                    if rel_t:
+                        tool_results.add(rel_t)
+            elif isinstance(value, (dict, list)):
+                _collect_sidecar_refs(value, attachments, tool_results, tool_ids)
+    elif isinstance(node, list):
+        for item in node:
+            if isinstance(item, (dict, list)):
+                _collect_sidecar_refs(item, attachments, tool_results, tool_ids)
+
+
+def prune_orphan_sidecars(
+    session_dir: Path | str,
+    rows: list[dict] | None,
+    *,
+    commits: list[dict] | None = None,
+) -> list[Path]:
+    """删除不再被剩余消息引用的 ``attachments/`` 与 ``tool-results/`` 文件。
+
+    ``rows`` 为剩余 messages.jsonl 行；旧格式另传 ``commits`` 以收集
+    blocks 级 ``output_path`` / ``image_refs`` 引用。仅处理会话目录内
+    这两个 sidecar 目录，不动逻辑文件、``compacted/`` 备份与 ``exec_*``；
+    ``compacted/`` 备份里的旧引用不计入保留集合。删除失败只记日志，
+    不影响已完成的截断。
+    """
+    root = Path(session_dir)
+    attachments_keep: set[str] = set()
+    tool_results_keep: set[str] = set()
+    tool_ids: set[str] = set()
+    for row in rows or []:
+        _collect_sidecar_refs(row, attachments_keep, tool_results_keep, tool_ids)
+    for commit in commits or []:
+        if not isinstance(commit, dict):
+            continue
+        blocks = commit.get("blocks")
+        if isinstance(blocks, dict):
+            for key in blocks:
+                if isinstance(key, str) and key:
+                    tool_ids.add(key)
+        _collect_sidecar_refs(commit, attachments_keep, tool_results_keep, tool_ids)
+
+    for tid in tool_ids:
+        safe = safe_filename(tid)
+        for ext in ("txt", "json"):
+            tool_results_keep.add(f"{safe}.{ext}")
+        if "/" not in tid and "\\" not in tid and tid not in (".", ".."):
+            for ext in ("txt", "json"):
+                tool_results_keep.add(f"{tid}.{ext}")
+
+    def _iter_files(base: Path):
+        if not base.is_dir():
+            return
+        for dirpath, dirnames, filenames in os.walk(base, followlinks=False):
+            dirnames.sort()
+            for name in sorted(filenames):
+                path = Path(dirpath) / name
+                if path.is_file():
+                    rel = path.relative_to(base).as_posix()
+                    yield path, rel
+
+    removed: list[Path] = []
+    targets = (
+        (root / ATTACHMENTS_DIR, lambda rel: rel in attachments_keep),
+        (root / TOOL_RESULTS_DIR,
+         lambda rel: rel in tool_results_keep or rel.rsplit("/", 1)[-1] in tool_results_keep),
+    )
+    for base, is_kept in targets:
+        for path, rel in _iter_files(base):
+            if is_kept(rel):
+                continue
+            try:
+                path.unlink()
+                removed.append(path)
+            except OSError as exc:
+                logger.warning("[session] 清理孤儿 sidecar 失败 %s: %s", path, exc)
+    return removed
 
 
 # ─── checkpoints.jsonl ───────────────────────────────────────────────
@@ -621,7 +832,10 @@ def _line_id(line: dict) -> str:
 
 def _line_meta(line: dict) -> dict:
     meta = line.get("meta")
-    return meta if isinstance(meta, dict) else {}
+    if isinstance(meta, dict):
+        return meta
+    legacy = line.get("_meta")
+    return legacy if isinstance(legacy, dict) else {}
 
 
 def _is_summary_line(line: dict) -> bool:
@@ -1041,7 +1255,7 @@ def apply_reply_overlay(messages: list[dict], session_dir: Path | str) -> int:
             if not isinstance(outcome, str) or not outcome:
                 outcome = ""
             block["content"] = reply["text"]
-            bm = block.setdefault("_meta", {})
+            bm = block.setdefault("meta", {})
             bm["ask_user_completed"] = True
             if outcome:
                 bm["outcome"] = outcome
@@ -1067,7 +1281,7 @@ def apply_reply_overlay(messages: list[dict], session_dir: Path | str) -> int:
                     continue
                 tid = block.get("id")
                 if tid in matched:
-                    bm = block.setdefault("_meta", {})
+                    bm = block.setdefault("meta", {})
                     bm["answered"] = True
                     if matched[tid]:
                         bm["answered_outcome"] = matched[tid]

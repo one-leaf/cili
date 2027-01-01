@@ -2,9 +2,9 @@
 
 测试流程：
 1. AskUserTool.execute() 返回 conclusion=Await(kind="ask_user") 的 ToolResult
-2. _execute_tool() 生成带 _meta.ask_user_completed=False 标记的 dict
-3. Agent loop 检测到 _meta.ask_user_completed=False 后退出（content 为占位符文本）
-4. 用户提交答案 → 后端设置 _meta.ask_user_completed=True（并镜像 completed=True），注入 tool_result content
+2. _execute_tool() 生成带 meta.ask_user_completed=False 标记的 dict
+3. Agent loop 检测到 meta.ask_user_completed=False 后退出（content 为占位符文本）
+4. 用户提交答案 → 后端设置 meta.ask_user_completed=True（并镜像 completed=True），注入 tool_result content
 5. resume_loop() 继续 agent loop
 """
 
@@ -88,7 +88,7 @@ class TestAskUserToolExecution:
 
         assert isinstance(result, ToolResult)
         assert result.conclusion == Await(kind="ask_user")
-        # 不再在 _meta 中重复存储 questions（已在 tool_use input 中）
+        # 不再在 meta 中重复存储 questions（已在 tool_use input 中）
 
     def test_execute_output_is_placeholder(self, runner):
         """execute() 的 output 是占位文本"""
@@ -106,7 +106,7 @@ class TestExecuteToolMetadata:
     """_execute_tool() 生成的 dict 结构测试"""
 
     def test_execute_tool_returns_not_completed_flag(self, runner):
-        """_execute_tool() 返回的 dict 包含 _meta.ask_user_completed=False（占位语义）"""
+        """_execute_tool() 返回的 dict 包含 meta.ask_user_completed=False（占位语义）"""
         assert get_tool_by_name(runner.tools, "ask_user") is not None
         questions = make_test_questions()
         tool_use_id = "test_toolu_001"
@@ -116,11 +116,11 @@ class TestExecuteToolMetadata:
         assert result_dict["type"] == "tool_result"
         # 新格式：使用 tool_use_id（Anthropic 格式）
         assert result_dict["tool_use_id"] == tool_use_id
-        # 新格式：tool_name 在 _meta 中
-        assert result_dict["_meta"]["tool_name"] == "ask_user"
+        # 新格式：tool_name 在 meta 中
+        assert result_dict["meta"]["tool_name"] == "ask_user"
         # 占位语义键：ask_user_completed=False 表示等待用户
-        assert result_dict["_meta"]["ask_user_completed"] is False
-        # 不再在 _meta 中重复存储 questions（已在 tool_use input 中）
+        assert result_dict["meta"]["ask_user_completed"] is False
+        # 不再在 meta 中重复存储 questions（已在 tool_use input 中）
 
     def test_execute_tool_no_external_file(self, runner):
         """_execute_tool() 对 ask_user 不创建外部文件（占位符直接放 content）"""
@@ -188,20 +188,20 @@ class TestAgentLoopWaitForExternal:
         ]
         assert len(user_result_msgs) >= 1, "应有 tool_result 消息"
 
-        # tool_result 应有 _meta.ask_user_completed=False
+        # tool_result 应有 meta.ask_user_completed=False
         tool_result_block = None
         for m in user_result_msgs:
             for b in m["content"]:
-                if b.get("type") == "tool_result" and b.get("_meta", {}).get("tool_name") == "ask_user":
+                if b.get("type") == "tool_result" and b.get("meta", {}).get("tool_name") == "ask_user":
                     tool_result_block = b
                     break
         assert tool_result_block is not None, "应找到 ask_user 的 tool_result"
-        assert tool_result_block["_meta"]["ask_user_completed"] is False
+        assert tool_result_block["meta"]["ask_user_completed"] is False
 
-        # 关键验证：tool_call 块没有 _meta.answered 标记（用户还没回答）
+        # 关键验证：tool_call 块没有 meta.answered 标记（用户还没回答）
         for b in last_assistant["content"]:
             if b.get("type") in ("tool_call", "tool_use") and b.get("id") == tool_use_id:
-                assert b.get("_meta", {}).get("answered") is not True, "用户未回答前不应有 _meta.answered 标记"
+                assert b.get("meta", {}).get("answered") is not True, "用户未回答前不应有 meta.answered 标记"
 
     def test_tool_result_has_placeholder_content(self, runner):
         """ask_user 的 tool_result 直接包含占位符内容"""
@@ -231,7 +231,7 @@ class TestAgentLoopWaitForExternal:
             if not isinstance(content, list):
                 continue
             for block in content:
-                if block.get("type") == "tool_result" and block.get("_meta", {}).get("tool_name") == "ask_user":
+                if block.get("type") == "tool_result" and block.get("meta", {}).get("tool_name") == "ask_user":
                     tool_result_block = block
                     break
 
@@ -239,9 +239,9 @@ class TestAgentLoopWaitForExternal:
         # content 应该是占位符文本
         assert tool_result_block.get("content") == "Waiting for user input...", \
             "ask_user 的 tool_result 应包含占位符文本"
-        # _meta.ask_user_completed 应为 False（等待中）
-        assert tool_result_block.get("_meta", {}).get("ask_user_completed") is False, \
-            "等待用户回答时 _meta.ask_user_completed 应为 False"
+        # meta.ask_user_completed 应为 False（等待中）
+        assert tool_result_block.get("meta", {}).get("ask_user_completed") is False, \
+            "等待用户回答时 meta.ask_user_completed 应为 False"
 
 
 # ── 测试 4: 模拟 ask-user/answers 端点逻辑 ──
@@ -307,7 +307,7 @@ class TestAnswerAskUserEndpointLogic:
                     assert block["content"] == user_answer
 
     def test_answer_marks_tool_call_as_answered(self, runner):
-        """模拟端点：在 tool_call 块上标记 _meta.answered=True"""
+        """模拟端点：在 tool_call 块上标记 meta.answered=True"""
         tool_use_id = self._setup_ask_user_state(runner)
         user_answer = "蓝色"
 
@@ -324,7 +324,7 @@ class TestAnswerAskUserEndpointLogic:
                     block["content"] = user_answer
                     break
 
-        # Phase B: 标记 tool_call 为 _meta.answered
+        # Phase B: 标记 tool_call 为 meta.answered
         found_tool_call = False
         for msg in runner.messages:
             if msg["role"] != "assistant":
@@ -334,15 +334,15 @@ class TestAnswerAskUserEndpointLogic:
                 continue
             for block in content:
                 if block.get("type") in ("tool_use", "tool_call") and block.get("id") == tool_use_id:
-                    if "_meta" not in block:
-                        block["_meta"] = {}
-                    block["_meta"]["answered"] = True
+                    if "meta" not in block:
+                        block["meta"] = {}
+                    block["meta"]["answered"] = True
                     found_tool_call = True
                     break
 
         assert found_tool_call, "应找到对应的 tool_call 块"
 
-        # 验证 _meta.answered 标记
+        # 验证 meta.answered 标记
         for msg in runner.messages:
             if msg["role"] != "assistant":
                 continue
@@ -351,7 +351,7 @@ class TestAnswerAskUserEndpointLogic:
                 continue
             for block in content:
                 if block.get("type") in ("tool_call", "tool_use") and block.get("id") == tool_use_id:
-                    assert block["_meta"]["answered"] is True, "tool_call 应被标记为 _meta.answered"
+                    assert block["meta"]["answered"] is True, "tool_call 应被标记为 meta.answered"
 
     def test_wrong_tool_use_id_not_found(self, runner):
         """错误的 tool_use_id 应找不到占位符"""
@@ -415,7 +415,7 @@ class TestResumeAfterAskUser:
                     block["content"] = "红色"
                     break
 
-        # 标记 _meta.answered
+        # 标记 meta.answered
         for msg in runner.messages:
             if msg["role"] != "assistant":
                 continue
@@ -424,9 +424,9 @@ class TestResumeAfterAskUser:
                 continue
             for block in content:
                 if block.get("type") in ("tool_use", "tool_call") and block.get("id") == tool_use_id:
-                    if "_meta" not in block:
-                        block["_meta"] = {}
-                    block["_meta"]["answered"] = True
+                    if "meta" not in block:
+                        block["meta"] = {}
+                    block["meta"]["answered"] = True
                     break
 
         # 第二次 LLM 调用：返回纯文本回复（不再有 tool_call）
@@ -512,13 +512,13 @@ class TestResumeAfterAskUser:
         assert not has_tool_calls, "最后一条 assistant 消息不应有 tool_call"
 
 
-# ── 测试 6: _resolve_tool_results_for_session 标记 _meta.answered ──
+# ── 测试 6: _resolve_tool_results_for_session 标记 meta.answered ──
 
 class TestResolveToolResultsForSession:
-    """web_api.py 中 _resolve_tool_results_for_session 的 _meta.answered 标记逻辑
+    """web_api.py 中 _resolve_tool_results_for_session 的 meta.answered 标记逻辑
 
-    预扫描逻辑：当 tool_result 的 _meta.ask_user_completed == True（用户已提交答案）时，
-    才将对应 tool_call 标记为 _meta.answered=True。
+    预扫描逻辑：当 tool_result 的 meta.ask_user_completed == True（用户已提交答案）时，
+    才将对应 tool_call 标记为 meta.answered=True。
     如果为 False（占位符状态，content 是 "Waiting for user input..."），则不标记。
     """
 
@@ -533,7 +533,7 @@ class TestResolveToolResultsForSession:
                 continue
             for block in content:
                 # 新格式：ask_user_completed == True 表示用户已回答
-                if block.get("type") == "tool_result" and block.get("_meta", {}).get("ask_user_completed") is True:
+                if block.get("type") == "tool_result" and block.get("meta", {}).get("ask_user_completed") is True:
                     tool_id = block.get("tool_use_id") or block.get("tool_call_id")
                     if tool_id:
                         answered_ids.add(tool_id)
@@ -549,12 +549,12 @@ class TestResolveToolResultsForSession:
                 continue
             for block in content:
                 if block.get("type") in ("tool_use", "tool_call") and block.get("id") in answered_ids:
-                    if "_meta" not in block:
-                        block["_meta"] = {}
-                    block["_meta"]["answered"] = True
+                    if "meta" not in block:
+                        block["meta"] = {}
+                    block["meta"]["answered"] = True
 
     def test_pre_scan_marks_answered_when_completed_true(self, runner):
-        """预扫描：_meta.ask_user_completed=True 且有 content → 对应 tool_call 标记 _answered"""
+        """预扫描：meta.ask_user_completed=True 且有 content → 对应 tool_call 标记 _answered"""
         tool_use_id = "test_toolu_prescan_001"
         questions = make_test_questions()
 
@@ -573,7 +573,7 @@ class TestResolveToolResultsForSession:
         with patch.object(runner.turn_context, 'call_llm', return_value=mock_response):
             runner.run("测试")
 
-        # 模拟用户已回答：设置 _meta.ask_user_completed=True + 实际答案 content
+        # 模拟用户已回答：设置 meta.ask_user_completed=True + 实际答案 content
         for msg in reversed(runner.messages):
             if msg["role"] != "user":
                 continue
@@ -584,9 +584,9 @@ class TestResolveToolResultsForSession:
                 block_tool_id = block.get("tool_use_id") or block.get("tool_call_id")
                 if block.get("type") == "tool_result" and block_tool_id == tool_use_id:
                     block["content"] = "红色"  # 注入实际答案
-                    if "_meta" not in block:
-                        block["_meta"] = {}
-                    block["_meta"]["ask_user_completed"] = True  # 表示用户已回答
+                    if "meta" not in block:
+                        block["meta"] = {}
+                    block["meta"]["ask_user_completed"] = True  # 表示用户已回答
                     break
 
         # 执行预扫描
@@ -597,16 +597,16 @@ class TestResolveToolResultsForSession:
         # 执行标记
         self._simulate_mark_answered(runner.messages, answered_ids)
 
-        # 验证 tool_call 被标记 _meta.answered=True
+        # 验证 tool_call 被标记 meta.answered=True
         for msg in runner.messages:
             if msg.get("role") != "assistant":
                 continue
             for block in msg.get("content", []):
                 if block.get("type") in ("tool_call", "tool_use") and block.get("id") == tool_use_id:
-                    assert block["_meta"]["answered"] is True, "已回答的 tool_call 应标记 _meta.answered=True"
+                    assert block["meta"]["answered"] is True, "已回答的 tool_call 应标记 meta.answered=True"
 
     def test_pre_scan_does_not_mark_when_not_completed(self, runner):
-        """预扫描：_meta.ask_user_completed=False（占位符状态）→ 不标记 _answered"""
+        """预扫描：meta.ask_user_completed=False（占位符状态）→ 不标记 _answered"""
         tool_use_id = "test_toolu_prescan_002"
         questions = make_test_questions()
 
@@ -624,7 +624,7 @@ class TestResolveToolResultsForSession:
         with patch.object(runner.turn_context, 'call_llm', return_value=mock_response):
             runner.run("测试")
 
-        # ask_user 执行后 _meta.ask_user_completed=False，content="Waiting for user input..."
+        # ask_user 执行后 meta.ask_user_completed=False，content="Waiting for user input..."
         # 这是占位符状态，不应被标记为已回答
 
         # 执行预扫描
@@ -632,14 +632,14 @@ class TestResolveToolResultsForSession:
         assert tool_use_id not in answered_ids, \
             f"ask_user_completed=False（占位符）不应被收集。收集到: {answered_ids}"
 
-        # 验证 tool_call 没有被标记 _meta.answered
+        # 验证 tool_call 没有被标记 meta.answered
         for msg in runner.messages:
             if msg.get("role") != "assistant":
                 continue
             for block in msg.get("content", []):
                 if block.get("type") in ("tool_call", "tool_use") and block.get("id") == tool_use_id:
-                    assert not block.get("_meta", {}).get("answered"), \
-                        "未回答的 tool_call 不应标记 _meta.answered"
+                    assert not block.get("meta", {}).get("answered"), \
+                        "未回答的 tool_call 不应标记 meta.answered"
 
     def test_frontend_will_render_interactive_card_when_unanswered(self, runner):
         """前端逻辑：未回答时（_answered 非 true），应渲染交互式问题卡片"""
@@ -666,9 +666,9 @@ class TestResolveToolResultsForSession:
                 continue
             for block in msg.get("content", []):
                 if block.get("type") in ("tool_call", "tool_use") and block.get("name") == "ask_user":
-                    # 前端逻辑：block._meta.answered 为 falsy 时渲染交互式卡片
-                    answered = block.get("_meta", {}).get("answered", False)
-                    assert not answered, "未回答时 _meta.answered 应为 false/undefined，前端应渲染交互卡片"
+                    # 前端逻辑：block.meta.answered 为 falsy 时渲染交互式卡片
+                    answered = block.get("meta", {}).get("answered", False)
+                    assert not answered, "未回答时 meta.answered 应为 false/undefined，前端应渲染交互卡片"
 
 
 # ── 工具契约：参数校验与卡片契约 ──────────────────────────────────────
@@ -684,7 +684,7 @@ class TestAskUserContract:
     def test_empty_questions_via_execute_tool(self, runner):
         result = runner._execute_tool("ask_user", {"questions": []}, "tu_empty")
         assert result["is_error"] is True
-        assert result["_meta"].get("completed") is not False
+        assert result["meta"].get("completed") is not False
 
     def test_schema_matches_card_contract(self, runner):
         """1-4 题、每题 2-6 选项、多选题标记——前端卡片按这套字段渲染。"""
@@ -712,7 +712,7 @@ def _question_session(tmp_path, questions, tool_use_id="tu_q1"):
         {"role": "user", "content": [{
             "type": "tool_result", "tool_use_id": tool_use_id,
             "content": "Waiting for user input...", "is_error": False,
-            "_meta": {"tool_name": "ask_user", "ask_user_completed": False},
+            "meta": {"tool_name": "ask_user", "ask_user_completed": False},
         }]},
     ]
     session_dir = tmp_path / "sessions" / "sess-q"
@@ -786,10 +786,10 @@ class TestStructuredAnswers:
         expected = format_structured_answers(sm, tu, answers)
         block = sm.messages[1]["content"][0]
         assert block["content"] == expected
-        assert block["_meta"]["ask_user_completed"] is True
-        assert block["_meta"]["outcome"] == "answered"
-        assert sm.messages[0]["content"][0]["_meta"]["answered"] is True
-        assert "output_path" not in block["_meta"]
+        assert block["meta"]["ask_user_completed"] is True
+        assert block["meta"]["outcome"] == "answered"
+        assert sm.messages[0]["content"][0]["meta"]["answered"] is True
+        assert "output_path" not in block["meta"]
         from core.session.session_format import read_reply_json
         reply = read_reply_json(sm.session_dir, tu)
         assert reply["version"] == 1
@@ -840,7 +840,7 @@ class TestClassifyPending:
         questions = [{"question": "批准该命令？", "header": "命令",
                       "options": [{"label": "允许本次会话", "description": ""}]}]
         sm, tu = _question_session(tmp_path, questions)
-        sm.messages[1]["content"][0]["_meta"].update({
+        sm.messages[1]["content"][0]["meta"].update({
             "kind": "approval", APPROVAL_META_KEY: {"decision_id": "d1", "command": "ls"}})
         assert classify_pending(sm) == ("approval", tu)
 
@@ -859,7 +859,7 @@ class TestClassifyPending:
         assert apply_answer(sm, tu, text="继续", permission_store=store) == "answered"
         block = sm.messages[1]["content"][0]
         assert block["content"] == "继续"
-        assert block["_meta"]["outcome"] == "answered"
+        assert block["meta"]["outcome"] == "answered"
 
     def test_question_card_not_hijacked_by_stale_pending(self, tmp_path):
         """回归：单槽 pending 残留时，提问卡不能被判成审批卡。
@@ -893,7 +893,7 @@ class TestClassifyPending:
         assert outcome == "answered"
         block = sm.messages[1]["content"][0]
         assert block["content"] == "你喜欢的颜色？ 红色\n接受的方案？ A"
-        assert block["_meta"]["outcome"] == "answered"
+        assert block["meta"]["outcome"] == "answered"
         # 提问卡结算不碰别人的 pending
         assert store.pending is not None
 
@@ -944,9 +944,9 @@ class TestAnswerReachesModel:
                      if m.get("role") == "user" and isinstance(m.get("content"), list)
                      for b in m["content"]
                      if b.get("type") == "tool_result" and b.get("tool_use_id") == tool_use_id)
-        assert block["_meta"]["ask_user_completed"] is True
-        assert block["_meta"]["outcome"] == "answered"
-        assert "output_path" not in block["_meta"]
+        assert block["meta"]["ask_user_completed"] is True
+        assert block["meta"]["outcome"] == "answered"
+        assert "output_path" not in block["meta"]
         from core.session.session_format import read_reply_json
         reply = read_reply_json(runner.session.session_dir, tool_use_id)
         assert reply["kind"] == "question"
@@ -993,7 +993,7 @@ def _workflow_form_session(tmp_path, workflow, tool_use_id="tu_wf1", session_id=
         {"role": "user", "content": [{
             "type": "tool_result", "tool_use_id": tool_use_id,
             "content": "Waiting for workflow inputs...", "is_error": False,
-            "_meta": {
+            "meta": {
                 "tool_name": "workflow", "kind": "workflow_inputs",
                 "workflow_inputs": payload, "ask_user_completed": False,
             },
@@ -1059,7 +1059,7 @@ class TestWorkflowInputFormCard:
         text = block["content"]
         assert "PO-1" in text and "***" in text
         assert "s3cret" not in text
-        meta = block["_meta"]
+        meta = block["meta"]
         assert meta["ask_user_completed"] is True
         assert meta["outcome"] == "answered"
         assert meta["workflow_link"] == {
@@ -1067,7 +1067,7 @@ class TestWorkflowInputFormCard:
             "workflow_name": workflow.name,
             "session_id": "wfres1",
         }
-        assert sm.messages[0]["content"][0]["_meta"]["answered"] is True
+        assert sm.messages[0]["content"][0]["meta"]["answered"] is True
         assert "output_path" not in meta
         from core.session.session_format import read_reply_json
         reply = read_reply_json(sm.session_dir, tu)
@@ -1091,7 +1091,7 @@ class TestWorkflowInputFormCard:
         assert apply_answer(sm, tu, text="先不运行", workspace_uuid="test") == "answered"
         block = sm.messages[1]["content"][0]
         assert block["content"] == "先不运行"
-        assert block["_meta"]["ask_user_completed"] is True
+        assert block["meta"]["ask_user_completed"] is True
 
     def test_missing_required_inputs_raise_validation_error(self, tmp_path):
         from core.approval.approval_cards import apply_answer, classify_pending
@@ -1208,7 +1208,7 @@ class TestReplyJsonSettlement:
         store.add_message("user", [{
             "type": "tool_result", "tool_use_id": tid,
             "content": "Waiting for user input...", "is_error": False,
-            "_meta": {"tool_name": "ask_user", "ask_user_completed": False,
+            "meta": {"tool_name": "ask_user", "ask_user_completed": False,
                       "kind": "question"},
         }])
         store.save(force=True)
@@ -1220,22 +1220,22 @@ class TestReplyJsonSettlement:
         rows = read_jsonl(store.session_dir / MESSAGES_FILE)
         row_block = rows[-1]["content"][0]
         assert row_block["content"] == "Waiting for user input..."
-        assert row_block["_meta"]["ask_user_completed"] is False
+        assert row_block["meta"]["ask_user_completed"] is False
 
         reply_path = reply_json_path(store.session_dir, tid)
         assert reply_path.is_file()
         assert not (store.session_dir / f"{tid}.txt").exists()
         block = store.messages[-1]["content"][0]
-        assert "output_path" not in block["_meta"]
+        assert "output_path" not in block["meta"]
 
         loaded = SessionStore.load_session(store.session_id, tmp_path / "sessions")
         assert loaded is not None
         block = loaded.messages[-1]["content"][0]
         assert block["content"] == "红色"
-        assert block["_meta"]["ask_user_completed"] is True
-        assert block["_meta"]["outcome"] == "answered"
-        assert block["_meta"]["settled_at"]
-        assert loaded.messages[-2]["content"][0]["_meta"]["answered"] is True
+        assert block["meta"]["ask_user_completed"] is True
+        assert block["meta"]["outcome"] == "answered"
+        assert block["meta"]["settled_at"]
+        assert loaded.messages[-2]["content"][0]["meta"]["answered"] is True
 
     def test_write_failure_keeps_pending_and_allows_retry(self, tmp_path):
         """写回复文件失败：不结算、保持待答；恢复后重试成功并拒绝重复提交。"""
@@ -1249,9 +1249,9 @@ class TestReplyJsonSettlement:
         assert outcome == "failed"
         block = sm.messages[1]["content"][0]
         assert block["content"] == "Waiting for user input..."
-        assert block["_meta"]["ask_user_completed"] is False
-        assert "outcome" not in block["_meta"]
-        assert "answered" not in (sm.messages[0]["content"][0].get("_meta") or {})
+        assert block["meta"]["ask_user_completed"] is False
+        assert "outcome" not in block["meta"]
+        assert "answered" not in (sm.messages[0]["content"][0].get("meta") or {})
         assert classify_pending(sm) == ("question", tu)
 
         blocker.unlink()
@@ -1290,7 +1290,7 @@ class TestReplyJsonSettlement:
             }]},
             {"role": "user", "content": [{
                 "type": "tool_result", "tool_use_id": tid,
-                "content": "Waiting for user input...", "_meta": {
+                "content": "Waiting for user input...", "meta": {
                     "tool_name": "ask_user", "ask_user_completed": False,
                     "kind": "question",
                 },

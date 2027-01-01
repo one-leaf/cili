@@ -108,7 +108,7 @@ function captureChatScrollAnchor() {
         if (rect.bottom > boxTop + 1) {
             const msgId = node.dataset.msgId;
             if (!msgId) return null;  // 没有稳定标识就直接放弃，退回 scrollTop
-            // 同一条消息会有多个气泡（思考 / 工具 / 正文共用 _meta.id），
+            // 同一条消息会有多个气泡（思考 / 工具 / 正文共用 meta.id），
             // 只按 id 找会跳到同组第一个气泡上，要连出现序号一起记
             let ordinal = 0;
             let prev = node.previousElementSibling;

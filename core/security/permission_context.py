@@ -406,7 +406,7 @@ def _blocks_text(content) -> str:
 
 def _summary_text(msg: dict) -> str:
     content = msg.get("content")
-    meta = msg.get("_meta") or {}
+    meta = msg.get("meta") or {}
     idx = meta.get("summary_block")
     if (isinstance(content, list) and isinstance(idx, int)
             and not isinstance(idx, bool) and 0 <= idx < len(content)):
@@ -426,7 +426,7 @@ def _ask_user_answer(block: dict, session_dir=None) -> str:
             reply = read_reply_json(session_dir, tool_use_id)
             if reply is not None:
                 return str(reply.get("text") or "")
-        output_path = (block.get("_meta") or {}).get("output_path")
+        output_path = (block.get("meta") or {}).get("output_path")
         if output_path:
             try:
                 from pathlib import Path
@@ -447,7 +447,7 @@ def _ask_user_answer(block: dict, session_dir=None) -> str:
 
 
 def _map_outcome(block: dict) -> str:
-    meta = block.get("_meta") or {}
+    meta = block.get("meta") or {}
     raw = meta.get("outcome")
     if raw is None or raw == "":
         raw = meta.get("permission_outcome")
@@ -481,7 +481,7 @@ def _find_action_cutoff(messages: list, tool_use_id: str) -> int | None:
 
 
 def _scan_history(messages: list, *, session_dir=None) -> tuple[list[_Entry], str]:
-    """扫描历史消息，返回 (entries, 最近一条 browser 结果落地的 _meta.url)。"""
+    """扫描历史消息，返回 (entries, 最近一条 browser 结果落地的 meta.url)。"""
     from core.media.text_extract import real_user_text
     from core.session.session import is_message_in_context, is_real_user_input
 
@@ -493,7 +493,7 @@ def _scan_history(messages: list, *, session_dir=None) -> tuple[list[_Entry], st
         if not isinstance(msg, dict) or not is_message_in_context(msg):
             continue
         role = msg.get("role")
-        meta = msg.get("_meta") or {}
+        meta = msg.get("meta") or {}
 
         if role == "user":
             if meta.get("summary"):
@@ -527,7 +527,7 @@ def _scan_history(messages: list, *, session_dir=None) -> tuple[list[_Entry], st
                     if not isinstance(block, dict) or block.get("type") != "tool_result":
                         continue
                     tid = str(block.get("tool_use_id") or "")
-                    bmeta = block.get("_meta") or {}
+                    bmeta = block.get("meta") or {}
                     tool_name = tool_names.get(tid) or str(bmeta.get("tool_name") or "")
                     if tool_name == "browser":
                         url = bmeta.get("url")
@@ -727,7 +727,7 @@ def _navigation_line(tool_name: str, args: dict, current_result, last_browser_ur
     if tool_name != "browser":
         return None
     result_meta = (
-        ((current_result or {}).get("_meta") or {})
+        ((current_result or {}).get("meta") or {})
         if isinstance(current_result, dict) else {}
     )
     landed = result_meta.get("url") if isinstance(result_meta, dict) else None

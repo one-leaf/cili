@@ -99,7 +99,7 @@ def _copy_referenced_tool_outputs(parent_dir: Path, fork_dir: Path,
                                   messages: list[dict]) -> int:
     """把快照消息引用到的外部工具输出文件复制到 fork 会话目录。
 
-    ``tool_result._meta.output_path`` 指向会话根目录的 ``*.json/*.txt``（多模态
+    ``tool_result.meta.output_path`` 指向会话根目录的 ``*.json/*.txt``（多模态
     结果与大文本输出）。不复制时 fork 侧会读成「工具正在执行中...」占位：既丢
     内容，也让请求前缀与父会话不同、破坏 prompt cache。只复制父会话目录内的文件。
     """
@@ -113,7 +113,7 @@ def _copy_referenced_tool_outputs(parent_dir: Path, fork_dir: Path,
         for block in content:
             if not isinstance(block, dict) or block.get("type") != "tool_result":
                 continue
-            output_path = str((block.get("_meta") or {}).get("output_path") or "").strip()
+            output_path = str((block.get("meta") or {}).get("output_path") or "").strip()
             if not output_path or output_path in seen:
                 continue
             seen.add(output_path)
@@ -1062,7 +1062,7 @@ class SessionRunner(BaseSessionRunner):
                 "tool_use_id": tool_use_id,
                 "content": f"Error: tool '{name}' is not available for the current model",
                 "is_error": True,
-                "_meta": {"tool_name": name},
+                "meta": {"tool_name": name},
             }
         tool_obj = get_tool_by_name(self.tools, name) if self.tools else None
         if tool_obj is not None and not _interface_allows(tool_obj, self._turn_interface):
@@ -1075,7 +1075,7 @@ class SessionRunner(BaseSessionRunner):
                 "tool_use_id": tool_use_id,
                 "content": f"Error: tool '{name}' is not available in this context",
                 "is_error": True,
-                "_meta": {"tool_name": name},
+                "meta": {"tool_name": name},
             }
         if name == "ask_user" and not ask_user_allowed(getattr(self, "session", None)):
             logger.warning(
@@ -1086,7 +1086,7 @@ class SessionRunner(BaseSessionRunner):
                 "tool_use_id": tool_use_id,
                 "content": "Error: tool 'ask_user' is not available in this context",
                 "is_error": True,
-                "_meta": {"tool_name": name},
+                "meta": {"tool_name": name},
             }
         if name in getattr(self, "_deferred_names", set()):
             return {
@@ -1097,7 +1097,7 @@ class SessionRunner(BaseSessionRunner):
                     f"Call tool_search(query='select:{name}') first."
                 ),
                 "is_error": True,
-                "_meta": {"tool_name": name},
+                "meta": {"tool_name": name},
             }
         if tool_obj is None:
             for server_name, wrappers in getattr(
@@ -1121,7 +1121,7 @@ class SessionRunner(BaseSessionRunner):
                             f"'{server_name}') and not loaded. {hint}"
                         ),
                         "is_error": True,
-                        "_meta": {"tool_name": name},
+                        "meta": {"tool_name": name},
                     }
         return super()._execute_tool(name, input_data, tool_use_id)
 
@@ -1140,9 +1140,9 @@ class SessionRunner(BaseSessionRunner):
         return baseline.filter_legacy_messages(self.context.get_messages_with_header())
 
     def _add_attachment_messages(self, extra_messages: list[dict] | None) -> None:
-        """附件消息各自独立落盘（带 ``_meta.attachment`` / ``separate``）。"""
+        """附件消息各自独立落盘（带 ``meta.attachment`` / ``separate``）。"""
         for msg in extra_messages or []:
-            self.add_message("user", msg.get("content"), meta=msg.get("_meta"))
+            self.add_message("user", msg.get("content"), meta=msg.get("meta"))
 
     def _build_user_layer_blocks(self) -> list[dict]:
         """项目指令/工作流面板 → ``{"kind", "text"}`` 有序块（已包 system-reminder 外壳）。"""
@@ -1194,12 +1194,27 @@ class SessionRunner(BaseSessionRunner):
         return baseline.normalize_state(state)
 
     def collect_baseline_request(self) -> dict:
-        """采集当前请求身份（模型/端点/接口）；client 缺失时留空串。"""
+        """采集当前请求身份与模型配置参数；client 缺失时模型/端点留空串。"""
         client = getattr(self, "client", None)
+        model = getattr(self, "model", None)
+
+        def _model_attr(name: str, default=None):
+            value = getattr(model, name, None)
+            if value is None:
+                value = getattr(getattr(client, "config", None), name, default)
+            return value
+
         return {
             "model": str(getattr(client, "model_name", "") or ""),
             "base_url": str(getattr(client, "base_url", "") or ""),
             "interface": str(self._turn_interface or ""),
+            "model_ref": str(getattr(self, "model_ref", "") or ""),
+            "protocol": str(_model_attr("protocol", "") or ""),
+            "reasoning": str(_model_attr("reasoning", "") or ""),
+            "model_type": str(_model_attr("model_type", "") or ""),
+            "max_output_tokens": _model_attr("max_output_tokens", 0) or 0,
+            "max_context_tokens": _model_attr("max_context_tokens", 0) or 0,
+            "cache_control": str(_model_attr("cache_control", "") or ""),
         }
 
     def _session_last_baseline_record(self) -> dict | None:
@@ -1219,7 +1234,7 @@ class SessionRunner(BaseSessionRunner):
         for msg in reversed(messages):
             if not isinstance(msg, dict) or not is_message_in_context(msg):
                 continue
-            mid = (msg.get("_meta") or {}).get("id")
+            mid = (msg.get("meta") or {}).get("id")
             if isinstance(mid, str) and mid:
                 return mid
         return None
@@ -1598,7 +1613,7 @@ class SessionRunner(BaseSessionRunner):
                         for block in content:
                             if not isinstance(block, dict):
                                 continue
-                            refs = (block.get("_meta") or {}).get("image_refs") or []
+                            refs = (block.get("meta") or {}).get("image_refs") or []
                             for ref in refs:
                                 if isinstance(ref, dict) and ref.get("path"):
                                     value = str(ref["path"])
@@ -1614,7 +1629,7 @@ class SessionRunner(BaseSessionRunner):
                     store.add_message(
                         msg.get("role", "user"),
                         msg.get("content", ""),
-                        meta={k: v for k, v in (msg.get("_meta") or {}).items() if k != "seq"},
+                        meta={k: v for k, v in (msg.get("meta") or {}).items() if k != "seq"},
                     )
             elif token_estimate > max_tokens:
                 doc = self.executor.summarize_for_handoff(next_text, "fork context too large", "")
@@ -1628,7 +1643,7 @@ class SessionRunner(BaseSessionRunner):
                     store.add_message(
                         msg.get("role", "user"),
                         msg.get("content", ""),
-                        meta={k: v for k, v in (msg.get("_meta") or {}).items() if k != "seq"},
+                        meta={k: v for k, v in (msg.get("meta") or {}).items() if k != "seq"},
                     )
             if mode == "snapshot":
                 self.session.copy_baseline_to(store.session_dir)
@@ -1719,7 +1734,7 @@ class SessionRunner(BaseSessionRunner):
         在批处理所有工具结果之后调用，保证消息配对正确：
         [assistant tool_use...] → [tool_result...] → [assistant ask_user tool_use] → [user ask_user 占位]
 
-        卡片载荷（`_meta.pending_approval`）随消息落盘：含期限、发卡接口与
+        卡片载荷（`meta.pending_approval`）随消息落盘：含期限、发卡接口与
         auto_resume 快照，供看门狗超时结算/自动恢复与重启后重建。
         """
         permission_cfg = getattr(self, "permission_cfg", None) or get_permission_config(self.config)
@@ -1788,10 +1803,10 @@ class SessionRunner(BaseSessionRunner):
         self.add_message("assistant", [{"type": "tool_use", "id": ask_id, "name": "ask_user", "input": ask_input}])
         # 走 executor 直调：绕过 SessionRunner._execute_tool 的 cron 隐藏层（系统合成审批卡不受影响）
         result = self.executor.execute_tool("ask_user", ask_input, ask_id)
-        # 审批载荷挂在占位 tool_result 上（_meta 发给 LLM 前会被剥除）：
+        # 审批载荷挂在占位 tool_result 上（meta 发给 LLM 前会被剥除）：
         # 视觉上仍是 ask_user 卡，语义上可被前端/看门狗识别为审批。
         from core.approval.approval_cards import APPROVAL_META_KEY
-        result.setdefault("_meta", {}).update({
+        result.setdefault("meta", {}).update({
             "kind": "approval",
             APPROVAL_META_KEY: pending_payload,
         })
@@ -1959,7 +1974,7 @@ class SessionRunner(BaseSessionRunner):
         if self.current_turn_id:
             return
         for msg in reversed(self.messages):
-            meta = msg.get("_meta") or {}
+            meta = msg.get("meta") or {}
             tid = meta.get("turn_id")
             if msg.get("role") == "user" and tid:
                 self.current_turn_id = str(tid)
@@ -2072,13 +2087,13 @@ class SessionRunner(BaseSessionRunner):
     @staticmethod
     def _downgrade_permission_result(result: dict) -> None:
         """autonomous 无 ask_user：把"需用户批准"的结果降级为普通错误，不挂起不询问。"""
-        if META_KEY in result.get("_meta", {}):
+        if META_KEY in result.get("meta", {}):
             result["is_error"] = True
             result["content"] = "该操作需要用户（主代理会话）批准，子代理无法执行，请换用非拦截方式或告知主代理。"
-            result["_meta"].pop(META_KEY, None)
-            result["_meta"].pop("ask_user_completed", None)
+            result["meta"].pop(META_KEY, None)
+            result["meta"].pop("ask_user_completed", None)
             # executor 已抑制该占位的 on_tool_result，批循环据此补发最终结果
-            result["_meta"]["permission_resolved"] = True
+            result["meta"]["permission_resolved"] = True
 
     def _elapsed_seconds(self) -> float:
         """Calculate elapsed seconds since start."""

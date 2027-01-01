@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""权限占位解析接线测试：判定结论 → 结果文本 / _meta.outcome / 重执行 / 审批卡。"""
+"""权限占位解析接线测试：判定结论 → 结果文本 / meta.outcome / 重执行 / 审批卡。"""
 
 from __future__ import annotations
 
@@ -62,7 +62,7 @@ def _pending_result(
         "tool_use_id": tool_use_id,
         "content": "pending",
         "is_error": False,
-        "_meta": {META_KEY: permission, "tool_name": tool},
+        "meta": {META_KEY: permission, "tool_name": tool},
     }
 
 
@@ -93,7 +93,7 @@ def _runner(test_workspace, judge, *, store=None, rules=None, messages=None,
             "tool_use_id": tool_use_id,
             "content": "re-executed",
             "is_error": False,
-            "_meta": {"tool_name": name},
+            "meta": {"tool_name": name},
         }
 
     def _update_usage(**kwargs):
@@ -144,8 +144,8 @@ def test_judge_soft_block_with_channel_returns_card(test_workspace):
     assert ask["rule_display"] == ""
     result = results[0]
     assert result["is_error"] is True
-    assert result["_meta"]["awaiting_approval"] is True
-    assert "outcome" not in result["_meta"]
+    assert result["meta"]["awaiting_approval"] is True
+    assert "outcome" not in result["meta"]
     assert result["content"] == "该操作需要用户确认，正在询问用户..."
 
     # 接线把会话上下文传给了判定器
@@ -172,7 +172,7 @@ def test_judge_hard_block_with_channel_stays_deny(test_workspace):
     assert ask is None
     result = results[0]
     assert result["is_error"] is True
-    assert result["_meta"]["outcome"] == "judge-blocked"
+    assert result["meta"]["outcome"] == "judge-blocked"
     assert "权限判定拒绝" in result["content"]
     assert "[Credential Exfiltration]" in result["content"]
 
@@ -193,7 +193,7 @@ def test_judge_soft_block_without_channel_stays_deny(test_workspace):
     assert ask is None
     result = results[0]
     assert result["is_error"] is True
-    assert result["_meta"]["outcome"] == "judge-blocked"
+    assert result["meta"]["outcome"] == "judge-blocked"
     assert "权限判定拒绝" in result["content"]
     assert "[Data Exfiltration]" in result["content"]
 
@@ -297,7 +297,7 @@ def test_failure_outcomes_parse_error_and_unavailable(test_workspace):
     results = [_pending_result(decision_id="d-parse")]
     resolve_permission_results(runner, results, [], True)
     assert results[0]["is_error"] is True
-    assert results[0]["_meta"]["outcome"] == "judge-parse-error"
+    assert results[0]["meta"]["outcome"] == "judge-parse-error"
     assert "自动判定暂不可用（parse_error）" in results[0]["content"]
 
     for error_kind, error in (
@@ -316,7 +316,7 @@ def test_failure_outcomes_parse_error_and_unavailable(test_workspace):
         results = [_pending_result(decision_id=f"d-{error_kind}")]
         resolve_permission_results(runner, results, [], True)
         assert results[0]["is_error"] is True
-        assert results[0]["_meta"]["outcome"] == "judge-unavailable"
+        assert results[0]["meta"]["outcome"] == "judge-unavailable"
         assert error in results[0]["content"]
 
 
@@ -335,8 +335,8 @@ def test_failure_on_error_ask_with_channel_returns_card(test_workspace):
     assert ask["risk"] == "high"
     assert ask["summary"] == "自动判定不可用：git push"
     assert "parse_error" in ask["reason"]
-    assert results[0]["_meta"]["awaiting_approval"] is True
-    assert "outcome" not in results[0]["_meta"]
+    assert results[0]["meta"]["awaiting_approval"] is True
+    assert "outcome" not in results[0]["meta"]
 
 
 def test_judge_ask_with_channel_returns_card_without_outcome(test_workspace):
@@ -352,8 +352,8 @@ def test_judge_ask_with_channel_returns_card_without_outcome(test_workspace):
     assert ask["risk"] == "high"
     assert ask["reason"] == "连续拒绝 3 次（累计 3 次），转为人工确认"
     assert ask["rule_display"] == ""
-    assert results[0]["_meta"]["awaiting_approval"] is True
-    assert "outcome" not in results[0]["_meta"]
+    assert results[0]["meta"]["awaiting_approval"] is True
+    assert "outcome" not in results[0]["meta"]
 
 
 def test_judge_deny_without_action_outcome_logic(test_workspace):
@@ -368,7 +368,7 @@ def test_judge_deny_without_action_outcome_logic(test_workspace):
     ask = resolve_permission_results(runner, results, [], False)
     assert ask is None
     assert results[0]["is_error"] is True
-    assert results[0]["_meta"]["outcome"] == "judge-blocked"
+    assert results[0]["meta"]["outcome"] == "judge-blocked"
     assert "无询问通道" in results[0]["content"]
 
 
@@ -409,10 +409,10 @@ def test_multiple_pending_only_first_gets_card(test_workspace):
     ask = resolve_permission_results(runner, results, [], True)
 
     assert ask is not None and ask["decision_id"] == "d1"
-    assert results[0]["_meta"]["awaiting_approval"] is True
+    assert results[0]["meta"]["awaiting_approval"] is True
     assert results[1]["is_error"] is True
     assert "本批仅处理一条" in results[1]["content"]
-    assert "awaiting_approval" not in results[1]["_meta"]
+    assert "awaiting_approval" not in results[1]["meta"]
 
 
 def test_policy_deny_writes_blocked_by_permissions(test_workspace):
@@ -422,5 +422,5 @@ def test_policy_deny_writes_blocked_by_permissions(test_workspace):
     )]
     resolve_permission_results(runner, results, [], True)
     assert results[0]["is_error"] is True
-    assert results[0]["_meta"]["outcome"] == "blocked-by-permissions"
+    assert results[0]["meta"]["outcome"] == "blocked-by-permissions"
     assert "权限黑名单拒绝" in results[0]["content"]

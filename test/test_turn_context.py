@@ -144,7 +144,7 @@ class _Host:
         self.calls.append(("activate_tools", names))
 
     def add_message(self, role, content, meta=None):
-        self.messages.append({"role": role, "content": content, "_meta": meta})
+        self.messages.append({"role": role, "content": content, "meta": meta})
 
     def insert_message(self, index, role, content, meta=None):
         self.messages.insert(index, {"role": role, "content": content})
@@ -275,10 +275,10 @@ def test_invalidate_all_messages_records_state_ids(tmp_path):
     sm = SessionStore.create_new_session(tmp_path, "全失效")
     sm.add_message("user", "q")
     sm.add_message("assistant", "a")
-    ids = [m["_meta"]["id"] for m in sm.messages]
+    ids = [m["meta"]["id"] for m in sm.messages]
     store = ConversationStore(messages=sm.messages, session=sm)
     assert store.invalidate_all_messages() == 2
-    assert all(m["_meta"]["valid"] is False for m in sm.messages)
+    assert all(m["meta"]["valid"] is False for m in sm.messages)
     assert sm.get_context_state()["invalidated_ids"] == ids
     assert store.invalidate_all_messages() == 0
     assert sm.get_context_state()["invalidated_ids"] == ids

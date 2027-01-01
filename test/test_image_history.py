@@ -11,7 +11,7 @@ def _image(turn_id: str, path: str) -> dict:
         "type": "image",
         "id": f"img_{turn_id}",
         "source": {"type": "base64", "media_type": "image/png", "data": "AAAA"},
-        "_meta": {"turn_id": turn_id, "path": path, "media_type": "image/png"},
+        "meta": {"turn_id": turn_id, "path": path, "media_type": "image/png"},
     }
 
 
@@ -57,7 +57,7 @@ def test_tool_result_images_follow_parent_turn():
             {"type": "text", "text": "shot"},
             {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "BBBB"}},
         ],
-        "_meta": {
+        "meta": {
             "turn_id": "turn_old",
             "image_refs": [{"path": "sessions/s/attachments/t1-0.png", "media_type": "image/png"}],
         },
@@ -89,7 +89,7 @@ def test_non_vision_strip_handles_top_level_and_tool_result():
             "content": [{
                 "type": "image",
                 "source": {"type": "base64", "media_type": "image/png", "data": "BBBB"},
-                "_meta": {"path": "attachments/t1-0.png"},
+                "meta": {"path": "attachments/t1-0.png"},
             }],
         },
     ]}]

@@ -14,14 +14,14 @@ class TestFormatAttachment:
         assert block["type"] == "text"
         assert block["text"] == "<ide_opened_file>src/a.py</ide_opened_file>"
         assert "selected lines" not in block["text"]
-        assert block["_meta"]["attachment"]["path"] == "src/a.py"
+        assert block["meta"]["attachment"]["path"] == "src/a.py"
 
     def test_path_is_xml_escaped(self):
         block = format_attachment({"path": "a&b/</ide_opened_file>.py"})
         assert block["text"] == (
             "<ide_opened_file>a&amp;b/&lt;/ide_opened_file&gt;.py</ide_opened_file>"
         )
-        assert block["_meta"]["attachment"]["path"] == "a&b/</ide_opened_file>.py"
+        assert block["meta"]["attachment"]["path"] == "a&b/</ide_opened_file>.py"
 
     def test_selection(self):
         block = format_attachment({
@@ -42,7 +42,7 @@ class TestFormatAttachment:
     def test_image_uses_opened_file_tag(self):
         block = format_attachment({"path": "uploads/a.png", "media_type": "image/png"})
         assert block["text"] == "<ide_opened_file>uploads/a.png</ide_opened_file>"
-        assert block["_meta"]["attachment"]["media_type"] == "image/png"
+        assert block["meta"]["attachment"]["media_type"] == "image/png"
 
     def test_svg_is_not_treated_as_image(self):
         block = format_attachment({"path": "uploads/chart.svg", "media_type": "image/svg+xml"})
@@ -51,13 +51,13 @@ class TestFormatAttachment:
     def test_block_meta_persists_via_commit(self):
         from core.session.session import _commit_for_message, _merge_block_meta
         block = format_attachment({"path": "uploads/a.png", "media_type": "image/png"})
-        msg = {"role": "user", "content": [block], "_meta": {"id": "m1"}}
+        msg = {"role": "user", "content": [block], "meta": {"id": "m1"}}
         commit = _commit_for_message(msg, 1)
         assert block["id"] in commit["blocks"]
         restored = [dict(block)]
-        restored[0].pop("_meta", None)  # 模拟 jsonl 剥离 block meta
+        restored[0].pop("meta", None)  # 模拟 jsonl 剥离 block meta
         _merge_block_meta(restored, commit["blocks"])
-        assert restored[0]["_meta"]["attachment"]["path"] == "uploads/a.png"
+        assert restored[0]["meta"]["attachment"]["path"] == "uploads/a.png"
 
     def test_invalid(self):
         assert format_attachment(None) is None
@@ -78,12 +78,12 @@ class TestBuildUserInput:
         ])
         assert len(out) == 2
         assert all(m["role"] == "user" for m in out)
-        assert all(m["_meta"]["separate"] is True for m in out)
-        assert [m["_meta"]["attachment"]["path"] for m in out] == [
+        assert all(m["meta"]["separate"] is True for m in out)
+        assert [m["meta"]["attachment"]["path"] for m in out] == [
             "src/a.py", "uploads/a.png",
         ]
-        assert out[0]["_meta"]["attachment"]["selection"] == {"startLine": 2, "endLine": 3}
-        assert out[1]["_meta"]["attachment"]["source"] == "upload"
+        assert out[0]["meta"]["attachment"]["selection"] == {"startLine": 2, "endLine": 3}
+        assert out[1]["meta"]["attachment"]["source"] == "upload"
 
     def test_attachments_dedup_by_path(self):
         from web.routes_chat import _build_attachment_messages
@@ -99,11 +99,11 @@ class TestBuildUserInput:
         assert len(out) == 1
         msg = out[0]
         assert msg["role"] == "user"
-        assert msg["_meta"]["separate"] is True
-        assert msg["_meta"]["attachment"]["skill"] == "academic-writing"
-        assert msg["_meta"]["attachment"]["name"] == "论文写作"
+        assert msg["meta"]["separate"] is True
+        assert msg["meta"]["attachment"]["skill"] == "academic-writing"
+        assert msg["meta"]["attachment"]["name"] == "论文写作"
         block = msg["content"][0]
-        assert block["_meta"]["attachment"] == {"skill": "academic-writing", "name": "论文写作"}
+        assert block["meta"]["attachment"] == {"skill": "academic-writing", "name": "论文写作"}
         assert "academic-writing" in block["text"]
         assert "论文写作" in block["text"]
         assert "skill tool" in block["text"]
@@ -134,8 +134,8 @@ class TestBuildUserInput:
         )
         assert len(msgs) == 1
         msg = msgs[0]
-        assert msg["_meta"]["separate"] is True
-        att = msg["_meta"]["attachment"]
+        assert msg["meta"]["separate"] is True
+        att = msg["meta"]["attachment"]
         assert att["path"].startswith("uploads/")
         assert att["media_type"] == "image/png"
         assert (tmp_path / att["path"]).exists()
@@ -154,16 +154,16 @@ class TestMergeQueuedTurns:
 
     def test_extra_messages_preserved_and_deduped(self):
         att = {"role": "user", "content": [{"type": "text", "text": "x"}],
-               "_meta": {"attachment": {"path": "a.py"}, "separate": True}}
+               "meta": {"attachment": {"path": "a.py"}, "separate": True}}
         att2 = {"role": "user", "content": [{"type": "text", "text": "y"}],
-                "_meta": {"attachment": {"path": "b.py"}, "separate": True}}
+                "meta": {"attachment": {"path": "b.py"}, "separate": True}}
         items = [
             QueuedTurn(item_id="q1", content="a", user_input="a", extra_messages=[att, att2]),
             QueuedTurn(item_id="q2", content="b", user_input="b", extra_messages=[att]),
         ]
         ui, _, extra = merge_queued_turns(items)
         assert ui == "a\n\nb"
-        assert [m["_meta"]["attachment"]["path"] for m in extra] == ["a.py", "b.py"]
+        assert [m["meta"]["attachment"]["path"] for m in extra] == ["a.py", "b.py"]
 
     def test_images_preserved(self):
         img = {"type": "image", "source": {"type": "base64", "data": "abc"}}
@@ -187,7 +187,7 @@ class TestFileMentions:
         assert len(blocks) == 1
         assert "lines 2-3" in blocks[0]["text"]
         assert "line2" in blocks[0]["text"]
-        assert blocks[0]["_meta"]["file_mention"] is True
+        assert blocks[0]["meta"]["file_mention"] is True
 
     def test_mention_without_range_ignored(self, tmp_path):
         ws = self._workspace(tmp_path)
@@ -203,12 +203,12 @@ class TestFileMentions:
         ws = self._workspace(tmp_path)
         out = _build_user_input("see @a.py#L2-3", None, uploads_dir=ws / "uploads")
         assert isinstance(out, list)
-        assert any(b.get("_meta", {}).get("file_mention") for b in out)
+        assert any(b.get("meta", {}).get("file_mention") for b in out)
 
 
 class TestMergeQueuedTurnsMentions:
     def test_mention_blocks_preserved(self):
-        mention = {"type": "text", "text": "x", "_meta": {"file_mention": True}}
+        mention = {"type": "text", "text": "x", "meta": {"file_mention": True}}
         item = QueuedTurn(
             item_id="q",
             content="see @a.py#L2-3",
@@ -216,4 +216,4 @@ class TestMergeQueuedTurnsMentions:
         )
         ui, _, _ = merge_queued_turns([item])
         assert isinstance(ui, list)
-        assert any(b.get("_meta", {}).get("file_mention") for b in ui)
+        assert any(b.get("meta", {}).get("file_mention") for b in ui)

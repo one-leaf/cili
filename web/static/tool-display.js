@@ -822,7 +822,7 @@
         return `/api/workspaces/${encodeURIComponent(uuid)}/files/${encoded}`;
     }
 
-    // 工具结果里的图片 URL：优先 _meta.image_refs（历史消息每张图都有 sidecar
+    // 工具结果里的图片 URL：优先 meta.image_refs（历史消息每张图都有 sidecar
     // 副本，工作区外也能显示）；实时事件没有 refs，退回解析正文里的
     // [Image: path (image/png)]（read 读图 / PDF 渲染页）。
     const IMAGE_RESULT_RE = /\[Image: (.+?)(?: \(page \d+\))? \((image\/[\w+.-]+)\)\]/gi;

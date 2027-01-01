@@ -271,7 +271,7 @@ class TestAskUserDirectInput:
         """构造带待回答 ask_user 占位符的假 session（ask_user_completed=False）。"""
         tool_use_id = "call_ask_1"
         messages = [
-            {"role": "user", "content": "最初的用户消息", "_meta": {"id": "m1"}},
+            {"role": "user", "content": "最初的用户消息", "meta": {"id": "m1"}},
             {"role": "assistant", "content": [{
                 "type": "tool_use", "id": tool_use_id, "name": "ask_user",
                 "input": {"questions": [
@@ -280,12 +280,12 @@ class TestAskUserDirectInput:
                     {"question": "多久反馈一次？", "header": "频率",
                      "options": [{"label": "每小时", "description": "..."}]},
                 ]},
-            }], "_meta": {"id": "m2"}},
+            }], "meta": {"id": "m2"}},
             {"role": "user", "content": [{
                 "type": "tool_result", "tool_use_id": tool_use_id,
                 "content": "Waiting for user input...", "is_error": False,
-                "_meta": {"tool_name": "ask_user", "ask_user_completed": False},
-            }], "_meta": {"id": "m3"}},
+                "meta": {"tool_name": "ask_user", "ask_user_completed": False},
+            }], "meta": {"id": "m3"}},
         ]
         session_dir = tmp_path / "sessions" / "sess-ask"
         session_dir.mkdir(parents=True, exist_ok=True)
@@ -303,7 +303,7 @@ class TestAskUserDirectInput:
     def test_find_pending_ask_user_none_when_answered(self, tmp_path):
         from core.approval.approval_cards import find_pending_ask_user
         sm, tool_use_id = self._placeholder_session(tmp_path)
-        sm.messages[-1]["content"][0]["_meta"]["ask_user_completed"] = True
+        sm.messages[-1]["content"][0]["meta"]["ask_user_completed"] = True
         assert find_pending_ask_user(sm) is None
 
     def test_build_other_answer_formats_questions(self, tmp_path):
@@ -319,8 +319,8 @@ class TestAskUserDirectInput:
         assert ok is True
         placeholder = sm.messages[-1]["content"][0]
         assert placeholder["content"] == "你喜欢哪种语言？ Python"
-        assert placeholder["_meta"]["ask_user_completed"] is True
-        assert "output_path" not in placeholder["_meta"]
+        assert placeholder["meta"]["ask_user_completed"] is True
+        assert "output_path" not in placeholder["meta"]
         # 回复 JSON 已写盘（tool-results/{id}.json），不再写根答案 txt
         from core.session.session_format import read_reply_json
         reply = read_reply_json(sm.session_dir, tool_use_id)
@@ -328,7 +328,7 @@ class TestAskUserDirectInput:
         assert reply["kind"] == "question"
         assert reply["outcome"] == "answered"
         # tool_use 块已标记 answered
-        assert sm.messages[1]["content"][0]["_meta"]["answered"] is True
+        assert sm.messages[1]["content"][0]["meta"]["answered"] is True
         assert sm.saved
 
     def test_inject_ask_user_answer_unknown_id_returns_false(self, tmp_path):
@@ -346,7 +346,7 @@ class TestAskUserDirectInput:
         残留状态的兜底——所以审批用例必须造出真实审批卡，不能靠 pending 顶替。
         """
         sm.messages[1]["content"][0]["input"]["questions"][0]["header"] = "权限确认"
-        sm.messages[2]["content"][0]["_meta"].update({
+        sm.messages[2]["content"][0]["meta"].update({
             "kind": "approval",
             "pending_approval": dict(permission),
         })
@@ -502,7 +502,7 @@ class TestAskUserDirectInput:
         placeholder = sm.messages[-1]["content"][0]
         assert placeholder["content"] == "你喜欢哪种语言？ 我选 Python\n多久反馈一次？ 我选 Python"
         # 未追加新 user message（末条仍是占位符所在消息）
-        assert sm.messages[-1]["_meta"]["id"] == "m3"
+        assert sm.messages[-1]["meta"]["id"] == "m3"
         close = [e for e in events
                  if e.get("type") == "tool_result" and e.get("tool") == "ask_user"]
         assert close and close[0]["tool_use_id"] == tool_use_id
@@ -607,8 +607,8 @@ class TestListSessionsMetaOnly:
         sdir = tmp_path / "sessions" / "s2"
         sdir.mkdir(parents=True)
         messages = [
-            {"role": "user", "content": "旧会话问题", "_meta": {"id": "m1"}},
-            {"role": "assistant", "content": "旧会话回答", "_meta": {"id": "m2"}},
+            {"role": "user", "content": "旧会话问题", "meta": {"id": "m1"}},
+            {"role": "assistant", "content": "旧会话回答", "meta": {"id": "m2"}},
         ]
         (sdir / "index.json").write_text(
             json.dumps(
@@ -690,11 +690,11 @@ class TestAnswerAskUserApprovalRoute:
                     "options": [{"label": "允许本次会话", "description": ""}],
                     "intent": {"kind": "approval"},
                 }]},
-            }], "_meta": {"id": "m1"}},
+            }], "meta": {"id": "m1"}},
             {"role": "user", "content": [{
                 "type": "tool_result", "tool_use_id": tool_use_id,
-                "content": "等待用户确认", "is_error": True, "_meta": meta,
-            }], "_meta": {"id": "m2"}},
+                "content": "等待用户确认", "is_error": True, "meta": meta,
+            }], "meta": {"id": "m2"}},
         ]
         session_dir = tmp_path / "sessions" / "sess-approval"
         session_dir.mkdir(parents=True, exist_ok=True)
@@ -798,8 +798,8 @@ class TestAnswerAskUserApprovalRoute:
         assert resp["accepted"] is True
         assert runner.resume_calls == [], "终止后不应恢复循环（否则模型会继续执行）"
         block = sm.messages[1]["content"][0]
-        assert block["_meta"]["outcome"] == "aborted"
-        assert block["_meta"]["ask_user_completed"] is True
+        assert block["meta"]["outcome"] == "aborted"
+        assert block["meta"]["ask_user_completed"] is True
         assert not store.is_approved(permission["decision_id"])
         assert store.pending is None
         assert released == ["ws-approval:sess-approval"]
@@ -822,7 +822,7 @@ class TestAnswerAskUserApprovalRoute:
 
         assert len(runner.resume_calls) == 1
         assert store.is_approved(permission["decision_id"])
-        assert sm.messages[1]["content"][0]["_meta"]["outcome"] == "approved"
+        assert sm.messages[1]["content"][0]["meta"]["outcome"] == "approved"
 
     def test_legacy_answer_label_still_works(self, tmp_path, monkeypatch):
         import time
@@ -839,7 +839,7 @@ class TestAnswerAskUserApprovalRoute:
             tool_use_id=tool_use_id, answer=REMEMBER_LABEL))
 
         assert len(runner.resume_calls) == 1
-        assert sm.messages[1]["content"][0]["_meta"]["outcome"] == "remembered"
+        assert sm.messages[1]["content"][0]["meta"]["outcome"] == "remembered"
 
     def test_expired_returns_error_without_resume(self, tmp_path, monkeypatch):
         import time
@@ -859,7 +859,7 @@ class TestAnswerAskUserApprovalRoute:
         assert exc.value.status_code == 409
         assert runner.resume_calls == []
         assert not store.is_approved(permission["decision_id"])
-        assert sm.messages[1]["content"][0]["_meta"]["outcome"] == "expired"
+        assert sm.messages[1]["content"][0]["meta"]["outcome"] == "expired"
 
     def test_decision_on_question_card_rejected(self, tmp_path, monkeypatch):
         from fastapi import HTTPException
@@ -892,7 +892,7 @@ class TestAnswerAskUserApprovalRoute:
                 answers=[{"id": "0", "selected": ["允许本次会话"]}]))
         assert exc.value.status_code == 400
         # 拦截后卡片仍待决、未产生副作用
-        assert sm.messages[1]["content"][0]["_meta"]["ask_user_completed"] is False
+        assert sm.messages[1]["content"][0]["meta"]["ask_user_completed"] is False
 
 
 class TestAnswerAskUserQuestionRoute:
@@ -935,8 +935,8 @@ class TestAnswerAskUserQuestionRoute:
         assert len(runner.resume_calls) == 1
         block = self._placeholder(sm, tool_use_id)
         assert block["content"] == "你喜欢哪种语言？ Python\n多久反馈一次？ 每周"
-        assert block["_meta"]["outcome"] == "answered"
-        assert self._tool_use(sm, tool_use_id)["_meta"]["answered"] is True
+        assert block["meta"]["outcome"] == "answered"
+        assert self._tool_use(sm, tool_use_id)["meta"]["answered"] is True
 
     def test_legacy_text_answer_resume(self, tmp_path, monkeypatch):
         """Web 前端实际发的是 ``answer`` 文本（问题 答案 分行），不是 answers。"""
@@ -987,15 +987,15 @@ class TestAnswerWorkflowFormRoute:
             {"role": "assistant", "content": [{
                 "type": "tool_use", "id": tool_use_id, "name": "workflow",
                 "input": {"action": "run", "workflow_id": workflow.id},
-            }], "_meta": {"id": "m1"}},
+            }], "meta": {"id": "m1"}},
             {"role": "user", "content": [{
                 "type": "tool_result", "tool_use_id": tool_use_id,
                 "content": "Waiting for workflow inputs...", "is_error": False,
-                "_meta": {
+                "meta": {
                     "tool_name": "workflow", "kind": "workflow_inputs",
                     "workflow_inputs": payload, "ask_user_completed": False,
                 },
-            }], "_meta": {"id": "m2"}},
+            }], "meta": {"id": "m2"}},
         ]
         session_dir = tmp_path / "sessions" / "sess-approval"
         session_dir.mkdir(parents=True, exist_ok=True)
@@ -1037,7 +1037,7 @@ class TestAnswerWorkflowFormRoute:
         block = sm.messages[1]["content"][0]
         assert "PO-1" in block["content"]
         assert "s3cret" not in block["content"]
-        assert block["_meta"]["workflow_link"]["session_id"] == "wfres1"
+        assert block["meta"]["workflow_link"]["session_id"] == "wfres1"
 
     def test_missing_required_inputs_rejected_400(self, tmp_path, monkeypatch):
         from fastapi import HTTPException

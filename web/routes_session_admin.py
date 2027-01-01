@@ -61,6 +61,7 @@ from core.session.session_format import (
     build_meta_payload,
     is_new_format_dir,
     is_session_dir,
+    normalize_legacy_message_meta,
     read_state,
     write_state_atomic,
 )
@@ -121,7 +122,7 @@ def _scan_session_brief(session_dir: Path) -> tuple[str, int]:
         if line.get("role") != "user":
             continue
         msg = {"role": "user", "content": line.get("content", ""),
-               "_meta": line.get("meta") or {}}
+               "meta": line.get("meta") or {}}
         # 跳过 baseline / 附件 / 合成消息，只取真实用户输入
         if not is_real_user_input(msg):
             continue
@@ -259,7 +260,7 @@ async def get_session(
 
     try:
         # UI 读完整历史（含压缩前所有消息）。会话有 runner 时直接取内存状态：
-        # 回合进行中 commits 只在 checkpoint 同步，磁盘视图会缺块级 _meta
+        # 回合进行中 commits 只在 checkpoint 同步，磁盘视图会缺块级 meta
         # （工具名/耗时/外置输出路径），切会话或刷新就显示成「路径缺失」。
         meta = load_history_meta(session_dir)
         workspace_dir = ws_dir.parent
@@ -797,6 +798,7 @@ def _import_legacy_json_payload(payload: dict, sessions_dir: Path) -> SessionSto
     for item in raw_messages:
         if not isinstance(item, dict):
             raise HTTPException(status_code=400, detail="消息格式非法")
+        normalize_legacy_message_meta(item)
         role = str(item.get("role") or "")
         content = item.get("content")
         # system 是安全边界的系统事件（环境 baseline / 循环警告等），导出会保留，
@@ -806,9 +808,9 @@ def _import_legacy_json_payload(payload: dict, sessions_dir: Path) -> SessionSto
         if isinstance(content, list):
             # 外部工具结果文件不随导入复制；内容已内联在 block 里
             for block in content:
-                if isinstance(block, dict) and isinstance(block.get("_meta"), dict):
-                    block["_meta"].pop("output_path", None)
-        meta = item.get("_meta") if isinstance(item.get("_meta"), dict) else None
+                if isinstance(block, dict) and isinstance(block.get("meta"), dict):
+                    block["meta"].pop("output_path", None)
+        meta = item.get("meta") if isinstance(item.get("meta"), dict) else None
         if meta is not None:
             # jsonl 序号属于原会话文件，导入后要重新分配，否则新消息不会落盘
             meta = {k: v for k, v in meta.items() if k != "seq"}

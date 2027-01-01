@@ -155,7 +155,7 @@ def test_tool_search_activation_rebuilds_next_request_and_baseline(
         assert rec1["request"] == rec2["request"]
         # 消息日志保持纯消息：activation 不写 diff/额外 system 消息
         assert all(
-            not (m.get("_meta") or {}).get("dynamic_context")
+            not (m.get("meta") or {}).get("dynamic_context")
             for m in runner.messages
         )
         roles = [m["role"] for m in runner.messages]
@@ -195,7 +195,7 @@ def test_project_instructions_change_rebuilds_baseline_without_diff(
         # 只注入一次，不出现旧 diff 消息/重复注入
         assert _messages_text(body2).count("RuleTwo") == 1
         assert all(
-            not (m.get("_meta") or {}).get("dynamic_context")
+            not (m.get("meta") or {}).get("dynamic_context")
             for m in runner.messages
         )
     finally:
@@ -391,7 +391,7 @@ def test_compaction_keeps_baseline_and_injects_user_blocks_into_summary_request(
         assert isinstance(summary_msg["content"], str)
         assert summary_msg["content"].startswith("[Previous conversation summary]")
         assert "SUMMARY" in summary_msg["content"]
-        assert summary_msg["_meta"].get("summary") is True
+        assert summary_msg["meta"].get("summary") is True
 
         # 摘要请求 system/tools 来自基线记录
         summary_body = transport.requests[0]
@@ -470,7 +470,7 @@ def test_suggest_and_title_reuse_baseline_without_writing(
         )
         # 两条辅助请求都不写会话消息
         assert all(
-            not (m.get("_meta") or {}).get("dynamic_context")
+            not (m.get("meta") or {}).get("dynamic_context")
             for m in runner.messages
         )
     finally:

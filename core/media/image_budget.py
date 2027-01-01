@@ -204,7 +204,7 @@ def collect_image_carriers(
 ) -> list[ImageCarrier]:
     """按出现顺序收集图片载体（含图 tool_result + 旧顶层图片块）。
 
-    顶层图片块（仅旧会话兼容）每块作为独立载体，id 取块 id/``_meta.id``/
+    顶层图片块（仅旧会话兼容）每块作为独立载体，id 取块 id/``meta.id``/
     附件路径；含图 tool_result 以 ``tool_use_id`` 整组为一个载体。
     """
     carriers: list[ImageCarrier] = []
@@ -520,14 +520,14 @@ def _project_content(
                 sub = dict(sub)
                 nested[sub_idx] = sub
                 sub_meta_map = dict(sub_meta)
-                sub["_meta"] = {
-                    **(sub.get("_meta") or {}),
+                sub["meta"] = {
+                    **(sub.get("meta") or {}),
                     **{k: v for k, v in sub_meta_map.items() if k not in ("path", "turn_id")},
                 }
                 if "path" in sub_meta_map:
-                    sub["_meta"]["path"] = sub_meta_map["path"]
+                    sub["meta"]["path"] = sub_meta_map["path"]
                 if "turn_id" in sub_meta_map:
-                    sub["_meta"]["turn_id"] = sub_meta_map["turn_id"]
+                    sub["meta"]["turn_id"] = sub_meta_map["turn_id"]
                 image_positions.append((sub_idx, sub, sub_meta_map))
             if not image_positions:
                 continue
@@ -569,7 +569,7 @@ def _is_path_image_block(block: dict[str, Any]) -> bool:
 
 
 def sanitize_images_for_persistence(content: Any) -> Any:
-    """写 jsonl 前把内联图片块替换为引用文本；保留 block ``_meta`` 与 path 图片块。"""
+    """写 jsonl 前把内联图片块替换为引用文本；保留 block ``meta`` 与 path 图片块。"""
     if not isinstance(content, list):
         return content
     out: list[Any] = []

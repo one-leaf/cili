@@ -13,7 +13,7 @@ from core.web_tasks import store
 from core.web_tasks.store import WebTaskBusyError, WebTaskError
 
 
-def _meta(**overrides):
+def make_meta(**overrides):
     meta = {
         "name": "京东机械键盘比价",
         "site": "jd.com",
@@ -62,7 +62,7 @@ class TestPaths:
 
 class TestValidateMeta:
     def test_ok(self):
-        meta = store.validate_meta(_meta(), "demo")
+        meta = store.validate_meta(make_meta(), "demo")
         assert meta["slug"] == "demo"
         assert meta["required"] == ["min_price", "max_price"]
         assert meta["timeout_seconds"] == store.DEFAULT_TIMEOUT_SECONDS
@@ -75,43 +75,43 @@ class TestValidateMeta:
 
     def test_missing_required_fields(self):
         for key in ("name", "site", "purpose"):
-            bad = _meta()
+            bad = make_meta()
             bad[key] = " "
             with pytest.raises(WebTaskError):
                 store.validate_meta(bad, "demo")
 
     def test_slug_mismatch(self):
         with pytest.raises(WebTaskError):
-            store.validate_meta({**_meta(), "slug": "other"}, "demo")
+            store.validate_meta({**make_meta(), "slug": "other"}, "demo")
 
     def test_bad_param_type(self):
         with pytest.raises(WebTaskError):
-            store.validate_meta(_meta(params={"x": {"type": "date"}}), "demo")
+            store.validate_meta(make_meta(params={"x": {"type": "date"}}), "demo")
 
     def test_enum_requires_options(self):
         with pytest.raises(WebTaskError):
-            store.validate_meta(_meta(params={"x": {"type": "enum"}}), "demo")
+            store.validate_meta(make_meta(params={"x": {"type": "enum"}}), "demo")
         with pytest.raises(WebTaskError):
-            store.validate_meta(_meta(params={"x": {"type": "enum", "options": []}}), "demo")
-        base = _meta(params={"x": {"type": "enum", "options": ["a"]}}, required=[])
+            store.validate_meta(make_meta(params={"x": {"type": "enum", "options": []}}), "demo")
+        base = make_meta(params={"x": {"type": "enum", "options": ["a"]}}, required=[])
         ok = store.validate_meta(base, "demo")
         assert ok["params"]["x"]["options"] == ["a"]
 
     def test_required_subset(self):
         with pytest.raises(WebTaskError):
-            store.validate_meta(_meta(required=["nope"]), "demo")
+            store.validate_meta(make_meta(required=["nope"]), "demo")
 
     def test_default_type_mismatch(self):
         with pytest.raises(WebTaskError):
-            store.validate_meta(_meta(params={"n": {"type": "int", "default": "x"}}), "demo")
+            store.validate_meta(make_meta(params={"n": {"type": "int", "default": "x"}}), "demo")
         with pytest.raises(WebTaskError):
             store.validate_meta(
-                _meta(params={"m": {"type": "enum", "options": ["a"], "default": "b"}}), "demo"
+                make_meta(params={"m": {"type": "enum", "options": ["a"], "default": "b"}}), "demo"
             )
 
     def test_bad_timeout(self):
         with pytest.raises(WebTaskError):
-            store.validate_meta(_meta(timeout_seconds=0), "demo")
+            store.validate_meta(make_meta(timeout_seconds=0), "demo")
 
 
 class TestParseScriptArgs:
@@ -159,7 +159,7 @@ class TestParseScriptArgs:
 
 class TestCreateAndRegister:
     def test_create_writes_files_and_runtime(self, ws):
-        result = store.create_task(ws, "jd-keyboard", _meta())
+        result = store.create_task(ws, "jd-keyboard", make_meta())
         tdir = store.task_dir(ws, "jd-keyboard")
         assert (tdir / "meta.json").is_file()
         assert (tdir / "script.py").is_file()
@@ -181,12 +181,12 @@ class TestCreateAndRegister:
         assert store.get_task(ws, "jd-keyboard")["status"] == "unregistered"
 
     def test_create_rejects_duplicate(self, ws):
-        store.create_task(ws, "demo", _meta())
+        store.create_task(ws, "demo", make_meta())
         with pytest.raises(WebTaskError, match="已存在"):
-            store.create_task(ws, "demo", _meta())
+            store.create_task(ws, "demo", make_meta())
 
     def test_create_strips_extra_meta_fields(self, ws):
-        meta = _meta()
+        meta = make_meta()
         meta.update({"status": "ok", "usage_count": 99, "junk": 1})
         store.create_task(ws, "demo", meta)
         saved = json.loads((store.task_dir(ws, "demo") / "meta.json").read_text(encoding="utf-8"))
@@ -194,7 +194,7 @@ class TestCreateAndRegister:
             assert key not in saved
 
     def test_required_bool_renders_required(self, ws):
-        store.create_task(ws, "demo", _meta(
+        store.create_task(ws, "demo", make_meta(
             params={"flag": {"type": "bool", "desc": "开关"}}, required=["flag"],
         ))
         source = (store.task_dir(ws, "demo") / "script.py").read_text(encoding="utf-8")
@@ -202,7 +202,7 @@ class TestCreateAndRegister:
         store.register(ws, "demo")
 
     def test_register_ok_clears_stale(self, ws):
-        store.create_task(ws, "demo", _meta())
+        store.create_task(ws, "demo", make_meta())
         store.mark_stale(ws, "demo", "站点改版")
         assert store.load_stats(ws, "demo")["status"] == "stale"
         result = store.register(ws, "demo")
@@ -215,13 +215,13 @@ class TestCreateAndRegister:
         assert store.get_task(ws, "demo")["status"] == "ok"
 
     def test_load_meta_non_dict_raises_webtaskerror(self, ws):
-        store.create_task(ws, "demo", _meta())
+        store.create_task(ws, "demo", make_meta())
         (store.task_dir(ws, "demo") / "meta.json").write_text("[]", encoding="utf-8")
         with pytest.raises(WebTaskError):
             store.load_meta(ws, "demo")
 
     def test_list_survives_bad_stats(self, ws):
-        store.create_task(ws, "demo", _meta())
+        store.create_task(ws, "demo", make_meta())
         store.register(ws, "demo")
         store.stats_path(ws, "demo").write_text(
             '{"status": "ok", "usage_count": "abc", "fail_count": null}',
@@ -231,7 +231,7 @@ class TestCreateAndRegister:
         assert entries[0]["usage_count"] == 0 and entries[0]["fail_count"] == 0
 
     def test_purpose_with_backslash_renders_valid_python(self, ws):
-        meta = _meta(purpose="把发票下载到 C:\\Users\\me\\发票")
+        meta = make_meta(purpose="把发票下载到 C:\\Users\\me\\发票")
         store.create_task(ws, "demo", meta)
         source = (store.task_dir(ws, "demo") / "script.py").read_text(encoding="utf-8")
         tree = ast.parse(source)
@@ -240,7 +240,7 @@ class TestCreateAndRegister:
         store.register(ws, "demo")
 
     def test_register_rejects_store_true_bool(self, ws):
-        store.create_task(ws, "demo", _meta(
+        store.create_task(ws, "demo", make_meta(
             params={"flag": {"type": "bool", "default": False}}, required=[],
         ))
         script = store.task_dir(ws, "demo") / "script.py"
@@ -254,7 +254,7 @@ class TestCreateAndRegister:
             store.register(ws, "demo")
 
     def test_register_requires_run_dir(self, ws):
-        store.create_task(ws, "demo", _meta(params={"min_price": {"type": "int"}}, required=["min_price"]))
+        store.create_task(ws, "demo", make_meta(params={"min_price": {"type": "int"}}, required=["min_price"]))
         script = store.task_dir(ws, "demo") / "script.py"
         script.write_text(
             "import argparse\np = argparse.ArgumentParser()\n"
@@ -265,7 +265,7 @@ class TestCreateAndRegister:
             store.register(ws, "demo")
 
     def test_register_param_mismatch(self, ws):
-        store.create_task(ws, "demo", _meta())
+        store.create_task(ws, "demo", make_meta())
         script = store.task_dir(ws, "demo") / "script.py"
         source = script.read_text(encoding="utf-8").replace("--top-n", "--limit")
         script.write_text(source, encoding="utf-8")
@@ -274,7 +274,7 @@ class TestCreateAndRegister:
         assert store.load_stats(ws, "demo")["status"] == "unregistered"
 
     def test_register_missing_script(self, ws):
-        store.create_task(ws, "demo", _meta())
+        store.create_task(ws, "demo", make_meta())
         (store.task_dir(ws, "demo") / "script.py").unlink()
         with pytest.raises(WebTaskError, match="script.py 不存在"):
             store.register(ws, "demo")
@@ -284,14 +284,14 @@ class TestCreateAndRegister:
             store.register(ws, "nope")
 
     def test_edited_script_shows_unverified(self, ws):
-        store.create_task(ws, "demo", _meta())
+        store.create_task(ws, "demo", make_meta())
         store.register(ws, "demo")
         script = store.task_dir(ws, "demo") / "script.py"
         script.write_text(script.read_text(encoding="utf-8") + "\n# edited\n", encoding="utf-8")
         assert store.get_task(ws, "demo")["status"] == "unverified"
 
     def test_remove(self, ws):
-        store.create_task(ws, "demo", _meta())
+        store.create_task(ws, "demo", make_meta())
         store.register(ws, "demo")
         store.remove_task(ws, "demo")
         assert not store.task_dir(ws, "demo").exists()
@@ -302,7 +302,7 @@ class TestCreateAndRegister:
 
 class TestListAndSearch:
     def _two_tasks(self, ws):
-        store.create_task(ws, "jd-keyboard", _meta())
+        store.create_task(ws, "jd-keyboard", make_meta())
         store.register(ws, "jd-keyboard")
         store.create_task(ws, "invoice-pull", {
             "name": "发票下载", "site": "invoice.example.com",
@@ -353,7 +353,7 @@ class TestListAndSearch:
 
 class TestStatsAndRuns:
     def test_record_run_success_resets_and_refreshes(self, ws):
-        store.create_task(ws, "demo", _meta())
+        store.create_task(ws, "demo", make_meta())
         store.register(ws, "demo")
         store.record_run(ws, "demo", ok=False, error="boom", run_name="run_0001")
         store.record_run(ws, "demo", ok=True, run_name="run_0002")
@@ -366,7 +366,7 @@ class TestStatsAndRuns:
         assert stats["status"] == "ok"
 
     def test_two_failures_mark_stale(self, ws):
-        store.create_task(ws, "demo", _meta())
+        store.create_task(ws, "demo", make_meta())
         store.register(ws, "demo")
         store.record_run(ws, "demo", ok=False, error="e1", run_name="run_0001")
         assert store.load_stats(ws, "demo")["status"] == "ok"
@@ -376,7 +376,7 @@ class TestStatsAndRuns:
         assert stats["stale_reason"] == "e2"
 
     def test_success_after_edit_refreshes_sha(self, ws):
-        store.create_task(ws, "demo", _meta())
+        store.create_task(ws, "demo", make_meta())
         store.register(ws, "demo")
         script = store.task_dir(ws, "demo") / "script.py"
         script.write_text(script.read_text(encoding="utf-8") + "\n# c\n", encoding="utf-8")
@@ -409,7 +409,7 @@ class TestStatsAndRuns:
 
 class TestLocks:
     def test_run_lock_blocks_admin_ops(self, ws):
-        store.create_task(ws, "demo", _meta())
+        store.create_task(ws, "demo", make_meta())
         store.register(ws, "demo")
         with store.run_lock(ws, "demo"):
             with pytest.raises(WebTaskBusyError):

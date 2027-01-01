@@ -126,6 +126,7 @@ def prepare_environment() -> None:
             migrate_placeholder_meta,
             migrate_provider_interface_type,
             migrate_session_meta_completed,
+            migrate_session_meta_key,
             migrate_tui_channel,
             migrate_workspace_paths_relative,
         )
@@ -138,6 +139,9 @@ def prepare_environment() -> None:
                  lambda: migrate_provider_interface_type(GLOBAL_CONFIG_PATH)),
                 ("chatgpt_oauth_naming",
                  lambda: migrate_chatgpt_oauth_naming(GLOBAL_CONFIG_PATH)),
+                # 先归一化块级键名，后续步骤只读 meta 键
+                ("session_meta_key",
+                 lambda: migrate_session_meta_key(WORKSPACES_JSON, get_workspace_data_dir)),
                 ("session_placeholder_meta",
                  lambda: migrate_placeholder_meta(WORKSPACES_JSON, get_workspace_data_dir)),
                 # 必须在 session_placeholder_meta 之后：先补新键，再把 completed 拆干净

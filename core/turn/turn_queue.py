@@ -112,7 +112,7 @@ def merge_queued_turns(items: list[QueuedTurn]) -> tuple[Any, dict, list[dict]]:
             return []
         return [
             b for b in user_input
-            if isinstance(b, dict) and (b.get("_meta") or {}).get("file_mention")
+            if isinstance(b, dict) and (b.get("meta") or {}).get("file_mention")
         ]
 
     has_mentions = any(_mention_blocks(it.user_input) for it in items)
@@ -149,7 +149,7 @@ def merge_queued_turns(items: list[QueuedTurn]) -> tuple[Any, dict, list[dict]]:
     seen_keys: set[str] = set()
     for it in items:
         for msg in it.extra_messages or []:
-            att = (msg.get("_meta") or {}).get("attachment") or {}
+            att = (msg.get("meta") or {}).get("attachment") or {}
             path = str(att.get("path") or "")
             skill = str(att.get("skill") or "")
             key = path or (f"skill:{skill}" if skill else "")

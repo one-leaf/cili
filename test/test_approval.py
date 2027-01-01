@@ -343,7 +343,7 @@ class TestReadonlyWhitelist:
             {"role": "user", "content": [{
                 "type": "tool_result", "tool_use_id": tool_use_id,
                 "content": "Waiting", "is_error": False,
-                "_meta": {"tool_name": "ask_user", "ask_user_completed": False,
+                "meta": {"tool_name": "ask_user", "ask_user_completed": False,
                           "kind": "approval", "pending_approval": card_permission},
             }]},
         ]

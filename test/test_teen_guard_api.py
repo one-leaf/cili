@@ -45,14 +45,14 @@ class TestSessionStoreGuards:
 
     def test_revert_denied_when_enabled(self, teen, ws_session):
         teen.enable("parent123")
-        msg_id = ws_session.messages[-1]["_meta"]["id"]
+        msg_id = ws_session.messages[-1]["meta"]["id"]
         with pytest.raises(TeenModeDenied):
             ws_session.revert_to_message(msg_id)
         # 消息未被截断
         assert len(ws_session.messages) == 1
 
     def test_revert_allowed_when_disabled(self, teen, ws_session):
-        msg_id = ws_session.messages[-1]["_meta"]["id"]
+        msg_id = ws_session.messages[-1]["meta"]["id"]
         deleted = ws_session.revert_to_message(msg_id)
         assert deleted == 1
 
@@ -209,7 +209,7 @@ def _pending_result(command="git push"):
     return {
         "content": "pending",
         "is_error": False,
-        "_meta": {META_KEY: {
+        "meta": {META_KEY: {
             "decision_id": "d1", "command": command, "kind": "command",
             "tool": "bash", "reason": "test",
         }, "ask_user_completed": False},

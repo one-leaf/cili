@@ -2,7 +2,7 @@
 
 占位符由 ``AskUserTool.execute`` 返回带 ``conclusion=Await(kind="ask_user")`` 的
 ToolResult 生成；接入端渲染问题卡，用户提交后经 ``apply_answer`` 注入答案并恢复
-runner 循环。落盘的 ``_meta.ask_user_completed`` 是重启后判定「卡片是否待答」的
+runner 循环。落盘的 ``meta.ask_user_completed`` 是重启后判定「卡片是否待答」的
 唯一依据。
 本模块只处理状态与文本，不放工具类。
 """
@@ -121,7 +121,7 @@ def _find_pending_block(session, max_messages: int | None = None) -> dict | None
     占位行仍标 pending 但已有有效回复文件（例如刚写盘、内存重载）视为已结算。
     """
     for _msg, block in _iter_tool_result_blocks(session, max_messages=max_messages):
-        meta = block.get("_meta") or {}
+        meta = block.get("meta") or {}
         if not _is_pending_placeholder(meta):
             continue
         tid = _block_tool_id(block)
@@ -179,14 +179,14 @@ def _is_legacy_approval_card(questions: list[dict]) -> bool:
 def classify_pending(session, permission_store=None) -> tuple[str, str] | None:
     """返回 ("approval"|"question"|"workflow_inputs", tool_use_id)；无待决占位符时返回 None。
 
-    审批判定优先级：显式 `_meta.kind=="approval"` / `pending_approval` 载荷 →
+    审批判定优先级：显式 `meta.kind=="approval"` / `pending_approval` 载荷 →
     旧审批卡（header + 审批标签）→ 卡片自身类型 → PermissionStore 残留兜底。
     """
     block = _find_pending_block(session)
     if block is None:
         return None
     tool_use_id = _block_tool_id(block)
-    meta = block.get("_meta") or {}
+    meta = block.get("meta") or {}
     if meta.get("kind") == "approval" or APPROVAL_META_KEY in meta:
         return "approval", tool_use_id
     questions = _questions_of(session, tool_use_id)
@@ -207,14 +207,14 @@ def find_pending_ask_user(session) -> str | None:
     """查找最后一个待回答的 ask_user / 审批 / 工作流运行表单占位 tool_result。
 
     占位符由 _execute_tool 生成：user 消息中的 tool_result 块带
-    ``_meta.ask_user_completed=False`` 且 ``_meta.tool_name="ask_user"``
-    （旧会话回退读 ``_meta.completed=False``）；工作流表单占位带
-    ``_meta.kind="workflow_inputs"``。
+    ``meta.ask_user_completed=False`` 且 ``meta.tool_name="ask_user"``
+    （旧会话回退读 ``meta.completed=False``）；工作流表单占位带
+    ``meta.kind="workflow_inputs"``。
     """
     block = _find_pending_block(session)
     if block is None:
         return None
-    meta = block.get("_meta") or {}
+    meta = block.get("meta") or {}
     if meta.get("tool_name") != "ask_user" and meta.get("kind") not in (
             "approval", "workflow_inputs"):
         return None
@@ -230,7 +230,7 @@ def find_pending_approval(session, *, max_messages: int | None = 200) -> dict[st
     block = _find_pending_block(session, max_messages=max_messages)
     if block is None:
         return None
-    meta = block.get("_meta") or {}
+    meta = block.get("meta") or {}
     permission = meta.get(APPROVAL_META_KEY)
     if meta.get("kind") != "approval" and not permission:
         return None
@@ -420,7 +420,7 @@ def settle_placeholder(
         except Exception as exc:  # noqa: BLE001 —— 占位行落盘失败只告警
             logger.warning(f"[ask-user] 刷新占位消息失败: {exc}")
 
-    meta = block.setdefault("_meta", {})
+    meta = block.setdefault("meta", {})
     settled_at = now_str()
     kind = _reply_kind(meta)
     try:
@@ -443,7 +443,7 @@ def settle_placeholder(
 
     tool_use = _find_tool_use_block(session, tool_use_id)
     if tool_use is not None:
-        tu_meta = tool_use.setdefault("_meta", {})
+        tu_meta = tool_use.setdefault("meta", {})
         tu_meta["answered"] = True
         tu_meta["answered_outcome"] = outcome
     else:
@@ -693,7 +693,7 @@ def apply_answer(
         logger.info(f"[ask-user] 已有有效回复文件，忽略重复提交: tool_use_id={tool_use_id}")
         return "expired" if existing_reply.get("outcome") == "expired" else "not_found"
 
-    meta = block.get("_meta") or {}
+    meta = block.get("meta") or {}
     if not _is_pending_placeholder(meta):
         # 已结算（用户先答、看门狗先结算、或重复提交）：不再改写历史
         logger.info(f"[ask-user] 占位符已结算，忽略重复提交: tool_use_id={tool_use_id}")
@@ -812,7 +812,7 @@ def settle_expired_approvals(
     """结算会话内所有已过期的审批占位（只结算，不恢复）。返回 tool_use_id 列表。"""
     settled: list[str] = []
     for _msg, block in _iter_tool_result_blocks(session):
-        meta = block.get("_meta") or {}
+        meta = block.get("meta") or {}
         if not _is_pending_placeholder(meta):
             continue
         if _valid_reply_for(session, _block_tool_id(block)) is not None:

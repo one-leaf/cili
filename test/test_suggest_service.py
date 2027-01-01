@@ -66,7 +66,7 @@ class _StubRunner:
         self.tool_schemas = [{"name": "bash" if interface is None else "bash-web"}]
 
 
-_USER_MSG = [{"role": "user", "content": "hi", "_meta": {}}]
+_USER_MSG = [{"role": "user", "content": "hi", "meta": {}}]
 
 _PREFIX = {
     "system": ["sys-static", "sys-dynamic"],

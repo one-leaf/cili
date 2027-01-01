@@ -4,7 +4,7 @@
 
     user_blocks(虚拟注入) → user(真实发言) → user(attachment messages…) → assistant
 
-消息级 ``_meta.attachment`` + ``_meta.separate`` 标记合成消息；``real_user_text`` /
+消息级 ``meta.attachment`` + ``meta.separate`` 标记合成消息；``real_user_text`` /
 ``is_real_user_input`` / 压缩切分都会跳过它。Web 与 QQ/微信/邮件的入站媒体共用
 本构造器，保证同一会话跨接口时消息形状一致。设计见
 ``workspaces/default/context-injection-design-2026-12-04.md`` 3.1.3.1。
@@ -38,7 +38,7 @@ def _skill_block(item: dict, default_source: str) -> tuple[dict, dict] | None:
         "type": "text",
         "id": f"att_{secrets.token_hex(4)}",
         "text": text,
-        "_meta": {"attachment": {"skill": skill_id, "name": name}},
+        "meta": {"attachment": {"skill": skill_id, "name": name}},
     }
     att_meta = {"skill": skill_id, "name": name, "source": item.get("source") or default_source}
     return block, att_meta
@@ -49,7 +49,7 @@ def attachment_messages(items: list[dict] | None, *, source: str = "upload") -> 
 
     items: 文件附件 ``{"path", "selection", "media_type", "source"}``；
     技能附件 ``{"skill", "name", "source"}``。
-    返回 ``{"role": "user", "content": [...], "_meta": {...}}`` 消息列表。
+    返回 ``{"role": "user", "content": [...], "meta": {...}}`` 消息列表。
     """
     messages: list[dict] = []
     seen: set[str] = set()
@@ -69,7 +69,7 @@ def attachment_messages(items: list[dict] | None, *, source: str = "upload") -> 
             messages.append({
                 "role": "user",
                 "content": [block],
-                "_meta": {"attachment": att_meta, "separate": True},
+                "meta": {"attachment": att_meta, "separate": True},
             })
             continue
         path = str(item.get("path") or "").strip()
@@ -78,13 +78,13 @@ def attachment_messages(items: list[dict] | None, *, source: str = "upload") -> 
         block = format_attachment(item)
         if block is None:
             continue
-        block_meta = block.get("_meta") or {}
+        block_meta = block.get("meta") or {}
         att_meta = dict(block_meta.get("attachment") or {})
         att_meta["source"] = item.get("source") or source
         seen.add(path)
         messages.append({
             "role": "user",
             "content": [block],
-            "_meta": {"attachment": att_meta, "separate": True},
+            "meta": {"attachment": att_meta, "separate": True},
         })
     return messages

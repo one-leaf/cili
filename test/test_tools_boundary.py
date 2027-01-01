@@ -547,7 +547,7 @@ class TestEmptyOutputGuard:
 
         result_dict = runner._execute_tool("test_empty_output", {}, "tooluse_empty1")
         assert result_dict["content"] == "(no output)"
-        assert "output_path" not in result_dict.get("_meta", {})
+        assert "output_path" not in result_dict.get("meta", {})
 
         # 模拟会话重载 hydration：非空 content 会被跳过，不被占位符覆盖
         runner._resolve_tool_results([{"role": "user", "content": [result_dict]}])

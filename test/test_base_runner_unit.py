@@ -13,14 +13,14 @@ def _agent():
 
 
 def _user_text(text, pinned=False):
-    return {"role": "user", "content": text, "_meta": {"pinned": pinned} if pinned else {}}
+    return {"role": "user", "content": text, "meta": {"pinned": pinned} if pinned else {}}
 
 
 def _tool_result_msg(tool_use_id="t1"):
     return {
         "role": "user",
         "content": [{"type": "tool_result", "tool_use_id": tool_use_id, "content": "result"}],
-        "_meta": {},
+        "meta": {},
     }
 
 
@@ -28,12 +28,12 @@ def _assistant_tool_use(tool_use_id="t1"):
     return {
         "role": "assistant",
         "content": [{"type": "tool_use", "id": tool_use_id, "name": "bash", "input": {"command": "ls"}}],
-        "_meta": {},
+        "meta": {},
     }
 
 
 def _assistant_text(text):
-    return {"role": "assistant", "content": text, "_meta": {}}
+    return {"role": "assistant", "content": text, "meta": {}}
 
 
 class TestFindSplitByUserMessages:
@@ -133,7 +133,7 @@ class TestBaseSessionRunnerUnitTests:
     """BaseSessionRunner 单元测试：纯逻辑，不调用 LLM。"""
 
     def test_add_message_with_valid_flag(self):
-        """add_message 不再添加 block 级别的 _valid（新格式使用 message 级别的 _meta.valid）。"""
+        """add_message 不再添加 block 级别的 _valid（新格式使用 message 级别的 meta.valid）。"""
         from core.session.base_session_runner import BaseSessionRunner
 
         config = make_dgx_config("anthropic")
@@ -143,10 +143,10 @@ class TestBaseSessionRunnerUnitTests:
         assert len(runner.messages) == 1
         assert runner.messages[0]["role"] == "user"
         # 新格式：不再自动添加 block 级别的 _valid
-        # 消息级别的 _meta.valid 由其他逻辑设置
+        # 消息级别的 meta.valid 由其他逻辑设置
 
     def test_get_valid_messages_filters_invalid(self):
-        """get_valid_messages 过滤无效消息（使用新格式 _meta.valid）。"""
+        """get_valid_messages 过滤无效消息（使用新格式 meta.valid）。"""
         from core.session.base_session_runner import BaseSessionRunner
 
         config = make_dgx_config("anthropic")
@@ -154,8 +154,8 @@ class TestBaseSessionRunnerUnitTests:
         runner.messages = [
             {"role": "user", "content": "hello"},
             {"role": "assistant", "content": [{"type": "text", "text": "hi"}]},
-            # 使用新格式：消息级别的 _meta.valid = False
-            {"role": "assistant", "content": [{"type": "thinking", "thinking": "test"}], "_meta": {"valid": False}},
+            # 使用新格式：消息级别的 meta.valid = False
+            {"role": "assistant", "content": [{"type": "thinking", "thinking": "test"}], "meta": {"valid": False}},
         ]
 
         valid = runner.get_valid_messages()
@@ -237,7 +237,7 @@ class TestBaseSessionRunnerUnitTests:
             before, after = runner._perform_full_compact(keep_user_messages=1, keep_tokens=0)
 
         # 摘要失败后所有消息仍有效
-        assert all(m.get("_meta", {}).get("valid") is not False for m in runner.messages)
+        assert all(m.get("meta", {}).get("valid") is not False for m in runner.messages)
         assert len(runner.get_valid_messages()) == len(runner.messages)
 
     def test_full_compact_success_invalidates_old(self, tmp_path):
@@ -262,7 +262,7 @@ class TestBaseSessionRunnerUnitTests:
         valid = runner.get_valid_messages()
         assert len(valid) < len(runner.messages)
         summary_msg = runner.messages[0]
-        assert summary_msg["_meta"]["summary"] is True
+        assert summary_msg["meta"]["summary"] is True
         assert isinstance(summary_msg["content"], str)
         assert "摘要" in summary_msg["content"]
         assert summary_msg["content"].startswith("[Previous conversation summary]")
@@ -278,7 +278,7 @@ class TestBaseSessionRunnerUnitTests:
                 {"type": "text", "text": "记忆"},
                 {"type": "text", "text": "项目指令"},
                 {"type": "text", "text": "问题 1"},
-            ], "_meta": {
+            ], "meta": {
                 "injected_blocks": [0, 1], "user_layer_blocks": [1], "real_input_block": 2,
             }},
             {"role": "assistant", "content": "answer"},
@@ -296,14 +296,14 @@ class TestBaseSessionRunnerUnitTests:
         first = captured["snapshot"][0]
         assert first["content"] == [{"type": "text", "text": "问题 1"}]
         assert not any(
-            k in (first.get("_meta") or {})
+            k in (first.get("meta") or {})
             for k in ("injected_blocks", "user_layer_blocks", "real_input_block", "summary_block")
         )
         summary = runner.messages[0]
         assert isinstance(summary["content"], str)
         assert summary["content"].startswith("[Previous conversation summary]")
         for key in ("injected_blocks", "user_layer_blocks", "real_input_block", "summary_block"):
-            assert key not in (summary.get("_meta") or {})
+            assert key not in (summary.get("meta") or {})
 
     def test_full_compact_summarizes_first_user_and_sends_old_region_only(self, tmp_path):
         """首条 user 不单独保留；摘要只接收旧区间快照，不发送 tail。"""
@@ -324,10 +324,10 @@ class TestBaseSessionRunnerUnitTests:
 
         snapshot = mock.call_args.kwargs["messages_snapshot"]
         assert [m["content"] for m in snapshot] == ["最初的请求", "旧答案"]
-        assert runner.messages[0]["_meta"]["summary"] is True
+        assert runner.messages[0]["meta"]["summary"] is True
         assert runner.messages[1]["content"] == "最初的请求"
-        assert runner.messages[1]["_meta"]["valid"] is False
-        assert runner.messages[3].get("_meta", {}).get("valid") is not False
+        assert runner.messages[1]["meta"]["valid"] is False
+        assert runner.messages[3].get("meta", {}).get("valid") is not False
 
     def test_full_compact_preserves_pinned_messages(self, tmp_path):
         """full compact 不标记 pinned 消息失效，也不影响其后续消息的对齐。"""
@@ -336,12 +336,12 @@ class TestBaseSessionRunnerUnitTests:
         config = make_dgx_config("anthropic")
         runner = BaseSessionRunner(config=config, session_dir=tmp_path)
         runner.messages = [
-            {"role": "user", "content": "pinned task", "_meta": {"pinned": True}},
+            {"role": "user", "content": "pinned task", "meta": {"pinned": True}},
             {"role": "user", "content": "question 1"},
             {"role": "assistant", "content": "answer 1"},
             {"role": "user", "content": "question 2"},
             {"role": "assistant", "content": "answer 2"},
-            {"role": "user", "content": "pinned check", "_meta": {"pinned": True}},
+            {"role": "user", "content": "pinned check", "meta": {"pinned": True}},
         ]
 
         # Patch Runner._summarize_messages（inner runner）
@@ -350,18 +350,18 @@ class TestBaseSessionRunnerUnitTests:
 
         # pinned 消息永不失效
         for m in runner.messages:
-            if m.get("_meta", {}).get("pinned"):
-                assert m["_meta"].get("valid") is not False
+            if m.get("meta", {}).get("pinned"):
+                assert m["meta"].get("valid") is not False
         # pinned 之后的普通消息仍可被正常压缩
         assert any(
-            m.get("content") == "answer 1" and m.get("_meta", {}).get("valid") is False
+            m.get("content") == "answer 1" and m.get("meta", {}).get("valid") is False
             for m in runner.messages
         )
 
     def test_full_compact_aligns_across_error_notice(self, tmp_path):
         """error_notice 消息（仅 UI 展示、不进上下文）不得让压缩游标错位。
 
-        回归：游标此前只跳过 _meta.valid is False，而 get_valid_messages 还跳过
+        回归：游标此前只跳过 meta.valid is False，而 get_valid_messages 还跳过
         error_notice，导致其后消息整体漂移一位 —— pinned 锚点被误标失效、
         尾部应压缩的消息漏标。
         """
@@ -370,13 +370,13 @@ class TestBaseSessionRunnerUnitTests:
         config = make_dgx_config("anthropic")
         runner = BaseSessionRunner(config=config, session_dir=tmp_path)
         runner.messages = [
-            {"role": "assistant", "content": "错误: 网络超时", "_meta": {"error_notice": True}},
-            {"role": "user", "content": "pinned task", "_meta": {"pinned": True}},
+            {"role": "assistant", "content": "错误: 网络超时", "meta": {"error_notice": True}},
+            {"role": "user", "content": "pinned task", "meta": {"pinned": True}},
             {"role": "user", "content": "question 1"},
             {"role": "assistant", "content": "answer 1"},
             {"role": "user", "content": "question 2"},
             {"role": "assistant", "content": "answer 2"},
-            {"role": "user", "content": "pinned check", "_meta": {"pinned": True}},
+            {"role": "user", "content": "pinned check", "meta": {"pinned": True}},
         ]
 
         # Patch Runner._summarize_messages（inner runner）
@@ -385,11 +385,11 @@ class TestBaseSessionRunnerUnitTests:
 
         # pinned 消息永不失效（漂移会让第一条 pinned 被误标）
         for m in runner.messages:
-            if m.get("_meta", {}).get("pinned"):
-                assert m["_meta"].get("valid") is not False
+            if m.get("meta", {}).get("pinned"):
+                assert m["meta"].get("valid") is not False
         # split 之前的普通消息仍被正常压缩（漂移会让它漏标）
         assert any(
-            m.get("content") == "answer 1" and m.get("_meta", {}).get("valid") is False
+            m.get("content") == "answer 1" and m.get("meta", {}).get("valid") is False
             for m in runner.messages
         )
 

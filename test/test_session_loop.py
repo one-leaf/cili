@@ -302,7 +302,7 @@ class TestLoopUnifiedSkeleton:
         runner.max_iterations = 1   # 阈值极低，若被误触发必然可见
         with patch.object(runner.turn_context, "call_llm", return_value=_make_text_response("hi")):
             runner.run("hello")
-        budgets = [m.get("_meta", {}).get("budget") for m in runner.messages]
+        budgets = [m.get("meta", {}).get("budget") for m in runner.messages]
         assert "warn" not in budgets and "final" not in budgets
 
     def test_worker_budget_injection_happens(self):
@@ -312,7 +312,7 @@ class TestLoopUnifiedSkeleton:
         with patch.object(worker, "_check_and_compress"), \
              patch.object(worker, "_call_llm", return_value=_make_text_response("done")):
             worker.run()
-        budgets = [m.get("_meta", {}).get("budget") for m in worker.messages]
+        budgets = [m.get("meta", {}).get("budget") for m in worker.messages]
         assert "warn" in budgets or "final" in budgets
 
     def test_interactive_phase_machine_is_single_phase(self, runner):
@@ -331,7 +331,7 @@ class TestLoopUnifiedSkeleton:
 class TestSessionNotificationInjection:
     """后台子代理完成通知注入为 LLM 可见的 user 消息。
 
-    回归：注入时把参数名写成 _meta=（add_message 的签名是 meta=），TypeError
+    回归：注入时把参数名写成 meta=（add_message 的签名是 meta=），TypeError
     被外层 except 吞掉，而通知在上一步已被 mark_read=True 消费 —— 通知永久丢失，
     该分支完全失效。
     """
@@ -339,7 +339,7 @@ class TestSessionNotificationInjection:
     def _injected(self, runner):
         return [
             m for m in runner.messages
-            if m.get("_meta", {}).get("background_notification")
+            if m.get("meta", {}).get("background_notification")
         ]
 
     def test_drain_injects_context_visible_message(self, runner):
@@ -421,7 +421,7 @@ class TestSessionNotificationInjection:
 
         injected = [
             m for m in worker.messages
-            if m.get("_meta", {}).get("background_notification")
+            if m.get("meta", {}).get("background_notification")
         ]
         assert len(injected) == 1
         assert "补充要求" in str(injected[0]["content"])
@@ -603,7 +603,7 @@ class TestEmptyResponseVisibility:
             runner.run("继续压测")
 
         notices = [m for m in runner.session.messages
-                   if (m.get("_meta") or {}).get("error_notice")]
+                   if (m.get("meta") or {}).get("error_notice")]
         assert len(notices) == 1
         text = notices[0]["content"]
         assert text.startswith("错误: 模型返回空响应")
@@ -612,7 +612,7 @@ class TestEmptyResponseVisibility:
         assert "已顶到输出上限" in text
         # error_notice 不进模型上下文
         assert runner.session.get_valid_messages() == [] or all(
-            not (m.get("_meta") or {}).get("error_notice")
+            not (m.get("meta") or {}).get("error_notice")
             for m in runner.session.get_valid_messages()
         )
 
@@ -625,7 +625,7 @@ class TestEmptyResponseVisibility:
              patch.object(runner.turn_context, "call_llm", return_value=empty):
             runner.run("hi")
         notices = [m for m in runner.session.messages
-                   if (m.get("_meta") or {}).get("error_notice")]
+                   if (m.get("meta") or {}).get("error_notice")]
         assert len(notices) == 1
         assert "已顶到输出上限" not in notices[0]["content"]
 
@@ -641,7 +641,7 @@ class TestEmptyResponseVisibility:
              patch.object(runner.turn_context, "call_llm", return_value=thinking_only):
             runner.run("hi")
         notices = [m for m in runner.session.messages
-                   if (m.get("_meta") or {}).get("error_notice")]
+                   if (m.get("meta") or {}).get("error_notice")]
         assert len(notices) == 1
 
     def test_normal_reply_writes_no_notice(self, runner):
@@ -653,7 +653,7 @@ class TestEmptyResponseVisibility:
              patch.object(runner.turn_context, "call_llm", return_value=resp):
             runner.run("hi")
         assert not [m for m in runner.session.messages
-                    if (m.get("_meta") or {}).get("error_notice")]
+                    if (m.get("meta") or {}).get("error_notice")]
 
     def test_truncated_and_empty_logged_as_warnings(self, runner, caplog):
         import logging

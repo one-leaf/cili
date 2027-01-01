@@ -33,7 +33,7 @@ class TestAddSystemEvent:
 
         assert runner.messages[-1]["role"] == "system"
         assert runner.messages[-1]["content"] == "警告"
-        assert runner.messages[-1]["_meta"]["loop_warning"] is True
+        assert runner.messages[-1]["meta"]["loop_warning"] is True
 
     def test_after_unflushed_system_merges(self):
         runner = _runner()
@@ -44,7 +44,7 @@ class TestAddSystemEvent:
         systems = [m for m in runner.messages if m["role"] == "system"]
         assert len(systems) == 1
         assert "第一条" in systems[0]["content"] and "第二条" in systems[0]["content"]
-        assert systems[0]["_meta"]["context_warning"] is True
+        assert systems[0]["meta"]["context_warning"] is True
 
     def test_after_assistant_waits_then_flushes(self):
         runner = _runner()
@@ -66,7 +66,7 @@ class TestAddSystemEvent:
         runner.add_message("user", "你好")
         runner.messages.append({
             "role": "system", "content": "旧环境",
-            "_meta": {"seq": 1, "dynamic_context": "baseline"},
+            "meta": {"seq": 1, "dynamic_context": "baseline"},
         })
         add_system_event(runner, "警告", {"loop_warning": True})
 
@@ -79,11 +79,11 @@ class TestAddSystemEvent:
 class TestTurnScopeProjection:
     def _messages(self):
         return [
-            {"role": "user", "content": "旧请求", "_meta": {}},
-            {"role": "system", "content": "旧警告", "_meta": {"loop_warning": True, "scope": "turn"}},
-            {"role": "assistant", "content": "旧答复", "_meta": {}},
-            {"role": "user", "content": "新请求", "_meta": {}},
-            {"role": "system", "content": "新警告", "_meta": {"loop_warning": True, "scope": "turn"}},
+            {"role": "user", "content": "旧请求", "meta": {}},
+            {"role": "system", "content": "旧警告", "meta": {"loop_warning": True, "scope": "turn"}},
+            {"role": "assistant", "content": "旧答复", "meta": {}},
+            {"role": "user", "content": "新请求", "meta": {}},
+            {"role": "system", "content": "新警告", "meta": {"loop_warning": True, "scope": "turn"}},
         ]
 
     def test_older_turn_events_dropped(self):
@@ -94,7 +94,7 @@ class TestTurnScopeProjection:
     def test_agent_wrapup_survives_turn_projection(self):
         """autonomous 没有真实 user 边界：wrapup 提示不能被 turn 投影丢掉。"""
         messages = self._messages() + [
-            {"role": "user", "content": "收尾提示", "_meta": {"agent_wrapup": True}},
+            {"role": "user", "content": "收尾提示", "meta": {"agent_wrapup": True}},
         ]
         store = ConversationStore(messages=messages)
         view = store.get_messages_with_header()
@@ -102,10 +102,10 @@ class TestTurnScopeProjection:
 
     def test_autonomous_pinned_boundary(self):
         messages = [
-            {"role": "system", "content": "旧警告", "_meta": {"scope": "turn"}},
-            {"role": "user", "content": "任务", "_meta": {"pinned": True}},
-            {"role": "assistant", "content": "做", "_meta": {}},
-            {"role": "system", "content": "当前警告", "_meta": {"scope": "turn"}},
+            {"role": "system", "content": "旧警告", "meta": {"scope": "turn"}},
+            {"role": "user", "content": "任务", "meta": {"pinned": True}},
+            {"role": "assistant", "content": "做", "meta": {}},
+            {"role": "system", "content": "当前警告", "meta": {"scope": "turn"}},
         ]
         store = ConversationStore(messages=messages)
         view = store.get_messages_with_header()
@@ -145,11 +145,11 @@ class TestSystemEventAnchoring:
     def test_add_system_event_records_after_id(self, tmp_path):
         sm, runner = self._session_runner(tmp_path)
         runner.add_message("user", "你好")
-        uid = sm.messages[-1]["_meta"]["id"]
+        uid = sm.messages[-1]["meta"]["id"]
         add_system_event(runner, "警告", {"loop_warning": True})
         sys_msg = sm.messages[-1]
         assert sys_msg["role"] == "system"
-        assert sys_msg["_meta"]["after_id"] == uid
+        assert sys_msg["meta"]["after_id"] == uid
 
     def test_pending_flush_anchors_last_user(self, tmp_path):
         sm, runner = self._session_runner(tmp_path)
@@ -158,11 +158,11 @@ class TestSystemEventAnchoring:
         add_system_event(runner, "警告", {"loop_warning": True})
         assert sm.metadata["pending_system_events"]
         runner.add_message("user", "第二问")
-        uid = sm.messages[-1]["_meta"]["id"]
+        uid = sm.messages[-1]["meta"]["id"]
         flush_pending_system_events(runner)
         sys_msg = sm.messages[-1]
         assert sys_msg["role"] == "system"
-        assert sys_msg["_meta"]["after_id"] == uid
+        assert sys_msg["meta"]["after_id"] == uid
 
     def test_after_id_reorders_on_reload(self, tmp_path):
         from core.session.session import MESSAGES_FILE, SessionStore, read_jsonl
@@ -172,12 +172,12 @@ class TestSystemEventAnchoring:
         runner.add_message("user", "第一问")
         runner.add_message("assistant", "答复")
         runner.add_message("user", "第二问")
-        uid = sm.messages[0]["_meta"]["id"]
+        uid = sm.messages[0]["meta"]["id"]
         sm.save()
         # 模拟 system 行落在文件末尾（带 after_id 锚定第一条 user）
         line = format_message_line({
             "role": "system", "content": "锚定警告",
-            "_meta": {"id": "sys_anchor", "after_id": uid, "loop_warning": True},
+            "meta": {"id": "sys_anchor", "after_id": uid, "loop_warning": True},
         }, 99)
         with open(sm.session_dir / MESSAGES_FILE, "a", encoding="utf-8") as f:
             import json
@@ -196,9 +196,9 @@ class TestSystemEventAnchoring:
         runner.add_message(
             "system", "旧警告", {"loop_warning": True, "scope": "turn"}
         )
-        sys_id = sm.messages[-1]["_meta"]["id"]
+        sys_id = sm.messages[-1]["meta"]["id"]
         prepare_turn_boundary(runner)
-        assert sm.messages[-1]["_meta"]["valid"] is False
+        assert sm.messages[-1]["meta"]["valid"] is False
         assert sys_id in sm.get_context_state()["invalidated_ids"]
         assert sm.metadata["pending_system_events"][-1]["text"] == "旧警告"
 
@@ -206,9 +206,9 @@ class TestSystemEventAnchoring:
         sm, runner = self._session_runner(tmp_path)
         runner.add_message("user", "你好")
         runner.add_message("user", "[context] warn", {"context_warning": True})
-        warn_id = sm.messages[-1]["_meta"]["id"]
+        warn_id = sm.messages[-1]["meta"]["id"]
         assert clear_context_warnings(runner) == 1
-        assert sm.messages[-1]["_meta"]["valid"] is False
+        assert sm.messages[-1]["meta"]["valid"] is False
         assert warn_id in sm.get_context_state()["invalidated_ids"]
         # 重复清理不重复计数，也不重复记 id
         assert clear_context_warnings(runner) == 0

@@ -874,10 +874,10 @@ def _expand_context_path_images(
                     session_dir, rel, workspace_dir=workspace_dir or None,
                 )
                 if expanded:
-                    meta = block.get("_meta")
+                    meta = block.get("meta")
                     meta = dict(meta) if isinstance(meta, dict) else {}
                     meta["path"] = expanded
-                    block["_meta"] = meta
+                    block["meta"] = meta
             return
         if block.get("type") == "tool_result" and isinstance(block.get("content"), list):
             for sub in block["content"]:
@@ -929,8 +929,8 @@ def build_session_context_payload(workspace_uuid: str, session_id: str) -> dict:
         if sm is None:
             raise HTTPException(status_code=404, detail="Session not found")
         # 注意：不能用 SessionStore.get_valid_messages()——它会剥掉 output_path /
-        # turn_id 等内部 _meta，既读不到外置工具输出，也做不了图片投影。这里复用
-        # runner 侧「哪些消息进入上下文」的单一定义，保留 _meta 后自行投影。
+        # turn_id 等内部 meta，既读不到外置工具输出，也做不了图片投影。这里复用
+        # runner 侧「哪些消息进入上下文」的单一定义，保留 meta 后自行投影。
         messages = [
             m for m in sm.messages
             if ConversationStore.is_message_in_context(m)

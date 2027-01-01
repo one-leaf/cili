@@ -334,7 +334,7 @@ class TestDrainOutboxEvents:
         assert added and added[0][3] is True  # flush=True：立即落盘
 
         assert ConversationStore.is_message_in_context(
-            {"role": "assistant", "content": content, "_meta": meta}
+            {"role": "assistant", "content": content, "meta": meta}
         ) is False
 
 

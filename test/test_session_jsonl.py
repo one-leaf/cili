@@ -48,7 +48,7 @@ class TestRoundTrip:
         sm.add_message("assistant", "hi there")
         sm.add_message("user", [{
             "type": "tool_result", "tool_use_id": "toolu_1", "content": "result text",
-            "_meta": {"tool_name": "bash", "ask_user_completed": False},
+            "meta": {"tool_name": "bash", "ask_user_completed": False},
         }])
         sm.save()
 
@@ -59,23 +59,23 @@ class TestRoundTrip:
         hist = load_history_messages(sdir)
         assert len(hist) == 3
         assert hist[0]["content"] == "hello"
-        assert hist[0]["_meta"]["id"]
-        assert hist[0]["_meta"]["seq"] == 0
-        assert hist[1]["_meta"]["seq"] == 1
+        assert hist[0]["meta"]["id"]
+        assert hist[0]["meta"]["seq"] == 0
+        assert hist[1]["meta"]["seq"] == 1
         block = hist[2]["content"][0]
         assert block["tool_use_id"] == "toolu_1"
-        assert block["_meta"]["tool_name"] == "bash"
-        assert block["_meta"]["ask_user_completed"] is False
-        assert "debug_only" not in hist[0]["_meta"]
+        assert block["meta"]["tool_name"] == "bash"
+        assert block["meta"]["ask_user_completed"] is False
+        assert "debug_only" not in hist[0]["meta"]
 
         # jsonl 行自描述：顶层字段齐全；白名单外消息级键不落盘；块级白名单 key 保留（含 False）
         lines = read_jsonl(sdir / MESSAGES_FILE)
         assert len(lines) == 3
         assert {"seq", "id", "role", "content", "created_at"} <= set(lines[0])
         assert "debug_only" not in (lines[0].get("meta") or {})
-        assert lines[2]["content"][0]["_meta"]["tool_name"] == "bash"
-        assert lines[2]["content"][0]["_meta"]["ask_user_completed"] is False
-        assert lines[2]["id"] == hist[2]["_meta"]["id"]
+        assert lines[2]["content"][0]["meta"]["tool_name"] == "bash"
+        assert lines[2]["content"][0]["meta"]["ask_user_completed"] is False
+        assert lines[2]["id"] == hist[2]["meta"]["id"]
 
         # state.json 列表缓存与当前态
         state, issues = read_state(sdir)
@@ -91,7 +91,7 @@ class TestRoundTrip:
         assert loaded is not None
         assert [m["role"] for m in loaded.messages] == ["user", "assistant", "user"]
         assert [m["content"] for m in loaded.messages] == [m["content"] for m in sm.messages]
-        assert [m["_meta"]["seq"] for m in loaded.messages] == [0, 1, 2]
+        assert [m["meta"]["seq"] for m in loaded.messages] == [0, 1, 2]
 
     def test_state_tracks_order_without_index_json(self, test_workspace):
         sm, sessions_dir = _new_session(test_workspace)
@@ -127,7 +127,7 @@ class TestFastReload:
         }])
         sm.add_message("user", [{
             "type": "tool_result", "tool_use_id": "toolu_txt", "content": None,
-            "_meta": {"tool_name": "bash", "truncated": True, "file_size": 10},
+            "meta": {"tool_name": "bash", "truncated": True, "file_size": 10},
         }])
         sm.add_message("assistant", [{
             "type": "tool_use", "id": "toolu_q", "name": "ask_user",
@@ -135,7 +135,7 @@ class TestFastReload:
         }])
         sm.add_message("user", [{
             "type": "tool_result", "tool_use_id": "toolu_q",
-            "content": "等待用户回答...", "_meta": {"ask_user_completed": False, "kind": "question"},
+            "content": "等待用户回答...", "meta": {"ask_user_completed": False, "kind": "question"},
         }])
         sm.save()
 
@@ -196,14 +196,14 @@ class TestCompaction:
         for i in range(5):
             sm.add_message("user", f"msg{i}")
         sm.save()
-        ids = [m["_meta"]["id"] for m in sm.messages]
+        ids = [m["meta"]["id"] for m in sm.messages]
         compaction = {"layer": 2, "before_tokens": 100, "after_tokens": 20,
                       "invalidated": 3, "reason": "threshold"}
         sm.add_message(
             "user", "[Previous conversation summary]\n\n摘要",
             meta={"summary": True, "persist_history": True, "compaction": compaction},
         )
-        summary_id = sm.messages[-1]["_meta"]["id"]
+        summary_id = sm.messages[-1]["meta"]["id"]
         sm.add_checkpoint(
             reason="compaction", summary_id=summary_id,
             kept_ids=[ids[3], ids[4]], compaction=compaction,
@@ -215,7 +215,7 @@ class TestCompaction:
         model = build_model_messages(sdir)
         assert len(model) == 3
         assert model[0]["content"].startswith("[Previous conversation summary]")
-        assert model[0]["_meta"]["summary"] is True
+        assert model[0]["meta"]["summary"] is True
         assert [m["content"] for m in model[1:]] == ["msg3", "msg4"]
 
         # UI 全历史：5 条原始消息保留，摘要行不进 UI
@@ -240,7 +240,7 @@ class TestCompaction:
         sm.add_message("user", "drop me")
         sm.save()
         sdir = _session_dir(sessions_dir, sm.session_id)
-        drop_id = sm.messages[1]["_meta"]["id"]
+        drop_id = sm.messages[1]["meta"]["id"]
         sm.add_invalidated_ids([drop_id])
         sm.save()
 
@@ -258,7 +258,7 @@ class TestAskUserAnswer:
                                       "input": {"question": "question?"}}])
         sm.add_message("user", [{
             "type": "tool_result", "tool_use_id": "toolu_q", "content": "等待用户回答...",
-            "_meta": {"ask_user_completed": False, "kind": "question"},
+            "meta": {"ask_user_completed": False, "kind": "question"},
         }])
         sm.save()
         return sm, sessions_dir, _session_dir(sessions_dir, sm.session_id)
@@ -280,23 +280,23 @@ class TestAskUserAnswer:
         # 消息行 append-only：占位行仍保留 pending 状态
         rows = read_jsonl(sdir / MESSAGES_FILE)
         assert rows[-1]["content"][0]["content"] == "等待用户回答..."
-        assert rows[-1]["content"][0]["_meta"]["ask_user_completed"] is False
+        assert rows[-1]["content"][0]["meta"]["ask_user_completed"] is False
 
         # 加载叠加：模型视图与 UI 历史均读到答案与结算态
         loaded = SessionStore.load_session(sm.session_id, sessions_dir)
         block = loaded.messages[-1]["content"][0]
         assert block["content"] == answer
-        assert block["_meta"]["ask_user_completed"] is True
-        assert block["_meta"]["outcome"] == "answered"
-        assert block["_meta"]["settled_at"] == "2027-01-01 00:00:00"
+        assert block["meta"]["ask_user_completed"] is True
+        assert block["meta"]["outcome"] == "answered"
+        assert block["meta"]["settled_at"] == "2027-01-01 00:00:00"
         tool_use = loaded.messages[-2]["content"][0]
-        assert tool_use["_meta"]["answered"] is True
-        assert tool_use["_meta"]["answered_outcome"] == "answered"
+        assert tool_use["meta"]["answered"] is True
+        assert tool_use["meta"]["answered_outcome"] == "answered"
 
         hist = load_history_messages(sdir)
         b2 = hist[-1]["content"][0]
         assert b2["content"] == answer
-        assert b2["_meta"]["ask_user_completed"] is True
+        assert b2["meta"]["ask_user_completed"] is True
 
     def test_missing_or_invalid_reply_keeps_pending(self, test_workspace):
         sm, sessions_dir, sdir = self._seed_placeholder(test_workspace)
@@ -309,7 +309,7 @@ class TestAskUserAnswer:
         loaded = SessionStore.load_session(sm.session_id, sessions_dir)
         block = loaded.messages[-1]["content"][0]
         assert block["content"] == "等待用户回答..."
-        assert block["_meta"]["ask_user_completed"] is False
+        assert block["meta"]["ask_user_completed"] is False
 
 
 class TestRevertClear:
@@ -320,7 +320,7 @@ class TestRevertClear:
         sm.save()
         sdir = _session_dir(sessions_dir, sm.session_id)
 
-        target_id = sm.messages[2]["_meta"]["id"]
+        target_id = sm.messages[2]["meta"]["id"]
         deleted = sm.revert_to_message(target_id)
         assert deleted == 3  # m2、m3、m4 删除（撤销到 m2 之前，与旧 API 一致）
 
@@ -351,7 +351,7 @@ class TestRevertClear:
             sm.add_message("user", f"m{i}")
         sm.save()
         shared = sm.messages
-        sm.revert_to_message(sm.messages[1]["_meta"]["id"])
+        sm.revert_to_message(sm.messages[1]["meta"]["id"])
         assert sm.messages is shared
         assert [m["content"] for m in shared] == ["m0"]
 
@@ -361,13 +361,13 @@ class TestRevertClear:
         for i in range(5):
             sm.add_message("user", f"m{i}")
         sm.save()
-        ids = [m["_meta"]["id"] for m in sm.messages]
+        ids = [m["meta"]["id"] for m in sm.messages]
         compaction = {"layer": 2, "invalidated": 3, "reason": "threshold"}
         sm.add_message(
             "user", "[Previous conversation summary]\n\n摘要",
             meta={"summary": True, "persist_history": True, "compaction": compaction},
         )
-        summary_id = sm.messages[-1]["_meta"]["id"]
+        summary_id = sm.messages[-1]["meta"]["id"]
         sm.add_checkpoint(
             reason="compaction", summary_id=summary_id,
             kept_ids=[ids[3], ids[4]], compaction=compaction,
@@ -377,7 +377,7 @@ class TestRevertClear:
         sm = SessionStore.load_session(sm.session_id, sessions_dir)
         assert sm is not None
         # 模型视图只有 摘要 + m3 + m4，m1 不在其中
-        assert ids[1] not in [m.get("_meta", {}).get("id") for m in sm.messages]
+        assert ids[1] not in [m.get("meta", {}).get("id") for m in sm.messages]
         raw_before = read_jsonl(sdir / MESSAGES_FILE)
         expected_remaining = [r for r in raw_before if r.get("seq", -1) < 1]
         expected_deleted = len(raw_before) - len(expected_remaining)
@@ -411,6 +411,153 @@ class TestRevertClear:
         assert cps[0]["reason"] == "clear"
         assert cps[0]["summary_id"] is None
         assert cps[0]["kept_ids"] == []
+
+
+class TestSidecarCleanup:
+    def test_revert_removes_orphan_sidecars_and_keeps_referenced(self, test_workspace):
+        sm, sessions_dir = _new_session(test_workspace)
+        sm.add_message("assistant", [{
+            "type": "tool_use", "id": "tu_keep", "name": "read", "input": {},
+        }])
+        sm.add_message("user", [{
+            "type": "tool_result", "tool_use_id": "tu_keep", "content": [
+                {"type": "text", "text": "图"},
+                {"type": "image", "source": {
+                    "type": "path", "path": "attachments/tu_keep-0.png",
+                    "media_type": "image/png",
+                }},
+            ],
+        }])
+        sm.add_message("assistant", [{
+            "type": "tool_use", "id": "tu_drop", "name": "read", "input": {},
+        }])
+        sm.add_message("user", [{
+            "type": "tool_result", "tool_use_id": "tu_drop", "content": [
+                {"type": "image", "source": {
+                    "type": "path", "path": "attachments/tu_drop-0.png",
+                    "media_type": "image/png",
+                }},
+            ],
+        }])
+        sm.save()
+        sdir = _session_dir(sessions_dir, sm.session_id)
+        att = sdir / "attachments"
+        tr = sdir / "tool-results"
+        att.mkdir(parents=True)
+        tr.mkdir(parents=True)
+        for name in ("tu_keep-0.png", "tu_drop-0.png", "stray.png"):
+            (att / name).write_bytes(b"img")
+        (tr / "tu_keep.txt").write_text("keep output", encoding="utf-8")
+        (tr / "tu_keep.json").write_text("{}", encoding="utf-8")
+        (tr / "tu_drop.txt").write_text("drop output", encoding="utf-8")
+        (tr / "tu_drop.json").write_text("{}", encoding="utf-8")
+        (tr / "stray.txt").write_text("orphan", encoding="utf-8")
+        # 逻辑文件 / compacted 备份 / exec 子目录不在清理范围
+        (sdir / "goal.json").write_text("{}", encoding="utf-8")
+        compacted = sdir / "compacted"
+        compacted.mkdir()
+        (compacted / "old.messages.jsonl").write_text("{}\n", encoding="utf-8")
+        exec_att = sdir / "exec_abc" / "attachments"
+        exec_att.mkdir(parents=True)
+        (exec_att / "keep.png").write_bytes(b"exec")
+
+        sm.revert_to_message(sm.messages[2]["meta"]["id"])
+
+        assert sorted(p.name for p in att.iterdir()) == ["tu_keep-0.png"]
+        assert sorted(p.name for p in tr.iterdir()) == ["tu_keep.json", "tu_keep.txt"]
+        assert (sdir / "goal.json").exists()
+        assert (compacted / "old.messages.jsonl").exists()
+        assert (exec_att / "keep.png").exists()
+
+    def test_clear_removes_all_sidecars(self, test_workspace):
+        sm, sessions_dir = _new_session(test_workspace)
+        sm.add_message("user", [{
+            "type": "tool_result", "tool_use_id": "tu_clear", "content": [{
+                "type": "image", "source": {
+                    "type": "path", "path": "attachments/tu_clear-0.png",
+                    "media_type": "image/png",
+                },
+            }],
+        }])
+        sm.add_message("assistant", [{
+            "type": "tool_use", "id": "tu_clear", "name": "bash", "input": {},
+        }])
+        sm.save()
+        sdir = _session_dir(sessions_dir, sm.session_id)
+        att = sdir / "attachments"
+        tr = sdir / "tool-results"
+        att.mkdir(parents=True)
+        tr.mkdir(parents=True)
+        (att / "tu_clear-0.png").write_bytes(b"img")
+        (tr / "tu_clear.txt").write_text("out", encoding="utf-8")
+        (tr / "tu_clear.json").write_text("{}", encoding="utf-8")
+
+        sm.clear()
+
+        assert list(att.iterdir()) == []
+        assert list(tr.iterdir()) == []
+        assert load_history_messages(sdir) == []
+        assert (sdir / STATE_FILE).exists()
+        assert (sdir / CHECKPOINTS_FILE).exists()
+
+    def test_legacy_revert_uses_commits_refs_for_cleanup(self, test_workspace):
+        sessions_dir = Path(test_workspace) / ".sess_legacy_cleanup"
+        sm = SessionStore.create_new_session(
+            sessions_dir, "legacy-cleanup", legacy_format=True,
+        )
+        sm.add_message("user", [{
+            "type": "tool_result", "tool_use_id": "tu_old_keep", "content": None,
+            "meta": {
+                "output_path": "tool-results/custom_keep.txt",
+                "image_refs": [{"path": "sessions/s/attachments/legacy_keep.png"}],
+            },
+        }])
+        sm.add_message("user", [{
+            "type": "tool_result", "tool_use_id": "tu_old_drop", "content": None,
+            "meta": {
+                "output_path": "tool-results/custom_drop.txt",
+                "image_refs": [{"path": "sessions/s/attachments/legacy_drop.png"}],
+            },
+        }])
+        sm.save(force=True)
+        sdir = _session_dir(sessions_dir, sm.session_id)
+        att = sdir / "attachments"
+        tr = sdir / "tool-results"
+        att.mkdir(parents=True)
+        tr.mkdir(parents=True)
+        for name in ("legacy_keep.png", "legacy_drop.png", "stray.png"):
+            (att / name).write_bytes(b"img")
+        for name in ("custom_keep.txt", "custom_drop.txt", "stray.txt"):
+            (tr / name).write_text("out", encoding="utf-8")
+
+        sm.revert_to_message(sm.messages[1]["meta"]["id"])
+
+        assert sorted(p.name for p in att.iterdir()) == ["legacy_keep.png"]
+        assert sorted(p.name for p in tr.iterdir()) == ["custom_keep.txt"]
+
+    def test_clear_legacy_removes_sidecars(self, test_workspace):
+        sessions_dir = Path(test_workspace) / ".sess_legacy_clear"
+        sm = SessionStore.create_new_session(
+            sessions_dir, "legacy-clear", legacy_format=True,
+        )
+        sm.add_message("user", [{
+            "type": "tool_result", "tool_use_id": "tu_old", "content": "x",
+        }])
+        sm.save(force=True)
+        sdir = _session_dir(sessions_dir, sm.session_id)
+        att = sdir / "attachments"
+        tr = sdir / "tool-results"
+        att.mkdir(parents=True)
+        tr.mkdir(parents=True)
+        (att / "tu_old-0.png").write_bytes(b"img")
+        (tr / "tu_old.json").write_text("{}", encoding="utf-8")
+
+        sm.clear()
+
+        assert list(att.iterdir()) == []
+        assert list(tr.iterdir()) == []
+        assert (sdir / "index.json").exists()
+        assert (sdir / "meta.json").exists()
 
 
 class TestTornTail:
@@ -462,7 +609,7 @@ class TestSaveFrequency:
         loaded = SessionStore.load_session(sm.session_id, sessions_dir)
         assert loaded is not None
         assert [m["content"] for m in loaded.messages] == ["m0", "m1", "m2", "tail-0", "tail-1"]
-        assert [m["_meta"]["seq"] for m in loaded.messages] == [0, 1, 2, 3, 4]
+        assert [m["meta"]["seq"] for m in loaded.messages] == [0, 1, 2, 3, 4]
         assert read_checkpoints(sdir) == []  # 普通回合不产生 checkpoint
 
         loaded.add_message("user", "after-restart")
@@ -543,7 +690,7 @@ class TestConcurrency:
 
         hist = load_history_messages(_session_dir(sessions_dir, sm.session_id))
         assert len(hist) == n_threads * per_thread
-        seqs = [m["_meta"]["seq"] for m in hist]
+        seqs = [m["meta"]["seq"] for m in hist]
         assert len(set(seqs)) == len(seqs)  # 无重复 seq
 
 
@@ -649,14 +796,14 @@ class TestRevertCheckpointAndWatermark:
         sm.set_demoted_until("tu_2")
         sm.save()
 
-        sm.revert_to_message(sm.messages[2]["_meta"]["id"])
+        sm.revert_to_message(sm.messages[2]["meta"]["id"])
         assert sm.get_demoted_until() == "tu_1"
         state, _ = read_state(sdir)
         assert state["context"]["pruned_images"]["demoted_until"] == "tu_1"
         loaded = SessionStore.load_session(sm.session_id, sessions_dir)
         assert loaded.get_demoted_until() == "tu_1"
 
-        sm.revert_to_message(sm.messages[0]["_meta"]["id"])
+        sm.revert_to_message(sm.messages[0]["meta"]["id"])
         assert sm.get_demoted_until() is None
         state, _ = read_state(sdir)
         assert state["context"]["pruned_images"]["demoted_until"] is None
@@ -671,7 +818,7 @@ class TestRevertCheckpointAndWatermark:
         sm.save()
 
         # 截断掉尾部的 tail：tu_1 仍在文件里 → 水位保持 tu_1（不误推进到 tu_2）
-        sm.revert_to_message(sm.messages[2]["_meta"]["id"])
+        sm.revert_to_message(sm.messages[2]["meta"]["id"])
         assert sm.get_demoted_until() == "tu_1"
         assert [m["content"] for m in sm.messages if isinstance(m["content"], list)] == [
             self._img_content("tu_1"), self._img_content("tu_2"),
@@ -682,13 +829,13 @@ class TestRevertCheckpointAndWatermark:
         for i in range(5):
             sm.add_message("user", f"m{i}")
         sm.save()
-        ids = [m["_meta"]["id"] for m in sm.messages]
+        ids = [m["meta"]["id"] for m in sm.messages]
         compaction = {"layer": 2, "invalidated": 3, "reason": "threshold"}
         sm.add_message(
             "user", "[Previous conversation summary]\n\n摘要",
             meta={"summary": True, "persist_history": True, "compaction": compaction},
         )
-        summary_id = sm.messages[-1]["_meta"]["id"]
+        summary_id = sm.messages[-1]["meta"]["id"]
         sm.add_checkpoint(
             reason="compaction", summary_id=summary_id,
             kept_ids=[ids[3], ids[4]], compaction=compaction,
@@ -762,7 +909,7 @@ class TestRevertCheckpointAndWatermark:
         sm.clear()
         sm.add_message("user", self._img_content("tu_2"))
         sm.save()
-        sm.revert_to_message(sm.messages[0]["_meta"]["id"])
+        sm.revert_to_message(sm.messages[0]["meta"]["id"])
         assert sm.get_demoted_until() == "tu_1"
         state, _ = read_state(_session_dir(sessions_dir, sm.session_id))
         assert state["context"]["pruned_images"]["demoted_until"] == "tu_1"
@@ -774,14 +921,14 @@ class TestRevertCheckpointAndWatermark:
         sm.add_message("assistant", "a1")
         sm.add_message("user", self._img_content("tu_2"))
         sm.save()
-        ids = [m["_meta"]["id"] for m in sm.messages]
+        ids = [m["meta"]["id"] for m in sm.messages]
         sm.set_demoted_until("tu_1")
         compaction = {"layer": 2, "invalidated": 2, "reason": "threshold"}
         sm.add_message(
             "user", "[Previous conversation summary]\n\n摘要",
             meta={"summary": True, "persist_history": True, "compaction": compaction},
         )
-        summary_id = sm.messages[-1]["_meta"]["id"]
+        summary_id = sm.messages[-1]["meta"]["id"]
         sm.add_checkpoint(
             reason="compaction", summary_id=summary_id,
             kept_ids=[ids[2]], compaction=compaction,
@@ -792,7 +939,7 @@ class TestRevertCheckpointAndWatermark:
         loaded = SessionStore.load_session(sm.session_id, sessions_dir)
         assert loaded is not None
         # 模型视图只有摘要 + kept tu_2，但原始文件序里 tu_1 仍在 tu_2 之前
-        assert [m.get("_meta", {}).get("summary") for m in loaded.messages].count(True) == 1
+        assert [m.get("meta", {}).get("summary") for m in loaded.messages].count(True) == 1
         assert loaded.demoted_carriers() == {"tu_1"}
 
 
@@ -901,7 +1048,7 @@ class TestMigration:
                 {"role": "assistant", "content": [{"type": "tool_use", "id": "toolu_1",
                                                    "name": "read", "input": {}}]},
                 {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_1",
-                                              "content": "res", "_meta": {"tool_name": "read"}}]},
+                                              "content": "res", "meta": {"tool_name": "read"}}]},
             ],
         }
         (session_dir / "index.json").write_text(json.dumps(old, ensure_ascii=False), encoding="utf-8")
@@ -915,8 +1062,8 @@ class TestMigration:
         assert sm is not None
         assert sm.name == "Old"
         assert len(sm.messages) == 3
-        assert sm.messages[2]["content"][0]["_meta"]["tool_name"] == "read"
-        assert [m["_meta"]["seq"] for m in sm.messages] == [0, 1, 2]
+        assert sm.messages[2]["content"][0]["meta"]["tool_name"] == "read"
+        assert [m["meta"]["seq"] for m in sm.messages] == [0, 1, 2]
         assert len(load_history_messages(session_dir)) == 3
 
         # 幂等：已是新布局则不再迁移
@@ -933,7 +1080,7 @@ class TestMigration:
             "metadata": {},
             "messages": [
                 {"role": "user", "content": "valid"},
-                {"role": "user", "content": "invalid", "_meta": {"valid": False}},
+                {"role": "user", "content": "invalid", "meta": {"valid": False}},
             ],
         }
         (session_dir / "index.json").write_text(json.dumps(old, ensure_ascii=False), encoding="utf-8")
@@ -1046,23 +1193,23 @@ class TestUsageAnchorPending:
             "fingerprint": "fp",
         })
         sm.add_message(
-            "assistant", "hi", meta={"_usage_anchor_pending": True},
+            "assistant", "hi", meta={"usage_anchor_pending": True},
         )
-        msg_id = sm.messages[0]["_meta"]["id"]
+        msg_id = sm.messages[0]["meta"]["id"]
         assert sm.get_server_usage()["anchor_message_id"] == msg_id
-        assert "_usage_anchor_pending" not in sm.messages[0]["_meta"]
+        assert "usage_anchor_pending" not in sm.messages[0]["meta"]
         sm.save()
         sdir = _session_dir(sessions_dir, sm.session_id)
         state, _ = read_state(sdir)
         assert state["context"]["usage"]["anchor_message_id"] == msg_id
         row = read_jsonl(sdir / MESSAGES_FILE)[0]
-        assert "_usage_anchor_pending" not in (row.get("meta") or {})
+        assert "usage_anchor_pending" not in (row.get("meta") or {})
 
     def test_marker_without_usage_is_noop(self, test_workspace):
         sm, _ = _new_session(test_workspace)
-        sm.add_message("assistant", "hi", meta={"_usage_anchor_pending": True})
+        sm.add_message("assistant", "hi", meta={"usage_anchor_pending": True})
         assert sm.get_server_usage() is None
-        assert "_usage_anchor_pending" not in sm.messages[0]["_meta"]
+        assert "usage_anchor_pending" not in sm.messages[0]["meta"]
 
     def test_get_usage_fills_missing_counter_defaults(self, test_workspace):
         sm, _ = _new_session(test_workspace)
@@ -1074,6 +1221,41 @@ class TestUsageAnchorPending:
 
 
 class TestLegacyCompatibility:
+    def test_new_format_legacy_block_meta_key_compat(self, test_workspace):
+        """旧新格式会话块级 `_meta` 读取、历史展示与模型视图都归一化为 `meta`。"""
+        sm, sessions_dir = _new_session(test_workspace, "legacy-meta")
+        sm.add_message("user", "hi", meta={"pinned": True})
+        sm.add_message("user", [{
+            "type": "tool_result", "tool_use_id": "tu1", "content": "ok",
+            "meta": {"tool_name": "bash", "ask_user_completed": False},
+        }])
+        sm.save(force=True)
+        sdir = _session_dir(sessions_dir, sm.session_id)
+        raw_lines = [
+            json.loads(line)
+            for line in (sdir / MESSAGES_FILE).read_text(encoding="utf-8").splitlines()
+        ]
+        block = raw_lines[1]["content"][0]
+        block["_meta"] = block.pop("meta")
+        (sdir / MESSAGES_FILE).write_text(
+            "\n".join(json.dumps(r, ensure_ascii=False) for r in raw_lines) + "\n",
+            encoding="utf-8",
+        )
+
+        hist = load_history_messages(sdir)
+        assert hist[1]["content"][0]["meta"]["tool_name"] == "bash"
+        assert "_meta" not in hist[1]["content"][0]
+
+        loaded = SessionStore.load_session(sm.session_id, sessions_dir)
+        assert loaded is not None
+        loaded_block = loaded.messages[-1]["content"][0]
+        assert loaded_block["meta"]["tool_name"] == "bash"
+        assert "_meta" not in loaded_block
+
+        model_msg = build_model_messages(sdir)[-1]
+        assert model_msg["content"][0]["meta"]["tool_name"] == "bash"
+        assert "_meta" not in model_msg["content"][0]
+
     def test_legacy_session_reply_overlay_and_legacy_creation(self, test_workspace):
         sessions_dir = Path(test_workspace) / ".sess_legacy"
         sm = SessionStore.create_new_session(
@@ -1088,7 +1270,7 @@ class TestLegacyCompatibility:
         }])
         sm.add_message("user", [{
             "type": "tool_result", "tool_use_id": "tu_q", "content": "等待",
-            "_meta": {"ask_user_completed": False, "kind": "question"},
+            "meta": {"ask_user_completed": False, "kind": "question"},
         }])
         sm.save(force=True)
         reply_path = reply_json_path(sdir, "tu_q")
@@ -1103,7 +1285,7 @@ class TestLegacyCompatibility:
         assert loaded is not None and loaded._new_format is False
         block = loaded.messages[-1]["content"][0]
         assert block["content"] == "42"
-        assert block["_meta"]["ask_user_completed"] is True
+        assert block["meta"]["ask_user_completed"] is True
         hist = load_history_messages(sdir)
         assert hist[-1]["content"][0]["content"] == "42"
 

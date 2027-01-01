@@ -225,7 +225,7 @@ def test_agent_tool_inherit_parent_model_ref(tmp_path):
 
 
 def test_fork_copies_external_tool_outputs(tmp_path):
-    """fork 复制 tool_result._meta.output_path 引用的外部工具输出文件。
+    """fork 复制 tool_result.meta.output_path 引用的外部工具输出文件。
 
     不复制时 fork 侧会把图片/大文本工具结果读成「工具正在执行中...」占位，
     既丢内容也破坏与父会话一致的 prompt 前缀。
@@ -251,7 +251,7 @@ def test_fork_copies_external_tool_outputs(tmp_path):
     runner.add_message("user", [{
         "type": "tool_result", "tool_use_id": "call_img1",
         "content": None, "is_error": False,
-        "_meta": {"output_path": "call_img1.json"},
+        "meta": {"output_path": "call_img1.json"},
     }])
     runner.session.save(force=True)
 
@@ -275,7 +275,7 @@ def test_fork_skips_tool_output_outside_session(tmp_path):
         "role": "user",
         "content": [{
             "type": "tool_result", "tool_use_id": "t", "content": None,
-            "_meta": {"output_path": "../secret.txt"},
+            "meta": {"output_path": "../secret.txt"},
         }],
     }]
     assert _copy_referenced_tool_outputs(parent, fork, messages) == 0
@@ -300,7 +300,7 @@ def test_fork_new_format_copies_files_and_context_without_exec(tmp_path):
     runner.add_message("user", "hello")
     runner.add_message("assistant", "world")
     store.save(force=True)
-    first_id = store.messages[0]["_meta"]["id"]
+    first_id = store.messages[0]["meta"]["id"]
     runner.ensure_baseline_record()
 
     (store.session_dir / "attachments").mkdir()
@@ -375,7 +375,7 @@ def test_fork_legacy_session_keeps_legacy_format(tmp_path):
     runner.add_message("user", [{
         "type": "tool_result", "tool_use_id": "call_img1",
         "content": None, "is_error": False,
-        "_meta": {
+        "meta": {
             "output_path": "call_img1.json",
             "image_refs": [{
                 "path": "sessions/legacy-source/attachments/call_img1-0.png",
@@ -393,8 +393,8 @@ def test_fork_legacy_session_keeps_legacy_format(tmp_path):
     loaded = SessionStore.load_session(result["session_id"], runner.sessions_dir)
     assert loaded is not None and loaded._new_format is False
     block = loaded.messages[-1]["content"][0]
-    assert block["_meta"]["output_path"] == "call_img1.json"
-    assert block["_meta"]["image_refs"][0]["path"].endswith("call_img1-0.png")
+    assert block["meta"]["output_path"] == "call_img1.json"
+    assert block["meta"]["image_refs"][0]["path"].endswith("call_img1-0.png")
     index_data = json.loads((fork_dir / "index.json").read_text(encoding="utf-8"))
     assert any("image_refs" in body for commit in index_data.get("commits", [])
                for body in (commit.get("blocks") or {}).values())

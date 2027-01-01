@@ -94,7 +94,7 @@ class SessionSearchTool(Tool):
                         for k in ("injected_blocks", "user_layer_blocks", "summary_block")
                     )
                     text = real_user_text(
-                        {"role": "user", "content": line.get("content"), "_meta": line_meta},
+                        {"role": "user", "content": line.get("content"), "meta": line_meta},
                         join_all=True,
                     )
                     if not text and not has_injection:

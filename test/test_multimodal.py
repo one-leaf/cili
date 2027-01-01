@@ -82,7 +82,7 @@ def test_svg_inbound_falls_back_to_path(tmp_path):
     msgs = build_attachment_messages([item])
     assert len(msgs) == 1
     assert msgs[0]["content"][0]["text"] == "<ide_opened_file>chart.svg</ide_opened_file>"
-    assert msgs[0]["_meta"]["attachment"]["media_type"] == "image/svg+xml"
+    assert msgs[0]["meta"]["attachment"]["media_type"] == "image/svg+xml"
 
 
 def test_voice_is_not_an_attachment_message():

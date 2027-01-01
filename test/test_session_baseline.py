@@ -81,13 +81,42 @@ class TestRecordSchema:
         assert rec["version"] == 1
         assert rec["id"].startswith("bl_")
         assert rec["timestamp"]
-        assert rec["request"] == {"model": "m", "base_url": "u", "interface": "web"}
+        assert rec["request"] == {
+            "model": "m", "base_url": "u", "interface": "web",
+            "model_ref": "", "protocol": "", "reasoning": "", "model_type": "",
+            "max_output_tokens": 0, "max_context_tokens": 0, "cache_control": "",
+        }
         # 字符串 system 归一为列表；未知字段丢弃
         assert rec["state"] == {
             "system": ["SYS"],
             "tools": [{"name": "bash"}],
             "user_blocks": [{"kind": "project_instructions", "text": "R"}],
         }
+
+    def test_request_extended_fields_and_coercion(self):
+        state = {"system": ["S"], "tools": [], "user_blocks": []}
+        req = {
+            "model": "deepseek-chat", "base_url": "https://api.example.com",
+            "interface": "web", "model_ref": "ds/chat",
+            "protocol": "openai", "reasoning": "high", "model_type": "reasoning",
+            "max_output_tokens": 8192, "max_context_tokens": 128000,
+            "cache_control": "auto", "unknown": "drop-me",
+        }
+        rec = baseline.make_record(state, req)
+        assert rec["request"] == {k: v for k, v in req.items() if k != "unknown"}
+        # 旧记录缺字段：归一化补默认值；非法数值不抛错
+        old = {"model": "m"}
+        assert baseline.normalize_request(old) == {
+            "model": "m", "base_url": "", "interface": "",
+            "model_ref": "", "protocol": "", "reasoning": "", "model_type": "",
+            "max_output_tokens": 0, "max_context_tokens": 0, "cache_control": "",
+        }
+        bad = baseline.normalize_request({
+            "max_output_tokens": "not-a-number",
+            "max_context_tokens": True,
+        })
+        assert bad["max_output_tokens"] == 0
+        assert bad["max_context_tokens"] == 0
 
     def test_normalize_state_rejects_bad_types(self):
         state = baseline.normalize_state({
@@ -124,6 +153,14 @@ class TestRecordSchema:
         # 请求身份变化（模型/接口）
         assert baseline.record_changed(rec, state, dict(req, model="m2")) is True
         assert baseline.record_changed(rec, state, dict(req, interface="qq")) is True
+        # 模型配置参数变化也触发新基线
+        for key, value in (
+            ("model_ref", "p/m2"), ("protocol", "openai"),
+            ("reasoning", "high"), ("model_type", "chat"),
+            ("max_output_tokens", 8192), ("max_context_tokens", 128000),
+            ("cache_control", "false"),
+        ):
+            assert baseline.record_changed(rec, state, dict(req, **{key: value})) is True
 
     def test_state_fingerprint_changes_with_state(self):
         a = {"system": ["S"], "tools": [], "user_blocks": []}
@@ -174,7 +211,7 @@ class TestAfterMessageId:
         runner.add_message("user", "hello")
         runner.add_message("assistant", "world")
         session.save(force=True)
-        last_id = session.messages[-1]["_meta"]["id"]
+        last_id = session.messages[-1]["meta"]["id"]
         runner._build_user_layer_blocks = lambda: [{"kind": "x", "text": "T"}]
         second = runner.ensure_baseline_record()
         assert second["id"] != first["id"]
@@ -272,7 +309,7 @@ class TestSessionStoreBaseline:
         sm.append_baseline_record(rec)
         raw_before = (sm.session_dir / "baseline.jsonl").read_bytes()
 
-        sm.revert_to_message(sm.messages[0]["_meta"]["id"])
+        sm.revert_to_message(sm.messages[0]["meta"]["id"])
 
         assert (sm.session_dir / "baseline.jsonl").read_bytes() == raw_before
         assert sm.last_baseline_record()["id"] == rec["id"]
@@ -282,6 +319,34 @@ class TestSessionStoreBaseline:
 
 
 class TestEnsureBaseline:
+    def test_collect_includes_model_config_and_change_appends(self, tmp_path):
+        runner, session = _make_master(tmp_path)
+        runner.client.model_name = "dgx"
+        runner.client.base_url = "http://192.168.3.3:8080"
+        req = runner.collect_baseline_request()
+        assert req == {
+            "model": "dgx",
+            "base_url": "http://192.168.3.3:8080",
+            "interface": "",
+            "model_ref": "dgx/dgx",
+            "protocol": "anthropic",
+            "reasoning": "off",
+            "model_type": "reasoning",
+            "max_output_tokens": 4096,
+            "max_context_tokens": 256000,
+            "cache_control": "auto",
+        }
+        first = runner.ensure_baseline_record()
+        assert first["request"] == req
+        # 同一模型/端点但推理档位变化 → 追加新基线并记录新参数
+        runner.model.reasoning = "high"
+        second = runner.ensure_baseline_record()
+        assert second["id"] != first["id"]
+        assert second["request"]["reasoning"] == "high"
+        assert len(
+            (session.session_dir / "baseline.jsonl").read_text(encoding="utf-8").splitlines()
+        ) == 2
+
     def test_first_append_then_idempotent_then_change(self, tmp_path):
         runner, session = _make_master(tmp_path)
         path = session.session_dir / "baseline.jsonl"

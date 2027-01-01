@@ -2,7 +2,7 @@
 
 第 1 次 pre-step 注入仅时间读数；之后每 N 次（默认 50）注入时间读数 +
 精简 todo 清单 + 条件式建议。只对交互式 master、非 cron 会话生效。
-消息是 user 角色的 ``<system-reminder>``，带 ``_meta.time_context``；
+消息是 user 角色的 ``<system-reminder>``，带 ``meta.time_context``；
 状态存 ``session.metadata["time_context"]``。
 """
 
@@ -67,7 +67,7 @@ def _runner(session, *, every=50, turn_id="t1", role="master", mode="interactive
 
 def _time_messages(session):
     return [m for m in session.messages
-            if (m.get("_meta") or {}).get("time_context")]
+            if (m.get("meta") or {}).get("time_context")]
 
 
 def _text(msg) -> str:
@@ -99,7 +99,7 @@ def test_priority_order_and_registration():
 
 def test_first_injection_has_time_turn_step_and_unavailable_elapsed(tmp_path, monkeypatch):
     session = _session(tmp_path, ("user", "你好", None))
-    session.messages[0]["_meta"]["created_at"] = _ts(BASE - 30)
+    session.messages[0]["meta"]["created_at"] = _ts(BASE - 30)
     runner = _runner(session)
     monkeypatch.setattr(tc, "_now", lambda: BASE)
 
@@ -114,7 +114,7 @@ def test_first_injection_has_time_turn_step_and_unavailable_elapsed(tmp_path, mo
     assert "Time sampled while preparing turn 1, step 1:" in text
     assert "Elapsed since the preceding model-visible message: unavailable." in text
     assert "Checkpoint" not in text
-    assert msg["_meta"]["time_context"] is True
+    assert msg["meta"]["time_context"] is True
 
     state = session.metadata["time_context"]
     assert state["turn"] == 1
@@ -177,9 +177,9 @@ def test_new_turn_resets_step_and_uses_preceding_visible_message(tmp_path, monke
         ("assistant", "a1", None),
         ("user", "q2", None),
     )
-    session.messages[0]["_meta"]["created_at"] = _ts(BASE)
-    session.messages[1]["_meta"]["created_at"] = _ts(BASE + 100)
-    session.messages[2]["_meta"]["created_at"] = _ts(BASE + 200)
+    session.messages[0]["meta"]["created_at"] = _ts(BASE)
+    session.messages[1]["meta"]["created_at"] = _ts(BASE + 100)
+    session.messages[2]["meta"]["created_at"] = _ts(BASE + 200)
     session.metadata["time_context"] = {
         "turn_id": "t1",
         "turn": 1,
@@ -234,7 +234,7 @@ def test_new_turn_always_injects_time_anchor(tmp_path, monkeypatch):
 
 def test_autonomous_pinned_task_is_turn_boundary(tmp_path, monkeypatch):
     session = _session(tmp_path, ("user", "do task", {"pinned": True}))
-    session.messages[0]["_meta"]["created_at"] = _ts(BASE)
+    session.messages[0]["meta"]["created_at"] = _ts(BASE)
     runner = _runner(session, turn_id="exec1")
     monkeypatch.setattr(tc, "_now", lambda: BASE + 50)
 
@@ -275,8 +275,8 @@ def test_missing_session_or_messages_does_not_crash(tmp_path, monkeypatch):
 
 def test_missing_created_at_yields_unavailable(tmp_path, monkeypatch):
     session = _session(tmp_path, ("user", "hi", None))
-    session.messages[0]["_meta"].pop("created_at", None)
-    session.messages[0]["_meta"]["created_at"] = ""
+    session.messages[0]["meta"].pop("created_at", None)
+    session.messages[0]["meta"]["created_at"] = ""
     runner = _runner(session)
     monkeypatch.setattr(tc, "_now", lambda: BASE)
 
@@ -536,7 +536,7 @@ def test_time_message_filters_and_persistence(tmp_path, monkeypatch):
     line = jsonl_line(msg, 2)
     assert line["meta"]["time_context"] is True
     restored = message_from_line(line, None, 2)
-    assert restored["_meta"]["time_context"] is True
+    assert restored["meta"]["time_context"] is True
 
     # 持久化后 UI 历史与时间线都不显示读数
     session.save(force=True)
@@ -549,21 +549,21 @@ def test_time_message_filters_and_persistence(tmp_path, monkeypatch):
 
 def test_time_message_survives_turn_projection_and_skips_compaction_split():
     messages = [
-        {"role": "user", "content": "q1", "_meta": {}},
+        {"role": "user", "content": "q1", "meta": {}},
         {"role": "user", "content": [{"type": "text", "text": "reading"}],
-         "_meta": {"time_context": True}},
-        {"role": "assistant", "content": "a1", "_meta": {}},
-        {"role": "user", "content": "q2", "_meta": {}},
+         "meta": {"time_context": True}},
+        {"role": "assistant", "content": "a1", "meta": {}},
+        {"role": "user", "content": "q2", "meta": {}},
     ]
     store = ConversationStore(messages=messages)
     view = store.get_messages_with_header()
-    assert any((m.get("_meta") or {}).get("time_context") for m in view)
+    assert any((m.get("meta") or {}).get("time_context") for m in view)
 
     split_messages = [
-        {"role": "user", "content": [{"type": "text", "text": "real 1"}], "_meta": {}},
+        {"role": "user", "content": [{"type": "text", "text": "real 1"}], "meta": {}},
         {"role": "user", "content": [{"type": "text", "text": "reading"}],
-         "_meta": {"time_context": True}},
-        {"role": "user", "content": [{"type": "text", "text": "real 2"}], "_meta": {}},
+         "meta": {"time_context": True}},
+        {"role": "user", "content": [{"type": "text", "text": "real 2"}], "meta": {}},
     ]
     # 读数不占 KEEP_USER_MESSAGES 名额：只有 2 条真实 user 消息，keep=2 无需切分
     assert ConversationStore.find_split_by_user_messages(split_messages, 2) == 0
@@ -605,6 +605,6 @@ def test_workflow_step_execution_view_hides_time_context(tmp_path):
     assert payload is not None
     assert len(payload["messages"]) == 2
     assert all(
-        not (m.get("_meta") or {}).get("time_context")
+        not (m.get("meta") or {}).get("time_context")
         for m in payload["messages"]
     )

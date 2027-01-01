@@ -111,7 +111,7 @@ class TestLiteRunFlow:
         assert result["summary"] == "已完成"
         assert result["stats"]["iterations"] == 2
         assert "check_iterations" not in result
-        assert not any(m.get("_meta", {}).get("budget") for m in runner.messages)
+        assert not any(m.get("meta", {}).get("budget") for m in runner.messages)
         assert not any(
             isinstance(m.get("content"), str) and "检查阶段" in m["content"]
             for m in runner.messages

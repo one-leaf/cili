@@ -10,7 +10,7 @@
 
 **为什么只做测试**：设计文档 P5 原计划把压缩改成事件溯源、让
 ``derive_messages`` 成为唯一视图。实测有两点冲突——已落盘的
-``_meta.valid`` 需要迁移，且不同调用点需要不同投影
+``meta.valid`` 需要迁移，且不同调用点需要不同投影
 （``routes_chat.py`` 明确不能剥 ``output_path``）。因此这里固定
 「当前实现的不变量」，让未来任何改动先撞上这组断言，而不是改架构。
 
@@ -130,7 +130,7 @@ def test_fork_copy_derives_identical_view(tmp_path):
     for msg in store.messages:
         if not is_message_in_context(msg):
             continue
-        meta = {k: v for k, v in (msg.get("_meta") or {}).items() if k != "seq"}
+        meta = {k: v for k, v in (msg.get("meta") or {}).items() if k != "seq"}
         forked.add_message(msg["role"], copy.deepcopy(msg.get("content")), meta=meta)
 
     assert _fingerprint(forked.get_valid_messages()) == source_view
@@ -146,7 +146,7 @@ def test_compaction_view_contains_summary_and_tail(tmp_path):
 
     # 模拟 full compact：旧消息标记失效，摘要置顶
     for msg in store.messages[:4]:
-        msg.setdefault("_meta", {})["valid"] = False
+        msg.setdefault("meta", {})["valid"] = False
     store.insert_message(
         0, "user", [{"type": "text", "text": "[Previous conversation summary]\n\n摘要"}],
         meta={"summary": True, "persist_history": True},
@@ -163,7 +163,7 @@ def test_compaction_view_survives_reload(tmp_path):
     store = _session(tmp_path, "compact2")
     _seed(store)
     store.save(force=True)
-    ids = [m["_meta"]["id"] for m in store.messages]
+    ids = [m["meta"]["id"] for m in store.messages]
     compaction = {"layer": 2}
     store.add_message(
         "user", [{"type": "text", "text": "[Previous conversation summary]\n\n摘要"}],
@@ -172,7 +172,7 @@ def test_compaction_view_survives_reload(tmp_path):
     summary = store.messages[-1]
     kept = [store.messages[4], store.messages[5]]
     store.add_checkpoint(
-        reason="compaction", summary_id=summary["_meta"]["id"],
+        reason="compaction", summary_id=summary["meta"]["id"],
         kept_ids=[ids[4], ids[5]], compaction=compaction,
     )
     store.save(force=True)
@@ -200,14 +200,14 @@ def test_projection_is_stable_across_calls(runner):
 
 
 def test_projection_strips_internal_meta(runner):
-    """投影剥掉内部 _meta：模型看不到 seq / valid 这类落盘字段。"""
+    """投影剥掉内部 meta：模型看不到 seq / valid 这类落盘字段。"""
     runner.add_message("user", "问题")
     runner.add_message("assistant", [{"type": "text", "text": "回答"}])
     runner.session.save(force=True)
 
     projected = runner.runner.build_projected_messages()
     for msg in projected:
-        meta = msg.get("_meta") or {}
+        meta = msg.get("meta") or {}
         assert "seq" not in meta
         assert "valid" not in meta
         assert "conclusion" not in meta

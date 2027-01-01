@@ -92,7 +92,7 @@ def _load_workspaces_entries(workspaces_json: Path) -> list:
 def migrate_placeholder_meta(workspaces_json: Path, get_data_dir) -> int:
     """会话占位标记 ``completed`` → ``ask_user_completed``（旧会话一次性重写）。
 
-    block 级 _meta 实际存在 index.json 的 commits[].blocks；messages.jsonl
+    block 级 meta 实际存在 index.json 的 commits[].blocks；messages.jsonl
     只存内容历史。两处都扫一遍兼容更老的格式。幂等（新键存在即跳过）。
     """
     changed = 0
@@ -114,7 +114,7 @@ def _rewrite_block_meta(meta: dict) -> bool:
 
 
 def migrate_session_meta_completed(workspaces_json: Path, get_data_dir) -> int:
-    """块级 ``_meta.completed`` 退役：按语义拆到 ``status`` / ``ask_user_completed``。
+    """块级 ``meta.completed`` 退役：按语义拆到 ``status`` / ``ask_user_completed``。
 
     这个键历史上兼了两种语义，读法互相矛盾：
 
@@ -139,7 +139,7 @@ def migrate_session_meta_completed(workspaces_json: Path, get_data_dir) -> int:
 
 
 def _retire_completed(meta: dict) -> bool:
-    """单个 block 级 _meta：把 completed 拆成 status / ask_user_completed 后删除。"""
+    """单个 block 级 meta：把 completed 拆成 status / ask_user_completed 后删除。"""
     if not isinstance(meta, dict):
         return False
     is_exec_card = bool(meta.get("exec_id"))
@@ -208,7 +208,7 @@ def _rewrite_messages_jsonl(path: Path, rewrite=_rewrite_block_meta) -> bool:
             continue
         record_touched = False
         for block in content:
-            if isinstance(block, dict) and rewrite(block.get("_meta")):
+            if isinstance(block, dict) and rewrite(block.get("meta")):
                 record_touched = True
         if record_touched:
             touched = True
@@ -218,6 +218,44 @@ def _rewrite_messages_jsonl(path: Path, rewrite=_rewrite_block_meta) -> bool:
     if touched:
         atomic_write_text(path, "\n".join(out) + "\n")
     return touched
+
+
+def migrate_session_meta_key(workspaces_json: Path, get_data_dir) -> int:
+    """新格式会话消息块/消息级 ``_meta`` 键 → ``meta``（一次性重写 messages.jsonl）。
+
+    读路径已有兼容归一化；本步骤让既有会话文件（含 exec_* 子代理目录）也物理
+    改成新键。幂等。
+    """
+    from core.session.session_format import normalize_legacy_message_meta
+
+    def _migrate_file(path: Path) -> bool:
+        try:
+            lines = path.read_text(encoding="utf-8").splitlines()
+        except (OSError, ValueError):
+            return False
+        out: list[str] = []
+        touched = False
+        for line in lines:
+            try:
+                record = json.loads(line)
+            except ValueError:
+                out.append(line)
+                continue
+            if isinstance(record, dict) and normalize_legacy_message_meta(record):
+                touched = True
+                out.append(json.dumps(record, ensure_ascii=False))
+            else:
+                out.append(line)
+        if touched:
+            atomic_write_text(path, "\n".join(out) + "\n")
+        return touched
+
+    changed = 0
+    for _uuid, session_dir in _iter_workspace_sessions(workspaces_json, get_data_dir):
+        for path in sorted(session_dir.rglob("messages.jsonl")):
+            if path.is_file() and _migrate_file(path):
+                changed += 1
+    return changed
 
 
 def migrate_provider_interface_type(global_config_path: Path) -> bool:

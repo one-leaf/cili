@@ -367,7 +367,7 @@ def _scan_tasks(workspace_uuid: str) -> list[tuple[dict[str, Any], dict[str, Any
 
 def list_tasks(workspace_uuid: str) -> list[dict[str, Any]]:
     """扫描目录得到全部任务（非法 meta 跳过并告警）。"""
-    return [entry for _meta, entry in _scan_tasks(workspace_uuid)]
+    return [entry for meta, entry in _scan_tasks(workspace_uuid)]
 
 
 def get_task(workspace_uuid: str, slug: str) -> dict[str, Any]:

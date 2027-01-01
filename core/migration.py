@@ -1,7 +1,7 @@
 """Migration utilities for session format upgrade.
 
 Migrates old session format (block-level _valid, _compacted, etc.)
-to new format: message-level _meta.valid + block-level _meta storage fields.
+to new format: message-level meta.valid + block-level meta storage fields.
 """
 
 from __future__ import annotations
@@ -16,16 +16,19 @@ from pathlib import Path
 from core import paths
 from core.config import load_global_config, save_global_config
 from core.fs_utils import atomic_write_json
-from core.session.session_format import INDEX_FILE
+from core.session.session_format import (
+    INDEX_FILE,
+    normalize_legacy_message_meta,
+)
 
 logger = logging.getLogger(__name__)
 
 
 def _ensure_block_meta(block: dict) -> dict:
-    """确保 block 有 _meta 字典（迁移存储字段时写入），返回之。"""
-    if block.get("_meta") is None:
-        block["_meta"] = {}
-    return block["_meta"]
+    """确保 block 有 meta 字典（迁移存储字段时写入），返回之。"""
+    if block.get("meta") is None:
+        block["meta"] = {}
+    return block["meta"]
 
 
 def migrate_session_file(session_file: Path, workspace_uuid: str | None = None) -> bool:
@@ -79,21 +82,22 @@ def migrate_message(msg: dict) -> bool:
 
     Old format: block-level _valid, _compacted, _output_path, etc.
     New format:
-    - 消息级 _meta.valid：整条消息有效性（session.get_valid_messages 只读消息级）
-    - block 级 _meta.{compacted, output_path, file_size, truncated, tool_name,
+    - 消息级 meta.valid：整条消息有效性（session.get_valid_messages 只读消息级）
+    - block 级 meta.{compacted, output_path, file_size, truncated, tool_name,
       completed}：工具结果存储字段（_resolve_tool_results 只读 block 级）
 
     Returns True if migration was performed.
     """
     content = msg.get("content", "")
+    meta_key_migrated = normalize_legacy_message_meta(msg)
     if not isinstance(content, list):
         # String content: just check for message-level _valid
         if "_valid" in msg:
-            if "_meta" not in msg:
-                msg["_meta"] = {}
-            msg["_meta"]["valid"] = msg.pop("_valid")
+            if "meta" not in msg:
+                msg["meta"] = {}
+            msg["meta"]["valid"] = msg.pop("_valid")
             return True
-        return False
+        return meta_key_migrated
 
     # Check if any block has old-format fields
     needs_migration = False
@@ -103,7 +107,7 @@ def migrate_message(msg: dict) -> bool:
         if not isinstance(block, dict):
             continue
 
-        # Block-level _valid → message-level _meta.valid
+        # Block-level _valid → message-level meta.valid
         # If any block is invalid, the whole message is invalid
         if "_valid" in block:
             needs_migration = True
@@ -111,8 +115,8 @@ def migrate_message(msg: dict) -> bool:
                 message_valid = False
 
         # 存储类字段（compacted/output_path/file_size/truncated/tool_name）是
-        # block 级 _meta（运行时 _resolve_tool_results 只读 block 级），
-        # 必须写回 block["_meta"] 而非消息级，否则外部存储工具结果丢失
+        # block 级 meta（运行时 _resolve_tool_results 只读 block 级），
+        # 必须写回 block["meta"] 而非消息级，否则外部存储工具结果丢失
         if "_compacted" in block:
             needs_migration = True
             if block.pop("_compacted"):
@@ -130,7 +134,7 @@ def migrate_message(msg: dict) -> bool:
             needs_migration = True
             _ensure_block_meta(block)["truncated"] = block.pop("_truncated")
 
-        # tool_name → block 级 _meta.tool_name
+        # tool_name → block 级 meta.tool_name
         if "tool_name" in block:
             needs_migration = True
             _ensure_block_meta(block)["tool_name"] = block.pop("tool_name")
@@ -166,8 +170,8 @@ def migrate_message(msg: dict) -> bool:
                 except json.JSONDecodeError:
                     block["input"] = {"_raw": args}
 
-        # _meta.wait_for_user → block 级 _meta.completed (inverted semantics)
-        meta = block.get("_meta")
+        # meta.wait_for_user → block 级 meta.completed (inverted semantics)
+        meta = block.get("meta")
         if meta is not None and "wait_for_user" in meta:
             needs_migration = True
             wfu = meta.pop("wait_for_user")
@@ -192,11 +196,11 @@ def migrate_message(msg: dict) -> bool:
                         sub.pop("_compacted", None)
 
     # Apply migrated message-level meta
-    if needs_migration or message_valid is not None:
+    if needs_migration or message_valid is not None or meta_key_migrated:
         if message_valid is False:
-            if "_meta" not in msg:
-                msg["_meta"] = {}
-            msg["_meta"]["valid"] = False
+            if "meta" not in msg:
+                msg["meta"] = {}
+            msg["meta"]["valid"] = False
         return True
 
     return False
@@ -229,7 +233,7 @@ def migrate_session_to_new_layout(session_dir: Path, workspace_uuid: str | None 
     New: messages.jsonl（完整历史，UI 数据源）+ index.json（commits 模型视图）
          + meta.json（会话属性）。
 
-    先跑 migrate_session_file（block 级 → 消息级 _meta），再拆 3 文件；
+    先跑 migrate_session_file（block 级 → 消息级 meta），再拆 3 文件；
     旧 index.json 备份为 index.json.legacy（copy 而非 rename，保证任意一步
     崩溃后会话仍可读）。已是新布局（含 commits）则直接返回 False。
 
@@ -253,7 +257,7 @@ def migrate_session_to_new_layout(session_dir: Path, workspace_uuid: str | None 
     if not index_file.exists():
         return False
 
-    # 先做 block 级 → 消息级 _meta 迁移，保证拆文件时字段已就位（幂等）
+    # 先做 block 级 → 消息级 meta 迁移，保证拆文件时字段已就位（幂等）
     migrate_session_file(index_file, workspace_uuid)
 
     try:
@@ -284,9 +288,9 @@ def migrate_session_to_new_layout(session_dir: Path, workspace_uuid: str | None 
     for msg in messages:
         if not isinstance(msg, dict):
             continue
-        if "_meta" not in msg:
-            msg["_meta"] = {}
-        meta = msg["_meta"]
+        if "meta" not in msg:
+            msg["meta"] = {}
+        meta = msg["meta"]
         if "id" not in meta:
             meta["id"] = generate_short_id()
         seq = next_seq

@@ -66,7 +66,7 @@ class TestPromptTokensTotal:
 
 
 def test_response_message_meta_carries_thinking_duration():
-    """思考耗时挂在消息级 _meta，随消息落盘供前端标题展示。"""
+    """思考耗时挂在消息级 meta，随消息落盘供前端标题展示。"""
     resp = LLMResponse(content=[], model="test-model", thinking_duration_ms=1234)
     assert resp.message_meta() == {
         "model": "test-model",

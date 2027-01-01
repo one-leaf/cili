@@ -206,7 +206,7 @@ def _pointer_lock(memory_dir: str, session_id: str) -> threading.Lock:
 # ─── 消息格式化 ─────────────────────────────────────────────────────
 
 def _msg_id(msg: dict) -> str:
-    meta = msg.get("_meta") or {}
+    meta = msg.get("meta") or {}
     return str(meta.get("id") or msg.get("id") or "")
 
 

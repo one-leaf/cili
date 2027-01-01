@@ -52,7 +52,7 @@ def _image_block(turn_id: str, path: str, block_id: str | None = None) -> dict:
         "type": "image",
         "id": block_id or f"img_{turn_id}",
         "source": {"type": "base64", "media_type": "image/png", "data": "AAAA"},
-        "_meta": {"turn_id": turn_id, "path": path, "media_type": "image/png", "width": 10, "height": 20},
+        "meta": {"turn_id": turn_id, "path": path, "media_type": "image/png", "width": 10, "height": 20},
     }
 
 
@@ -80,7 +80,7 @@ def test_project_nested_tool_result_images():
             {"type": "text", "text": "shot"},
             {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "BBBB"}},
         ],
-        "_meta": {
+        "meta": {
             "turn_id": "turn_old",
             "image_refs": [{"path": "sessions/s/attachments/t1-0.png", "media_type": "image/png"}],
         },
@@ -103,7 +103,7 @@ def test_project_nested_tool_result_images_keeps_current_turn():
             {"type": "text", "text": "shot"},
             {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "BBBB"}},
         ],
-        "_meta": {
+        "meta": {
             "turn_id": current,
             "image_refs": [{"path": "sessions/s/attachments/t1-0.png", "media_type": "image/png"}],
         },
@@ -124,7 +124,7 @@ def test_sanitize_images_for_persistence_replaces_top_and_nested():
             {"type": "text", "text": "shot"},
             {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "BBBB"}},
         ],
-        "_meta": {
+        "meta": {
             "turn_id": "turn_current",
             "image_refs": [{"path": "sessions/s/attachments/t1-0.png", "media_type": "image/png"}],
         },
@@ -142,18 +142,18 @@ def test_sanitize_images_for_persistence_keeps_path_image_blocks():
         "type": "image",
         "source": {"type": "path", "path": "attachments/top-0.png",
                    "media_type": "image/png"},
-        "_meta": {"turn_id": "t1", "media_type": "image/png"},
+        "meta": {"turn_id": "t1", "media_type": "image/png"},
     }
     nested_img = {
         "type": "image",
         "source": {"type": "path", "path": "attachments/t1-0.png",
                    "media_type": "image/png"},
-        "_meta": {"media_type": "image/png", "width": 10, "height": 20},
+        "meta": {"media_type": "image/png", "width": 10, "height": 20},
     }
     tool_result = {
         "type": "tool_result", "tool_use_id": "t1",
         "content": [{"type": "text", "text": "shot"}, nested_img],
-        "_meta": {"turn_id": "t1"},
+        "meta": {"turn_id": "t1"},
     }
     sanitized = sanitize_images_for_persistence([top, tool_result])
     assert sanitized[0] == top
@@ -162,7 +162,7 @@ def test_sanitize_images_for_persistence_keeps_path_image_blocks():
 
 
 def test_image_ref_text_without_path_is_explicit():
-    text = image_ref_text({"type": "image", "_meta": {}})
+    text = image_ref_text({"type": "image", "meta": {}})
     assert "unavailable" in text
 
 
@@ -175,7 +175,7 @@ def _tool_result_block(turn_id: str, tool_use_id: str, *, width: int = 100,
             "type": "image",
             "source": {"type": "base64", "media_type": "image/png", "data": data},
         }],
-        "_meta": {
+        "meta": {
             "turn_id": turn_id,
             "image_refs": [{
                 "path": f"att/{tool_use_id}.png",
@@ -322,7 +322,7 @@ def test_ensure_user_image_meta_rewrites_source_with_normalized_data(tmp_path):
     # 发给模型的 source 必须已被归一化（而不是原图）
     out = Image.open(io.BytesIO(base64.b64decode(block["source"]["data"])))
     assert max(out.size) <= 4096
-    meta = block["_meta"]
+    meta = block["meta"]
     assert meta.get("normalized") is True
     assert meta.get("path")
     assert (tmp_path / "uploads").is_dir()
@@ -341,7 +341,7 @@ def _nested_image_session_like_messages():
         "type": "tool_result",
         "tool_use_id": "t1",
         "content": source,
-        "_meta": {
+        "meta": {
             "turn_id": "turn_old",
             "image_refs": [{"path": "sessions/s/t1-0.png", "media_type": "image/png"}],
         },
@@ -399,10 +399,10 @@ def test_project_mutation_does_not_reach_disk(tmp_path):
             "tool_use_id": "t1",
             "content": [
                 {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "QUJD"},
-                 "_meta": {"path": "x/y.png", "turn_id": "old"}},
+                 "meta": {"path": "x/y.png", "turn_id": "old"}},
             ],
         }],
-        "_meta": {"turn_id": "old"},
+        "meta": {"turn_id": "old"},
     })
     # 故意不 save：模拟本回合刚执行完工具、图片还在内存
 
@@ -416,7 +416,7 @@ def test_project_mutation_does_not_reach_disk(tmp_path):
 
 
 def test_project_does_not_mutate_nested_image_block_meta():
-    """回归：嵌套图片块本身也是共享对象，投影往里写 _meta 同样会污染会话本体。
+    """回归：嵌套图片块本身也是共享对象，投影往里写 meta 同样会污染会话本体。
 
     只复制外层 content 列表不够——`sub` 仍指向会话里的同一个 dict。
     """
@@ -426,7 +426,7 @@ def test_project_does_not_mutate_nested_image_block_meta():
         "type": "tool_result",
         "tool_use_id": "t1",
         "content": source,
-        "_meta": {"turn_id": "old", "image_refs": [{"path": "s/x.png"}]},
+        "meta": {"turn_id": "old", "image_refs": [{"path": "s/x.png"}]},
     }
     session_messages = [{"role": "user", "content": [original]}]
     before = copy.deepcopy(session_messages)
@@ -435,21 +435,21 @@ def test_project_does_not_mutate_nested_image_block_meta():
     requested = [{"role": "user", "content": [dict(original)]}]
     project_images_for_request(requested, "new-turn")
 
-    assert before == session_messages, "嵌套图片块被投影写入了 _meta"
+    assert before == session_messages, "嵌套图片块被投影写入了 meta"
 
 
 def test_project_preserves_existing_nested_image_meta():
-    """已有 _meta 的嵌套图片块：会话本体不变，请求副本仍带原 _meta。"""
+    """已有 meta 的嵌套图片块：会话本体不变，请求副本仍带原 meta。"""
     img = {
         "type": "image",
         "source": {"type": "base64", "media_type": "image/png", "data": "QQ=="},
-        "_meta": {"keep": "v"},
+        "meta": {"keep": "v"},
     }
     original = {
         "type": "tool_result",
         "tool_use_id": "t2",
         "content": [img],
-        "_meta": {"turn_id": "old", "image_refs": [{"path": "s/y.png"}]},
+        "meta": {"turn_id": "old", "image_refs": [{"path": "s/y.png"}]},
     }
     session_messages = [{"role": "user", "content": [original]}]
     before = copy.deepcopy(session_messages)

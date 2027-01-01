@@ -99,7 +99,7 @@ class TestCountMessagesTokens:
         """外置且 truncated 的结果按实际发送的 8000 token 估算。"""
         messages = [{"role": "user", "content": [
             {"type": "tool_result", "tool_use_id": "x", "content": None,
-             "_meta": {"truncated": True, "file_size": 1_000_000}},
+             "meta": {"truncated": True, "file_size": 1_000_000}},
         ]}]
         assert count_messages_tokens(messages) == 8200
 
@@ -107,7 +107,7 @@ class TestCountMessagesTokens:
         """未截断外置文本按 50k 字符上界估算，不按原始 file_size/4。"""
         messages = [{"role": "user", "content": [
             {"type": "tool_result", "tool_use_id": "x", "content": None,
-             "_meta": {"truncated": False, "file_size": 8000}},
+             "meta": {"truncated": False, "file_size": 8000}},
         ]}]
         assert count_messages_tokens(messages) == 2000
 
@@ -115,7 +115,7 @@ class TestCountMessagesTokens:
         """多模态外置结果按图片张数估算，不能按含 base64 的 file_size 计。"""
         messages = [{"role": "user", "content": [
             {"type": "tool_result", "tool_use_id": "x", "content": None,
-             "_meta": {
+             "meta": {
                  "truncated": False,
                  "file_size": 4_000_000,
                  "image_refs": [{"index": 0}, {"index": 1}],
@@ -169,7 +169,7 @@ class TestMicrocompactOrphans:
         ]
         count = repair_tool_pairs(messages)
         assert count == 1
-        assert messages[0]["_meta"]["valid"] is False
+        assert messages[0]["meta"]["valid"] is False
 
     def test_paired_not_invalidated(self):
         """有对应 tool_use 的 tool_result 不被标记。"""
@@ -179,24 +179,24 @@ class TestMicrocompactOrphans:
         ]
         count = repair_tool_pairs(messages)
         assert count == 0
-        assert not messages[1].get("_meta", {}).get("valid")
+        assert not messages[1].get("meta", {}).get("valid")
 
     def test_orphan_after_tool_use_invalidated(self):
         """当 tool_use 所在 assistant 消息已被标记失效，tool_result 成为孤立。"""
         messages = [
             {"role": "assistant", "content": [{"type": "tool_use", "id": "call_1", "name": "bash", "input": {}}],
-             "_meta": {"valid": False}},
+             "meta": {"valid": False}},
             self._make_tool_result_msg("call_1"),  # 对应 tool_use 已失效 → 孤立
         ]
         count = repair_tool_pairs(messages)
         assert count == 1
-        assert messages[1]["_meta"]["valid"] is False
+        assert messages[1]["meta"]["valid"] is False
 
     def test_already_invalidated_skipped(self):
         """已标记失效的消息不重复计数。"""
         messages = [
             {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "x", "content": ""}],
-             "_meta": {"valid": False}},
+             "meta": {"valid": False}},
         ]
         count = repair_tool_pairs(messages)
         assert count == 0
@@ -205,13 +205,13 @@ class TestMicrocompactOrphans:
         """新格式：失效标记通过回调通知调用方写 state.invalidated_ids。"""
         messages = [
             {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "orphan_1", "content": "x"}],
-             "_meta": {"id": "m_orphan"}},
+             "meta": {"id": "m_orphan"}},
             {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "orphan_2", "content": "x"}],
-             "_meta": {"id": "m_orphan2", "valid": False}},
+             "meta": {"id": "m_orphan2", "valid": False}},
         ]
         seen = []
         count = repair_tool_pairs(messages, on_invalidate=lambda m: seen.append(
-            (m.get("_meta") or {}).get("id")
+            (m.get("meta") or {}).get("id")
         ))
         assert count == 1
         assert seen == ["m_orphan"]
@@ -238,7 +238,7 @@ class TestMicrocompactErrors:
             use, result = self._make_pair(f"call_{i}", is_error=True)
             messages.extend([use, result])
         assert repair_tool_pairs(messages) == 0
-        assert all(not m.get("_meta", {}).get("valid") for m in messages)
+        assert all(not m.get("meta", {}).get("valid") for m in messages)
 
     def test_non_error_results_not_affected(self):
         """非错误结果不受影响。"""
@@ -279,23 +279,23 @@ class TestToolPairingConsistency:
         # 不能留下孤立 tool_result / 悬空 tool_use。
         messages = [
             self._use(["t0a", "t0b"]),
-            {**self._result("t0a"), "_meta": {"valid": False}},
+            {**self._result("t0a"), "meta": {"valid": False}},
             self._result("t0b"),
         ]
 
         count = repair_tool_pairs(messages)
         assert count == 2
-        assert messages[0]["_meta"]["valid"] is False   # 整条 assistant 失效
-        assert messages[2]["_meta"]["valid"] is False   # 同批兄弟结果也必须失效
+        assert messages[0]["meta"]["valid"] is False   # 整条 assistant 失效
+        assert messages[2]["meta"]["valid"] is False   # 同批兄弟结果也必须失效
 
     def test_dangling_tool_use_invalidated(self):
         messages = [
             self._use(["t1"]),
-            {**self._result("t1"), "_meta": {"valid": False}},
+            {**self._result("t1"), "meta": {"valid": False}},
         ]
         count = repair_tool_pairs(messages)
         assert count == 1
-        assert messages[0]["_meta"]["valid"] is False
+        assert messages[0]["meta"]["valid"] is False
 
     def test_complete_multi_tool_batch_untouched(self):
         messages = [
@@ -304,5 +304,5 @@ class TestToolPairingConsistency:
             self._result("b"),
         ]
         assert repair_tool_pairs(messages) == 0
-        assert all(not m.get("_meta", {}).get("valid") for m in messages)
+        assert all(not m.get("meta", {}).get("valid") for m in messages)
 

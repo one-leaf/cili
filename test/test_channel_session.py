@@ -62,7 +62,7 @@ def _make_session(tmp_path, name="会话", metadata=None, uuid="ws-test") -> str
     return store.session_id
 
 
-def _meta(tmp_path, sid, uuid="ws-test") -> dict:
+def read_session_meta(tmp_path, sid, uuid="ws-test") -> dict:
     return read_meta(_sessions_dir(tmp_path, uuid) / sid)
 
 
@@ -87,7 +87,7 @@ class TestResolve:
         sid = chat.session_id
         assert sid and not chat.pinned
 
-        meta = _meta(tmp_path, sid)
+        meta = read_session_meta(tmp_path, sid)
         assert meta["name"] == "QQ 会话"
         assert session_marker(meta["metadata"]) == ("qq", "acc1", "u1")
 
@@ -105,8 +105,8 @@ class TestResolve:
         b1 = _resolve(state, "u2", _cfg(), account_id="acc1").session_id
 
         assert len({a1, a2, b1}) == 3
-        assert session_marker(_meta(tmp_path, a2)["metadata"]) == ("qq", "acc2", "u1")
-        assert session_marker(_meta(tmp_path, b1)["metadata"]) == ("qq", "acc1", "u2")
+        assert session_marker(read_session_meta(tmp_path, a2)["metadata"]) == ("qq", "acc2", "u1")
+        assert session_marker(read_session_meta(tmp_path, b1)["metadata"]) == ("qq", "acc1", "u2")
 
     def test_latest_uses_newest_visible_session(self, ws, tmp_path):
         from core.interfaces.qq.state import QQAccountState
@@ -144,7 +144,7 @@ class TestResolve:
         _make_session(tmp_path, "网页会话", marker_metadata("web"))
         state = QQAccountState()
         chat = _resolve(state, "u1", _cfg())
-        assert session_marker(_meta(tmp_path, chat.session_id)["metadata"]) == (
+        assert session_marker(read_session_meta(tmp_path, chat.session_id)["metadata"]) == (
             "qq", "acc1", "u1")
 
     def test_locked_ignores_latest_and_stays_dedicated(self, ws, tmp_path):
@@ -153,7 +153,7 @@ class TestResolve:
         _make_session(tmp_path, "网页会话", marker_metadata("web"))
         state = QQAccountState()
         chat = _resolve(state, "u1", _cfg(session_mode="latest", session_locked=True))
-        assert session_marker(_meta(tmp_path, chat.session_id)["metadata"]) == (
+        assert session_marker(read_session_meta(tmp_path, chat.session_id)["metadata"]) == (
             "qq", "acc1", "u1")
 
     def test_pin_wins(self, ws, tmp_path):
@@ -194,7 +194,7 @@ class TestResolve:
         resolved = _resolve(state, "u1", _cfg())
         assert resolved.session_id == legacy
         assert resolved.pinned is True
-        assert session_marker(_meta(tmp_path, legacy)["metadata"]) == (
+        assert session_marker(read_session_meta(tmp_path, legacy)["metadata"]) == (
             "qq", "acc1", "u1")
 
     def test_legacy_binding_with_other_title_not_adopted(self, ws, tmp_path):
@@ -208,7 +208,7 @@ class TestResolve:
 
         resolved = _resolve(state, "u1", _cfg())
         assert resolved.session_id != web_sid
-        assert session_marker(_meta(tmp_path, web_sid)["metadata"]) == ("", "", "")
+        assert session_marker(read_session_meta(tmp_path, web_sid)["metadata"]) == ("", "", "")
 
     def test_peek_does_not_create(self, ws, tmp_path):
         from core.interfaces.common.session_routing import peek_turn_session
@@ -302,7 +302,7 @@ class TestCommands:
         assert "已新建" in out
         sid = state.chats["u1"].session_id
         assert sid != first
-        assert session_marker(_meta(tmp_path, sid)["metadata"]) == ("qq", "acc1", "u1")
+        assert session_marker(read_session_meta(tmp_path, sid)["metadata"]) == ("qq", "acc1", "u1")
 
 
 # ─── Web 创建 / QQ 会话选择 ──────────────────────────────────────────

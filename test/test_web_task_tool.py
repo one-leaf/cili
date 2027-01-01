@@ -67,7 +67,7 @@ def _result_section(output: str) -> str:
     return output.split(marker, 1)[1] if marker in output else output
 
 
-def _meta(**overrides):
+def make_meta(**overrides):
     meta = {
         "name": "京东机械键盘比价",
         "site": "jd.com",
@@ -111,7 +111,7 @@ def _tool(cwd: str) -> WebTaskTool:
 
 def _make_ready(cwd: str, slug: str = "demo", script: str = FAKE_SUCCESS):
     tool = _tool(cwd)
-    r = tool.execute(action="create", slug=slug, meta=_meta())
+    r = tool.execute(action="create", slug=slug, meta=make_meta())
     assert not r.error, r.output
     _write_script(tool, slug, script)
     return tool
@@ -130,7 +130,7 @@ class TestDispatch:
 class TestCreateAndGet:
     def test_create_returns_paths_and_guide(self, test_workspace):
         tool = _tool(test_workspace)
-        r = tool.execute(action="create", slug="demo", meta=_meta())
+        r = tool.execute(action="create", slug="demo", meta=make_meta())
         assert not r.error
         data = json.loads(r.output)
         assert data["created"] == "demo"
@@ -141,8 +141,8 @@ class TestCreateAndGet:
 
     def test_create_duplicate(self, test_workspace):
         tool = _tool(test_workspace)
-        tool.execute(action="create", slug="demo", meta=_meta())
-        r = tool.execute(action="create", slug="demo", meta=_meta())
+        tool.execute(action="create", slug="demo", meta=make_meta())
+        r = tool.execute(action="create", slug="demo", meta=make_meta())
         assert r.error and "已存在" in r.output
 
     def test_create_invalid_meta(self, test_workspace):
@@ -196,7 +196,7 @@ class TestRegister:
 
     def test_register_mismatch(self, test_workspace):
         tool = _tool(test_workspace)
-        tool.execute(action="create", slug="demo", meta=_meta())
+        tool.execute(action="create", slug="demo", meta=make_meta())
         _write_script(tool, "demo", FAKE_SUCCESS.replace("--top-n", "--limit"), register=False)
         r = tool.execute(action="register", slug="demo")
         assert r.error and "不一致" in r.output
@@ -226,7 +226,7 @@ class TestRemoveAndStale:
 class TestRunValidation:
     def test_unregistered_refused(self, test_workspace):
         tool = _tool(test_workspace)
-        tool.execute(action="create", slug="demo", meta=_meta())
+        tool.execute(action="create", slug="demo", meta=make_meta())
         r = tool.execute(action="run", slug="demo", params={"min_price": 1})
         assert r.error and "register" in r.output
 
@@ -290,7 +290,7 @@ class TestRunExecution:
 
     def test_bool_default_true_can_be_disabled(self, test_workspace):
         tool = _tool(test_workspace)
-        meta = _meta(params={
+        meta = make_meta(params={
             "min_price": {"type": "int", "default": 1},
             "only_self_owned": {"type": "bool", "default": True, "desc": "只看自营"},
         }, required=[])
@@ -321,7 +321,7 @@ d = Path(a.run_dir)
 
     def test_optional_bool_without_default_runs(self, test_workspace):
         tool = _tool(test_workspace)
-        meta = _meta(params={"flag": {"type": "bool", "desc": "开关"}}, required=[])
+        meta = make_meta(params={"flag": {"type": "bool", "desc": "开关"}}, required=[])
         tool.execute(action="create", slug="demo", meta=meta)
         script = (
             "import argparse, json\nfrom pathlib import Path\n"
@@ -339,7 +339,7 @@ d = Path(a.run_dir)
 
     def test_string_value_starting_with_dash(self, test_workspace):
         tool = _tool(test_workspace)
-        meta = _meta(params={"q": {"type": "str", "desc": "查询词"}}, required=["q"])
+        meta = make_meta(params={"q": {"type": "str", "desc": "查询词"}}, required=["q"])
         tool.execute(action="create", slug="demo", meta=meta)
         script = (
             "import argparse, json\nfrom pathlib import Path\n"
@@ -398,7 +398,7 @@ d = Path(a.run_dir)
 
     def test_timeout_kills_process_and_records_failure(self, test_workspace):
         tool = _tool(test_workspace)
-        meta = _meta(timeout_seconds=1)
+        meta = make_meta(timeout_seconds=1)
         tool.execute(action="create", slug="demo", meta=meta)
         # 参数对齐的超时脚本
         aligned = (

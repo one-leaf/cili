@@ -13,7 +13,7 @@ def _msg(output_path, content=None, truncated=False):
             "type": "tool_result",
             "tool_use_id": "t1",
             "content": content,
-            "_meta": {
+            "meta": {
                 "output_path": output_path,
                 "truncated": truncated,
                 "file_size": 0,
@@ -88,7 +88,7 @@ def test_new_format_content_none_resolves_by_tool_id(tmp_path):
         "role": "user",
         "content": [{
             "type": "tool_result", "tool_use_id": "tu_new", "content": None,
-            "_meta": {"truncated": False, "file_size": 17},
+            "meta": {"truncated": False, "file_size": 17},
         }],
     }]
 
@@ -108,7 +108,7 @@ def test_new_format_truncated_resolves_and_truncates(tmp_path):
         "role": "user",
         "content": [{
             "type": "tool_result", "tool_use_id": "tu_big", "content": None,
-            "_meta": {"truncated": True, "file_size": 40_000},
+            "meta": {"truncated": True, "file_size": 40_000},
         }],
     }]
 
@@ -133,7 +133,7 @@ def test_arbitrary_tool_id_derives_safe_filename(tmp_path):
         "role": "user",
         "content": [{
             "type": "tool_result", "tool_use_id": bad_id, "content": None,
-            "_meta": {"truncated": False},
+            "meta": {"truncated": False},
         }],
     }]
 

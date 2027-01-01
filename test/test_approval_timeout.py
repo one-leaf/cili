@@ -100,7 +100,7 @@ def _approval_messages(
                 "tool_use_id": tool_use_id,
                 "content": "等待用户确认",
                 "is_error": True,
-                "_meta": {
+                "meta": {
                     "ask_user_completed": False,
                     "tool_name": "ask_user",
                     "kind": "approval",
@@ -151,9 +151,9 @@ class TestApplyAnswer:
         assert outcome == "answered"
         assert store.is_approved(permission["decision_id"])
         block = session.messages[1]["content"][0]
-        assert block["_meta"]["ask_user_completed"] is True
-        assert block["_meta"]["outcome"] == "approved"
-        assert session.messages[0]["content"][0]["_meta"]["answered"] is True
+        assert block["meta"]["ask_user_completed"] is True
+        assert block["meta"]["outcome"] == "approved"
+        assert session.messages[0]["content"][0]["meta"]["answered"] is True
         assert session.saved
 
     def test_remember_includes_saved_rule_granularity(self, tmp_path):
@@ -178,7 +178,7 @@ class TestApplyAnswer:
         permission = dict(permission, tool="bash",
                           command="curl https://example.com/api?token=SECRET123")
         block = session.messages[1]["content"][0]
-        block["_meta"][APPROVAL_META_KEY].update(permission)
+        block["meta"][APPROVAL_META_KEY].update(permission)
         rules = PermissionRules(tmp_path / "permission_rules.json")
         outcome = apply_answer(session, "call_approval_001",
                                decision=DECISION_REMEMBER,
@@ -196,7 +196,7 @@ class TestApplyAnswer:
         assert not store.is_approved(permission["decision_id"])
         block = session.messages[1]["content"][0]
         assert block["content"] == ABORT_TEXT
-        assert block["_meta"]["outcome"] == "aborted"
+        assert block["meta"]["outcome"] == "aborted"
 
     def test_expired_settles_without_approval(self, tmp_path):
         session, store, permission = self._setup(tmp_path, deadline_ts=time.time() - 5)
@@ -205,7 +205,7 @@ class TestApplyAnswer:
         assert outcome == "expired"
         assert not store.is_approved(permission["decision_id"])
         block = session.messages[1]["content"][0]
-        assert block["_meta"]["outcome"] == "expired"
+        assert block["meta"]["outcome"] == "expired"
         assert "审批超时" in block["content"]
         audit = tmp_path / "approval_audit.jsonl"
         assert audit.exists()
@@ -222,8 +222,8 @@ class TestApplyAnswer:
         assert outcome == "failed"
         assert store.is_approved(permission["decision_id"])
         block = session.messages[1]["content"][0]
-        assert block["_meta"]["ask_user_completed"] is False
-        assert "outcome" not in block["_meta"]
+        assert block["meta"]["ask_user_completed"] is False
+        assert "outcome" not in block["meta"]
         assert find_pending_approval(session) is not None
         audit = tmp_path / "approval_audit.jsonl"
         assert audit.exists()
@@ -252,7 +252,7 @@ class TestApplyAnswer:
         for decision in (DECISION_APPROVE, DECISION_REMEMBER):
             session, store, permission = self._setup(tmp_path / decision)
             block = session.messages[1]["content"][0]
-            block["_meta"][APPROVAL_META_KEY]["targets"] = [{
+            block["meta"][APPROVAL_META_KEY]["targets"] = [{
                 "op": "delete", "raw": ".cili/runtime/web-tasks/x/storage.json",
                 "resolved": str(tmp_path / "storage.json"),
                 "inside_workspace": True, "decision_id": "target-inside",
@@ -270,7 +270,7 @@ class TestApplyAnswer:
                           dynamic_kind="opaque")
         store.set_pending(permission)
         block = session.messages[1]["content"][0]
-        block["_meta"][APPROVAL_META_KEY].update(
+        block["meta"][APPROVAL_META_KEY].update(
             {"kind": "mcp", "scope_key": "scope-mcp-1", "dynamic_kind": "opaque"})
         outcome = apply_answer(session, "call_approval_001", decision=DECISION_REMEMBER,
                                permission_store=store)
@@ -292,7 +292,7 @@ class TestApplyAnswer:
             {"role": "user", "content": [{
                 "type": "tool_result", "tool_use_id": "call_q1",
                 "content": "等待用户输入", "is_error": False,
-                "_meta": {"ask_user_completed": False, "tool_name": "ask_user"},
+                "meta": {"ask_user_completed": False, "tool_name": "ask_user"},
             }]},
         ]
         session = FakeSession(messages, tmp_path)
@@ -334,7 +334,7 @@ class TestPrepareTurn:
         prepared = prepare_turn(runner, content=ABORT_LABEL)
         assert prepared.mode == "aborted"
         assert prepared.pending_ask_user_id == "call_approval_001"
-        assert session.messages[1]["content"][0]["_meta"]["outcome"] == "aborted"
+        assert session.messages[1]["content"][0]["meta"]["outcome"] == "aborted"
 
     def test_expired_falls_back_to_new_message(self, tmp_path):
         from core.turn.turn_dispatch import prepare_turn
@@ -345,7 +345,7 @@ class TestPrepareTurn:
 
         prepared = prepare_turn(runner, content="先做别的事情")
         assert prepared.mode == "run"
-        assert session.messages[1]["content"][0]["_meta"]["outcome"] == "expired"
+        assert session.messages[1]["content"][0]["meta"]["outcome"] == "expired"
 
     def test_unknown_text_is_new_message_and_keeps_card(self, tmp_path):
         """P2-11：非审批 label 的输入是普通指令，不能被「未知文本=拒绝」吞掉。"""
@@ -358,7 +358,7 @@ class TestPrepareTurn:
         prepared = prepare_turn(runner, content="换个方式做")
         assert prepared.mode == "run"
         assert prepared.user_input == "换个方式做"
-        assert session.messages[1]["content"][0]["_meta"].get("outcome") is None
+        assert session.messages[1]["content"][0]["meta"].get("outcome") is None
 
 
 class TestFailedSettlement:
@@ -375,7 +375,7 @@ class TestFailedSettlement:
             {"role": "user", "content": [{
                 "type": "tool_result", "tool_use_id": "call_q",
                 "content": "等待", "is_error": False,
-                "_meta": {"ask_user_completed": False, "tool_name": "ask_user"},
+                "meta": {"ask_user_completed": False, "tool_name": "ask_user"},
             }]},
         ]
 
@@ -405,7 +405,7 @@ class TestFailedSettlement:
         assert len(session.messages) == 2
         block = session.messages[1]["content"][0]
         assert block["content"] == "等待"
-        assert block["_meta"]["ask_user_completed"] is False
+        assert block["meta"]["ask_user_completed"] is False
         calls: list[str] = []
         runner.run = lambda **_: calls.append("run")
         runner.resume_after_ask_user = lambda **_: calls.append("resume")
@@ -432,8 +432,8 @@ class TestFailedSettlement:
         assert prepared.mode == "failed"
         block = session.messages[1]["content"][0]
         assert block["content"] == "等待用户确认"
-        assert block["_meta"].get("outcome") is None
-        assert block["_meta"]["ask_user_completed"] is False
+        assert block["meta"].get("outcome") is None
+        assert block["meta"]["ask_user_completed"] is False
 
 
 # ─── 看门狗 ────────────────────────────────────────────────────────────
@@ -489,7 +489,7 @@ class TestWatchdog:
         watchdog = ApprovalWatchdog()
         assert watchdog.sweep_once(now=now, registry_obj=registry) == 1
         assert runner.resumed.wait(2.0), "Web 审批超时后应自动恢复"
-        assert session.messages[1]["content"][0]["_meta"]["outcome"] == "expired"
+        assert session.messages[1]["content"][0]["meta"]["outcome"] == "expired"
         # resume 线程结束时释放执行权
         deadline = time.time() + 2
         while registry.claimed and time.time() < deadline:
@@ -501,7 +501,7 @@ class TestWatchdog:
         watchdog = ApprovalWatchdog()
         assert watchdog.sweep_once(now=now, registry_obj=registry) == 1
         assert not runner.resumed.wait(0.3), "IM 无入站消息时不应自动恢复"
-        assert session.messages[1]["content"][0]["_meta"]["outcome"] == "expired"
+        assert session.messages[1]["content"][0]["meta"]["outcome"] == "expired"
         assert registry.released == ["ws:sid"]
 
     def test_stale_from_previous_process_does_not_resume(self, tmp_path):
@@ -513,7 +513,7 @@ class TestWatchdog:
         watchdog = ApprovalWatchdog()
         assert watchdog.sweep_once(now=time.time(), registry_obj=registry) == 1
         assert not runner.resumed.wait(0.3), "重启后历史遗留审批不应自动恢复"
-        assert session.messages[1]["content"][0]["_meta"]["outcome"] == "expired"
+        assert session.messages[1]["content"][0]["meta"]["outcome"] == "expired"
 
     def test_settle_only_never_resumes(self, tmp_path):
         _session, runner, registry, now = _watchdog_case(tmp_path)
@@ -527,7 +527,7 @@ class TestWatchdog:
         assert registry.claim("ws:sid")  # 用户答复已抢到执行权
         watchdog = ApprovalWatchdog()
         assert watchdog.sweep_once(now=now, registry_obj=registry) == 0
-        assert session.messages[1]["content"][0]["_meta"]["ask_user_completed"] is False
+        assert session.messages[1]["content"][0]["meta"]["ask_user_completed"] is False
 
     def test_unexpired_untouched(self, tmp_path):
         messages, _permission = _approval_messages(deadline_ts=time.time() + 3600)
@@ -587,8 +587,8 @@ class TestPermissionCard:
         assert payload["auto_resume"] == "web"
         assert payload["timeout_seconds"] == 120
         block = runner.session.messages[-1]["content"][0]
-        assert block["_meta"]["kind"] == "approval"
-        assert APPROVAL_META_KEY in block["_meta"]
+        assert block["meta"]["kind"] == "approval"
+        assert APPROVAL_META_KEY in block["meta"]
 
         tool_use = runner.session.messages[-2]["content"][0]
         question = tool_use["input"]["questions"][0]
@@ -623,7 +623,7 @@ class TestDeadlineEdges:
         from core.approval.approval_cards import APPROVAL_META_KEY
 
         messages, permission = _approval_messages(deadline_ts=time.time() + 3600)
-        meta = messages[1]["content"][0]["_meta"]
+        meta = messages[1]["content"][0]["meta"]
         meta.pop(APPROVAL_META_KEY)
         meta.pop("kind")
         session = FakeSession(messages, tmp_path)
@@ -636,8 +636,8 @@ class TestDeadlineEdges:
         assert not store.is_approved(permission["decision_id"])
         assert not (tmp_path / "permission_rules.json").exists()
         block = session.messages[1]["content"][0]
-        assert block["_meta"]["ask_user_completed"] is True
-        assert block["_meta"]["outcome"] == "answered"  # 未被当成审批结算
+        assert block["meta"]["ask_user_completed"] is True
+        assert block["meta"]["outcome"] == "answered"  # 未被当成审批结算
 
 
 # ─── 看门狗：青少年模式 / 单会话失败隔离 / 幂等 ───────────────────────
@@ -649,7 +649,7 @@ class TestWatchdogGuards:
         watchdog = ApprovalWatchdog()
         assert watchdog.sweep_once(now=now, registry_obj=registry) == 1
         assert not runner.resumed.wait(0.3), "青少年模式限制期间不应自动恢复"
-        assert session.messages[1]["content"][0]["_meta"]["outcome"] == "expired"
+        assert session.messages[1]["content"][0]["meta"]["outcome"] == "expired"
         assert registry.released == ["ws:sid"]
 
     def test_single_broken_session_does_not_block_others(self, tmp_path):
@@ -666,7 +666,7 @@ class TestWatchdogGuards:
         watchdog = ApprovalWatchdog()
         assert watchdog.sweep_once(settle_only=True, now=now,
                                    registry_obj=registry) == 1
-        assert session.messages[1]["content"][0]["_meta"]["outcome"] == "expired"
+        assert session.messages[1]["content"][0]["meta"]["outcome"] == "expired"
 
     def test_settle_only_is_idempotent(self, tmp_path):
         session, _runner, registry, now = _watchdog_case(tmp_path)

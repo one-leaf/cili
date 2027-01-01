@@ -85,7 +85,7 @@ def _user(text: str, meta: dict | None = None, *, content=None) -> dict:
     block = content if content is not None else [{"type": "text", "text": text}]
     msg = {"role": "user", "content": block}
     if meta:
-        msg["_meta"] = meta
+        msg["meta"] = meta
     return msg
 
 
@@ -107,7 +107,7 @@ def _tool_result(tid: str, *, content: str = "ok", is_error: bool = False,
         "is_error": is_error,
     }
     if meta is not None:
-        block["_meta"] = meta
+        block["meta"] = meta
     return {"role": "user", "content": [block]}
 
 
@@ -259,7 +259,7 @@ def test_message_projection_filtering_and_current_action_cutoff(tmp_path):
         _user("[系统提醒] Checkpoint - 50 API calls in this turn. Stop and ask first.",
               {"time_context": True}),
         {"role": "user", "content": [{"type": "text", "text": "失效消息"}],
-         "_meta": {"valid": False}},
+         "meta": {"valid": False}},
         {"role": "assistant", "content": [{"type": "thinking", "thinking": "想"}]},
         _assistant("马上执行当前操作", [
             ("id_cur333", "bash", {"command": "echo hi"}),
@@ -785,7 +785,7 @@ def test_navigation_meta_best_effort(tmp_path, monkeypatch):
     # current_result 带落地 URL 时以它为准
     ctx_landed = build_judge_context(
         runner, _perm("browser", "https://new.example", "browser:navigate"),
-        [tc], {"tool_use_id": tc.id, "_meta": {"url": "https://actual.example"}},
+        [tc], {"tool_use_id": tc.id, "meta": {"url": "https://actual.example"}},
     )
     assert json.loads(ctx_landed.meta_lines[0])["meta"]["navigation"]["to"] \
         == "https://actual.example"

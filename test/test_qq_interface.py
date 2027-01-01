@@ -362,7 +362,7 @@ class TestPrepareTurn:
         runner.session.add_message(
             "user",
             [{"type": "tool_result", "tool_use_id": ask_id, "content": "Waiting for user input...",
-              "_meta": {"ask_user_completed": False, "tool_name": "ask_user"}}],
+              "meta": {"ask_user_completed": False, "tool_name": "ask_user"}}],
         )
         assert find_pending_ask_user(runner.session) == ask_id
 
@@ -411,7 +411,7 @@ class TestPrepareTurn:
             "user",
             [{"type": "tool_result", "tool_use_id": ask_id,
               "content": "Waiting for user input...",
-              "_meta": {"ask_user_completed": False, "tool_name": "ask_user"}}],
+              "meta": {"ask_user_completed": False, "tool_name": "ask_user"}}],
         )
         assert find_pending_ask_user(runner.session) == ask_id
 

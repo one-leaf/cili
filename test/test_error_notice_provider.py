@@ -19,7 +19,7 @@ from core.runtime.providers import error_notice
 def _notices(session):
     return [
         m for m in session.messages
-        if (m.get("_meta") or {}).get("error_notice")
+        if (m.get("meta") or {}).get("error_notice")
     ]
 
 
@@ -63,7 +63,7 @@ def test_new_turn_error_persists_notice_with_reason_and_time(runner):
     msg = notices[0]
     assert msg["role"] == "assistant"
     assert msg["content"] == "错误: boom"
-    created_at = msg["_meta"].get("created_at", "")
+    created_at = msg["meta"].get("created_at", "")
     assert re.match(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$", created_at), created_at
 
 
@@ -131,6 +131,6 @@ def test_notice_visible_in_ui_history_with_created_at(runner):
         with pytest.raises(RuntimeError):
             runner.run("hi")
     history = load_history_messages(runner.session.session_dir)
-    notices = [m for m in history if (m.get("_meta") or {}).get("error_notice")]
+    notices = [m for m in history if (m.get("meta") or {}).get("error_notice")]
     assert notices and notices[0]["content"] == "错误: boom"
-    assert notices[0]["_meta"].get("created_at")
+    assert notices[0]["meta"].get("created_at")

@@ -181,7 +181,7 @@ class TestWorkerBudgetAwareness:
              patch.object(runner.turn_context, "call_llm", side_effect=responses):
             runner.run()
 
-        warn_msgs = [m for m in runner.messages if m.get("_meta", {}).get("budget") == "warn"]
+        warn_msgs = [m for m in runner.messages if m.get("meta", {}).get("budget") == "warn"]
         assert len(warn_msgs) == 1
         assert warn_msgs[0]["role"] == "system"
         assert "8/10" in warn_msgs[0]["content"]
@@ -218,8 +218,8 @@ class TestWorkerBudgetAwareness:
              patch.object(runner.turn_context, "call_llm", side_effect=responses):
             result = runner.run()
 
-        final_msgs = [m for m in runner.messages if m.get("_meta", {}).get("budget") == "final"]
-        warn_msgs = [m for m in runner.messages if m.get("_meta", {}).get("budget") == "warn"]
+        final_msgs = [m for m in runner.messages if m.get("meta", {}).get("budget") == "final"]
+        warn_msgs = [m for m in runner.messages if m.get("meta", {}).get("budget") == "warn"]
         assert len(final_msgs) == 1
         assert len(warn_msgs) == 0
         assert result["budget_wrapup"] is True
@@ -307,7 +307,7 @@ class TestWorkerBudgetAwareness:
         assert result["status"] == "completed"
         assert result["check_iterations"] == 1
         assert "budget_wrapup" not in result
-        assert not any(m.get("_meta", {}).get("budget") for m in runner.messages)
+        assert not any(m.get("meta", {}).get("budget") for m in runner.messages)
 
 
 class TestWorkerCheckIterations:
@@ -496,7 +496,7 @@ class TestAutonomousDynamicContext:
         assert record["state"]["system"]  # 完整 system 进入基线
         first = runner.messages[0]
         assert first["role"] == "user"
-        assert "injected_blocks" not in (first.get("_meta") or {})
+        assert "injected_blocks" not in (first.get("meta") or {})
 
 
 class TestSubagentWrapup:
@@ -518,7 +518,7 @@ class TestSubagentWrapup:
         compact.assert_not_called()
         wraps = [
             m for m in runner.messages
-            if (m.get("_meta") or {}).get("agent_wrapup")
+            if (m.get("meta") or {}).get("agent_wrapup")
         ]
         assert len(wraps) == 1
         assert wraps[0]["role"] == "user"
@@ -543,7 +543,7 @@ class TestSubagentWrapup:
             assert runner.runner._enforce_context_pressure([]) is True
 
         assert runner.messages[-1]["role"] == "user"
-        assert (runner.messages[-1].get("_meta") or {}).get("agent_wrapup")
+        assert (runner.messages[-1].get("meta") or {}).get("agent_wrapup")
         pending = runner.session.metadata.get("pending_system_events") or []
         assert any("循环警告" in str(e.get("text", "")) for e in pending)
 

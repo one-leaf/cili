@@ -628,11 +628,11 @@ class LLMResponse:
     model: str = ""  # API 返回的实际模型名（网关可能重写；空 = 未收到）
     # UI 展示用：本回合思考耗时（毫秒）；随消息 meta 落盘，不下发模型
     thinking_duration_ms: int | None = None
-    # 本次主请求的归一化用量（usage 锚点）；随 assistant 消息 _meta 落盘，不下发模型
+    # 本次主请求的归一化用量（usage 锚点）；随 assistant 消息 meta 落盘，不下发模型
     context_usage: dict[str, Any] | None = None
 
     def message_meta(self) -> dict[str, Any]:
-        """本回合 assistant 消息的 _meta（模型名 + 思考耗时 + usage 锚点）。"""
+        """本回合 assistant 消息的 meta（模型名 + 思考耗时 + usage 锚点）。"""
         meta: dict[str, Any] = {"model": self.model}
         if self.thinking_duration_ms is not None:
             meta["thinking_duration_ms"] = self.thinking_duration_ms

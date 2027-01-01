@@ -140,16 +140,16 @@ def count_prompt_overhead(system_prompt: str, tool_schemas: list[dict] | None) -
 def _external_tool_result_tokens(block: dict) -> int:
     """估算外置 tool_result 实际发送内容的 token 数。
 
-    ``content=None`` 时消息里只有 ``_meta``；不能按 ``str(None)`` 或原始
+    ``content=None`` 时消息里只有 ``meta``；不能按 ``str(None)`` 或原始
     ``file_size`` 计：
 
     - ``truncated``：发送的是 ``truncate_middle_with_offset(text, 8000)``；
     - 多模态：发送的是图片块（按张数估算）+ 少量文本提示；
     - 纯文本：最多 ``TOOL_RESULT_MAX_CHARS`` 个字符，按 UTF-8 上界 4 字节/字符。
     """
-    meta = block.get("_meta") or {}
+    meta = block.get("meta") or {}
     if not meta:
-        # 没有 _meta 的旧数据：保持原口径（str(None) ≈ 1 token）
+        # 没有 meta 的旧数据：保持原口径（str(None) ≈ 1 token）
         return count_tokens_approx(str(None))
     if meta.get("truncated"):
         return 8000 + 200

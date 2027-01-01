@@ -123,7 +123,7 @@ def bind_default_sink(runner: "SessionRunner", workspace_uuid: str, session_id: 
             "is_error": is_error,
             "tool_use_id": tool_use_id,
         }
-        # 实时任务清单：前端据 todos 渲染待办卡（历史从 _meta 渲染）。
+        # 实时任务清单：前端据 todos 渲染待办卡（历史从 meta 渲染）。
         # 原先由请求级 sink 补充，退役后迁移到这里。
         if tool_name == "todo_write" and not is_error:
             todos = get_todos_from_session(

@@ -645,6 +645,44 @@ class TestSessionExportImport:
         assert loaded.name == "旧 JSON 会话"
         assert [m["content"] for m in loaded.messages] == ["问", "答"]
 
+    def test_import_legacy_json_migrates_legacy_meta_key(self, test_workspace):
+        """旧 JSON 导出里的 `_meta` 键导入时归一化为 `meta`。"""
+        import asyncio
+
+        from core.config import get_workspace_data_dir
+        from core.session.session import SessionStore
+        from web.routes_session_admin import import_session
+
+        ws_dir = get_workspace_data_dir("test-workspace")
+        sessions_dir = ws_dir / "sessions"
+        payload = {
+            "name": "旧 meta 会话",
+            "messages": [{
+                "role": "user",
+                "_meta": {"pinned": True},
+                "content": [{
+                    "type": "tool_result", "tool_use_id": "t1", "content": "ok",
+                    "_meta": {"tool_name": "bash", "ask_user_completed": False,
+                              "output_path": "t1.txt"},
+                }],
+            }],
+        }
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        imported = asyncio.run(import_session(
+            "test-workspace",
+            self._make_request(body, "application/json"),
+            ws_dir=ws_dir,
+        ))
+        loaded = SessionStore.load_session(imported["session_id"], sessions_dir)
+        assert loaded is not None
+        msg = loaded.messages[0]
+        assert msg["meta"].get("pinned") is True
+        block = msg["content"][0]
+        assert block["meta"]["tool_name"] == "bash"
+        assert block["meta"]["ask_user_completed"] is False
+        assert "output_path" not in block["meta"]
+        assert "_meta" not in msg and "_meta" not in block
+
     def test_import_zip_rejects_path_traversal(self, test_workspace):
         import asyncio
 
@@ -847,7 +885,7 @@ class TestSessionExportImport:
         assert (workspace_root / exec_ref["path"]).is_file()
         loaded = SessionStore.load_session(new_id, sessions_dir)
         assert loaded is not None and loaded._new_format is False
-        loaded_ref = loaded.messages[-1]["content"][0]["_meta"]["image_refs"][0]
+        loaded_ref = loaded.messages[-1]["content"][0]["meta"]["image_refs"][0]
         assert loaded_ref["path"] == expected_root
 
     def test_import_malformed_multipart_returns_400(self, test_workspace):
@@ -963,9 +1001,9 @@ class TestGetSessionTodos:
         )
         monkeypatch.setattr(
             routes_workspace, "load_history_messages",
-            lambda d: [{"role": "user", "content": "磁盘旧视图", "_meta": {}}],
+            lambda d: [{"role": "user", "content": "磁盘旧视图", "meta": {}}],
         )
-        live = [{"role": "user", "content": "内存最新", "_meta": {"id": "m1"}}]
+        live = [{"role": "user", "content": "内存最新", "meta": {"id": "m1"}}]
         runner = SimpleNamespace(
             session=SimpleNamespace(messages=live, image_history_mode="current_turn"))
         # 只替换本模块引用的池，避免在全局 registry 实例上留下桩

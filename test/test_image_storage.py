@@ -53,7 +53,7 @@ def test_session_jsonl_keeps_path_image_blocks(tmp_path):
         "source": {"type": "path", "path": "attachments/a.png", "media_type": "image/png"},
         "width": 8,
         "height": 8,
-        "_meta": {"turn_id": "turn_1"},
+        "meta": {"turn_id": "turn_1"},
     }
     store.add_message("user", [block], meta={"turn_id": "turn_1"})
     store.save(force=True)
@@ -83,7 +83,7 @@ def test_resolve_tool_results_backfills_path_images_and_projection_demotes_histo
                     "media_type": "image/png",
                 }, "width": 8, "height": 8},
             ],
-            "_meta": {"turn_id": "turn_current"},
+            "meta": {"turn_id": "turn_current"},
         }]},
         {"role": "user", "content": [{
             "type": "tool_result", "tool_use_id": "t2",
@@ -94,7 +94,7 @@ def test_resolve_tool_results_backfills_path_images_and_projection_demotes_histo
                     "media_type": "image/png",
                 }, "width": 8, "height": 8},
             ],
-            "_meta": {"turn_id": "turn_old"},
+            "meta": {"turn_id": "turn_old"},
         }]},
     ]
     fake = SimpleNamespace(
@@ -113,7 +113,7 @@ def test_resolve_tool_results_backfills_path_images_and_projection_demotes_histo
     current_subs = resolved[0]["content"][0]["content"]
     assert [b["type"] for b in current_subs] == ["text", "image"]
     assert base64.b64decode(current_subs[1]["source"]["data"]) == raw
-    assert current_subs[1]["_meta"]["path"] == "sessions/sess/attachments/t1-0.png"
+    assert current_subs[1]["meta"]["path"] == "sessions/sess/attachments/t1-0.png"
 
     projected = executor.build_projected_messages()
     p_current = projected[0]["content"][0]["content"]
@@ -163,7 +163,7 @@ def test_tool_image_limit_replaces_excess_without_crashing(tmp_path):
 
     out = TurnExecutor(fake).execute_tool("dummy_img", {}, "t1")
 
-    meta = out.get("_meta") or {}
+    meta = out.get("meta") or {}
     assert "image_refs" not in meta
     assert "output_path" not in meta
     content = out["content"]

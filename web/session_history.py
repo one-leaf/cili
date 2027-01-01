@@ -96,7 +96,7 @@ def _step_session_execution(exec_id: str, sessions_dir: Path) -> dict | None:
         return None
     messages = [
         m for m in step_session.get_valid_messages()
-        if not (m.get("_meta") or {}).get("time_context")
+        if not (m.get("meta") or {}).get("time_context")
     ]
     start = -1
     for index, message in enumerate(messages):
@@ -163,21 +163,21 @@ def session_path_resolver(session_dir: Path | str, workspace_dir=None):
 
 
 def _attach_image_refs(block: dict) -> None:
-    """新格式 tool_result：从 content 图片块派生 UI 用 ``_meta.image_refs``。
+    """新格式 tool_result：从 content 图片块派生 UI 用 ``meta.image_refs``。
 
     只是下发视图的派生字段，不落盘；旧会话已有 image_refs 时保持原值。
     """
     content = block.get("content")
     if not isinstance(content, list):
         return
-    block_meta = block.get("_meta") if isinstance(block.get("_meta"), dict) else {}
+    block_meta = block.get("meta") if isinstance(block.get("meta"), dict) else {}
     if block_meta.get("image_refs"):
         return
     refs: list[dict] = []
     for sub in content:
         if not isinstance(sub, dict) or sub.get("type") != "image":
             continue
-        sub_meta = sub.get("_meta") if isinstance(sub.get("_meta"), dict) else {}
+        sub_meta = sub.get("meta") if isinstance(sub.get("meta"), dict) else {}
         source = sub.get("source") if isinstance(sub.get("source"), dict) else {}
         path = str(sub_meta.get("path") or source.get("path") or sub.get("path") or "")
         if not path:
@@ -188,9 +188,9 @@ def _attach_image_refs(block: dict) -> None:
             ref["media_type"] = media
         refs.append(ref)
     if refs:
-        if not isinstance(block.get("_meta"), dict):
+        if not isinstance(block.get("meta"), dict):
             block_meta = {}
-            block["_meta"] = block_meta
+            block["meta"] = block_meta
         block_meta["image_refs"] = refs
 
 
@@ -210,7 +210,7 @@ def _ui_history_from_runner(runner, *, workspace_dir=None) -> list[dict] | None:
     """运行中会话的内存消息 → UI 历史视图；无 runner 返回 None。
 
     切到正在运行的会话时直接对接内存状态，不再等 checkpoint 把 commits
-    写进 index.json（回合中工具批只 flush jsonl，块级 _meta 会滞后）。
+    写进 index.json（回合中工具批只 flush jsonl，块级 meta 会滞后）。
     过滤规则与 ``load_history_messages`` 对齐：摘要 / 压缩事件 / 动态上下文 /
     收尾消息不进聊天界面；图片一律转路径视图，不把 base64 发给前端
     （与磁盘视图同口径），新格式会话相对 ``source.path`` 展开为工作区相对路径。
@@ -237,14 +237,14 @@ def _ui_history_from_runner(runner, *, workspace_dir=None) -> list[dict] | None:
             merged: list[dict] = [copy.deepcopy(m) for m in disk]
             index_by_id: dict[str, int] = {}
             for idx, msg in enumerate(merged):
-                meta = msg.get("_meta")
+                meta = msg.get("meta")
                 mid = str(meta.get("id") or "") if isinstance(meta, dict) else ""
                 if mid:
                     index_by_id[mid] = idx
             for msg in messages:
                 if not isinstance(msg, dict) or not is_ui_history_message(msg):
                     continue
-                meta = msg.get("_meta")
+                meta = msg.get("meta")
                 mid = str(meta.get("id") or "") if isinstance(meta, dict) else ""
                 if mid and mid in index_by_id:
                     merged[index_by_id[mid]] = copy.deepcopy(msg)
@@ -279,7 +279,7 @@ def _resolve_tool_results_for_session(messages: list[dict], session_dir: Path,
     用于前端渲染历史会话。新格式按 ``tool_use_id`` 推导
     ``tool-results/{safe}.txt`` 与回复 JSON；旧格式 ``output_path`` / 会话根 /
     ``exec_*`` / legacy cache 兼容兜底。同时给已回答的 ask_user tool_use 块添加
-    ``_meta.answered`` 标记；带图 content 块派生 ``_meta.image_refs`` 供前端显示。
+    ``meta.answered`` 标记；带图 content 块派生 ``meta.image_refs`` 供前端显示。
 
     ``full_content=True`` 不做显示截断（执行详情要求完整内容）。
     """
@@ -302,7 +302,7 @@ def _resolve_tool_results_for_session(messages: list[dict], session_dir: Path,
             continue
         for block in content:
             # 已回答 = ask_user_completed == True（用户已提交答案）
-            if block.get("type") == "tool_result" and block.get("_meta", {}).get("ask_user_completed") is True:
+            if block.get("type") == "tool_result" and block.get("meta", {}).get("ask_user_completed") is True:
                 tool_use_id = block.get("tool_use_id") or block.get("tool_call_id")
                 if tool_use_id:
                     answered_ask_user_ids.add(tool_use_id)
@@ -318,9 +318,9 @@ def _resolve_tool_results_for_session(messages: list[dict], session_dir: Path,
             for block in content:
                 # 同时检查 tool_use 和 tool_call 两种类型
                 if block.get("type") in ("tool_use", "tool_call") and block.get("id") in answered_ask_user_ids:
-                    if "_meta" not in block:
-                        block["_meta"] = {}
-                    block["_meta"]["answered"] = True
+                    if "meta" not in block:
+                        block["meta"] = {}
+                    block["meta"]["answered"] = True
 
         # 处理工具结果
         if msg.get("role") == "user":
@@ -328,8 +328,8 @@ def _resolve_tool_results_for_session(messages: list[dict], session_dir: Path,
                 if block.get("type") != "tool_result":
                     continue
 
-                # 从 block 级别的 _meta 读取内部元数据
-                block_meta = block.get("_meta") if isinstance(block.get("_meta"), dict) else {}
+                # 从 block 级别的 meta 读取内部元数据
+                block_meta = block.get("meta") if isinstance(block.get("meta"), dict) else {}
                 output_path = str(block_meta.get("output_path") or "")
                 truncated = block_meta.get("truncated", False)
                 tool_use_id = str(
@@ -393,7 +393,7 @@ def _resolve_tool_results_for_session(messages: list[dict], session_dir: Path,
                 # 旧格式按 {tool_use_id}.json/.txt 命名兜底。
                 if output_path:
                     file_path = (session_dir / output_path).resolve()
-                    # W10: output_path 来自会话文件 _meta，篡改可能穿越 session 目录 → 拒绝
+                    # W10: output_path 来自会话文件 meta，篡改可能穿越 session 目录 → 拒绝
                     if not file_path.is_relative_to(session_dir.resolve()):
                         block["content"] = f"[非法 output_path: {output_path}]"
                         continue

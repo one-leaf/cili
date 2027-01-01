@@ -277,7 +277,7 @@ class TurnExecutor:
         if turn_id:
             return str(turn_id)
         for msg in reversed(self.runner.messages):
-            meta = msg.get("_meta") or {}
+            meta = msg.get("meta") or {}
             if msg.get("role") == "user" and meta.get("turn_id"):
                 return str(meta["turn_id"])
         return ""
@@ -318,14 +318,14 @@ class TurnExecutor:
         }
 
     def _resolved_messages(self) -> list[dict]:
-        """有效消息 + 外部工具结果解析；保留 _meta，供投影/降级使用。"""
+        """有效消息 + 外部工具结果解析；保留 meta，供投影/降级使用。"""
         messages = self.ctx.get_messages_with_header()
         return self._resolve_tool_results(messages)
 
     def build_projected_messages(self, *, force_reference: bool = False) -> list[dict]:
         """构建与实际发送一致的投影消息。
 
-        流程：有效消息 -> 外部工具结果解析 -> 图片按回合投影 -> 剥离内部 _meta。
+        流程：有效消息 -> 外部工具结果解析 -> 图片按回合投影 -> 剥离内部 meta。
         """
         return self._project_resolved_messages(
             self._resolved_messages(), force_reference=force_reference,
@@ -502,7 +502,7 @@ class TurnExecutor:
         - Streaming tools (bash, pwsh) for real-time frontend polling
         - Large outputs (exceeds threshold, will be truncated)
         - Multimodal content (images, saved as .json)
-        Returns result dict with _meta containing internal fields.
+        Returns result dict with meta containing internal fields.
         Uses Anthropic format: tool_use_id (not tool_call_id), is_error (not _is_error).
 
         并发：标记为 concurrency_safe 的纯读工具可跨线程并行（其 execute 不读写
@@ -517,7 +517,7 @@ class TurnExecutor:
                 "tool_use_id": tool_use_id,
                 "content": f"Error: unknown tool '{name}'",
                 "is_error": True,
-                "_meta": {"tool_name": name},
+                "meta": {"tool_name": name},
             }
 
         # 参数 JSON 解析失败（响应在参数中途被截断 / 模型输出非法 JSON）：
@@ -536,7 +536,7 @@ class TurnExecutor:
                     "先写入开头部分，再用 edit 分批补齐剩余内容。"
                 ),
                 "is_error": True,
-                "_meta": {"tool_name": name},
+                "meta": {"tool_name": name},
             }
 
         logger.debug(f"[工具调用] {name}")
@@ -732,10 +732,10 @@ class TurnExecutor:
         """组装 tool_result dict（含保存必需的外部文本与清理）。
 
         新格式：纯文本超 50,000 字符（或 shell 自截断 ``meta.truncated``）写
-        ``tool-results/{safe}.txt``，``content=None`` + ``_meta{truncated,file_size}``；
+        ``tool-results/{safe}.txt``，``content=None`` + ``meta{truncated,file_size}``；
         含图结果 content 为 text 块 + path 图片块（不写 output_path/image_refs），
         文本部分超 50,000 字符时文本落 ``.txt``、content 只留 path 图片块 +
-        ``_meta{truncated:true}``。不写多模态 ``.json``。
+        ``meta{truncated:true}``。不写多模态 ``.json``。
         """
         text = result.output
         result_meta = dict(result.meta or {})
@@ -802,12 +802,12 @@ class TurnExecutor:
             "content": inline_content,
             "is_error": result.error,
         }
-        result_dict["_meta"] = {"turn_id": self.ctx.current_turn_id, **meta}
+        result_dict["meta"] = {"turn_id": self.ctx.current_turn_id, **meta}
 
         # 占位工具（ask_user/审批）待答标记：专用键，落盘协议不变。
         if result.conclusion is not None:
-            result_dict["_meta"]["ask_user_completed"] = False
-            result_dict["_meta"]["conclusion"] = result.conclusion
+            result_dict["meta"]["ask_user_completed"] = False
+            result_dict["meta"]["conclusion"] = result.conclusion
 
         # 清理不再外置的流式空文件（bash/pwsh 实时流会先建文件）
         if not needs_external_file and not wrote_external and output_dir and output_filename:
@@ -870,7 +870,7 @@ class TurnExecutor:
 
             mime = str(
                 source.get("media_type") or sub.get("media_type")
-                or (sub.get("_meta") or {}).get("media_type") or "image/png"
+                or (sub.get("meta") or {}).get("media_type") or "image/png"
             )
             expanded = expand_session_rel(
                 session_dir, rel, workspace_dir=workspace_dir or None,
@@ -894,7 +894,7 @@ class TurnExecutor:
                     "media_type": mime,
                     "data": base64.b64encode(raw).decode("ascii"),
                 },
-                "_meta": runtime_meta,
+                "meta": runtime_meta,
             }
             if isinstance(width, int) and width > 0:
                 runtime["width"] = width
@@ -953,7 +953,7 @@ class TurnExecutor:
             for idx, block in enumerate(content):
                 if not isinstance(block, dict) or block.get("type") != "tool_result":
                     continue
-                block_meta = block.get("_meta") if isinstance(block.get("_meta"), dict) else {}
+                block_meta = block.get("meta") if isinstance(block.get("meta"), dict) else {}
                 output_path = str(block_meta.get("output_path") or "")
                 tool_use_id = str(
                     block.get("tool_use_id") or block.get("tool_call_id") or ""
@@ -1081,7 +1081,7 @@ class TurnExecutor:
         return messages
 
     def _strip_meta_from_messages(self, messages: list[dict]) -> list[dict]:
-        """Strip internal _meta fields from messages before sending to LLM API.
+        """Strip internal meta fields from messages before sending to LLM API.
 
         Recursively strips nested ``tool_result`` content as well, so image path
         metadata attached for projection never reaches the provider.
@@ -1089,12 +1089,12 @@ class TurnExecutor:
         def strip_block_meta(block: Any) -> None:
             if not isinstance(block, dict):
                 return
-            if "_meta" in block:
-                stripped = {k: v for k, v in block["_meta"].items() if k not in INTERNAL_META}
+            if "meta" in block:
+                stripped = {k: v for k, v in block["meta"].items() if k not in INTERNAL_META}
                 if stripped:
-                    block["_meta"] = stripped
+                    block["meta"] = stripped
                 else:
-                    del block["_meta"]
+                    del block["meta"]
             nested = block.get("content")
             if isinstance(nested, list):
                 for sub in nested:
@@ -1105,12 +1105,12 @@ class TurnExecutor:
             if isinstance(content, list):
                 for block in content:
                     strip_block_meta(block)
-            if "_meta" in msg:
-                stripped = {k: v for k, v in msg["_meta"].items() if k not in INTERNAL_META}
+            if "meta" in msg:
+                stripped = {k: v for k, v in msg["meta"].items() if k not in INTERNAL_META}
                 if stripped:
-                    msg["_meta"] = stripped
+                    msg["meta"] = stripped
                 else:
-                    del msg["_meta"]
+                    del msg["meta"]
         return messages
 
     # ========== 压缩 ==========
@@ -1239,7 +1239,7 @@ class TurnExecutor:
         session = self.ctx.session
         if session is None or getattr(session, "_new_format", False) is not True:
             return
-        mid = (msg.get("_meta") or {}).get("id")
+        mid = (msg.get("meta") or {}).get("id")
         addr = getattr(session, "add_invalidated_ids", None)
         if callable(addr) and isinstance(mid, str) and mid:
             addr([mid])
@@ -1392,7 +1392,7 @@ class TurnExecutor:
                 if attachment_idx is not None:
                     return attachment_idx, "（用户发送了附件）"
                 continue
-            meta = msg.get("_meta") or {}
+            meta = msg.get("meta") or {}
             if meta.get("attachment") or meta.get("separate"):
                 if attachment_idx is None:
                     attachment_idx = idx
@@ -1928,7 +1928,7 @@ class TurnExecutor:
     @staticmethod
     def _image_omitted_text(block: dict) -> str:
         """非多模态模型的图片降级文本；能取到路径时带上，便于模型/用户定位文件。"""
-        meta = block.get("_meta")
+        meta = block.get("meta")
         source = block.get("source") if isinstance(block.get("source"), dict) else {}
         path = str(
             (meta.get("path") if isinstance(meta, dict) else "")
@@ -2005,7 +2005,7 @@ class TurnExecutor:
 
         共享的消息预处理管道（non-streaming / streaming / 413 重试 / 超时兜底）。
         ``pad_dangling``：为悬挂 tool_use 补占位（重试或超时兜底路径已修补过，跳过）。
-        ``resolve_results``：从外部文件解析工具输出并剥离内部 _meta
+        ``resolve_results``：从外部文件解析工具输出并剥离内部 meta
         （413 重试路径会重复调用，已解析过的 block 会被跳过，保持幂等）。
         ``force_reference``：图片全部降级为路径引用（摘要/交接用，避免重复发送 base64）。
         ``include_baseline``：是否虚拟注入基线 ``user_blocks`` 到请求消息视图
@@ -2041,7 +2041,7 @@ class TurnExecutor:
         """消息列表 → API Message 对象；主请求与摘要快照共用同一条管道。"""
         if resolve_results:
             messages = self._resolve_tool_results(messages)
-        # 图片投影/预算依赖 _meta（turn_id/path），必须在剥离内部元数据之前执行
+        # 图片投影/预算依赖 meta（turn_id/path），必须在剥离内部元数据之前执行
         demoted = (
             set(demoted_ids) if demoted_ids is not None
             else self._demoted_carrier_ids()
@@ -2063,7 +2063,7 @@ class TurnExecutor:
                 messages, latch=latch_budget, demoted_ids=demoted,
             )
         if "image" not in (self.runner.model.input or []):
-            # 先降级再剥 meta：降级文本要读 _meta.path
+            # 先降级再剥 meta：降级文本要读 meta.path
             messages = self._strip_images_from_messages(messages)
         if inline_images_out is not None:
             inline_images_out[:] = collect_inline_image_entries(messages)

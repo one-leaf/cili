@@ -10,11 +10,11 @@ from core.turn.turn_hooks import _generate_and_apply_title, _schedule_title_gene
 
 
 def _user(text="hi"):
-    return {"role": "user", "content": text, "_meta": {}}
+    return {"role": "user", "content": text, "meta": {}}
 
 
 def _assistant(text="ok"):
-    return {"role": "assistant", "content": text, "_meta": {}}
+    return {"role": "assistant", "content": text, "meta": {}}
 
 
 class _FakeSession:
@@ -102,7 +102,7 @@ class TestScheduleGating:
         # 压缩后老消息 valid=False：按「是否在上下文」计数会掉回 3 以内，
         # 让封顶每压缩一次就被重置。累计口径必须仍然拦住。
         msgs = [
-            {"role": "user", "content": f"u{i}", "_meta": {"valid": False}}
+            {"role": "user", "content": f"u{i}", "meta": {"valid": False}}
             for i in range(4)
         ] + [_user(), _assistant()]
         _schedule_title_generation(_runner(_FakeSession(messages=msgs)))
@@ -117,9 +117,9 @@ class TestScheduleGating:
     def test_synthetic_user_messages_do_not_count(self, immediate_threads):
         # 摘要/附件等合成 user 消息不计入「真实用户输入」
         msgs = [
-            {"role": "user", "content": "hi", "_meta": {}},
-            {"role": "user", "content": "附件", "_meta": {"attachment": True}},
-            {"role": "user", "content": "注入", "_meta": {"dynamic_context": True}},
+            {"role": "user", "content": "hi", "meta": {}},
+            {"role": "user", "content": "附件", "meta": {"attachment": True}},
+            {"role": "user", "content": "注入", "meta": {"dynamic_context": True}},
         ]
         _schedule_title_generation(_runner(_FakeSession(messages=msgs)))
         assert len(immediate_threads.instances) == 1

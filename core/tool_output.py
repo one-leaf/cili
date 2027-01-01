@@ -191,7 +191,7 @@ def resolve_tool_results_for_context(
                 continue
             if block.get("content"):
                 continue
-            meta = block.get("_meta") or {}
+            meta = block.get("meta") or {}
             output_path = str(meta.get("output_path") or "")
             tool_use_id = str(block.get("tool_use_id") or block.get("tool_call_id") or "")
             ext = "json" if output_path.lower().endswith(".json") else "txt"

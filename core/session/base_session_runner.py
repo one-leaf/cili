@@ -171,7 +171,7 @@ class BaseSessionRunner:
             # 这里只补 tool_result 的回合归属，旧会话顶层图片块兼容读取不处理。
             for block in content:
                 if isinstance(block, dict) and block.get("type") == "tool_result":
-                    block.setdefault("_meta", {}).setdefault("turn_id", self.current_turn_id)
+                    block.setdefault("meta", {}).setdefault("turn_id", self.current_turn_id)
         self.context.add_message(role, content, meta)
 
     def insert_message(self, index: int, role: str, content: Any,
@@ -186,7 +186,7 @@ class BaseSessionRunner:
         msg_meta.setdefault("id", generate_short_id())
         msg_meta.setdefault("created_at", now_str())
         self.context.messages.insert(index, {
-            "role": role, "content": content, "_meta": msg_meta,
+            "role": role, "content": content, "meta": msg_meta,
         })
 
     def build_projected_messages(self, *, force_reference: bool = False) -> list[dict]:
@@ -209,7 +209,7 @@ class BaseSessionRunner:
         return self.context.invalidate_all_messages()
 
     def get_valid_messages(self, strip_meta: bool = True) -> list[dict]:
-        """Get messages with _meta.valid=False filtered out (delegated to ConversationStore)."""
+        """Get messages with meta.valid=False filtered out (delegated to ConversationStore)."""
         return self.context.get_valid_messages(strip_meta=strip_meta)
 
     # ========== Tool Execution ==========
@@ -335,7 +335,7 @@ class BaseSessionRunner:
     def _get_messages_with_header(self) -> list[dict]:
         """Get valid messages for LLM call (delegated to ConversationStore).
 
-        Returns messages with _meta intact; _meta is stripped later
+        Returns messages with meta intact; meta is stripped later
         by _strip_meta_from_messages() after _resolve_tool_results() runs.
         """
         return self.context.get_messages_with_header()

@@ -49,7 +49,7 @@ def _ext_for_mime(mime: str) -> str:
 
 
 def _block_meta(block: dict[str, Any]) -> dict[str, Any]:
-    meta = block.get("_meta")
+    meta = block.get("meta")
     return dict(meta) if isinstance(meta, dict) else {}
 
 
@@ -58,7 +58,7 @@ def _merged_image_meta(
     parent_meta: dict[str, Any] | None = None,
     image_index: int | None = None,
 ) -> dict[str, Any]:
-    """合并图片块的路径/类型/尺寸元数据（新 path 块 + 旧 _meta/image_refs 兼容）。"""
+    """合并图片块的路径/类型/尺寸元数据（新 path 块 + 旧 meta/image_refs 兼容）。"""
     meta = _block_meta(block)
     source = block.get("source") if isinstance(block.get("source"), dict) else {}
     if not meta.get("path"):
@@ -135,9 +135,9 @@ def _ui_image_block(
 ) -> dict[str, Any]:
     """图片块 → UI 视图块：只留路径与类型，base64 不下发。
 
-    路径优先取块 ``source.path``（新 path 形态）或旧 ``_meta.path``；只有新 path
+    路径优先取块 ``source.path``（新 path 形态）或旧 ``meta.path``；只有新 path
     图片块的 ``source.path`` 是会话相对路径，经 ``path_resolver`` 展开为工作区
-    相对路径给前端文件接口；旧 ``_meta.path`` / ``image_refs[].path`` 已是工作区
+    相对路径给前端文件接口；旧 ``meta.path`` / ``image_refs[].path`` 已是工作区
     相对路径，保持原样。老会话图片没有落盘路径时 path 为空，前端只显示占位。
     """
     meta = _merged_image_meta(block, parent_meta, image_index)
@@ -154,7 +154,7 @@ def _ui_image_block(
         "type": "image",
         "id": block.get("id", ""),
         "source": {"type": "path" if path else "missing", "media_type": media_type},
-        "_meta": {"path": path, "media_type": media_type},
+        "meta": {"path": path, "media_type": media_type},
     }
 
 

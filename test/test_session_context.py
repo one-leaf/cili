@@ -30,7 +30,7 @@ class _FakeSM:
         """对齐 SessionStore.add_message 契约（ConversationStore 委托调用）。"""
         meta = dict(meta) if meta else {}
         meta.setdefault("id", "fake-id")
-        self.messages.append({"role": role, "content": content, "_meta": meta})
+        self.messages.append({"role": role, "content": content, "meta": meta})
         self.mark_dirty()
 
     def flush(self):
@@ -50,9 +50,9 @@ class _FakeSM:
 
 
 def _strip_ids(messages):
-    """剥除自动生成的 _meta.id，用于跨实例深度比较。"""
+    """剥除自动生成的 meta.id，用于跨实例深度比较。"""
     return [
-        {**m, "_meta": {k: v for k, v in m.get("_meta", {}).items() if k != "id"}}
+        {**m, "meta": {k: v for k, v in m.get("meta", {}).items() if k != "id"}}
         for m in messages
     ]
 
@@ -65,7 +65,7 @@ class TestContextUnit:
         msg = ctx.messages[0]
         assert msg["role"] == "user"
         assert msg["content"] == "hello"
-        assert "id" in msg["_meta"]
+        assert "id" in msg["meta"]
 
     def test_add_message_marks_dirty_no_flush(self):
         sm = _FakeSM()
@@ -84,38 +84,38 @@ class TestContextUnit:
     def test_get_valid_messages_filters_and_strips(self):
         ctx = ConversationStore()
         ctx.messages = [
-            {"role": "user", "content": "a", "_meta": {"id": "x1"}},
-            {"role": "user", "content": "b", "_meta": {"id": "x2", "valid": False}},
+            {"role": "user", "content": "a", "meta": {"id": "x1"}},
+            {"role": "user", "content": "b", "meta": {"id": "x2", "valid": False}},
             {
                 "role": "assistant",
-                "content": [{"type": "text", "text": "t", "_meta": {"id": "b1"}}],
-                "_meta": {"id": "x3", "pinned": True},
+                "content": [{"type": "text", "text": "t", "meta": {"id": "b1"}}],
+                "meta": {"id": "x3", "pinned": True},
             },
         ]
         valid = ctx.get_valid_messages()
         assert len(valid) == 2
         assert valid[0] == {"role": "user", "content": "a"}
-        # 消息级剥除内部字段，保留非内部 _meta
-        assert valid[1]["_meta"] == {"pinned": True}
-        # 块级剥除 _meta
+        # 消息级剥除内部字段，保留非内部 meta
+        assert valid[1]["meta"] == {"pinned": True}
+        # 块级剥除 meta
         assert valid[1]["content"][0] == {"type": "text", "text": "t"}
 
     def test_get_valid_messages_keeps_meta_when_strip_false(self):
         ctx = ConversationStore()
         ctx.messages = [
-            {"role": "user", "content": "a", "_meta": {"id": "x1", "output_path": "/tmp/o"}},
+            {"role": "user", "content": "a", "meta": {"id": "x1", "output_path": "/tmp/o"}},
         ]
         valid = ctx.get_valid_messages(strip_meta=False)
-        assert valid[0]["_meta"] == {"id": "x1", "output_path": "/tmp/o"}
+        assert valid[0]["meta"] == {"id": "x1", "output_path": "/tmp/o"}
 
     def test_invalidate_all_messages(self):
         ctx = ConversationStore()
         ctx.messages = [
-            {"role": "user", "content": "a", "_meta": {"id": "x1"}},
-            {"role": "user", "content": "b", "_meta": {"id": "x2", "valid": False}},
+            {"role": "user", "content": "a", "meta": {"id": "x1"}},
+            {"role": "user", "content": "b", "meta": {"id": "x2", "valid": False}},
         ]
         assert ctx.invalidate_all_messages() == 1
-        assert ctx.messages[0]["_meta"]["valid"] is False
+        assert ctx.messages[0]["meta"]["valid"] is False
 
     def test_pad_dangling_tool_results(self):
         ctx = ConversationStore()
@@ -123,12 +123,12 @@ class TestContextUnit:
             {
                 "role": "assistant",
                 "content": [{"type": "tool_use", "id": "tu1", "name": "bash", "input": {}}],
-                "_meta": {"id": "x1"},
+                "meta": {"id": "x1"},
             },
             {
                 "role": "user",
                 "content": [{"type": "tool_result", "tool_use_id": "tu2", "content": "ok"}],
-                "_meta": {"id": "x2"},
+                "meta": {"id": "x2"},
             },
         ]
         ctx.pad_dangling_tool_results()
@@ -138,11 +138,11 @@ class TestContextUnit:
         assert placeholder["role"] == "user"
         assert placeholder["content"][0]["tool_use_id"] == "tu1"
         assert placeholder["content"][0]["is_error"] is True
-        assert "id" in placeholder["_meta"]
+        assert "id" in placeholder["meta"]
 
     def test_save_load_legacy_roundtrip(self, tmp_path):
         ctx = ConversationStore(session_dir=tmp_path / "sess")
-        ctx.messages = [{"role": "user", "content": "hi", "_meta": {"id": "m1"}}]
+        ctx.messages = [{"role": "user", "content": "hi", "meta": {"id": "m1"}}]
         ctx.save_messages(session_id="sess123")
         data = json.loads((tmp_path / "sess" / "index.json").read_text(encoding="utf-8"))
         assert data["session_id"] == "sess123"
@@ -320,14 +320,14 @@ class TestAgentForwarding:
             {
                 "role": "assistant",
                 "content": [{"type": "tool_use", "id": "tu9", "name": "bash", "input": {}}],
-                "_meta": {"id": "x1"},
+                "meta": {"id": "x1"},
             }
         ]
         direct.messages = [
             {
                 "role": "assistant",
                 "content": [{"type": "tool_use", "id": "tu9", "name": "bash", "input": {}}],
-                "_meta": {"id": "x1"},
+                "meta": {"id": "x1"},
             }
         ]
         runner._pad_dangling_tool_results()

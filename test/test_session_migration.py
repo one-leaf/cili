@@ -1,8 +1,8 @@
 """Tests for core/migration.py — 会话格式迁移。
 
 重点验证迁移的字段层级约定：
-- 消息级 _meta.valid（整条消息有效性）
-- block 级 _meta.{compacted, output_path, file_size, truncated, tool_name, completed}
+- 消息级 meta.valid（整条消息有效性）
+- block 级 meta.{compacted, output_path, file_size, truncated, tool_name, completed}
   （工具结果存储字段，运行时 _resolve_tool_results 只读 block 级）
 """
 
@@ -23,10 +23,10 @@ def _tool_result_block(tool_use_id: str = "tool_1") -> dict:
 
 
 class TestMigrateMessageFieldLevel:
-    """存储字段必须迁到 block 级 _meta，valid 迁到消息级。"""
+    """存储字段必须迁到 block 级 meta，valid 迁到消息级。"""
 
     def test_output_path_goes_to_block_meta(self):
-        """_output_path/_file_size/_truncated/tool_name 迁到 block 级 _meta。"""
+        """_output_path/_file_size/_truncated/tool_name 迁到 block 级 meta。"""
         msg = {
             "role": "user",
             "content": [
@@ -41,13 +41,13 @@ class TestMigrateMessageFieldLevel:
         }
         assert migrate_message(msg) is True
         block = msg["content"][0]
-        assert block["_meta"]["output_path"] == "tool_1.txt"
-        assert block["_meta"]["file_size"] == 1234
-        assert block["_meta"]["truncated"] is True
-        assert block["_meta"]["tool_name"] == "bash"
-        # 旧字段已移除，且消息级 _meta 不持有这些存储字段
+        assert block["meta"]["output_path"] == "tool_1.txt"
+        assert block["meta"]["file_size"] == 1234
+        assert block["meta"]["truncated"] is True
+        assert block["meta"]["tool_name"] == "bash"
+        # 旧字段已移除，且消息级 meta 不持有这些存储字段
         assert "_output_path" not in block
-        assert "output_path" not in msg.get("_meta", {})
+        assert "output_path" not in msg.get("meta", {})
 
     def test_compacted_goes_to_block_meta(self):
         msg = {
@@ -58,10 +58,10 @@ class TestMigrateMessageFieldLevel:
         }
         migrate_message(msg)
         block = msg["content"][0]
-        assert block["_meta"]["compacted"] is True
+        assert block["meta"]["compacted"] is True
 
     def test_block_valid_false_goes_to_message_meta(self):
-        """block _valid=False → 消息级 _meta.valid=False（get_valid_messages 只读消息级）。"""
+        """block _valid=False → 消息级 meta.valid=False（get_valid_messages 只读消息级）。"""
         msg = {
             "role": "user",
             "content": [
@@ -69,7 +69,7 @@ class TestMigrateMessageFieldLevel:
             ],
         }
         assert migrate_message(msg) is True
-        assert msg["_meta"]["valid"] is False
+        assert msg["meta"]["valid"] is False
 
     def test_block_valid_true_not_stored(self):
         """block _valid=True 无需存储（默认为有效）。"""
@@ -80,12 +80,12 @@ class TestMigrateMessageFieldLevel:
             ],
         }
         assert migrate_message(msg) is True
-        assert "valid" not in msg.get("_meta", {})
+        assert "valid" not in msg.get("meta", {})
 
     def test_string_content_valid(self):
         msg = {"role": "user", "content": "hello", "_valid": False}
         assert migrate_message(msg) is True
-        assert msg["_meta"]["valid"] is False
+        assert msg["meta"]["valid"] is False
 
     def test_multiple_blocks_each_own_meta(self):
         """多个 tool_result block 各自持有自己的输出路径。"""
@@ -97,11 +97,11 @@ class TestMigrateMessageFieldLevel:
             ],
         }
         migrate_message(msg)
-        assert msg["content"][0]["_meta"]["output_path"] == "a.txt"
-        assert msg["content"][1]["_meta"]["output_path"] == "b.txt"
+        assert msg["content"][0]["meta"]["output_path"] == "a.txt"
+        assert msg["content"][1]["meta"]["output_path"] == "b.txt"
 
     def test_wait_for_user_goes_to_block_completed(self):
-        """wait_for_user → block 级 _meta.completed（反转语义）。"""
+        """wait_for_user → block 级 meta.completed（反转语义）。"""
         msg = {
             "role": "user",
             "content": [
@@ -109,14 +109,14 @@ class TestMigrateMessageFieldLevel:
                     "type": "tool_result",
                     "tool_use_id": "ask_1",
                     "content": "",
-                    "_meta": {"wait_for_user": True},
+                    "meta": {"wait_for_user": True},
                 }
             ],
         }
         assert migrate_message(msg) is True
         block = msg["content"][0]
-        assert block["_meta"]["completed"] is False  # wait_for_user=True → 等待中
-        assert "wait_for_user" not in block["_meta"]
+        assert block["meta"]["completed"] is False  # wait_for_user=True → 等待中
+        assert "wait_for_user" not in block["meta"]
 
     def test_tool_call_id_to_tool_use_id(self):
         msg = {
@@ -167,7 +167,7 @@ class TestMigrateMessageFieldLevel:
             ],
         }
         assert migrate_message(msg) is True
-        assert msg["_meta"]["valid"] is False
+        assert msg["meta"]["valid"] is False
 
     def test_no_old_format_returns_false(self):
         """已经是新格式的消息返回 False，不修改。"""
@@ -175,7 +175,7 @@ class TestMigrateMessageFieldLevel:
             "role": "user",
             "content": [
                 {"type": "tool_result", "tool_use_id": "t1", "content": "x",
-                 "_meta": {"output_path": "t1.txt"}},
+                 "meta": {"output_path": "t1.txt"}},
             ],
         }
         assert migrate_message(msg) is False
@@ -203,8 +203,8 @@ class TestMigrateSessionFile:
         assert migrate_session_file(session_file) is True
         data = json.loads(session_file.read_text(encoding="utf-8"))
         block = data["messages"][0]["content"][0]
-        assert block["_meta"]["output_path"] == "tool_1.txt"
-        assert block["_meta"]["file_size"] == 100
+        assert block["meta"]["output_path"] == "tool_1.txt"
+        assert block["meta"]["file_size"] == 100
         # 无 .tmp 残留（原子写）
         assert not (tmp_path / "index.json.tmp").exists()
 

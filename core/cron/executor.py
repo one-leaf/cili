@@ -196,7 +196,7 @@ def _extract_final_text(runner: "SessionRunner", start_index: int) -> str:
     for message in session.messages[start_index:]:
         if message.get("role") != "assistant":
             continue
-        if message.get("_meta", {}).get("valid") is False:
+        if message.get("meta", {}).get("valid") is False:
             continue
         text = _message_text(message).strip()
         if text:

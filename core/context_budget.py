@@ -3,7 +3,7 @@
 纯函数模块，不依赖 runner：执行器（每轮请求前触发）与 /context（无 runner
 的会话列表路径）共用同一口径。
 
-计量口径：最后一条带有效 ``_meta.context_usage`` 的 assistant 消息的
+计量口径：最后一条带有效 ``meta.context_usage`` 的 assistant 消息的
 provider 实际 total，加上其后新增消息的估算增量；图片投影变化按固定
 ``IMAGE_REFERENCE_SAVING_TOKENS`` / 张扣减。同 epoch 内指纹不一致（延迟工具
 激活 / 网关摘工具导致 system+tools 前缀变化）时，退回最近一条「同模型 + 同端点」
@@ -169,7 +169,7 @@ def find_usage_anchor(
         msg = messages[idx]
         if not isinstance(msg, dict) or msg.get("role") != "assistant":
             continue
-        meta = msg.get("_meta")
+        meta = msg.get("meta")
         if not isinstance(meta, dict):
             continue
         usage = meta.get("context_usage")
@@ -197,7 +197,7 @@ def _message_index_by_id(messages: list[dict] | None, message_id: str) -> int | 
     for idx, msg in enumerate(messages):
         if not isinstance(msg, dict):
             continue
-        meta = msg.get("_meta")
+        meta = msg.get("meta")
         if isinstance(meta, dict) and str(meta.get("id") or "") == message_id:
             return idx
     return None
@@ -284,7 +284,7 @@ def measure_context(
     if matched is not None:
         anchor_id = str(matched.get("anchor_message_id") or "")
         if anchor_id:
-            # 新格式：按消息 id 精确定位锚点（投影消息已剥 _meta，需查 raw_messages）。
+            # 新格式：按消息 id 精确定位锚点（投影消息已剥 meta，需查 raw_messages）。
             idx = _message_index_by_id(raw_messages, anchor_id)
             if idx is None:
                 idx = _message_index_by_id(messages, anchor_id)

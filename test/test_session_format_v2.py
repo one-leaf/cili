@@ -109,13 +109,13 @@ class TestSelfDescribingLine:
     def test_format_round_trip(self):
         content = [
             {"type": "tool_result", "tool_use_id": "tu1", "content": "ok",
-             "_meta": {"tool_name": "bash", "ask_user_completed": False,
+             "meta": {"tool_name": "bash", "ask_user_completed": False,
                        "label": "drop"}},
         ]
         msg = {
             "role": "user",
             "content": content,
-            "_meta": {
+            "meta": {
                 "id": "m_1",
                 "seq": 0,
                 "created_at": "2027-01-01 00:00:00",
@@ -132,24 +132,24 @@ class TestSelfDescribingLine:
         assert line["meta"]["after_id"] == "m_0"
         assert "cron_delivery" not in line["meta"]
         block = line["content"][0]
-        assert block["_meta"] == {"tool_name": "bash", "ask_user_completed": False}
-        assert "label" not in block["_meta"]
+        assert block["meta"] == {"tool_name": "bash", "ask_user_completed": False}
+        assert "label" not in block["meta"]
 
         restored = sf.message_from_line(line, None, 7)
-        assert restored["_meta"]["id"] == "m_1"
-        assert restored["_meta"]["seq"] == 7
-        assert restored["_meta"]["seq"] == 7
-        assert restored["_meta"]["after_id"] == "m_0"
+        assert restored["meta"]["id"] == "m_1"
+        assert restored["meta"]["seq"] == 7
+        assert restored["meta"]["seq"] == 7
+        assert restored["meta"]["after_id"] == "m_0"
         rb = restored["content"][0]
-        assert rb["_meta"]["ask_user_completed"] is False
+        assert rb["meta"]["ask_user_completed"] is False
         # 不修改入参内容
-        assert content[0]["_meta"]["label"] == "drop"
+        assert content[0]["meta"]["label"] == "drop"
 
     def test_missing_created_at_filled(self):
-        msg = {"role": "user", "content": "hi", "_meta": {"id": "m_1"}}
+        msg = {"role": "user", "content": "hi", "meta": {"id": "m_1"}}
         line = sf.format_message_line(msg, 0)
         assert line["created_at"]
-        assert msg["_meta"]["created_at"] == line["created_at"]
+        assert msg["meta"]["created_at"] == line["created_at"]
 
     def test_nested_content_blocks_without_meta_kept(self):
         msg = {
@@ -161,15 +161,95 @@ class TestSelfDescribingLine:
                     {"type": "image", "source": {"type": "path", "path": "attachments/a.png",
                                                   "media_type": "image/png"}},
                 ],
-                "_meta": {"turn_id": "t1"},
+                "meta": {"turn_id": "t1"},
             }],
-            "_meta": {"id": "m_1"},
+            "meta": {"id": "m_1"},
         }
         line = sf.format_message_line(msg, 1)
         nested = line["content"][0]["content"]
         assert nested[1]["source"]["path"] == "attachments/a.png"
         assert "id" in line
         assert line["role"] == "user"
+
+
+class TestLegacyMetaKey:
+    """旧版 `_meta` 键兼容：读时/写时归一化到 `meta`。"""
+
+    def test_message_from_line_normalizes_legacy_meta(self):
+        line = {
+            "seq": 2,
+            "id": "m2",
+            "role": "user",
+            "created_at": "2027-01-01 00:00:00",
+            "_meta": {"time_context": True},
+            "content": [
+                {"type": "tool_result", "tool_use_id": "tu1", "content": "ok",
+                 "_meta": {"tool_name": "bash", "ask_user_completed": False}},
+                {"type": "tool_result", "tool_use_id": "tu2", "content": [
+                    {"type": "text", "text": "x", "_meta": {"hidden": True}},
+                ]},
+                {"type": "tool_use", "id": "tu3", "name": "bash",
+                 "input": {"_meta": "keep"}},
+            ],
+        }
+        msg = sf.message_from_line(line, None, 2)
+        assert msg["meta"]["time_context"] is True
+        assert msg["meta"]["id"] == "m2"
+        block = msg["content"][0]
+        assert block["meta"] == {"tool_name": "bash", "ask_user_completed": False}
+        assert "_meta" not in block
+        nested = msg["content"][1]["content"][0]
+        assert nested["meta"]["hidden"] is True
+        assert "_meta" not in nested
+        # tool_use 的 input 参数不参与递归改名
+        assert msg["content"][2]["input"]["_meta"] == "keep"
+
+    def test_normalize_merges_meta_with_new_key_priority(self):
+        msg = {
+            "role": "user",
+            "content": [{
+                "type": "text", "text": "x",
+                "_meta": {"kind": "a", "turn_id": "t1"},
+                "meta": {"kind": "b"},
+            }],
+            "_meta": {"pinned": True, "scope": "old"},
+            "meta": {"scope": "new"},
+        }
+        assert sf.normalize_legacy_message_meta(msg) is True
+        assert msg["meta"] == {"pinned": True, "scope": "new"}
+        assert msg["content"][0]["meta"] == {"kind": "b", "turn_id": "t1"}
+        assert "_meta" not in msg
+        assert "_meta" not in msg["content"][0]
+        assert sf.normalize_legacy_message_meta(msg) is False
+
+    def test_format_message_line_accepts_legacy_meta(self):
+        msg = {
+            "role": "assistant",
+            "content": [{
+                "type": "tool_use", "id": "tu1", "name": "bash", "input": {},
+                "_meta": {"tool_name": "bash"},
+            }],
+            "_meta": {"id": "m1", "created_at": "2027-01-01 00:00:00"},
+        }
+        line = sf.format_message_line(msg, 3)
+        assert line["id"] == "m1"
+        assert line["created_at"] == "2027-01-01 00:00:00"
+        assert "meta" not in line  # 白名单外键（只有 id/created_at）被裁掉
+        assert line["content"][0]["meta"] == {"tool_name": "bash"}
+        assert "_meta" not in line["content"][0]
+
+    def test_extract_block_meta_and_image_carrier_accept_legacy_key(self):
+        content = [
+            {"type": "tool_result", "tool_use_id": "tu1", "content": "x",
+             "_meta": {"tool_name": "bash"}},
+            {"type": "tool_result", "tool_use_id": "tu2", "content": None,
+             "_meta": {"output_path": "tu2.json"}},
+        ]
+        assert sf.extract_block_meta(content) == {
+            "tu1": {"tool_name": "bash"},
+            "tu2": {"output_path": "tu2.json"},
+        }
+        assert sf.image_carrier_ids(content) == ["tu2"]
 
 
 class TestCheckpoints:
@@ -228,9 +308,9 @@ class TestCheckpoints:
             "kept_ids": ["m2", "m1"], "compaction": {"layer": 2},
         }
         msgs = sf.build_context_from_checkpoint(lines, ck)
-        assert [m["_meta"]["id"] for m in msgs] == ["sum1", "m2", "m1", "m5"]
+        assert [m["meta"]["id"] for m in msgs] == ["sum1", "m2", "m1", "m5"]
         assert msgs[0]["content"] == "summary"
-        assert msgs[0]["_meta"]["summary"] is True
+        assert msgs[0]["meta"]["summary"] is True
 
     def test_build_context_filters_invalidated_and_orphan_summary(self):
         lines = [
@@ -240,7 +320,7 @@ class TestCheckpoints:
             _line(3, "m3"),
         ]
         msgs = sf.build_context_from_checkpoint(lines, None, invalidated_ids=["m1"])
-        assert [m["_meta"]["id"] for m in msgs] == ["m0", "m3"]
+        assert [m["meta"]["id"] for m in msgs] == ["m0", "m3"]
 
     def test_build_context_summary_missing_falls_back(self):
         lines = [_line(0, "m0"), _line(1, "m1")]
@@ -250,7 +330,7 @@ class TestCheckpoints:
         }
         warnings: list[str] = []
         msgs = sf.build_context_from_checkpoint(lines, ck, warnings=warnings)
-        assert [m["_meta"]["id"] for m in msgs] == ["m0", "m1"]
+        assert [m["meta"]["id"] for m in msgs] == ["m0", "m1"]
         assert warnings
 
     def test_build_context_anchor_missing_falls_back(self):
@@ -262,7 +342,7 @@ class TestCheckpoints:
         }
         warnings: list[str] = []
         msgs = sf.build_context_from_checkpoint(lines, ck, warnings=warnings)
-        assert [m["_meta"]["id"] for m in msgs] == ["m0", "m1"]
+        assert [m["meta"]["id"] for m in msgs] == ["m0", "m1"]
         assert warnings
 
     def test_build_context_revert_anchor_and_clear(self):
@@ -273,18 +353,18 @@ class TestCheckpoints:
             "anchor_id": "m1",
         }
         msgs = sf.build_context_from_checkpoint(lines, revert_ck)
-        assert [m["_meta"]["id"] for m in msgs] == ["m0", "m1"]
+        assert [m["meta"]["id"] for m in msgs] == ["m0", "m1"]
         # checkpoint 之后追加的新消息按文件位置排在其后
         with_new = lines + [_line(2, "m2")]
         msgs = sf.build_context_from_checkpoint(with_new, revert_ck)
-        assert [m["_meta"]["id"] for m in msgs] == ["m0", "m1", "m2"]
+        assert [m["meta"]["id"] for m in msgs] == ["m0", "m1", "m2"]
         # clear 后文件有全新消息：anchor null 取全部现存行
         clear_ck = {
             "type": "checkpoint", "version": 1, "id": "ck_c", "generation": 1,
             "reason": "clear", "summary_id": None, "kept_ids": [], "anchor_id": None,
         }
         fresh = [_line(3, "m3")]
-        assert [m["_meta"]["id"] for m in sf.build_context_from_checkpoint(fresh, clear_ck)] == ["m3"]
+        assert [m["meta"]["id"] for m in sf.build_context_from_checkpoint(fresh, clear_ck)] == ["m3"]
 
     def test_build_context_after_id_moves_after_target(self):
         # 边界 system 事件行在文件尾，但 after_id 指向 user m0
@@ -297,7 +377,7 @@ class TestCheckpoints:
         ]
         msgs = sf.build_context_from_checkpoint(lines, None)
         # 保持文件顺序 ev1→ev2，都紧跟 m0
-        assert [m["_meta"]["id"] for m in msgs] == ["m0", "ev1", "ev2", "m1", "m2"]
+        assert [m["meta"]["id"] for m in msgs] == ["m0", "ev1", "ev2", "m1", "m2"]
 
     def test_build_context_after_id_ignores_future_missing_self(self):
         lines = [
@@ -308,7 +388,7 @@ class TestCheckpoints:
             _line(4, "ev_self", role="system", content="s", meta={"after_id": "ev_self"}),
         ]
         msgs = sf.build_context_from_checkpoint(lines, None)
-        assert [m["_meta"]["id"] for m in msgs] == [
+        assert [m["meta"]["id"] for m in msgs] == [
             "m0", "ev_future", "m1", "ev_missing", "ev_self",
         ]
 
@@ -320,7 +400,7 @@ class TestCheckpoints:
             _line(3, "ev2", role="system", content="e2", meta={"after_id": "ev1"}),
         ]
         msgs = sf.build_context_from_checkpoint(lines, None)
-        assert [m["_meta"]["id"] for m in msgs] == ["m0", "ev1", "ev2", "x"]
+        assert [m["meta"]["id"] for m in msgs] == ["m0", "ev1", "ev2", "x"]
 
     def test_build_context_after_id_target_in_summary_or_kept(self):
         lines = [
@@ -336,7 +416,7 @@ class TestCheckpoints:
         }
         msgs = sf.build_context_from_checkpoint(lines, ck)
         # 摘要行之后追加的边界事件 after_id 指向 kept 中的 m1 → 排到 m1 后
-        assert [m["_meta"]["id"] for m in msgs] == ["sum1", "m1", "ev", "new"]
+        assert [m["meta"]["id"] for m in msgs] == ["sum1", "m1", "ev", "new"]
 
 
 class TestState:
@@ -488,35 +568,35 @@ class TestReplyJson:
         messages = [
             {"role": "assistant", "content": [
                 {"type": "tool_use", "id": tid, "name": "ask_user", "input": {}},
-            ], "_meta": {"id": "a1"}},
+            ], "meta": {"id": "a1"}},
             {"role": "user", "content": [
                 {"type": "tool_result", "tool_use_id": tid, "content": "等待回答",
-                 "_meta": {"ask_user_completed": False, "kind": "question",
+                 "meta": {"ask_user_completed": False, "kind": "question",
                            "pending_approval": True}},
-            ], "_meta": {"id": "u1"}},
+            ], "meta": {"id": "u1"}},
         ]
         count = sf.apply_reply_overlay(messages, tmp_path)
         assert count == 1
         block = messages[1]["content"][0]
         assert block["content"] == "答案 42"
-        bm = block["_meta"]
+        bm = block["meta"]
         assert bm["ask_user_completed"] is True
         assert bm["outcome"] == "answered"
         assert bm["settled_at"] == "t"
         assert bm["permission_outcome"] == "expired"
         assert bm["workflow_link"] == {"workflow_id": "w1"}
         assert bm["kind"] == "question"
-        tu_meta = messages[0]["content"][0]["_meta"]
+        tu_meta = messages[0]["content"][0]["meta"]
         assert tu_meta["answered"] is True
         assert tu_meta["answered_outcome"] == "answered"
 
     def test_apply_overlay_ignores_missing_reply(self, tmp_path):
         messages = [{"role": "user", "content": [
             {"type": "tool_result", "tool_use_id": "tu_x", "content": "wait",
-             "_meta": {"ask_user_completed": False}},
-        ], "_meta": {}}]
+             "meta": {"ask_user_completed": False}},
+        ], "meta": {}}]
         assert sf.apply_reply_overlay(messages, tmp_path) == 0
-        assert messages[0]["content"][0]["_meta"]["ask_user_completed"] is False
+        assert messages[0]["content"][0]["meta"]["ask_user_completed"] is False
 
 
 class TestImageCarrierIds:
@@ -524,11 +604,11 @@ class TestImageCarrierIds:
         """旧格式含图 tool_result（output_path .json / image_refs）也要识别为图片载体。"""
         content = [
             {"type": "tool_result", "tool_use_id": "tu_json", "content": None,
-             "_meta": {"output_path": "tu_json.json"}},
+             "meta": {"output_path": "tu_json.json"}},
             {"type": "tool_result", "tool_use_id": "tu_refs", "content": None,
-             "_meta": {"image_refs": [{"path": "attachments/a.png"}]}},
+             "meta": {"image_refs": [{"path": "attachments/a.png"}]}},
             {"type": "tool_result", "tool_use_id": "tu_plain", "content": "text",
-             "_meta": {"output_path": "x.txt"}},
+             "meta": {"output_path": "x.txt"}},
         ]
         assert sf.image_carrier_ids(content) == ["tu_json", "tu_refs"]
 

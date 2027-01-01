@@ -65,7 +65,7 @@ def test_cron_session_hides_ask_user(config, tmp_path):
 
     result = runner._execute_tool("ask_user", {"questions": QUESTIONS}, "tu_1")
     assert result["is_error"] is True
-    assert result.get("_meta", {}).get("conclusion") is None
+    assert result.get("meta", {}).get("conclusion") is None
 
 
 def test_web_session_keeps_ask_user(config, tmp_path):
@@ -77,7 +77,7 @@ def test_web_session_keeps_ask_user(config, tmp_path):
 
     result = runner._execute_tool("ask_user", {"questions": QUESTIONS}, "tu_2")
     assert not result.get("is_error")
-    assert result["_meta"]["conclusion"].kind == "ask_user"
+    assert result["meta"]["conclusion"].kind == "ask_user"
 
 
 def test_attach_session_refreshes_ask_user_visibility(config, tmp_path):
@@ -121,7 +121,7 @@ def test_cron_approval_card_synthesis_still_works(config, tmp_path):
     tool_use = runner.session.messages[-2]["content"][0]
     assert tool_use["type"] == "tool_use" and tool_use["name"] == "ask_user"
     result = runner.session.messages[-1]["content"][0]
-    assert result["_meta"]["kind"] == "approval"
+    assert result["meta"]["kind"] == "approval"
     assert find_pending_approval(runner.session, max_messages=None) is not None
 
 

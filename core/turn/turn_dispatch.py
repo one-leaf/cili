@@ -55,7 +55,7 @@ class PreparedTurn:
     user_input: Any = None                      # mode == "run" 时的入参
     pending_ask_user_id: str | None = None      # mode == "resume"/"aborted" 时的占位 tool_use_id
     answer: str | None = None                   # mode == "resume" 时注入的答案
-    # mode == "run" 时随 user 消息写入的 _meta（队列合并批次审计：queued_ids 等）
+    # mode == "run" 时随 user 消息写入的 meta（队列合并批次审计：queued_ids 等）
     meta: dict | None = None
     # mode == "run" 时紧随真实用户消息落盘的附件消息（各自独立 user 消息）
     extra_messages: list[dict] | None = None
@@ -284,7 +284,7 @@ def persist_turn_error(runner: SessionRunner, exc: BaseException | str) -> None:
             for msg in reversed(getattr(sm, "messages", None) or []):
                 if not isinstance(msg, dict):
                     break
-                meta = msg.get("_meta") or {}
+                meta = msg.get("meta") or {}
                 if meta.get("file_card") or meta.get("delivery_notice"):
                     continue
                 if meta.get("error_notice") and msg.get("content") == content:

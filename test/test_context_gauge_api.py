@@ -129,9 +129,9 @@ class TestFallbackPath:
                 ],
             },
             # 压缩失效消息不计入
-            {"role": "user", "content": "失效的历史", "_meta": {"valid": False}},
+            {"role": "user", "content": "失效的历史", "meta": {"valid": False}},
             # 仅 UI 展示的卡片不计入
-            {"role": "assistant", "content": "文件卡片", "_meta": {"file_card": True}},
+            {"role": "assistant", "content": "文件卡片", "meta": {"file_card": True}},
         ]
 
     def test_fallback_path_image_key_expands_session_relative(self, monkeypatch, tmp_path):
@@ -400,7 +400,7 @@ class TestUnifiedContextBudget:
         cfg = _config()
         messages = [
             {"role": "user", "content": "hi"},
-            {"role": "assistant", "content": "ok", "_meta": {"context_usage": {
+            {"role": "assistant", "content": "ok", "meta": {"context_usage": {
                 "version": 1, "epoch": 0, "total": 6000, "fingerprint": "fp",
             }}},
             {"role": "user", "content": "补充内容" * 20},
@@ -506,7 +506,7 @@ class TestUnifiedContextBudget:
         cfg = _config()
         messages = [
             {"role": "user", "content": "hi"},
-            {"role": "assistant", "content": "ok", "_meta": {"context_usage": {
+            {"role": "assistant", "content": "ok", "meta": {"context_usage": {
                 "version": 1, "epoch": 0, "total": 6000, "fingerprint": "fp",
             }}},
         ]

@@ -24,7 +24,7 @@ def _runner(sid, master="master-1"):
 
 # 简化的 add_message：直接往 messages 里塞，避免依赖真实 SessionRunner
 def _add(self, role, content, meta=None):
-    self.messages.append({"role": role, "content": content, "_meta": meta or {}})
+    self.messages.append({"role": role, "content": content, "meta": meta or {}})
 
 
 @pytest.fixture
@@ -55,7 +55,7 @@ def test_untrusted_message_wrapped(mailbox):
     _drain(runner)
     assert len(runner.messages) == 1
     msg = runner.messages[0]
-    assert msg["_meta"]["background_notification"] is True
+    assert msg["meta"]["background_notification"] is True
     assert UNTRUSTED_DATA_BEGIN in msg["content"]
 
 

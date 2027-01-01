@@ -3,7 +3,7 @@
 每次 ``agent/pre-step`` 对交互式 master（非 cron）计数一次：第 1 次注入一条
 仅含时间读数的 user ``<system-reminder>``（时间锚），之后每 N 次（默认 50，
 ``SystemConfig.turn_checkpoint_every_steps``）注入一条合并消息：时间读数 +
-精简 todo 清单 + 条件式对账建议。检查点消息仍带 ``_meta.time_context``，
+精简 todo 清单 + 条件式对账建议。检查点消息仍带 ``meta.time_context``，
 与时间读数共用同一套过滤。
 """
 
@@ -116,14 +116,14 @@ def _turn_boundary_index(messages: list[dict]) -> int | None:
             continue
         if not is_message_in_context(msg):
             continue
-        meta = msg.get("_meta") or {}
+        meta = msg.get("meta") or {}
         if is_real_user_input(msg) or meta.get("pinned"):
             boundary = i
     return boundary
 
 
 def _created_epoch(msg: dict) -> float | None:
-    meta = msg.get("_meta") or {}
+    meta = msg.get("meta") or {}
     created = meta.get("created_at")
     if not created:
         return None

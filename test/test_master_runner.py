@@ -201,14 +201,14 @@ class TestPadDanglingToolResults:
         return {
             "role": "assistant",
             "content": [{"type": "tool_use", "id": tool_use_id, "name": "bash", "input": {}}],
-            "_meta": {"id": meta_id},
+            "meta": {"id": meta_id},
         }
 
     def _user_tool_result(self, tool_use_id, meta_id):
         return {
             "role": "user",
             "content": [{"type": "tool_result", "tool_use_id": tool_use_id, "content": "ok"}],
-            "_meta": {"id": meta_id},
+            "meta": {"id": meta_id},
         }
 
     def test_pads_dangling_tool_use(self, runner):
@@ -218,7 +218,7 @@ class TestPadDanglingToolResults:
             self._assistant_tool_use("tu1", "a1"),
             self._user_tool_result("tu1", "u1"),
             self._assistant_tool_use("tu2", "a2"),
-            {"role": "user", "content": "继续", "_meta": {"id": "u2"}},
+            {"role": "user", "content": "继续", "meta": {"id": "u2"}},
         ])
 
         runner._pad_dangling_tool_results()
@@ -258,7 +258,7 @@ class TestPadDanglingToolResults:
     def test_invalid_messages_skipped(self, runner):
         """标记 valid=False 的消息不参与配对检查"""
         dangling = self._assistant_tool_use("tu1", "a1")
-        dangling["_meta"]["valid"] = False
+        dangling["meta"]["valid"] = False
         runner.messages.clear()
         runner.messages.extend([dangling])
 
@@ -309,12 +309,12 @@ class TestAttachmentOnlyTurn:
         runner._run_interactive("", extra_messages=[{
             "role": "user",
             "content": [{"type": "text", "text": "<ide_opened_file>a.py</ide_opened_file>"}],
-            "_meta": {"attachment": {"path": "a.py"}, "separate": True},
+            "meta": {"attachment": {"path": "a.py"}, "separate": True},
         }])
 
         users = [m for m in runner.messages if m.get("role") == "user"]
         assert len(users) == 1
-        assert users[0]["_meta"]["attachment"]["path"] == "a.py"
+        assert users[0]["meta"]["attachment"]["path"] == "a.py"
 
 
 class TestOldSessionCompactionOrder:
@@ -331,10 +331,10 @@ class TestOldSessionCompactionOrder:
 
         pure = runner._get_messages_with_header()
         assert all(
-            not (m.get("_meta") or {}).get("dynamic_context") for m in pure
+            not (m.get("meta") or {}).get("dynamic_context") for m in pure
         )
         assert pure[0]["content"] == [{"type": "text", "text": "旧会话首条"}]
-        assert "injected_blocks" not in pure[0]["_meta"]
+        assert "injected_blocks" not in pure[0]["meta"]
 
         runner._build_user_layer_blocks = lambda: [
             {"kind": "project_instructions", "text": "<system-reminder>规则</system-reminder>"}

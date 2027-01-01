@@ -141,7 +141,7 @@ def pending_count(session_key: str) -> int:
 def build_delivery_notice(
     delivered: list[str], skipped: list[str], reason: str = ""
 ) -> tuple[str, dict]:
-    """构造交付回执（消息内容 + ``_meta``）。
+    """构造交付回执（消息内容 + ``meta``）。
 
     交付层受配额约束时可能发不完（QQ 被动回复、微信 token 预算），回执把
     「实际发了哪些 / 哪些没发」落进会话——用户在 Web 里回看这条会话时也看得见。

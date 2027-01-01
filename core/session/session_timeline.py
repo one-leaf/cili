@@ -157,7 +157,7 @@ def build_timeline(session_dir: Path | str) -> dict[str, Any]:
         if not isinstance(seq, int):
             seq = -1
         msg = message_from_line(line, None, seq)
-        msg_meta = msg.get("_meta") or {}
+        msg_meta = msg.get("meta") or {}
         content = msg.get("content")
         ts = str(msg_meta.get("created_at") or line.get("created_at") or "")
 

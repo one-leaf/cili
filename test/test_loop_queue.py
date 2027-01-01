@@ -55,13 +55,13 @@ class TestQueueDeliveryBoundaries:
         user_msgs = [
             m for m in runner.messages
             if m["role"] == "user"
-            and not (m.get("_meta") or {}).get("attachment")
-            and not (m.get("_meta") or {}).get("time_context")
+            and not (m.get("meta") or {}).get("attachment")
+            and not (m.get("meta") or {}).get("time_context")
         ]
         assert [real_user_text(m) for m in user_msgs] == ["开始", "排队一\n\n排队二"]
         merged = user_msgs[-1]
-        assert merged["_meta"]["merged_count"] == 2
-        assert len(merged["_meta"]["queued_ids"]) == 2
+        assert merged["meta"]["merged_count"] == 2
+        assert len(merged["meta"]["queued_ids"]) == 2
         assert len(calls) == 1
 
     def test_natural_stop_delivers_and_continues(self, runner):
@@ -86,7 +86,7 @@ class TestQueueDeliveryBoundaries:
             (m["role"], real_user_text(m) if m["role"] == "user" else m["content"])
             for m in runner.messages
             if m["role"] != "system"
-            and not (m.get("_meta") or {}).get("time_context")
+            and not (m.get("meta") or {}).get("time_context")
         ]
         assert roles_contents == [
             ("user", "开始"),
@@ -109,7 +109,7 @@ class TestQueueDeliveryBoundaries:
         assert [
             m["role"] for m in runner.messages
             if m["role"] != "system"
-            and not (m.get("_meta") or {}).get("time_context")
+            and not (m.get("meta") or {}).get("time_context")
         ] == ["user", "assistant"]
 
     def test_on_user_message_sink_gets_batch_payload(self, runner):

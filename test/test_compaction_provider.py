@@ -38,7 +38,7 @@ def _runner(messages, *, client=None, model=None, session=None):
         _find_split_by_user_messages=lambda msgs, keep: 2,
         get_valid_messages=lambda strip_meta=False: [m for m in messages],
         insert_message=lambda idx, role, content, meta: messages.insert(
-            idx, {"role": role, "content": content, "_meta": meta}
+            idx, {"role": role, "content": content, "meta": meta}
         ),
         _invalidate_message_cache=lambda: None,
         _build_system_prompt=lambda: ["sys"],
@@ -148,10 +148,10 @@ def test_kind_constant_matches_executor():
 def test_request_view_prefix_drops_previous_turn_scoped_messages():
     """旧区间前缀按主请求同口径投影：上一回合 scope:"turn" 合成消息不进摘要。"""
     messages = [
-        {"role": "user", "content": "q1", "_meta": {}},
-        {"role": "system", "content": "[budget] warn", "_meta": {"scope": "turn"}},
+        {"role": "user", "content": "q1", "meta": {}},
+        {"role": "system", "content": "[budget] warn", "meta": {"scope": "turn"}},
         {"role": "assistant", "content": "a1"},
-        {"role": "user", "content": "q2", "_meta": {}},
+        {"role": "user", "content": "q2", "meta": {}},
         {"role": "assistant", "content": "a2"},
     ]
     prefix = compaction._request_view_prefix(messages, 5)
@@ -178,13 +178,13 @@ def test_compact_marks_old_invalid_and_prepends_summary():
         runner, executor, keep_user_messages=1, keep_tokens=0,
     )
 
-    assert messages[0]["_meta"]["summary"] is True
+    assert messages[0]["meta"]["summary"] is True
     assert isinstance(messages[0]["content"], str)
     assert messages[0]["content"].startswith("[Previous conversation summary]")
     assert "摘要" in messages[0]["content"]
     # 旧区间被标记失效，tail 保留
-    assert messages[1]["_meta"]["valid"] is False
-    assert messages[-1].get("_meta", {}).get("valid") is not False
+    assert messages[1]["meta"]["valid"] is False
+    assert messages[-1].get("meta", {}).get("valid") is not False
 
 
 def test_compact_aborts_on_summary_failure():
@@ -201,7 +201,7 @@ def test_compact_aborts_on_summary_failure():
         runner, executor, keep_user_messages=1, keep_tokens=0,
     )
     assert before == after
-    assert all(m.get("_meta", {}).get("valid") is not False for m in messages)
+    assert all(m.get("meta", {}).get("valid") is not False for m in messages)
 
 
 def test_compact_aborts_when_summary_not_smaller():
@@ -251,7 +251,7 @@ def test_compact_not_fooled_by_cjk_byte_measure():
     first = messages[0]
     assert isinstance(first.get("content"), str)
     assert first["content"].startswith("[Previous conversation summary]")
-    assert first["_meta"].get("summary") is True
+    assert first["meta"].get("summary") is True
 
 
 def test_compact_passes_only_old_region_snapshot():
@@ -578,7 +578,7 @@ def test_summary_output_budget_none_when_window_unknown():
 
 def _valid_projection(messages):
     return lambda **kw: [
-        m for m in messages if (m.get("_meta") or {}).get("valid") is not False
+        m for m in messages if (m.get("meta") or {}).get("valid") is not False
     ]
 
 
@@ -617,13 +617,13 @@ def test_compact_retries_with_halved_old_region_on_length_stop():
     assert [m["content"] for m in calls[0]] == [long1, long2, long3, long4]
     assert [m["content"] for m in calls[1]] == [long1, long2]
     assert after < before
-    assert messages[0]["_meta"]["summary"] is True
+    assert messages[0]["meta"]["summary"] is True
     # 摘要之前的旧区间按减半后的切分失效
-    assert messages[1]["_meta"]["valid"] is False
-    assert messages[2]["_meta"]["valid"] is False
+    assert messages[1]["meta"]["valid"] is False
+    assert messages[2]["meta"]["valid"] is False
     assert messages[3]["content"] == long3
-    assert messages[3].get("_meta", {}).get("valid") is not False
-    assert messages[-1].get("_meta", {}).get("valid") is not False
+    assert messages[3].get("meta", {}).get("valid") is not False
+    assert messages[-1].get("meta", {}).get("valid") is not False
 
 
 def test_compact_retry_split_aligns_to_tool_round():
@@ -724,7 +724,7 @@ def _oversized_tool_round():
 
 def test_compact_skips_when_old_range_only_summary():
     messages = [
-        {"role": "user", "content": "旧摘要", "_meta": {"summary": True}},
+        {"role": "user", "content": "旧摘要", "meta": {"summary": True}},
         {"role": "assistant", "content": "回答"},
         {"role": "user", "content": "tail"},
     ]
@@ -738,14 +738,14 @@ def test_compact_skips_when_old_range_only_summary():
     )
     assert calls == []
     assert before == after
-    assert messages[0]["_meta"].get("summary") is True
+    assert messages[0]["meta"].get("summary") is True
     assert messages[0]["content"] == "旧摘要"
 
 
 def test_compact_round_up_past_oversized_tool_round():
     assistant, results = _oversized_tool_round()
     messages = [
-        {"role": "user", "content": "旧摘要", "_meta": {"summary": True}},
+        {"role": "user", "content": "旧摘要", "meta": {"summary": True}},
         assistant,
         *results,
         {"role": "assistant", "content": "读完文件，继续"},
@@ -766,13 +766,13 @@ def test_compact_round_up_past_oversized_tool_round():
     assert len(snapshots) == 1
     snap = snapshots[0]
     assert len(snap) == 1 + 1 + len(results)
-    assert snap[0].get("_meta", {}).get("summary") is True
+    assert snap[0].get("meta", {}).get("summary") is True
     assert snap[1]["role"] == "assistant" and snap[1]["content"][0]["type"] == "tool_use"
     assert sum(
         1 for m in snap if m["role"] == "user" and isinstance(m["content"], list)
     ) == len(results)
     assert all(m["content"] != "读完文件，继续" for m in snap)
-    assert messages[0]["_meta"].get("summary") is True
+    assert messages[0]["meta"].get("summary") is True
     assert messages[0]["content"].startswith("[Previous conversation summary]")
     assert after < before
 
@@ -781,7 +781,7 @@ def test_compact_round_up_covers_tail_tool_round():
     """旧区间只剩摘要、尾部整个是工具轮时，全量摘要该轮以解除压力（不再跳过空转）。"""
     assistant, results = _oversized_tool_round()
     messages = [
-        {"role": "user", "content": "旧摘要", "_meta": {"summary": True}},
+        {"role": "user", "content": "旧摘要", "meta": {"summary": True}},
         assistant,
         *results,
     ]
@@ -795,7 +795,7 @@ def test_compact_round_up_covers_tail_tool_round():
     before, after = compaction.perform_full_compact(runner, executor, keep_user_messages=1)
     assert len(snapshots) == 1
     assert len(snapshots[0]) == 1 + 1 + len(results)
-    assert messages[0]["_meta"].get("summary") is True
+    assert messages[0]["meta"].get("summary") is True
     assert messages[0]["content"].startswith("[Previous conversation summary]")
     assert after < before
 
@@ -803,7 +803,7 @@ def test_compact_round_up_covers_tail_tool_round():
 def test_compact_round_up_does_not_swallow_real_user_after_tool_result():
     """tool_result 紧跟真实 user 时，切分只前移过工具轮，不能把真实 user 吞进旧区间。"""
     messages = [
-        {"role": "user", "content": "旧摘要", "_meta": {"summary": True}},
+        {"role": "user", "content": "旧摘要", "meta": {"summary": True}},
         {"role": "assistant", "content": [
             {"type": "tool_use", "id": "t1", "name": "read", "input": {}},
         ]},
@@ -826,15 +826,15 @@ def test_compact_round_up_does_not_swallow_real_user_after_tool_result():
     snap_texts = [str(m.get("content")) for m in snapshots[0]]
     assert all("真实提问" not in text for text in snap_texts)
     kept = {m.get("content"): m for m in messages if isinstance(m.get("content"), str)}
-    assert kept["真实提问"].get("_meta", {}).get("valid") is not False
-    assert kept["回答"].get("_meta", {}).get("valid") is not False
+    assert kept["真实提问"].get("meta", {}).get("valid") is not False
+    assert kept["回答"].get("meta", {}).get("valid") is not False
 
 
 def test_compact_round_up_skips_system_event_before_tool_round():
     """摘要 + system 事件 + 工具轮：system 事件不算实质内容，切分照样前移过工具轮。"""
     messages = [
-        {"role": "user", "content": "旧摘要", "_meta": {"summary": True}},
-        {"role": "system", "content": "上下文已用 80%", "_meta": {"context_warning": True}},
+        {"role": "user", "content": "旧摘要", "meta": {"summary": True}},
+        {"role": "system", "content": "上下文已用 80%", "meta": {"context_warning": True}},
         {"role": "assistant", "content": [
             {"type": "tool_use", "id": "t1", "name": "read", "input": {}},
         ]},
@@ -854,13 +854,13 @@ def test_compact_round_up_skips_system_event_before_tool_round():
     compaction.perform_full_compact(runner, executor, keep_user_messages=1)
     assert len(snapshots) == 1
     assert [m["role"] for m in snapshots[0]] == ["user", "system", "assistant", "user"]
-    assert snapshots[0][0].get("_meta", {}).get("summary") is True
+    assert snapshots[0][0].get("meta", {}).get("summary") is True
     assert all(m.get("content") != "读完文件，继续" for m in snapshots[0])
 
 
 def test_compact_retry_skips_collapse_to_summary_only():
     messages = [
-        {"role": "user", "content": "旧摘要", "_meta": {"summary": True}},
+        {"role": "user", "content": "旧摘要", "meta": {"summary": True}},
         {"role": "assistant", "content": "回答" * 100},
         {"role": "user", "content": "tail"},
     ]
@@ -915,7 +915,7 @@ def test_compact_checkpoint_failure_does_not_break_compaction():
         runner, executor, keep_user_messages=1, keep_tokens=0,
     )
     assert after < before
-    assert messages[0]["_meta"]["summary"] is True
+    assert messages[0]["meta"]["summary"] is True
 
 
 def test_compact_passes_budget_to_summarize():

@@ -399,12 +399,12 @@ def ensure_user_image_meta(
     """补齐用户图片 block 的 id、turn_id、path，并把内联数据归一化。
 
     关键点：``source.data`` 必须替换为归一化后的 base64（≤4096px / 编码目标 2MiB），
-    否则原始照片/截图会原样发给服务端导致 400。归一化只做一次（``_meta.normalized``）。
+    否则原始照片/截图会原样发给服务端导致 400。归一化只做一次（``meta.normalized``）。
     ``path`` 缺失时把归一化结果写入 ``{cwd}/uploads``。
     """
     if not isinstance(block, dict) or block.get("type") != "image":
         return block
-    meta = block.setdefault("_meta", {})
+    meta = block.setdefault("meta", {})
     if not block.get("id"):
         block["id"] = f"img_{secrets.token_hex(4)}"
     if turn_id:

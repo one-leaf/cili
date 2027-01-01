@@ -102,7 +102,7 @@ class TestLoopHookSequence:
         with patch.object(runner.turn_context, "call_llm", side_effect=seq), \
              patch("core.session_runner_runtime.tool_batch.execute_tool_calls",
                    return_value=[{"type": "tool_result", "tool_use_id": "toolu_1",
-                                  "content": "ok", "_meta": {}}]):
+                                  "content": "ok", "meta": {}}]):
             runner.run("执行")
         assert "step/end" in seen
         # 普通工具批不结束回合；只有第二轮无工具调用的收口发一次

@@ -208,7 +208,7 @@
                 return `<img src="data:${src.media_type || 'image/png'};base64,${src.data || ''}" alt="图片" style="max-width:100%;border-radius:4px;margin:4px 0;">`;
             }
             // 历史视图只下发路径（base64 不下发）：走工作区文件接口
-            const rel = block._meta && block._meta.path;
+            const rel = block.meta && block.meta.path;
             if (src.type === 'path' && rel && workspaceUuid) {
                 const encoded = String(rel).replace(/\\/g, '/').split('/').map(encodeURIComponent).join('/');
                 return `<img src="/api/workspaces/${encodeURIComponent(workspaceUuid)}/files/${encoded}" alt="图片" style="max-width:100%;border-radius:4px;margin:4px 0;">`;
@@ -254,7 +254,7 @@
         }
 
         function buildDisplayMessages(messages) {
-            // 与 chat.js 渲染逻辑对齐：每个气泡对应一个消息 _meta.id，
+            // 与 chat.js 渲染逻辑对齐：每个气泡对应一个消息 meta.id，
             // 包括用户文本、助手文本、工具调用、工具结果、thinking 等
             const display = [];
             // 只有 spawn 的结果是子代理引用；status/stop/list 回执也带 exec_id，
@@ -272,7 +272,7 @@
             }
             for (const msg of messages) {
                 if (msg.role === 'system') continue;
-                const msgId = msg._meta?.id;  // 消息唯一 ID，用于分享过滤
+                const msgId = msg.meta?.id;  // 消息唯一 ID，用于分享过滤
                 const content = msg.content;
 
                 if (msg.role === 'user') {
@@ -293,7 +293,7 @@
                         }
                         // 每个 tool_result → 一个气泡（与 chat.js 对齐）
                         for (const block of toolResults) {
-                            const meta = block._meta || {};
+                            const meta = block.meta || {};
                             if (meta.exec_id && spawnCalls.has(block.tool_use_id)) continue;  // spawn 结果由子代理卡代表
                             const pendingPlaceholder = meta.ask_user_completed !== undefined
                                 ? meta.ask_user_completed === false
@@ -328,7 +328,7 @@
                             const inputStr = typeof block.input === 'string' ? block.input : JSON.stringify(block.input, null, 2);
                             const title = ToolDisplay.titleText(ToolDisplay.call(block.name || 'unknown', block.input));
                             // ask_user 未回答时不渲染
-                            if (block.name === 'ask_user' && (!block._meta || !block._meta.answered)) continue;
+                            if (block.name === 'ask_user' && (!block.meta || !block.meta.answered)) continue;
                             display.push({ role: 'assistant', type: 'tool-call', text: inputStr, title, timestamp: msg.timestamp, msgId });
                         }
                     }

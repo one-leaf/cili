@@ -85,7 +85,7 @@ class TestSessionManagement:
         assert session.get_message_count() == 0
 
     def test_valid_messages_filter(self, test_workspace):
-        """测试有效消息过滤（消息级别 _meta.valid=False）"""
+        """测试有效消息过滤（消息级别 meta.valid=False）"""
         sessions_dir = Path(test_workspace) / ".sessions_filter"
         session = SessionStore.create_new_session(sessions_dir, "Filter Test")
 
@@ -187,8 +187,8 @@ class TestCacheInvalidation:
         assert sm.get_valid_messages()
         assert sm._messages_dirty is False
 
-        # 模拟压缩原地改 _meta.valid（不经过 add_message）
-        sm.messages[0]["_meta"] = {"valid": False}
+        # 模拟压缩原地改 meta.valid（不经过 add_message）
+        sm.messages[0]["meta"] = {"valid": False}
         # 缓存未失效 → 仍返回旧快照
         assert len(sm.get_valid_messages()) == 2
 
@@ -281,7 +281,7 @@ class TestPreviewFromMessages:
         msgs = [
             {"role": "user", "content": "真正的输入"},
             {"role": "user", "content": "[子 Runner 完成通知] exec_id=x, status=completed",
-             "_meta": {"background_notification": True}},
+             "meta": {"background_notification": True}},
         ]
         assert preview_from_messages(msgs) == "真正的输入"
 
@@ -291,7 +291,7 @@ class TestPreviewFromMessages:
         msgs = [
             {"role": "user", "content": "查看日志"},
             {"role": "user", "content": "## ⚠️ 操作重复警告 ...",
-             "_meta": {"loop_warning": True}},
+             "meta": {"loop_warning": True}},
         ]
         assert preview_from_messages(msgs) == "查看日志"
 
@@ -299,7 +299,7 @@ class TestPreviewFromMessages:
         """只有通知消息时没有可用预览，返回空串（展示名回退会话名）。"""
         from core.session.session import preview_from_messages
         msgs = [{"role": "user", "content": "[子 Runner 完成通知] x",
-                 "_meta": {"background_notification": True}}]
+                 "meta": {"background_notification": True}}]
         assert preview_from_messages(msgs) == ""
 
     def test_block_content_takes_first_text(self):
@@ -308,7 +308,7 @@ class TestPreviewFromMessages:
         msgs = [{"role": "user", "content": [
             {"type": "text", "text": "帮我看下", "_valid": True},
             {"type": "text", "text": "[Attachment] `uploads/a.png` (image)",
-             "_meta": {"attachment": {"path": "uploads/a.png"}}},
+             "meta": {"attachment": {"path": "uploads/a.png"}}},
         ]}]
         assert preview_from_messages(msgs) == "帮我看下"
 
@@ -316,8 +316,8 @@ class TestPreviewFromMessages:
         from core.session.session import preview_from_messages
         msgs = [
             {"role": "user", "content": "早先输入"},
-            {"role": "user", "content": "摘要文本", "_meta": {"summary": True}},
-            {"role": "user", "content": "错误提示", "_meta": {"error_notice": True}},
+            {"role": "user", "content": "摘要文本", "meta": {"summary": True}},
+            {"role": "user", "content": "错误提示", "meta": {"error_notice": True}},
         ]
         assert preview_from_messages(msgs) == "早先输入"
 
@@ -334,7 +334,7 @@ class TestRealUserText:
                 {"type": "text", "text": "<project_instructions>规则</project_instructions>"},
                 {"type": "text", "text": "帮我重构登录"},
             ],
-            "_meta": {"injected_blocks": [0, 1], "real_input_block": 2},
+            "meta": {"injected_blocks": [0, 1], "real_input_block": 2},
         }
         assert real_user_text(msg) == "帮我重构登录"
 
@@ -347,13 +347,13 @@ class TestRealUserText:
                 {"type": "text", "text": "真实输入"},
                 {"type": "text", "text": "<ide_opened_file>a.py</ide_opened_file>"},
             ],
-            "_meta": {"user_layer_blocks": [0]},
+            "meta": {"user_layer_blocks": [0]},
         }
         assert real_user_text(msg) == "真实输入"
 
     def test_summary_message_returns_empty(self):
         from core.media.text_extract import real_user_text
-        msg = {"role": "user", "content": "摘要", "_meta": {"summary": True}}
+        msg = {"role": "user", "content": "摘要", "meta": {"summary": True}}
         assert real_user_text(msg) == ""
 
     def test_join_all_concatenates_text_blocks(self):
@@ -379,7 +379,7 @@ class TestRealUserText:
                 {"type": "text", "text": "第一段"},
                 {"type": "text", "text": "第二段"},
             ],
-            "_meta": {"injected_blocks": [0]},
+            "meta": {"injected_blocks": [0]},
         }
         assert real_user_text(msg, join_all=True) == "第一段\n第二段"
 
@@ -391,7 +391,7 @@ class TestRealUserText:
                 {"type": "text", "text": "记忆 baseline"},
                 {"type": "text", "text": "帮我重构登录"},
             ],
-            "_meta": {"injected_blocks": [0], "real_input_block": 1},
+            "meta": {"injected_blocks": [0], "real_input_block": 1},
         }]
         assert preview_from_messages(msgs) == "帮我重构登录"
 
@@ -400,7 +400,7 @@ class TestRealUserText:
         msg = {
             "role": "user",
             "content": [{"type": "text", "text": "hi"}],
-            "_meta": {
+            "meta": {
                 "id": "m1", "injected_blocks": [0], "real_input_block": 1,
                 "attachment": {"path": "a.txt"}, "separate": True,
             },
@@ -416,7 +416,7 @@ class TestRealUserText:
         msg = {
             "role": "user",
             "content": [{"type": "text", "text": "hi"}],
-            "_meta": {"id": "m1", "real_input_block": 0, "summary_block": 0},
+            "meta": {"id": "m1", "real_input_block": 0, "summary_block": 0},
         }
         line = _jsonl_line(msg, 1)
         assert line["meta"]["real_input_block"] == 0
@@ -475,7 +475,7 @@ def test_empty_injected_blocks_not_written(tmp_path):
     session.save()
 
     loaded = SessionStore.load_session(session.session_id, sessions_dir)
-    meta = loaded.messages[0]["_meta"]
+    meta = loaded.messages[0]["meta"]
     assert "injected_blocks" not in meta
     assert "real_input_block" not in meta
 

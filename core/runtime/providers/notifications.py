@@ -5,7 +5,7 @@
 - ``turn/start``：回合开始前排空（用户发新消息时后台子代理已完成的通知）
 - ``agent/pre-step``：循环每轮顶部排空（运行中到达的消息）
 
-注入为 user 消息并标记 ``_meta.background_notification=True``：LLM 可见，
+注入为 user 消息并标记 ``meta.background_notification=True``：LLM 可见，
 前端跳过渲染（``renderMessages`` 检查该标记）。
 """
 

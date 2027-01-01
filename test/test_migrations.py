@@ -45,7 +45,7 @@ def test_migrate_placeholder_meta_rewrites_session(tmp_path):
         {"role": "user", "content": "hi"},
         {"role": "user", "content": [{
             "type": "tool_result", "tool_use_id": "t1", "content": "Waiting...",
-            "_meta": {"completed": False, "tool_name": "ask_user"},
+            "meta": {"completed": False, "tool_name": "ask_user"},
         }]},
     ]
     jsonl = session_dir / "messages.jsonl"
@@ -53,7 +53,7 @@ def test_migrate_placeholder_meta_rewrites_session(tmp_path):
         "\n".join(json.dumps(r, ensure_ascii=False) for r in records) + "\n",
         encoding="utf-8",
     )
-    # block 级 _meta 的真实落点：index.json commits[].blocks
+    # block 级 meta 的真实落点：index.json commits[].blocks
     index = session_dir / "index.json"
     index.write_text(json.dumps({
         "schema_version": 2, "next_seq": 3,
@@ -70,7 +70,7 @@ def test_migrate_placeholder_meta_rewrites_session(tmp_path):
     changed = migrate_placeholder_meta(workspaces_json, lambda uuid: workspace)
     assert changed == 2  # messages.jsonl + index.json 各重写一次
     lines = [json.loads(x) for x in jsonl.read_text(encoding="utf-8").splitlines()]
-    meta = lines[1]["content"][0]["_meta"]
+    meta = lines[1]["content"][0]["meta"]
     assert meta["ask_user_completed"] is False
     assert meta["completed"] is False  # 旧键保留，双读兼容
 
@@ -161,19 +161,19 @@ def test_meta_completed_strips_misapplied_placeholder_key(tmp_path):
 
 
 def test_meta_completed_reaches_messages_jsonl(tmp_path):
-    """messages.jsonl 也扫：块级 _meta 两处都有。"""
+    """messages.jsonl 也扫：块级 meta 两处都有。"""
     from core.migrations.steps import migrate_session_meta_completed
 
     workspaces_json, session_dir = _write_session(
         tmp_path, {}, jsonl_blocks=[{
             "type": "tool_result", "tool_use_id": "t1",
-            "_meta": {"tool_name": "ask_user", "completed": False},
+            "meta": {"tool_name": "ask_user", "completed": False},
         }],
     )
     migrate_session_meta_completed(workspaces_json, lambda uuid: session_dir.parent.parent)
 
     line = json.loads((session_dir / "messages.jsonl").read_text(encoding="utf-8").splitlines()[0])
-    meta = line["content"][0]["_meta"]
+    meta = line["content"][0]["meta"]
     assert meta["ask_user_completed"] is False
     assert "completed" not in meta
 
@@ -188,6 +188,61 @@ def test_meta_completed_is_idempotent(tmp_path):
     get_dir = lambda uuid: session_dir.parent.parent  # noqa: E731
     assert migrate_session_meta_completed(workspaces_json, get_dir) == 1  # 只有 index.json
     assert migrate_session_meta_completed(workspaces_json, get_dir) == 0
+
+
+def test_migrate_session_meta_key_rewrites_legacy_key(tmp_path):
+    from core.migrations.steps import migrate_session_meta_key
+
+    workspace = tmp_path / "ws"
+    session_dir = workspace / "sessions" / "abc12345"
+    session_dir.mkdir(parents=True)
+    records = [
+        {"seq": 0, "id": "m0", "role": "user", "content": "hi",
+         "_meta": {"time_context": True}},
+        {"seq": 1, "id": "m1", "role": "user", "content": [{
+            "type": "tool_result", "tool_use_id": "t1", "content": "ok",
+            "_meta": {"tool_name": "bash", "ask_user_completed": False},
+        }]},
+        {"seq": 2, "id": "m2", "role": "assistant", "content": [{
+            "type": "tool_use", "id": "t2", "name": "bash",
+            "input": {"_meta": "keep"},
+        }]},
+    ]
+    jsonl = session_dir / "messages.jsonl"
+    jsonl.write_text(
+        "\n".join(json.dumps(r, ensure_ascii=False) for r in records) + "\n",
+        encoding="utf-8",
+    )
+    workspaces_json = tmp_path / "workspaces.json"
+    workspaces_json.write_text(json.dumps([{"uuid": "w1"}]), encoding="utf-8")
+    exec_dir = session_dir / "exec_abc12345"
+    exec_dir.mkdir()
+    (exec_dir / "messages.jsonl").write_text(
+        json.dumps({"seq": 0, "id": "e0", "role": "user", "content": [{
+            "type": "tool_result", "tool_use_id": "t3", "content": "ok",
+            "_meta": {"tool_name": "read"},
+        }]}) + "\n",
+        encoding="utf-8",
+    )
+    get_dir = lambda uuid: workspace  # noqa: E731
+
+    assert migrate_session_meta_key(workspaces_json, get_dir) == 2
+    lines = [json.loads(x) for x in jsonl.read_text(encoding="utf-8").splitlines()]
+    assert lines[0]["meta"] == {"time_context": True}
+    assert "_meta" not in lines[0]
+    assert lines[1]["content"][0]["meta"] == {
+        "tool_name": "bash", "ask_user_completed": False,
+    }
+    assert "_meta" not in lines[1]["content"][0]
+    # tool_use input 不递归改名
+    assert lines[2]["content"][0]["input"]["_meta"] == "keep"
+    exec_line = json.loads(
+        (exec_dir / "messages.jsonl").read_text(encoding="utf-8").splitlines()[0]
+    )
+    assert exec_line["content"][0]["meta"] == {"tool_name": "read"}
+    assert "_meta" not in exec_line["content"][0]
+    # 幂等
+    assert migrate_session_meta_key(workspaces_json, get_dir) == 0
 
 
 def test_migrate_provider_interface_type(tmp_path):

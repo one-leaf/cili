@@ -460,7 +460,7 @@ class TestResolveAnswer:
                 {"role": "user", "content": [
                     {"type": "tool_result", "tool_use_id": "tu1",
                      "content": "Waiting for user input...",
-                     "_meta": {"ask_user_completed": False, "tool_name": "ask_user"}},
+                     "meta": {"ask_user_completed": False, "tool_name": "ask_user"}},
                 ]},
             ]
 

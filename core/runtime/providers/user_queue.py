@@ -26,7 +26,7 @@ def drain(runner) -> int:
 
     只允许 interactive（master）回合调用：autonomous（worker/lite）没有
     用户入口，不消费用户队列。投递后消息立即 flush 进 jsonl，下一轮压缩
-    与 LLM 调用可见；``_meta.queued_ids`` 供审计与前端整批清空队列条。
+    与 LLM 调用可见；``meta.queued_ids`` 供审计与前端整批清空队列条。
     """
     runner = as_turn_context(runner)
     if runner.mode != "interactive":
@@ -52,7 +52,7 @@ def drain(runner) -> int:
     prepare_turn_boundary(runner.host)
     runner.add_message("user", user_input, meta=meta)
     for msg in extra_messages:
-        runner.add_message("user", msg.get("content"), meta=msg.get("_meta"))
+        runner.add_message("user", msg.get("content"), meta=msg.get("meta"))
 
     from core.session.session import set_turn_user_intent
 

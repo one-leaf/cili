@@ -6,7 +6,7 @@ P3.5 后半。要点：
 - `ToolResult.conclusion` 是唯一的控制流信号；旧布尔参数 `completed` 已删除；
 - `ask_user` 给 `Await(kind="ask_user")`，权限门给 `Await(kind="approval")`
   （两者都挂起回合，但恢复方式不同）；
-- 结论经 `_meta.conclusion` 出派发层，且**永不落盘**（不是 JSON 原生类型）。
+- 结论经 `meta.conclusion` 出派发层，且**永不落盘**（不是 JSON 原生类型）。
 """
 
 from __future__ import annotations
@@ -94,12 +94,12 @@ def test_conclusion_is_memory_only():
 
 
 def test_extract_block_meta_drops_conclusion():
-    """commits 的 block _meta 不能带 dataclass 实例（json.dumps 会炸）。"""
+    """commits 的 block meta 不能带 dataclass 实例（json.dumps 会炸）。"""
     content = [{
         "type": "tool_result",
         "tool_use_id": "tu-1",
         "content": "waiting",
-        "_meta": {"ask_user_completed": False, "conclusion": Await(kind="approval")},
+        "meta": {"ask_user_completed": False, "conclusion": Await(kind="approval")},
     }]
     blocks = _extract_block_meta(content)
     assert blocks["tu-1"] == {"ask_user_completed": False}
@@ -110,7 +110,7 @@ def test_extract_block_meta_keeps_other_keys():
         "type": "tool_result",
         "tool_use_id": "tu-2",
         "content": "x",
-        "_meta": {"tool_name": "bash", "duration_ms": 12},
+        "meta": {"tool_name": "bash", "duration_ms": 12},
     }]
     assert _extract_block_meta(content)["tu-2"] == {
         "tool_name": "bash", "duration_ms": 12,
@@ -158,8 +158,8 @@ def test_batch_only_adjudicates_and_does_not_emit():
     # 直接构造批结果（跳过真实工具执行）：一条 Await + 一条普通结果
     results = [
         {"type": "tool_result", "tool_use_id": "a", "is_error": False,
-         "_meta": {"conclusion": Await(kind="ask_user")}},
-        {"type": "tool_result", "tool_use_id": "b", "is_error": False, "_meta": {}},
+         "meta": {"conclusion": Await(kind="ask_user")}},
+        {"type": "tool_result", "tool_use_id": "b", "is_error": False, "meta": {}},
     ]
 
     import core.session_runner_runtime.loop as loop_mod
@@ -220,7 +220,7 @@ def test_batch_without_conclusions_does_not_emit():
 
     original = loop_mod.execute_tool_calls
     loop_mod.execute_tool_calls = lambda *a, **kw: [
-        {"type": "tool_result", "tool_use_id": "a", "is_error": False, "_meta": {}},
+        {"type": "tool_result", "tool_use_id": "a", "is_error": False, "meta": {}},
     ]
     try:
         loop._resolve_permission_results = lambda *a, **kw: None
@@ -271,7 +271,7 @@ def test_conclude_ends_turn():
     from core.tools.result import Conclude
 
     results = [{"type": "tool_result", "tool_use_id": "a", "is_error": False,
-                "_meta": {"conclusion": Conclude("done")}}]
+                "meta": {"conclusion": Conclude("done")}}]
     loop, original, loop_mod = _batch_loop(results)
     state = _state()
     try:
@@ -287,7 +287,7 @@ def test_conclude_ignored_on_tool_failure():
     from core.tools.result import Conclude
 
     results = [{"type": "tool_result", "tool_use_id": "a", "is_error": True,
-                "_meta": {"conclusion": Conclude("done")}}]
+                "meta": {"conclusion": Conclude("done")}}]
     loop, original, loop_mod = _batch_loop(results)
     state = _state()
     try:
@@ -303,9 +303,9 @@ def test_await_beats_conclude():
 
     results = [
         {"type": "tool_result", "tool_use_id": "a", "is_error": False,
-         "_meta": {"conclusion": Conclude("done")}},
+         "meta": {"conclusion": Conclude("done")}},
         {"type": "tool_result", "tool_use_id": "b", "is_error": False,
-         "_meta": {"conclusion": Await("ask_user")}},
+         "meta": {"conclusion": Await("ask_user")}},
     ]
     loop, original, loop_mod = _batch_loop(results)
     state = _state()
@@ -326,9 +326,9 @@ def test_await_survives_sibling_tool_failure():
 
     results = [
         {"type": "tool_result", "tool_use_id": "a", "is_error": True,
-         "_meta": {"conclusion": Conclude("done")}},
+         "meta": {"conclusion": Conclude("done")}},
         {"type": "tool_result", "tool_use_id": "b", "is_error": False,
-         "_meta": {"conclusion": Await("approval")}},
+         "meta": {"conclusion": Await("approval")}},
     ]
     loop, original, loop_mod = _batch_loop(results)
     state = _state()
@@ -346,9 +346,9 @@ def test_conclude_with_sibling_failure_leaves_empty_payload():
     from core.tools.result import Conclude
 
     results = [
-        {"type": "tool_result", "tool_use_id": "a", "is_error": True, "_meta": {}},
+        {"type": "tool_result", "tool_use_id": "a", "is_error": True, "meta": {}},
         {"type": "tool_result", "tool_use_id": "b", "is_error": False,
-         "_meta": {"conclusion": Conclude("done")}},
+         "meta": {"conclusion": Conclude("done")}},
     ]
     loop, original, loop_mod = _batch_loop(results)
     state = _state()
@@ -461,7 +461,7 @@ def test_turn_end_outcome_awaiting(runner):
          patch.object(lm, "execute_tool_calls", return_value=[
              {"type": "tool_result", "tool_use_id": "tu1", "is_error": False,
               "content": "waiting",
-              "_meta": {"conclusion": Await("ask_user"), "ask_user_completed": False}}]):
+              "meta": {"conclusion": Await("ask_user"), "ask_user_completed": False}}]):
         runner.run("问个问题")
     assert seen == [("completed", "awaiting")]
 
@@ -500,7 +500,7 @@ def test_permission_placeholder_does_not_suppress_card_synthesis():
     results = [{
         "type": "tool_result", "tool_use_id": "tu-1", "is_error": False,
         "content": "placeholder",
-        "_meta": {META_KEY: dict(permission), "ask_user_completed": False,
+        "meta": {META_KEY: dict(permission), "ask_user_completed": False,
                   "conclusion": Await(kind="approval")},
     }]
 
@@ -517,7 +517,7 @@ def test_permission_placeholder_does_not_suppress_card_synthesis():
 
     assert synthesized, "verdict=ask 的权限占位必须合成审批卡"
     assert waiting is True
-    assert "conclusion" not in results[0]["_meta"], "审批占位的 conclusion 应已消费"
+    assert "conclusion" not in results[0]["meta"], "审批占位的 conclusion 应已消费"
 
 
 if __name__ == "__main__":

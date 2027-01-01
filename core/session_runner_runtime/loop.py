@@ -45,11 +45,11 @@ _TRUNCATION_STOP_REASONS = ("length", "max_tokens")
 
 
 def _response_message_meta(response) -> dict:
-    """assistant 消息 _meta：真实 LLMResponse 带思考耗时，测试替身退化为 model。"""
+    """assistant 消息 meta：真实 LLMResponse 带思考耗时，测试替身退化为 model。"""
     builder = getattr(response, "message_meta", None)
     meta = builder() if callable(builder) else {"model": getattr(response, "model", "")}
     if getattr(response, "_usage_anchor_pending", False):
-        meta = {**meta, "_usage_anchor_pending": True}
+        meta = {**meta, "usage_anchor_pending": True}
     return meta
 
 
@@ -719,7 +719,7 @@ class Loop:
         ——否则回合会停在等待一个永远不会到来的答复上。
         """
         conclusions = [
-            (r.get("_meta") or {}).get("conclusion") for r in results
+            (r.get("meta") or {}).get("conclusion") for r in results
         ]
         conclusions = [c for c in conclusions if c is not None]
         verdict = self._conclude_batch(results)
@@ -762,9 +762,9 @@ class Loop:
         )
 
         for result in results:
-            # 占位判定改读结论：_meta 只承担「卡片是否待答」的落盘状态，
+            # 占位判定改读结论：meta 只承担「卡片是否待答」的落盘状态，
             # 不再兼作循环控制流信号。Await 的三种 kind 都表示「等外部输入」。
-            if isinstance((result.get("_meta") or {}).get("conclusion"), Await):
+            if isinstance((result.get("meta") or {}).get("conclusion"), Await):
                 # 模型自发的 ask_user/session 占位：正常等待，不叠加审批卡
                 state.wait_for_external = True
                 state.external_already = True
@@ -786,7 +786,7 @@ class Loop:
         # 审批卡（本批合成）也在等外部输入：载荷只留 Await，Conclude 与之无关。
         if state.wait_for_external:
             conclusions = [
-                (r.get("_meta") or {}).get("conclusion") for r in results
+                (r.get("meta") or {}).get("conclusion") for r in results
             ]
             state.batch_conclusions = [
                 c for c in conclusions if isinstance(c, Await)
@@ -865,7 +865,7 @@ class Loop:
         conclusions = []
         has_error = False
         for result in results:
-            meta = result.get("_meta") or {}
+            meta = result.get("meta") or {}
             conclusion = meta.get("conclusion")
             if conclusion is not None:
                 conclusions.append(conclusion)
@@ -886,7 +886,7 @@ class Loop:
         for msg in reversed(self.runner.messages):
             if msg.get("role") != "assistant":
                 continue
-            if (msg.get("_meta") or {}).get("error_notice"):
+            if (msg.get("meta") or {}).get("error_notice"):
                 continue  # UI 错误提示不是模型正文
             text = message_text(msg.get("content"), image_placeholder="").strip()
             if text:

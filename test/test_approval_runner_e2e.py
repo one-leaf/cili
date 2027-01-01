@@ -34,23 +34,23 @@ def test_resolved_permission_result_emits_final_only():
     denied = {
         "tool_use_id": "t1", "is_error": True,
         "content": "该操作被权限黑名单拒绝",
-        "_meta": {"tool_name": "bash", "permission_resolved": True},
+        "meta": {"tool_name": "bash", "permission_resolved": True},
     }
     Loop._emit_resolved_permission_result(runner, denied)
     assert calls == [("bash", "该操作被权限黑名单拒绝", True, "t1")]
-    assert "permission_resolved" not in denied["_meta"]
+    assert "permission_resolved" not in denied["meta"]
 
     pending = {
         "tool_use_id": "t2", "is_error": True,
         "content": "该操作需要用户确认，正在询问用户...",
-        "_meta": {
+        "meta": {
             "tool_name": "bash", "permission_resolved": True,
             "awaiting_approval": True,
         },
     }
     Loop._emit_resolved_permission_result(runner, pending)
     assert len(calls) == 1
-    assert "permission_resolved" not in pending["_meta"]
+    assert "permission_resolved" not in pending["meta"]
 
 
 class TestRunnerEndToEnd:
@@ -81,11 +81,11 @@ class TestRunnerEndToEnd:
         permission = self._card(runner, monkeypatch)
         # 把期限拨到过去：等价于卡片放置超过时限
         pending = find_pending_approval(runner.session, max_messages=None)
-        pending["block"]["_meta"]["pending_approval"]["deadline_ts"] = time.time() - 10
+        pending["block"]["meta"]["pending_approval"]["deadline_ts"] = time.time() - 10
 
         assert runner._settle_expired_approvals() == 1
         block = runner.session.messages[-1]["content"][0]
-        assert block["_meta"]["outcome"] == "expired"
+        assert block["meta"]["outcome"] == "expired"
         assert not runner.permission_store.is_approved(permission["decision_id"])
         # 幂等：再跑一次没有可结算项
         assert runner._settle_expired_approvals() == 0
@@ -122,7 +122,7 @@ class TestRunnerEndToEnd:
         assert not runner.permission_store.is_approved(permission["decision_id"])
         assert runner.permission_store.pending is None
         block = runner.session.messages[-1]["content"][0]
-        assert block["_meta"]["outcome"] == "aborted"
+        assert block["meta"]["outcome"] == "aborted"
 
     def test_approve_resumes_and_model_sees_result_only(self, runner, monkeypatch):
         """批准：恢复循环，模型看到批准结论；审批载荷不进 LLM 上下文。"""
@@ -194,9 +194,9 @@ class TestRestartRoundTrip:
         # 再重启：结算结果（outcome + 答案文件）已落盘
         again = self._reload(runner.session)
         settled = _find_tool_result_block(again, pending["tool_use_id"])
-        assert settled["_meta"]["ask_user_completed"] is True
-        assert settled["_meta"]["outcome"] == "approved"
-        assert "output_path" not in settled["_meta"]
+        assert settled["meta"]["ask_user_completed"] is True
+        assert settled["meta"]["outcome"] == "approved"
+        assert "output_path" not in settled["meta"]
         from core.session.session_format import read_reply_json
         reply = read_reply_json(again.session_dir, pending["tool_use_id"])
         assert reply is not None
@@ -218,7 +218,7 @@ class TestRestartRoundTrip:
         assert settled == [pending["tool_use_id"]]
         again = self._reload(runner.session)
         from core.approval.approval_cards import _find_tool_result_block
-        assert _find_tool_result_block(again, pending["tool_use_id"])["_meta"]["outcome"] == "expired"
+        assert _find_tool_result_block(again, pending["tool_use_id"])["meta"]["outcome"] == "expired"
         assert not PermissionStore().is_approved(permission["decision_id"])
 
 

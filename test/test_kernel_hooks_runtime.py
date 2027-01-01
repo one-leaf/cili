@@ -113,7 +113,7 @@ def _bare_host(bus, responses):
     host.session.messages = host.messages
 
     def add_message(role, content, meta=None):
-        host.messages.append({"role": role, "content": content, "_meta": meta or {}})
+        host.messages.append({"role": role, "content": content, "meta": meta or {}})
 
     host.add_message = add_message
     host.get_valid_messages = lambda strip_meta=True: list(host.messages)

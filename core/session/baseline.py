@@ -109,11 +109,33 @@ def normalize_record(record: dict) -> dict:
 
 
 def normalize_request(request: Any) -> dict:
+    """规范化请求身份与模型配置参数（旧记录缺字段补空串/0，未知字段丢弃）。"""
     request = request if isinstance(request, dict) else {}
+
+    def _text(key: str) -> str:
+        value = request.get(key)
+        return str(value or "") if value is not None else ""
+
+    def _int(key: str) -> int:
+        value = request.get(key)
+        if isinstance(value, bool) or value is None or value == "":
+            return 0
+        try:
+            return int(value)
+        except (TypeError, ValueError):
+            return 0
+
     return {
-        "model": str(request.get("model") or ""),
-        "base_url": str(request.get("base_url") or ""),
-        "interface": str(request.get("interface") or ""),
+        "model": _text("model"),
+        "base_url": _text("base_url"),
+        "interface": _text("interface"),
+        "model_ref": _text("model_ref"),
+        "protocol": _text("protocol"),
+        "reasoning": _text("reasoning"),
+        "model_type": _text("model_type"),
+        "max_output_tokens": _int("max_output_tokens"),
+        "max_context_tokens": _int("max_context_tokens"),
+        "cache_control": _text("cache_control"),
     }
 
 
@@ -276,12 +298,12 @@ def _filter_one(msg: dict) -> dict | None:
     """单条消息的旧格式过滤；返回副本或 None（丢弃）。"""
     if not isinstance(msg, dict):
         return msg
-    meta = msg.get("_meta") or {}
+    meta = msg.get("meta") or {}
     if meta.get("dynamic_context"):
         return None  # 旧 diff / 环境 baseline system 消息等
     new_meta = {k: v for k, v in meta.items() if k not in OLD_BASELINE_META_KEYS}
     new_msg = dict(msg)
-    new_msg["_meta"] = new_meta
+    new_msg["meta"] = new_meta
     content = msg.get("content")
     if isinstance(content, list):
         content = list(content)
@@ -306,10 +328,10 @@ def _filter_one(msg: dict) -> dict | None:
 def filter_legacy_messages(messages: list[dict]) -> list[dict]:
     """过滤旧格式基线残留（只读、幂等）：返回副本，不改原消息/jsonl。
 
-    - 丢弃 ``_meta.dynamic_context`` 为真的消息（旧 diff / 旧环境 system）；
-    - 旧摘要先按 ``_meta.summary_block`` 只取摘要文本块（无该键再退化为剥除注入下标）；
+    - 丢弃 ``meta.dynamic_context`` 为真的消息（旧 diff / 旧环境 system）；
+    - 旧摘要先按 ``meta.summary_block`` 只取摘要文本块（无该键再退化为剥除注入下标）；
     - 其余 user 消息按 ``injected_blocks ∪ user_layer_blocks`` 剥除旧注入前缀块；
-    - 副本的 ``_meta`` 删除 6 个旧基线键，保留 ``summary`` / ``persist_history`` /
+    - 副本的 ``meta`` 删除 6 个旧基线键，保留 ``summary`` / ``persist_history`` /
       ``compaction`` / ``valid`` / ``attachment`` / ``separate`` 等。
     """
     out: list[dict] = []
@@ -332,7 +354,7 @@ def _is_anchorable_user(msg: Any) -> bool:
     """可锚定 user：跳过附件消息（attachment/separate）与纯 tool_result 消息。"""
     if not isinstance(msg, dict) or msg.get("role") != "user":
         return False
-    meta = msg.get("_meta") or {}
+    meta = msg.get("meta") or {}
     if meta.get("attachment") or meta.get("separate"):
         return False
     content = msg.get("content")

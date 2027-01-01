@@ -13,8 +13,8 @@ Directory structure:
         {tool_use_id}.txt     # Worker/Lite 工具输出
 
 双读路径：
-- UI 读 messages.jsonl 完整历史（append 序 = 会话序），从 index.json commits 合并 _meta
-- 模型读 index.json commits 视图（seq 引用 jsonl 内容 / summary 内嵌摘要 + 全部 _meta），
+- UI 读 messages.jsonl 完整历史（append 序 = 会话序），从 index.json commits 合并 meta
+- 模型读 index.json commits 视图（seq 引用 jsonl 内容 / summary 内嵌摘要 + 全部 meta），
   请求前缀取 baseline.jsonl 最后记录
 
 压缩/无效化只改 commits（视图），jsonl 永不重写；revert/clear 是唯一显式截断 jsonl 的例外。
@@ -53,7 +53,7 @@ def is_message_in_context(msg: dict) -> bool:
     游标对齐（全压缩按 valid_messages 索引定位）依赖同一规则：两处一旦漂移，
     会误标 pinned 消息失效、或漏标本应压缩的旧消息。
     """
-    meta = msg.get("_meta", {})
+    meta = msg.get("meta", {})
     if meta.get("valid") is False:
         return False
     if meta.get("error_notice") or meta.get("file_card") or meta.get("delivery_notice"):
@@ -68,13 +68,13 @@ def is_message_in_context(msg: dict) -> bool:
 # 执行日志列表里任务描述/摘要的截断长度
 _TASK_BRIEF_MAX = 100
 
-# _meta 中的内部字段（发送到 API 前剥离，包括消息级别和 block 级别）
+# meta 中的内部字段（发送到 API 前剥离，包括消息级别和 block 级别）
 # 内部元数据字段的唯一真源：序列化/送 LLM 前剥除，不发给 API。
 # ConversationStore（runner 消息层）从此处导入，避免两处白名单各自演化而漏剥字段。
 INTERNAL_META_FIELDS = frozenset({
     "valid", "output_path", "file_size", "truncated",
     "tool_name", "multimodal", "answered", "exec_id",
-    # 遗留：_meta.completed 已由启动迁移拆成 status / ask_user_completed，
+    # 遗留：meta.completed 已由启动迁移拆成 status / ask_user_completed，
     # 但迁移前落盘的会话仍可能带它，留在这里免得漏给模型
     "completed",
     "id", "seq", "summary", "error_notice", "background_notification",
@@ -82,7 +82,7 @@ INTERNAL_META_FIELDS = frozenset({
     "persist_history", "compaction", "compaction_event",
     "turn_id", "path", "attachment_id", "sha256", "width", "height",
     "reference_only", "image_refs", "image_index", "media_type",
-    # 子代理执行状态（UI 用）：agent 工具结果的 _meta 不应下发到模型
+    # 子代理执行状态（UI 用）：agent 工具结果的 meta 不应下发到模型
     "status", "phase", "stats", "background", "label", "epoch",
     "max_epochs", "continuation",
     # 工具结果展示用的结构化计数 / 耗时（前端读，不下发到模型）
@@ -108,7 +108,7 @@ _INTERNAL_META_FIELDS = INTERNAL_META_FIELDS
 
 
 def _strip_internal_meta(meta: dict) -> dict | None:
-    """剥离 _meta 中的内部字段；无剩余字段时返回 None。"""
+    """剥离 meta 中的内部字段；无剩余字段时返回 None。"""
     stripped = {k: v for k, v in meta.items() if k not in _INTERNAL_META_FIELDS}
     return stripped or None
 
@@ -141,7 +141,7 @@ def preview_from_messages(messages: list[dict], *, fallback: str = "") -> str:
     for msg in reversed(messages):
         if not isinstance(msg, dict) or msg.get("role") != "user":
             continue
-        meta = msg.get("_meta") or {}
+        meta = msg.get("meta") or {}
         if any(meta.get(key) for key in USER_TEXT_SKIP_META):
             continue
         text = real_user_text(msg)
@@ -192,7 +192,7 @@ def is_real_user_input(msg: dict, *, include_out_of_context: bool = False) -> bo
         blocks = [block for block in content if isinstance(block, dict)]
         if blocks and all(block.get("type") == "tool_result" for block in blocks):
             return False
-    meta = msg.get("_meta") or {}
+    meta = msg.get("meta") or {}
     return not any(meta.get(key) for key in _USER_SYNTHETIC_META)
 
 
@@ -374,7 +374,12 @@ def read_jsonl(path: Path | str, *, tolerant: bool = False) -> list[dict]:
                 if not line:
                     continue
                 try:
-                    lines.append(json.loads(line))
+                    data = json.loads(line)
+                    if isinstance(data, dict) and (
+                        "role" in data or "content" in data or "_meta" in data
+                    ):
+                        session_format.normalize_legacy_message_meta(data)
+                    lines.append(data)
                 except json.JSONDecodeError:
                     if tolerant:
                         logger.warning(f"[session] 跳过损坏行 {path}:{lineno}")
@@ -456,7 +461,7 @@ def _apply_model_content_rules(msg: dict) -> None:
     for block in content:
         if block.get("type") != "tool_result":
             continue
-        bm = block.get("_meta") or {}
+        bm = block.get("meta") or {}
         # 已回答的 ask_user 需 output_path 才读答案文件
         if bm.get("output_path") and bm.get("ask_user_completed"):
             block["content"] = None
@@ -713,7 +718,7 @@ def rebuild_view_from_jsonl(session_dir: Path | str) -> bool:
     """index.json 提交视图缺失/损坏时，从 messages.jsonl 重建。
 
     只恢复能从行派生的字段（seq/role/content/id/created_at 与压缩标记）；
-    原本只存在于 commits 的块级 _meta 会丢失。jsonl 不记录 ``valid`` 标记，
+    原本只存在于 commits 的块级 meta 会丢失。jsonl 不记录 ``valid`` 标记，
     被压缩失效的历史消息在重建后会回到有效状态（宁可多给上下文，不丢历史）。
     返回是否执行了重建。
     """
@@ -729,7 +734,7 @@ def rebuild_view_from_jsonl(session_dir: Path | str) -> bool:
             continue
         next_seq = max(next_seq, seq + 1)
         msg = message_from_line(line, None, seq)
-        meta = msg.get("_meta") or {}
+        meta = msg.get("meta") or {}
         if meta.get("compaction_event"):
             continue  # 仅 UI 可见的压缩事件行，不进模型提交视图
         if meta.get("summary"):
@@ -779,7 +784,7 @@ def is_ui_history_message(msg: dict) -> bool:
     压缩摘要 / 压缩事件由「关于会话」时间线展示；动态上下文（baseline / diff /
     收尾）是模型侧注入 —— 都不进聊天历史。
     """
-    meta = msg.get("_meta") or {}
+    meta = msg.get("meta") or {}
     if meta.get("summary") or meta.get("compaction_event"):
         return False
     if meta.get("dynamic_context") or meta.get("agent_wrapup"):
@@ -793,7 +798,7 @@ def load_history_messages(session_dir: Path | str) -> list[dict]:
     """聊天界面历史（不解析外部工具输出文件）。
 
     - 新格式：读 messages.jsonl 全部行（自描述，含块级 meta），按回复 JSON 叠加；
-    - 旧格式：所有 jsonl 行 + 从 commits 合并 _meta。
+    - 旧格式：所有 jsonl 行 + 从 commits 合并 meta。
     过滤规则见 ``is_ui_history_message``（压缩摘要/事件与动态上下文不显示）。
     """
     session_dir = Path(session_dir)
@@ -1009,7 +1014,7 @@ class SessionStore:
     ``ConversationStore.update_usage`` 记账。``update_usage`` 仅保留给测试与
     历史数据（生产路径不调用）。Agent 执行日志由 ExecLogStore 承担（self.agent_logs）。
 
-    Session 格式使用 Anthropic 格式，内部字段统一放入 _meta: {}。
+    Session 格式使用 Anthropic 格式，内部字段统一放入 meta: {}。
     """
 
     def __init__(self, session_id: str, sessions_dir: Path):
@@ -1092,7 +1097,7 @@ class SessionStore:
         Args:
             role: 消息角色
             content: 消息内容
-            meta: 消息级别的 _meta 字段（存进 message["_meta"]）。
+            meta: 消息级别的 meta 字段（存进 message["meta"]）。
                 与 BaseSessionRunner/ConversationStore 的 add_message 同名同义
             flush: True 时立即追加 jsonl（崩溃不丢），False 仅内存 + 置脏，
                 由后续 save() checkpoint 统一落盘（web_api 批量场景用 False）
@@ -1102,17 +1107,17 @@ class SessionStore:
 
         if meta:
             copied_meta = dict(meta)
-            anchor_pending = bool(copied_meta.pop("_usage_anchor_pending", False))
+            anchor_pending = bool(copied_meta.pop("usage_anchor_pending", False))
             if copied_meta:
-                message["_meta"] = copied_meta
+                message["meta"] = copied_meta
 
         # 注入消息 id 与创建时间（已有则保留，兼容重建/重放场景）
-        msg_meta = message.get("_meta") or {}
+        msg_meta = message.get("meta") or {}
         if "id" not in msg_meta:
             msg_meta["id"] = generate_short_id()
         if "created_at" not in msg_meta:
             msg_meta["created_at"] = now_str()
-        message["_meta"] = msg_meta
+        message["meta"] = msg_meta
         if anchor_pending and role == "assistant" and self._new_format:
             self.set_usage_anchor_message_id(str(msg_meta.get("id") or ""))
 
@@ -1143,11 +1148,11 @@ class SessionStore:
         index = max(0, min(int(index), len(self.messages)))
         message = {"role": role, "content": content}
         if meta:
-            message["_meta"] = dict(meta)
-        msg_meta = message.get("_meta") or {}
+            message["meta"] = dict(meta)
+        msg_meta = message.get("meta") or {}
         msg_meta.setdefault("id", generate_short_id())
         msg_meta.setdefault("created_at", now_str())
-        message["_meta"] = msg_meta
+        message["meta"] = msg_meta
 
         self.messages.insert(index, message)
         self._messages_dirty = True
@@ -1545,7 +1550,7 @@ class SessionStore:
         for msg in self.messages:
             if not isinstance(msg, dict):
                 continue
-            meta = msg.get("_meta") or {}
+            meta = msg.get("meta") or {}
             if meta.get("seq") is not None:
                 continue
             for cid in session_format.image_carrier_ids(msg.get("content")):
@@ -1570,18 +1575,34 @@ class SessionStore:
             return set()
         return set(order[:idx + 1])
 
+    def _prune_orphan_sidecars_unlocked(self) -> None:
+        """清理已落盘消息不再引用的 attachments/ 与 tool-results/ 文件。
+
+        调用方必须持有会话锁；仅在 revert/clear 完成后调用。
+        """
+        rows = read_jsonl(self.session_dir / MESSAGES_FILE)
+        commits = None
+        if not self._new_format:
+            view = load_json_or_backup(self.session_dir / INDEX_FILE, {}) or {}
+            raw_commits = view.get("commits") if isinstance(view, dict) else None
+            commits = raw_commits if isinstance(raw_commits, list) else []
+        try:
+            session_format.prune_orphan_sidecars(self.session_dir, rows, commits=commits)
+        except Exception as exc:  # noqa: BLE001 —— 清理失败不影响已完成的截断
+            logger.warning("[session] 清理孤儿 sidecar 失败 %s: %s", self.session_dir, exc)
+
     def _revert_new(self, msg_id: str) -> int:
         """新格式 revert：物理截断文件 + 必要时写 revert checkpoint + 水位推进。"""
         raw_lines = read_jsonl(self.session_dir / MESSAGES_FILE)
         target_idx = None
         for i, msg in enumerate(self.messages):
-            if (msg.get("_meta") or {}).get("id") == msg_id:
+            if (msg.get("meta") or {}).get("id") == msg_id:
                 target_idx = i
                 break
         target_seq = None
         if target_idx is not None:
             deleted_count = len(self.messages) - target_idx
-            target_seq = (self.messages[target_idx].get("_meta") or {}).get("seq")
+            target_seq = (self.messages[target_idx].get("meta") or {}).get("seq")
         else:
             # 压缩掉的历史消息不在当前模型视图里，但 UI 全历史仍可见 → 按原始行定位
             for line in raw_lines:
@@ -1613,6 +1634,7 @@ class SessionStore:
             self._carrier_ids = self._image_carrier_ids_in_lines(
                 read_jsonl(self.session_dir / MESSAGES_FILE)
             )
+            self._prune_orphan_sidecars_unlocked()
             return deleted_count
 
         write_jsonl(self.session_dir / MESSAGES_FILE, keep_lines)
@@ -1687,6 +1709,7 @@ class SessionStore:
         self.metadata["updated_at"] = now_str()
         self._bump_index_version()
         self._persist_new()
+        self._prune_orphan_sidecars_unlocked()
         return deleted_count
 
     def _bump_index_version(self) -> None:
@@ -1695,11 +1718,11 @@ class SessionStore:
             self._index_version += 1
 
     def get_valid_messages(self) -> list[dict]:
-        """获取有效的消息（递归过滤 _meta.valid=False 的消息和 blocks）。
+        """获取有效的消息（递归过滤 meta.valid=False 的消息和 blocks）。
 
         用于 API 请求前过滤。支持嵌套过滤：
-        - 顶层 _meta.valid=False 的消息会被移除
-        - 剥离 _meta 中的内部字段（不发送给 API）
+        - 顶层 meta.valid=False 的消息会被移除
+        - 剥离 meta 中的内部字段（不发送给 API）
 
         使用脏标记缓存：仅在消息变更时重建。
         """
@@ -1712,7 +1735,7 @@ class SessionStore:
         for msg in self.messages:
             if not is_message_in_context(msg):
                 continue
-            meta = msg.get("_meta", {})
+            meta = msg.get("meta", {})
 
             role = msg.get("role")
             content = msg.get("content", "")
@@ -1720,35 +1743,35 @@ class SessionStore:
             # 字符串内容直接保留
             if not isinstance(content, list):
                 clean_msg = {"role": role, "content": content}
-                # 剥离 _meta 中的内部字段，保留其他 _meta（如果存在）
+                # 剥离 meta 中的内部字段，保留其他 meta（如果存在）
                 if meta:
                     stripped_meta = _strip_internal_meta(meta)
                     if stripped_meta:
-                        clean_msg["_meta"] = stripped_meta
+                        clean_msg["meta"] = stripped_meta
                 result.append(clean_msg)
                 continue
 
-            # 列表内容：保留所有 blocks，剥离 block 级别 _meta 内部字段
+            # 列表内容：保留所有 blocks，剥离 block 级别 meta 内部字段
             # 注意：新格式中 _valid 在 message 级别，不在 block 级别
             clean_blocks = []
             for block in content:
                 clean_block = dict(block)
-                # 剥离 block 级别的 _meta 内部字段
-                if "_meta" in clean_block:
-                    stripped_block_meta = _strip_internal_meta(clean_block["_meta"])
+                # 剥离 block 级别的 meta 内部字段
+                if "meta" in clean_block:
+                    stripped_block_meta = _strip_internal_meta(clean_block["meta"])
                     if stripped_block_meta:
-                        clean_block["_meta"] = stripped_block_meta
+                        clean_block["meta"] = stripped_block_meta
                     else:
-                        del clean_block["_meta"]
+                        del clean_block["meta"]
                 clean_blocks.append(clean_block)
 
             if clean_blocks:
                 clean_msg = {"role": role, "content": clean_blocks}
-                # 剥离 _meta 中的内部字段，保留其他 _meta（如果存在）
+                # 剥离 meta 中的内部字段，保留其他 meta（如果存在）
                 if meta:
                     stripped_meta = _strip_internal_meta(meta)
                     if stripped_meta:
-                        clean_msg["_meta"] = stripped_meta
+                        clean_msg["meta"] = stripped_meta
                 result.append(clean_msg)
 
         self._valid_messages_cache = result
@@ -1788,6 +1811,7 @@ class SessionStore:
                 self._pending_seq_start = 0
                 self._persist_new()
                 self._persisted_version = self._index_version
+                self._prune_orphan_sidecars_unlocked()
                 return
             atomic_write_json(self.session_dir / INDEX_FILE, {
                 "schema_version": SCHEMA_VERSION,
@@ -1799,6 +1823,7 @@ class SessionStore:
             self._pending_seq_start = 0
             atomic_write_json(self.session_dir / META_FILE, self._meta_payload())
             self._persisted_version = self._index_version
+            self._prune_orphan_sidecars_unlocked()
 
     def get_message_count(self) -> int:
         """获取消息数量。"""
@@ -1867,18 +1892,18 @@ class SessionStore:
             for msg in pending:
                 if not isinstance(msg, dict):
                     continue
-                meta = msg.get("_meta") or {}
+                meta = msg.get("meta") or {}
                 if meta.get("summary") and not meta.get("persist_history"):
                     continue
                 seq = meta.get("seq")
                 if seq is None:
                     seq = next_seq
                     next_seq += 1
-                    if "_meta" not in msg:
-                        msg["_meta"] = {}
-                    msg["_meta"]["seq"] = seq
-                    if "id" not in msg["_meta"]:
-                        msg["_meta"]["id"] = generate_short_id()
+                    if "meta" not in msg:
+                        msg["meta"] = {}
+                    msg["meta"]["seq"] = seq
+                    if "id" not in msg["meta"]:
+                        msg["meta"]["id"] = generate_short_id()
                     line = session_format.format_message_line(msg, seq)
                     append_lines.append(line)
                     appended_ids.append(str(line.get("id") or ""))
@@ -1906,18 +1931,18 @@ class SessionStore:
         for msg in pending:
             if not isinstance(msg, dict):
                 continue
-            meta = msg.get("_meta") or {}
+            meta = msg.get("meta") or {}
             if meta.get("summary") and not meta.get("persist_history"):
                 continue  # 旧会话的摘要仍只进提交视图；新压缩摘要随历史落盘
             seq = meta.get("seq")
             if seq is None:
                 seq = next_seq
                 next_seq += 1
-                if "_meta" not in msg:
-                    msg["_meta"] = {}
-                msg["_meta"]["seq"] = seq
-                if "id" not in msg["_meta"]:
-                    msg["_meta"]["id"] = generate_short_id()
+                if "meta" not in msg:
+                    msg["meta"] = {}
+                msg["meta"]["seq"] = seq
+                if "id" not in msg["meta"]:
+                    msg["meta"]["id"] = generate_short_id()
                 append_lines.append(_jsonl_line(msg, seq, getattr(self, "image_history_mode", "current_turn")))
 
         if append_lines:
@@ -1953,7 +1978,7 @@ class SessionStore:
         for msg in self.messages:
             if not isinstance(msg, dict):
                 continue
-            meta = msg.get("_meta") or {}
+            meta = msg.get("meta") or {}
             if meta.get("valid") is False:
                 continue  # 已压缩失效（含旧摘要）：jsonl 保留，不进模型视图
             if meta.get("compaction_event"):
@@ -2070,7 +2095,7 @@ class SessionStore:
         """撤销到指定消息：删除该消息及之后所有消息（截断 jsonl + commits）。
 
         Args:
-            msg_id: 目标消息 _meta.id
+            msg_id: 目标消息 meta.id
 
         Returns:
             删除的消息数
@@ -2085,19 +2110,20 @@ class SessionStore:
                 return self._revert_new(msg_id)
             target_idx = None
             for i, msg in enumerate(self.messages):
-                if msg.get("_meta", {}).get("id") == msg_id:
+                if msg.get("meta", {}).get("id") == msg_id:
                     target_idx = i
                     break
             if target_idx is None:
                 raise ValueError("未找到指定的消息")
             deleted_count = len(self.messages) - target_idx
 
-            target_seq = self.messages[target_idx].get("_meta", {}).get("seq")
+            target_seq = self.messages[target_idx].get("meta", {}).get("seq")
             if target_seq is None:
                 # 摘要消息无 seq（jsonl 中不存在），仅从内存消息截断
                 del self.messages[target_idx:]
                 self._messages_dirty = True
                 self._persist()
+                self._prune_orphan_sidecars_unlocked()
                 return deleted_count
 
             # 目标消息本身也删除（与旧 API 一致：撤销到该消息之前），
@@ -2109,7 +2135,7 @@ class SessionStore:
             # 中段插入的摘要可能持有大于目标 seq 的序号（逻辑位置在目标之前），
             # 其 jsonl 行已被截断；清掉序号，让 _persist 重新分配并补写。
             for msg in self.messages:
-                meta = msg.get("_meta") or {}
+                meta = msg.get("meta") or {}
                 seq = meta.get("seq")
                 if isinstance(seq, int) and seq >= target_seq:
                     meta.pop("seq", None)
@@ -2121,6 +2147,7 @@ class SessionStore:
                 "commits": [],
             })
             self._persist()
+            self._prune_orphan_sidecars_unlocked()
             return deleted_count
 
     def _truncate_jsonl_to(self, min_seq: int) -> None:

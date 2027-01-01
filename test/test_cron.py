@@ -510,7 +510,7 @@ class TestSessionsAndDelivery:
         loaded = SessionStore.load_session(target.session_id, sessions_dir)
         assert loaded.messages[-1]["content"] == "hello"
         # 新格式白名单不落盘 cron_delivery（投递事件走内存/SSE）
-        assert "cron_delivery" not in loaded.messages[-1]["_meta"]
+        assert "cron_delivery" not in loaded.messages[-1]["meta"]
 
     def test_deliver_to_hosted_session_shares_memory_store(self, cron_env):
         """目标会话由托管 runner 持有时，投递必须写同一 SessionStore。
@@ -553,10 +553,10 @@ class TestSessionsAndDelivery:
             live.save()
             loaded = SessionStore.load_session(live.session_id, sessions_dir)
             assert [m["content"] for m in loaded.messages] == ["before", "hello", "after"]
-            seqs = [m["_meta"]["seq"] for m in loaded.messages]
+            seqs = [m["meta"]["seq"] for m in loaded.messages]
             assert seqs == [0, 1, 2]
             hist = load_history_messages(sessions_dir / live.session_id)
-            assert [m["_meta"]["seq"] for m in hist] == seqs
+            assert [m["meta"]["seq"] for m in hist] == seqs
         finally:
             with registry._data_lock:
                 registry._hosted.pop(key, None)
@@ -606,12 +606,12 @@ class TestSessionsAndDelivery:
                      summary="", outcome="completed")
             assert [m["content"] for m in live.messages] == ["before", "hello"]
             assert "pending_cron_deliveries" not in live.metadata
-            assert live.messages[-1]["_meta"]["cron_delivery"]["job_id"] == job.id
+            assert live.messages[-1]["meta"]["cron_delivery"]["job_id"] == job.id
 
             live.save()
             loaded = SessionStore.load_session(live.session_id, sessions_dir)
             assert [m["content"] for m in loaded.messages] == ["before", "hello"]
-            assert [m["_meta"]["seq"] for m in loaded.messages] == [0, 1]
+            assert [m["meta"]["seq"] for m in loaded.messages] == [0, 1]
         finally:
             with registry._data_lock:
                 registry._hosted.pop(key, None)

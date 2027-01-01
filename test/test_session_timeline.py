@@ -53,7 +53,7 @@ def test_compaction_summary_persisted_to_jsonl(tmp_path):
         meta={"summary": True, "persist_history": True, "compaction": compaction},
         flush=True,
     )
-    summary_id = sm.messages[-1]["_meta"]["id"]
+    summary_id = sm.messages[-1]["meta"]["id"]
     sm.add_checkpoint(
         reason="compaction", summary_id=summary_id, kept_ids=[], compaction=compaction,
     )
@@ -170,7 +170,7 @@ def test_summary_reload_does_not_duplicate(tmp_path):
     sm = _make_session(tmp_path)
     sm.add_message("user", "问题", flush=True)
     sm.save()
-    user_id = sm.messages[0]["_meta"]["id"]
+    user_id = sm.messages[0]["meta"]["id"]
     compaction = {"layer": 2, "before_tokens": 10, "after_tokens": 5,
                   "invalidated": 1, "reason": "threshold"}
     sm.add_message(
@@ -179,7 +179,7 @@ def test_summary_reload_does_not_duplicate(tmp_path):
         meta={"summary": True, "persist_history": True, "compaction": compaction},
         flush=True,
     )
-    summary_id = sm.messages[-1]["_meta"]["id"]
+    summary_id = sm.messages[-1]["meta"]["id"]
     sm.add_checkpoint(
         reason="compaction", summary_id=summary_id, kept_ids=[user_id],
         compaction=compaction,
@@ -189,7 +189,7 @@ def test_summary_reload_does_not_duplicate(tmp_path):
     loaded = SessionStore.load_session(sm.session_id, sm.sessions_dir)
     assert loaded is not None
     assert len(loaded.messages) == 2
-    assert loaded.messages[0]["_meta"]["summary"] is True
+    assert loaded.messages[0]["meta"]["summary"] is True
     assert loaded.messages[-1]["role"] == "user"
     loaded.save()
     loaded2 = SessionStore.load_session(sm.session_id, sm.sessions_dir)
@@ -264,7 +264,7 @@ def test_token_budget_split_keeps_recent_messages():
 
     store = ConversationStore(messages=[])
     messages = [
-        {"role": "user" if i % 2 == 0 else "assistant", "content": "a" * 400, "_meta": {}}
+        {"role": "user" if i % 2 == 0 else "assistant", "content": "a" * 400, "meta": {}}
         for i in range(10)
     ]
     split = store.find_split_by_token_budget(messages, 500)
@@ -275,13 +275,13 @@ def test_token_budget_split_keeps_recent_messages():
 def test_compact_summary_goes_first_and_keeps_tail(tmp_path):
     runner = BaseSessionRunner(config=make_dgx_config("anthropic"), session_dir=tmp_path)
     runner.messages = [
-        {"role": "user", "content": "旧问题", "_meta": {}},
-        {"role": "assistant", "content": "旧回答", "_meta": {}},
-        {"role": "user", "content": "当前任务", "_meta": {"turn_id": "t1"}},
+        {"role": "user", "content": "旧问题", "meta": {}},
+        {"role": "assistant", "content": "旧回答", "meta": {}},
+        {"role": "user", "content": "当前任务", "meta": {"turn_id": "t1"}},
         {"role": "assistant", "content": [{"type": "tool_use", "id": "x", "name": "bash", "input": {}}],
-         "_meta": {}},
+         "meta": {}},
         {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "x", "content": "ok"}],
-         "_meta": {}},
+         "meta": {}},
     ]
     with patch.object(runner.runner, "_summarize_messages", return_value="摘") as mock:
         runner._perform_full_compact(
@@ -293,14 +293,14 @@ def test_compact_summary_goes_first_and_keeps_tail(tmp_path):
 
     messages = runner.messages
     assert messages[0]["role"] == "user"
-    assert messages[0]["_meta"]["summary"] is True
+    assert messages[0]["meta"]["summary"] is True
     assert "Previous conversation summary" in messages[0]["content"]
-    assert messages[0]["_meta"]["compaction"]["layer"] == 2
+    assert messages[0]["meta"]["compaction"]["layer"] == 2
     # 原首条 user 失效但保留在列表里（jsonl / UI 历史）
-    assert messages[1]["_meta"].get("valid") is False
-    assert messages[2]["_meta"].get("valid") is False
+    assert messages[1]["meta"].get("valid") is False
+    assert messages[2]["meta"].get("valid") is False
     assert messages[3]["content"] == "当前任务"
-    assert messages[3]["_meta"].get("valid") is not False
+    assert messages[3]["meta"].get("valid") is not False
     # 当前用户输入被传给摘要指令
     assert "当前任务" in (mock.call_args.kwargs.get("instruction") or "")
 
@@ -344,7 +344,7 @@ def test_full_compact_persists_summary_first_and_backs_up(tmp_path):
     assert sm.metadata["initial_preview"].startswith("第一问")
 
     loaded = SessionStore.load_session(sm.session_id, sm.session_dir.parent)
-    assert loaded.messages[0]["_meta"]["summary"] is True
+    assert loaded.messages[0]["meta"]["summary"] is True
     assert "[Previous conversation summary]" in loaded.messages[0]["content"]
     # 重载后模型视图只剩摘要 + 保留尾部（失效消息不在 commits 里）
     assert loaded.messages[1]["content"] == "第二问"
@@ -374,8 +374,8 @@ def test_full_compact_with_legacy_messages_keeps_newest_user(tmp_path):
         runner._perform_full_compact(keep_user_messages=1, keep_tokens=0)
 
     snapshot = mock.call_args.kwargs["messages_snapshot"]
-    assert all(not (m.get("_meta") or {}).get("dynamic_context") for m in snapshot)
-    assert all("injected_blocks" not in (m.get("_meta") or {}) for m in snapshot)
+    assert all(not (m.get("meta") or {}).get("dynamic_context") for m in snapshot)
+    assert all("injected_blocks" not in (m.get("meta") or {}) for m in snapshot)
     assert snapshot[0]["content"] == [{"type": "text", "text": "q1 " + "背景" * 80}]
     assert [m["content"] for m in snapshot][-1].startswith("a2")
     valid = runner.get_valid_messages()

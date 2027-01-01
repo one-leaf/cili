@@ -67,7 +67,7 @@ class TestCallLlmForwardsToRunRound:
 class _FakeLLMResponse:
     def __init__(self):
         self.usage = None
-        self.model = "fake-model"  # assistant 消息 _meta.model 与 usage 分桶需要
+        self.model = "fake-model"  # assistant 消息 meta.model 与 usage 分桶需要
 
     def get_tool_calls(self):
         return []
@@ -96,10 +96,10 @@ class TestStaticForwardsEquivalent:
 
     def test_find_split_equivalent(self):
         messages = [
-            {"role": "user", "content": "q1", "_meta": {}},
-            {"role": "assistant", "content": "a1", "_meta": {}},
-            {"role": "user", "content": "q2", "_meta": {}},
-            {"role": "assistant", "content": "a2", "_meta": {}},
+            {"role": "user", "content": "q1", "meta": {}},
+            {"role": "assistant", "content": "a1", "meta": {}},
+            {"role": "user", "content": "q2", "meta": {}},
+            {"role": "assistant", "content": "a2", "meta": {}},
         ]
         assert BaseSessionRunner._find_split_by_user_messages(messages, 1) == 2
 
@@ -125,10 +125,10 @@ class _TextOutputTool(_FakeTool):
     def __init__(self, output, meta=None):
         super().__init__()
         self._output = output
-        self._meta = meta
+        self.meta = meta
 
     def execute(self, **kw):
-        return ToolResult(self._output, meta=self._meta)
+        return ToolResult(self._output, meta=self.meta)
 
 
 class TestToolResultStorage:
@@ -139,8 +139,8 @@ class TestToolResultStorage:
         runner.tools.append(tool)
         out = runner._execute_tool("fake_text", {}, "toolu_small")
         assert out["content"] == "hello"
-        assert "truncated" not in out["_meta"]
-        assert "output_path" not in out["_meta"]
+        assert "truncated" not in out["meta"]
+        assert "output_path" not in out["meta"]
         assert not derive_tool_result_path(
             runner.session.session_dir, "toolu_small", "txt",
         ).exists()
@@ -153,7 +153,7 @@ class TestToolResultStorage:
         runner.tools.append(tool)
         out = runner._execute_tool("fake_text", {}, "toolu_large")
         assert out["content"] is None
-        meta = out["_meta"]
+        meta = out["meta"]
         assert meta["truncated"] is True
         assert meta["file_size"] == len(text.encode("utf-8"))
         assert "output_path" not in meta
@@ -168,7 +168,7 @@ class TestToolResultStorage:
         runner.tools.append(tool)
         out = runner._execute_tool("fake_text", {}, "toolu_shell")
         assert out["content"] is None
-        assert out["_meta"]["truncated"] is True
+        assert out["meta"]["truncated"] is True
         path = derive_tool_result_path(runner.session.session_dir, "toolu_shell", "txt")
         assert path.read_text(encoding="utf-8") == "short shell output"
 
@@ -195,9 +195,9 @@ class TestImageDemotion:
                     "type": "image",
                     "id": f"img{i}",
                     "source": {"data": "base64data"},
-                    "_meta": {"path": f"img{i}.png"},
+                    "meta": {"path": f"img{i}.png"},
                 }],
-                "_meta": {},
+                "meta": {},
             })
         runner.messages = images
 
@@ -219,7 +219,7 @@ class TestImageDemotion:
                 "type": "image",
                 "id": f"img{i}",
                 "source": {"data": "base64data"},
-                "_meta": {"path": f"img{i}.png"},
+                "meta": {"path": f"img{i}.png"},
             }])
         events = []
         session = runner.session
@@ -268,7 +268,7 @@ class TestMessageRepairStage:
 
         runner.runner._repair_messages()
 
-        assert runner.messages[0]["_meta"].get("valid") is False
+        assert runner.messages[0]["meta"].get("valid") is False
         assert events == []
         assert runner.cache_state.repair_triggered is True
         assert runner.cache_state.l1_triggered is False
@@ -448,7 +448,7 @@ class TestUsageAnchor:
         assert loaded is not None
         assert loaded.get_server_usage()["total"] == 1234
         assistant = [m for m in loaded.messages if m.get("role") == "assistant"][-1]
-        assert "context_usage" not in (assistant.get("_meta") or {})
+        assert "context_usage" not in (assistant.get("meta") or {})
 
     def test_state_anchor_matches_after_compaction_view(self, runner):
         """新格式锚点挂在 state，投影视图最后一条 assistant 之后计 delta。"""
@@ -538,7 +538,7 @@ class TestContextPressure:
         compact.assert_not_called()
         warnings = [
             m for m in runner.messages
-            if (m.get("_meta") or {}).get("context_warning")
+            if (m.get("meta") or {}).get("context_warning")
         ]
         assert len(warnings) == 1
         assert warnings[0]["role"] == "system"
@@ -581,8 +581,8 @@ class TestContextPressure:
         assert "L2" in kwargs["reason"]
         # L2 成功后旧警告失效（消息保留但 valid=False）
         assert not any(
-            (m.get("_meta") or {}).get("context_warning")
-            and (m.get("_meta") or {}).get("valid") is not False
+            (m.get("meta") or {}).get("context_warning")
+            and (m.get("meta") or {}).get("valid") is not False
             for m in runner.messages
         )
 
@@ -601,10 +601,10 @@ class TestContextPressure:
         assert runner.runner._compact_failures == 1
         warnings = [
             m for m in runner.messages
-            if (m.get("_meta") or {}).get("context_warning")
+            if (m.get("meta") or {}).get("context_warning")
         ]
         assert len(warnings) == 1
-        assert warnings[0]["_meta"].get("valid") is not False
+        assert warnings[0]["meta"].get("valid") is not False
 
     def test_circuit_breaker_after_three_failures(self, runner, monkeypatch):
         self._runner_with_window(runner, monkeypatch)
@@ -661,7 +661,7 @@ class TestContextPressure:
 
         notices = [
             m for m in runner.session.messages
-            if (m.get("_meta") or {}).get("error_notice")
+            if (m.get("meta") or {}).get("error_notice")
         ]
         assert len(notices) == 1
         assert notices[0]["content"].startswith("错误: 上下文已满")
@@ -760,7 +760,7 @@ class TestContextPressure:
         for i in range(10):
             runner.add_message("user", [{
                 "type": "image", "id": f"img{i}", "source": {"data": "x"},
-                "_meta": {"path": f"img{i}.png"},
+                "meta": {"path": f"img{i}.png"},
             }])
         # M=1000, R_out=0 → l1_line=700, l1_target=650；初始 800 触发 L1，
         # 每降 1 张减 60：首批 8 张后 320 <= 650 即停，剩 2 张不降。
@@ -780,7 +780,7 @@ class TestContextPressure:
         """full 模式：demoted 图片在投影与内联 key 集合里都算引用。"""
         runner.add_message("user", [{
             "type": "image", "id": "img_full", "source": {"data": "x"},
-            "_meta": {"path": "a.png"},
+            "meta": {"path": "a.png"},
         }])
         with patch.object(runner.runner, "_image_mode", return_value="full"):
             assert "a.png" in runner.runner._collect_inline_image_keys()

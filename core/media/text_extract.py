@@ -47,18 +47,18 @@ def real_user_text(msg: dict, *, join_all: bool = False) -> str:
     """取一条消息里真正的用户输入文本。
 
     ``messages[0]``（首条 user 消息）可能包含记忆/接口 baseline、项目指令等注入
-    block：优先读消息级 ``_meta.real_input_block``（block 下标）；没有时按
+    block：优先读消息级 ``meta.real_input_block``（block 下标）；没有时按
     “下标不在 ``injected_blocks`` / ``user_layer_blocks`` / ``summary_block`` 里的
     第一个非空 text block”计算（正文在附件/提及之前）。其它 user 消息沿用旧语义
     （第一个非空 text block）。
 
     ``join_all=True`` 时改为拼接全部非注入 text block（合并队列等多段正文的
     场景用，与旧 ``message_text`` 的整段语义一致）。
-    摘要消息（``_meta.summary``）返回空串。原样返回文本，由调用方决定 strip/截断。
+    摘要消息（``meta.summary``）返回空串。原样返回文本，由调用方决定 strip/截断。
     """
     if not isinstance(msg, dict) or msg.get("role") != "user":
         return ""
-    meta = msg.get("_meta") or {}
+    meta = msg.get("meta") or {}
     if meta.get("summary"):
         return ""
     content = msg.get("content")

@@ -19,7 +19,7 @@ EVENT_META_KEYS = ("loop_warning", "budget", "context_warning")
 
 def _mark_invalid(runner, msg: dict) -> bool:
     """把消息标为阶段内失效；新格式同时写入 state.json.context.invalidated_ids。"""
-    meta = msg.setdefault("_meta", {})
+    meta = msg.setdefault("meta", {})
     was_valid = meta.get("valid") is not False
     meta["valid"] = False
     if was_valid:
@@ -66,13 +66,13 @@ def add_system_event(runner, text: str, meta: dict | None = None) -> None:
         return
 
     if last.get("role") == "user":
-        anchor_id = (last.get("_meta") or {}).get("id")
+        anchor_id = (last.get("meta") or {}).get("id")
         if isinstance(anchor_id, str) and anchor_id:
             meta.setdefault("after_id", anchor_id)
         runner.add_message("system", text, meta=meta)
         return
     if last.get("role") == "system":
-        lmeta = last.get("_meta") or {}
+        lmeta = last.get("meta") or {}
         if "seq" not in lmeta:
             # 当前请求刚创建、尚未落盘：并入同一条 system
             content = last.get("content")
@@ -80,7 +80,7 @@ def add_system_event(runner, text: str, meta: dict | None = None) -> None:
                 content.append({"type": "text", "text": text})
             else:
                 last["content"] = f"{content}\n\n{text}" if content else text
-            last.setdefault("_meta", {}).update(meta)
+            last.setdefault("meta", {}).update(meta)
             return
 
     store = _store_meta(runner)
@@ -93,7 +93,7 @@ def _tail_user_index(messages: list[dict]) -> int | None:
 
     for i in range(len(messages) - 1, -1, -1):
         msg = messages[i]
-        meta = msg.get("_meta") or {}
+        meta = msg.get("meta") or {}
         if msg.get("role") == "user" and not meta.get("summary") and is_message_in_context(msg):
             return i
     return None
@@ -116,13 +116,13 @@ def insert_pending_system(session, messages: list[dict]) -> None:
     if anchor is None:
         logger.warning("[events] 没有可锚定的 user 消息，丢弃待发 system")
         return
-    anchor_id = (messages[anchor].get("_meta") or {}).get("id")
+    anchor_id = (messages[anchor].get("meta") or {}).get("id")
     if isinstance(anchor_id, str) and anchor_id:
         meta.setdefault("after_id", anchor_id)
     idx = anchor + 1
     existing = messages[idx] if idx < len(messages) else None
     if (isinstance(existing, dict) and existing.get("role") == "system"
-            and "seq" not in (existing.get("_meta") or {})
+            and "seq" not in (existing.get("meta") or {})
             and existing.get("content") is not None):
         # 同一边界刚插入、尚未落盘的 system：并入，避免连续 system
         content = existing.get("content")
@@ -130,7 +130,7 @@ def insert_pending_system(session, messages: list[dict]) -> None:
             content.append({"type": "text", "text": texts})
         else:
             existing["content"] = f"{content}\n\n{texts}"
-        existing_meta = existing.setdefault("_meta", {})
+        existing_meta = existing.setdefault("meta", {})
         existing_meta.update(meta)
         if isinstance(anchor_id, str) and anchor_id:
             existing_meta.setdefault("after_id", anchor_id)
@@ -160,7 +160,7 @@ def prepare_turn_boundary(runner) -> None:
         break
     if last is None or last.get("role") != "system":
         return
-    meta = last.get("_meta") or {}
+    meta = last.get("meta") or {}
     if not (meta.get("scope") == "turn"
             or any(meta.get(key) for key in EVENT_META_KEYS)):
         return
@@ -223,7 +223,7 @@ def has_context_warning(runner) -> bool:
     for msg in messages:
         if not isinstance(msg, dict):
             continue
-        meta = msg.get("_meta") or {}
+        meta = msg.get("meta") or {}
         if meta.get("context_warning") and runner.is_message_in_context(msg):
             return True
     return False
@@ -240,7 +240,7 @@ def clear_context_warnings(runner) -> int:
     for msg in messages:
         if not isinstance(msg, dict):
             continue
-        meta = msg.get("_meta")
+        meta = msg.get("meta")
         if isinstance(meta, dict) and meta.get("context_warning") and meta.get("valid") is not False:
             if _mark_invalid(runner, msg):
                 removed += 1

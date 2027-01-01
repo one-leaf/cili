@@ -59,10 +59,10 @@ def resolve_permission_results(runner, results: list[dict], tool_calls: list,
         ask_permission = permission
         result["is_error"] = True
         result["content"] = "该操作需要用户确认，正在询问用户..."
-        result.setdefault("_meta", {})["awaiting_approval"] = True
+        result.setdefault("meta", {})["awaiting_approval"] = True
 
     for idx, result in enumerate(results):
-        meta = result.get("_meta") or {}
+        meta = result.get("meta") or {}
         if META_KEY not in meta:
             continue
         # 占位的 tool_result 事件已在 executor 抑制；解析完由批循环补发最终结果
@@ -71,7 +71,7 @@ def resolve_permission_results(runner, results: list[dict], tool_calls: list,
         meta.pop("completed", None)
         meta.pop("ask_user_completed", None)
         # 权限占位带的 Await(approval) 在这里已经被消费（下面按 verdict 重新裁决，
-        # 需问人的走 ask_permission → 合成审批卡）。若留在 _meta，批循环会把
+        # 需问人的走 ask_permission → 合成审批卡）。若留在 meta，批循环会把
         # 它当成「模型自发占位」置 external_already，反而短路掉卡片合成。
         meta.pop("conclusion", None)
         if ask_permission is not None:
@@ -97,7 +97,7 @@ def resolve_permission_results(runner, results: list[dict], tool_calls: list,
         if verdict == "deny":
             result["is_error"] = True
             result["content"] = denied_rule_text(permission, permission.get("rule"))
-            result.setdefault("_meta", {})["outcome"] = "blocked-by-permissions"
+            result.setdefault("meta", {})["outcome"] = "blocked-by-permissions"
             append_permission_audit(getattr(runner, "session_dir", None), "denied_rule", {
                 "decision_id": permission.get("decision_id", ""),
                 "tool": permission.get("tool", ""),
@@ -160,7 +160,7 @@ def resolve_permission_results(runner, results: list[dict], tool_calls: list,
             tc = next((t for t in tool_calls if t.id == result.get("tool_use_id")), None)
             if tc is not None:
                 new_result = ctx.execute_tool(tc.name, tc.parse_arguments(), tc.id)
-                nmeta = new_result.get("_meta") or {}
+                nmeta = new_result.get("meta") or {}
                 if META_KEY in nmeta:
                     nmeta.pop(META_KEY, None)
                     nmeta.pop("completed", None)
@@ -198,13 +198,13 @@ def resolve_permission_results(runner, results: list[dict], tool_calls: list,
                     if getattr(decision, "error_kind", "") == "parse_error"
                     else "judge-unavailable"
                 )
-                result.setdefault("_meta", {})["outcome"] = outcome
+                result.setdefault("meta", {})["outcome"] = outcome
             elif decision.decision == "ask":
                 result["content"] = no_channel_text(permission, decision.summary)
             else:
                 result["content"] = judge_deny_text(permission, decision.summary,
                                                     decision.reason, "")
-                result.setdefault("_meta", {})["outcome"] = "judge-blocked"
+                result.setdefault("meta", {})["outcome"] = "judge-blocked"
     return ask_permission
 
 
@@ -214,7 +214,7 @@ def emit_resolved_permission_result(runner, result: dict) -> None:
     executor 对权限门占位抑制了 on_tool_result（当时判定未知），否则前端会
     先收到「等待权限判定」再没有后续，deny 时看不到任何结果。
     """
-    meta = result.get("_meta") or {}
+    meta = result.get("meta") or {}
     if not meta.pop("permission_resolved", False):
         return
     if meta.get("awaiting_approval"):

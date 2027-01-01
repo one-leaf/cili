@@ -36,7 +36,7 @@ def _is_turn_boundary(msg: dict) -> bool:
     """真实用户回合起点：user、非合成/附件/摘要、非 tool_result。"""
     if msg.get("role") != "user" or not is_message_in_context(msg):
         return False
-    meta = msg.get("_meta") or {}
+    meta = msg.get("meta") or {}
     if any(meta.get(key) for key in USER_TEXT_SKIP_META):
         return False
     content = msg.get("content")
@@ -63,14 +63,14 @@ def _project_request_messages(messages: list[dict]) -> list[dict]:
             boundary = i
     if boundary is None:
         for i, msg in enumerate(messages):
-            if (msg.get("_meta") or {}).get("pinned"):
+            if (msg.get("meta") or {}).get("pinned"):
                 boundary = i
     if boundary is None:
         boundary = 0
 
     projected: list[dict] = []
     for i, msg in enumerate(messages):
-        meta = msg.get("_meta") or {}
+        meta = msg.get("meta") or {}
         if i < boundary and meta.get("scope") == "turn":
             continue
         projected.append(msg)
@@ -115,14 +115,14 @@ class ConversationStore:
             return
         meta = dict(meta) if meta else {}
         meta.setdefault("id", generate_short_id())
-        self.messages.append({"role": role, "content": content, "_meta": meta})
+        self.messages.append({"role": role, "content": content, "meta": meta})
 
     def invalidate_all_messages(self) -> int:
-        """标记全部消息无效（_meta.valid=False）；新格式同时记入 invalidated_ids。"""
+        """标记全部消息无效（meta.valid=False）；新格式同时记入 invalidated_ids。"""
         count = 0
         invalidated_ids: list[str] = []
         for msg in self.messages:
-            meta = msg.get("_meta", {})
+            meta = msg.get("meta", {})
             if meta.get("valid") is not False:
                 meta["valid"] = False
                 count += 1
@@ -143,7 +143,7 @@ class ConversationStore:
         return is_message_in_context(msg)
 
     def get_valid_messages(self, strip_meta: bool = True) -> list[dict]:
-        """过滤无效消息；strip_meta=True 时剥除内部 _meta 字段。
+        """过滤无效消息；strip_meta=True 时剥除内部 meta 字段。
 
         Thinking 块保留（Anthropic 多轮上下文要求）。strip_meta=False 供
         _resolve_tool_results 等中间处理。
@@ -153,7 +153,7 @@ class ConversationStore:
         for msg in self.messages:
             if not self.is_message_in_context(msg):
                 continue
-            meta = msg.get("_meta", {})
+            meta = msg.get("meta", {})
 
             role = msg.get("role")
             content = msg.get("content", "")
@@ -164,7 +164,7 @@ class ConversationStore:
                     if meta:
                         stripped_meta = {k: v for k, v in meta.items() if k not in INTERNAL_META}
                         if stripped_meta:
-                            clean_msg["_meta"] = stripped_meta
+                            clean_msg["meta"] = stripped_meta
                 else:
                     clean_msg = dict(msg)
                 result.append(clean_msg)
@@ -173,14 +173,14 @@ class ConversationStore:
             clean_blocks = []
             for block in content:
                 clean_block = dict(block)
-                if strip_meta and "_meta" in clean_block:
+                if strip_meta and "meta" in clean_block:
                     stripped_block_meta = {
-                        k: v for k, v in clean_block["_meta"].items() if k not in INTERNAL_META
+                        k: v for k, v in clean_block["meta"].items() if k not in INTERNAL_META
                     }
                     if stripped_block_meta:
-                        clean_block["_meta"] = stripped_block_meta
+                        clean_block["meta"] = stripped_block_meta
                     else:
-                        del clean_block["_meta"]
+                        del clean_block["meta"]
                 clean_blocks.append(clean_block)
 
             if clean_blocks:
@@ -189,16 +189,16 @@ class ConversationStore:
                     if meta:
                         stripped_meta = {k: v for k, v in meta.items() if k not in INTERNAL_META}
                         if stripped_meta:
-                            clean_msg["_meta"] = stripped_meta
+                            clean_msg["meta"] = stripped_meta
                 else:
                     if meta:
-                        clean_msg["_meta"] = dict(meta)
+                        clean_msg["meta"] = dict(meta)
                 result.append(clean_msg)
 
         return result
 
     def get_messages_with_header(self) -> list[dict]:
-        """供 LLM 调用的有效消息（保留 _meta，由 Runner 后续剥除）。
+        """供 LLM 调用的有效消息（保留 meta，由 Runner 后续剥除）。
 
         请求组装时做 turn 级投影：``scope:"turn"`` 的合成消息只保留当前回合的，
         ``agent_wrapup`` 不进入父会话上下文。
@@ -223,7 +223,7 @@ class ConversationStore:
         user_text_indices = []
         user_any_indices = []
         for i, msg in enumerate(messages):
-            meta = msg.get("_meta", {})
+            meta = msg.get("meta", {})
             if meta.get("pinned"):
                 continue
             # 附件 / 摘要 / 动态注入不是真实用户输入，不能占用 KEEP_USER_MESSAGES 名额
@@ -352,7 +352,7 @@ class ConversationStore:
         """压缩等原地修改 messages 后，失效 session 的 valid 缓存。
 
         interactive 下 messages 与 session.messages 共享同一引用，
-        压缩直接改 block/_meta 不经过 add_message，必须手动 mark_dirty，
+        压缩直接改 block/meta 不经过 add_message，必须手动 mark_dirty，
         否则 web_api 的 token 估算一直拿到过期快照（C1）。
         """
         if self.session is not None:
@@ -368,7 +368,7 @@ class ConversationStore:
         """
         answered: set[str] = set()
         for msg in self.messages:
-            if msg.get("_meta", {}).get("valid") is False:
+            if msg.get("meta", {}).get("valid") is False:
                 continue
             content = msg.get("content", "")
             if not isinstance(content, list):
@@ -380,7 +380,7 @@ class ConversationStore:
 
         dangling: list[tuple[int, str]] = []  # (assistant 消息索引, tool_use_id)
         for idx, msg in enumerate(self.messages):
-            if msg.get("_meta", {}).get("valid") is False:
+            if msg.get("meta", {}).get("valid") is False:
                 continue
             if msg.get("role") != "assistant":
                 continue
@@ -407,7 +407,7 @@ class ConversationStore:
             }
             self.messages.insert(
                 idx + 1,
-                {"role": "user", "content": [placeholder], "_meta": {"id": generate_short_id()}},
+                {"role": "user", "content": [placeholder], "meta": {"id": generate_short_id()}},
             )
 
     # ─── usage ───────────────────────────────────────────────────

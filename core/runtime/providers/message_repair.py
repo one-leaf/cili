@@ -19,7 +19,7 @@ def repair_tool_pairs(
     """修复 tool_use / tool_result 配对（不是压缩：不缩减内容，只保证 API 合法）。
 
     扫描所有有效消息：孤立 tool_result（无对应 tool_use）、缺失结果的 tool_use
-    及其同批兄弟结果整批标记 _meta.valid=False，避免请求 400。修复依赖前序
+    及其同批兄弟结果整批标记 meta.valid=False，避免请求 400。修复依赖前序
     压缩/失效已标记的消息（跨轮生效）。
 
     旧错误结果对不再例行清理：错误文本本身只有几百 token，清理会改写旧消息、
@@ -37,9 +37,9 @@ def repair_tool_pairs(
 
 
 def _invalidate(msg: dict, on_invalidate: Callable[[dict], None] | None = None) -> bool:
-    if msg.get("_meta", {}).get("valid") is False:
+    if msg.get("meta", {}).get("valid") is False:
         return False
-    msg.setdefault("_meta", {})["valid"] = False
+    msg.setdefault("meta", {})["valid"] = False
     if on_invalidate is not None:
         try:
             on_invalidate(msg)
@@ -64,7 +64,7 @@ def _enforce_tool_pairing(
         valid_assistant: dict[int, set[str]] = {}
         valid_ids: set[str] = set()
         for i, msg in enumerate(messages):
-            if msg.get("_meta", {}).get("valid") is False:
+            if msg.get("meta", {}).get("valid") is False:
                 continue
             if msg.get("role") != "assistant":
                 continue
@@ -84,7 +84,7 @@ def _enforce_tool_pairing(
 
         valid_results: dict[int, set[str]] = {}
         for i, msg in enumerate(messages):
-            if msg.get("_meta", {}).get("valid") is False:
+            if msg.get("meta", {}).get("valid") is False:
                 continue
             if msg.get("role") != "user":
                 continue

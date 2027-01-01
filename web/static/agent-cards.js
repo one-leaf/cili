@@ -120,13 +120,13 @@ const AgentCardStore = (() => {
         const out = [];
         (messages || []).forEach(message => {
             const role = message.role || 'assistant';
-            const epoch = (message._meta && message._meta.epoch) || 0;
+            const epoch = (message.meta && message.meta.epoch) || 0;
             const blocks = typeof normalizeContent === 'function'
                 ? normalizeContent(message.content)
                 : [];
             // 首条 user 里的记忆/接口 baseline 等注入 block 不进入卡片详情
             // （与聊天区 renderMessages 同口径，避免把系统提示当正文展示）
-            const injected = new Set((message._meta && message._meta.injected_blocks) || []);
+            const injected = new Set((message.meta && message.meta.injected_blocks) || []);
             blocks.forEach((b, blockIdx) => {
                 if (injected.has(blockIdx)) return;
                 if (b.kind === 'text' && b.text) {
