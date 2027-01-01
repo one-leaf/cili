@@ -86,15 +86,33 @@ class ReasoningBlock:
 class ImageBlock:
     """Image content block.
 
-    Supports inline base64 data for simplicity.
-    Future: could add ImageRef for attachment store integration.
+    支持两种形态：内联 base64（data）与会话相对路径引用（path，指向
+    ``{session_dir}/attachments/...``）。落盘只写 path 形态，运行时解析后再
+    回填 base64 发给模型。
     """
 
     data: str = ""  # base64 encoded
     mime_type: str = ""
+    path: str = ""  # 会话相对路径（attachments/...）
+    width: int | None = None
+    height: int | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        """Convert to dict for serialization (Anthropic format)."""
+        """Convert to dict for serialization (Anthropic format / 持久化 path 形态)。"""
+        if self.path and not self.data:
+            block: dict[str, Any] = {
+                "type": "image",
+                "source": {
+                    "type": "path",
+                    "path": self.path,
+                    "media_type": self.mime_type,
+                },
+            }
+            if isinstance(self.width, int) and self.width > 0:
+                block["width"] = self.width
+            if isinstance(self.height, int) and self.height > 0:
+                block["height"] = self.height
+            return block
         return {
             "type": "image",
             "source": {
@@ -111,6 +129,9 @@ class ImageBlock:
         return cls(
             data=source.get("data", ""),
             mime_type=source.get("media_type", ""),
+            path=source.get("path", "") if source.get("type") == "path" else "",
+            width=data.get("width") if isinstance(data.get("width"), int) else None,
+            height=data.get("height") if isinstance(data.get("height"), int) else None,
         )
 
 

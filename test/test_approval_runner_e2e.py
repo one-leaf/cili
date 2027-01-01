@@ -196,20 +196,25 @@ class TestRestartRoundTrip:
         settled = _find_tool_result_block(again, pending["tool_use_id"])
         assert settled["_meta"]["ask_user_completed"] is True
         assert settled["_meta"]["outcome"] == "approved"
-        answer_file = again.session_dir / settled["_meta"]["output_path"]
-        assert answer_file.exists()
-        assert APPROVE_TEXT.strip() in answer_file.read_text(encoding="utf-8")
+        assert "output_path" not in settled["_meta"]
+        from core.session.session_format import read_reply_json
+        reply = read_reply_json(again.session_dir, pending["tool_use_id"])
+        assert reply is not None
+        assert reply["kind"] == "approval"
+        assert reply["outcome"] == "approved"
+        assert APPROVE_TEXT.strip() in reply["text"]
         assert find_pending_approval(again, max_messages=None) is None
 
     def test_expired_card_survives_restart_and_settles(self, runner, monkeypatch):
         permission = TestRunnerEndToEnd._card(runner, monkeypatch)
         pending = find_pending_approval(runner.session, max_messages=None)
-        pending["block"]["_meta"]["pending_approval"]["deadline_ts"] = time.time() - 5
-        runner.session.mark_dirty()
-        runner.session.save(force=True)
+        deadline = pending["permission"]["deadline_ts"]
 
         reloaded = self._reload(runner.session)
-        settled = settle_expired_approvals(reloaded, permission_store=PermissionStore())
+        # 新格式消息行 append-only 不回写：用时钟推进模拟超时（而非改写已落盘行）
+        settled = settle_expired_approvals(
+            reloaded, permission_store=PermissionStore(), now=deadline + 1,
+        )
         assert settled == [pending["tool_use_id"]]
         again = self._reload(runner.session)
         from core.approval.approval_cards import _find_tool_result_block

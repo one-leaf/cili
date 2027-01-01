@@ -545,22 +545,22 @@ function toggleWorkflowItemMenu(entry, btn) {
     }, 0);
 }
 
-// 会话导出（JSON，可再导入）
+// 会话导出（zip 归档，可再导入）
 async function exportSession(session) {
     if (!currentWorkspace) return;
     try {
         const response = await fetch(`/api/workspaces/${currentWorkspace.uuid}/sessions/${session.session_id}/export`);
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
-        const data = await response.json();
-        downloadJsonFile(data, `${data.name || '会话'}.json`);
+        const blob = await response.blob();
+        const name = session.name || session.display_name || '会话';
+        downloadBlob(blob, `${name}.zip`);
         showToast('会话已导出');
     } catch (error) {
         showToast('导出失败：' + (error.message || '未知错误'));
     }
 }
 
-function downloadJsonFile(data, filename) {
-    const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+function downloadBlob(blob, filename) {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
@@ -587,11 +587,23 @@ async function handleImportFile(file) {
         if (window.WorkflowPane) await WorkflowPane.importFile(file);
         return;
     }
+    const lower = String(file.name || '').toLowerCase();
+    let isZip = lower.endsWith('.zip');
+    if (!isZip) {
+        try {
+            const head = new Uint8Array(await file.slice(0, 2).arrayBuffer());
+            isZip = head.length === 2 && head[0] === 0x50 && head[1] === 0x4b;
+        } catch (e) { isZip = false; }
+    }
+    if (isZip) {
+        await importSessionZip(file);
+        return;
+    }
     let data;
     try {
         data = JSON.parse(await file.text());
     } catch (e) {
-        showToast('不是有效的 JSON 文件');
+        showToast('不是有效的会话文件');
         return;
     }
     if (!data || !Array.isArray(data.messages)) {
@@ -599,6 +611,24 @@ async function handleImportFile(file) {
         return;
     }
     await importSessionData(data);
+}
+
+async function importSessionZip(file) {
+    try {
+        const form = new FormData();
+        form.append('file', file, file.name || 'session.zip');
+        const response = await fetch(`/api/workspaces/${currentWorkspace.uuid}/sessions/import`, {
+            method: 'POST',
+            body: form,
+        });
+        const result = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(result.detail || (`HTTP ${response.status}`));
+        showToast(`已导入会话「${result.name || '会话'}」`);
+        await loadSessions();
+        await loadSession(result.session_id);
+    } catch (error) {
+        showToast('导入失败：' + (error.message || '未知错误'));
+    }
 }
 
 async function importSessionData(data) {

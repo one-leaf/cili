@@ -300,20 +300,19 @@ class TestAgentIntegration:
         runner.run()
         runner.close()
 
-        index_file = session_dir / "index.json"
-        assert index_file.exists(), f"index.json should exist at {index_file}"
         meta_file = session_dir / "meta.json"
         assert meta_file.exists(), f"meta.json should exist at {meta_file}"
+        assert not (session_dir / "index.json").exists()
+        assert (session_dir / "state.json").exists()
 
-        # 新格式：session_id 在 meta.json，index.json 只留提交视图
+        # 新格式：session_id 在 meta.json，消息在自描述 messages.jsonl
         with open(meta_file, "r", encoding="utf-8") as f:
             saved_meta = json.load(f)
         assert saved_meta.get("session_id") == exec_id
-        # 消息已独立到 messages.jsonl（index.json 只留 commits 元数据）
-        with open(index_file, "r", encoding="utf-8") as f:
-            saved_index = json.load(f)
-        assert "messages" not in saved_index
-        assert _read_agent_messages(session_dir), "messages.jsonl should exist"
+        messages = _read_agent_messages(session_dir)
+        assert messages, "messages.jsonl should exist"
+        assert all({"seq", "id", "role", "content", "created_at"} <= set(row)
+                   for row in messages)
 
 
 # ── 辅助函数 ──────────────────────────────────────────────────────────────────

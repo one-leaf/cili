@@ -912,3 +912,26 @@ def test_fallback_action_without_tool_call(tmp_path):
     assert ctx.action_line == (
         '{"bash":{"action":"echo fallback","permission_kind":"command"},"id":""}'
     )
+
+
+def test_ask_user_answer_reads_reply_json(tmp_path):
+    """权限历史 user_answer：内存 content 为空时读 tool-results/{id}.json 的 text。"""
+    from core.session.session_format import write_reply_json
+
+    session_dir = tmp_path / "session_dir"
+    write_reply_json(
+        session_dir, "id_qqq222", kind="question", outcome="answered", text="来自回复文件",
+    )
+    messages = [
+        _assistant(None, [("id_qqq222", "ask_user", {"questions": ["Q"]})]),
+        _tool_result(
+            "id_qqq222", content="",
+            meta={"outcome": "answered", "ask_user_completed": True,
+                  "tool_name": "ask_user"},
+        ),
+    ]
+    runner = _make_runner(tmp_path, messages=messages)
+    tc = _tc("id_cur333", "bash", {"command": "echo hi"})
+    ctx = build_judge_context(runner, _perm(), [tc], {"tool_use_id": tc.id})
+    lines = _lines(ctx.transcript_blocks)
+    assert {"user_answer": "来自回复文件"} in lines

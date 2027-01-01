@@ -10,6 +10,17 @@ import os
 from typing import Any
 
 
+def _legacy_cache_dir(workspace_uuid: str, key: str):
+    if not workspace_uuid or not key:
+        return None
+    try:
+        from core.ws.workspace_layout import legacy_tool_output_dir
+
+        return legacy_tool_output_dir(workspace_uuid, key)
+    except OSError:
+        return None
+
+
 def find_tool_output_file(
     session_dir,
     output_path: str,
@@ -17,9 +28,8 @@ def find_tool_output_file(
     workspace_uuid: str = "",
     key: str = "",
 ):
-    """按会话目录 → cache/tool_output 的顺序找输出文件。
+    """旧 ``output_path`` 兼容查找：session_dir/根 → tool-results/ → legacy cache。
 
-    M3 兼容层：旧文件仍在 session_dir；新文件（M7 起）在 cache。
     ``output_path`` 只取文件名，避免会话文件里的路径穿越。
     """
     from pathlib import Path
@@ -28,20 +38,70 @@ def find_tool_output_file(
     if not name:
         return None
     session_dir = Path(session_dir)
-    candidate = (session_dir / name).resolve()
-    if candidate.is_relative_to(session_dir.resolve()) and candidate.is_file():
-        return candidate
-    if not workspace_uuid or not key:
-        return None
-    try:
-        from core.ws.workspace_layout import tool_output_dir
-
-        root = tool_output_dir(workspace_uuid, key).resolve()
-        candidate = (root / name).resolve()
+    root = session_dir.resolve()
+    for candidate_path in (
+        session_dir / name,
+        session_dir / "tool-results" / name,
+    ):
+        candidate = candidate_path.resolve()
         if candidate.is_relative_to(root) and candidate.is_file():
             return candidate
-    except (OSError, ValueError):
-        return None
+    cache_dir = _legacy_cache_dir(workspace_uuid, key)
+    if cache_dir is not None:
+        try:
+            cache_root = cache_dir.resolve()
+            candidate = (cache_root / name).resolve()
+            if candidate.is_relative_to(cache_root) and candidate.is_file():
+                return candidate
+        except (OSError, ValueError):
+            return None
+    return None
+
+
+def find_tool_result_file(
+    session_dir,
+    tool_use_id: str,
+    output_path: str = "",
+    *,
+    ext: str = "txt",
+    workspace_uuid: str = "",
+    key: str = "",
+):
+    """按 tool_use_id 推导 ``tool-results/{safe}.{ext}``，旧 output_path/根/cache 兜底。"""
+    from pathlib import Path
+
+    from core.session.session_format import derive_tool_result_path
+
+    session_dir = Path(session_dir)
+    if tool_use_id:
+        derived = derive_tool_result_path(session_dir, str(tool_use_id), ext)
+        if derived.is_file():
+            return derived
+    if output_path:
+        found = find_tool_output_file(
+            session_dir, output_path,
+            workspace_uuid=workspace_uuid, key=key,
+        )
+        if found is not None:
+            return found
+        if str(output_path).lower().endswith(f".{ext.lower()}"):
+            return None
+    if tool_use_id and Path(str(tool_use_id)).name == str(tool_use_id):
+        # 旧路径：会话根 / exec_* 子目录
+        for candidate in (
+            session_dir / f"{tool_use_id}.{ext}",
+            *(d / f"{tool_use_id}.{ext}" for d in session_dir.glob("exec_*") if d.is_dir()),
+        ):
+            if candidate.is_file():
+                return candidate
+        cache_dir = _legacy_cache_dir(workspace_uuid, key)
+        if cache_dir is not None:
+            for candidate in (
+                cache_dir / f"{tool_use_id}.{ext}",
+                *cache_dir.glob(f"{tool_use_id}_*.{ext}"),
+            ):
+                if candidate.is_file():
+                    return candidate
     return None
 
 
@@ -109,9 +169,11 @@ def resolve_tool_results_for_context(
     """为上下文估算解析外置工具结果（不改 UI 渲染路径）。
 
     与 runner 的 ``_resolve_tool_results`` 同口径：
-    - ``.json`` 多模态文件解析成 blocks（图片随后由图片投影替换为引用）
-    - ``.txt`` 截断结果按 8K 中间截断，完整结果按通用 50K 字符上限
-    - M3 兼容：session_dir 找不到时回退 cache/tool_output
+    - 新格式纯文本按 ``tool_use_id`` 推导 ``tool-results/{safe}.txt``；旧
+      ``output_path``/根目录/cache 兼容兜底
+    - 旧 ``.json`` 多模态文件解析成 blocks（图片随后由图片投影替换为引用）
+    - 截断结果按 8K 中间截断，完整结果按通用 50K 字符上限
+    - 新 path 图片块已带图片（token 按张估算），不读附件字节
     """
     from pathlib import Path
 
@@ -127,12 +189,15 @@ def resolve_tool_results_for_context(
         for block in content:
             if not isinstance(block, dict) or block.get("type") != "tool_result":
                 continue
+            if block.get("content"):
+                continue
             meta = block.get("_meta") or {}
             output_path = str(meta.get("output_path") or "")
-            if not output_path or block.get("content"):
-                continue
-            file_path = find_tool_output_file(
-                session_dir, output_path, workspace_uuid=workspace_uuid, key=key
+            tool_use_id = str(block.get("tool_use_id") or block.get("tool_call_id") or "")
+            ext = "json" if output_path.lower().endswith(".json") else "txt"
+            file_path = find_tool_result_file(
+                session_dir, tool_use_id, output_path, ext=ext,
+                workspace_uuid=workspace_uuid, key=key,
             )
             if file_path is None:
                 continue
@@ -165,27 +230,42 @@ def read_tool_output_chunk(session_dir, tool_use_id: str, offset: int,
                            workspace_uuid: str = "", key: str = "") -> dict:
     """读取工具输出文件的新增内容（前端轮询实时显示）。
 
-    文件命名 ``{tool_use_id}.txt`` / ``{tool_use_id}_{tool_name}.txt``，
-    兼容 exec_* 子目录和 cache/tool_output。返回 ``{content, offset, exists}``。
+    新路径固定 ``{session_dir}/tool-results/{safe(tool_use_id)}.txt``；旧会话
+    根目录 / ``exec_*`` / legacy cache 兼容兜底。返回 ``{content, offset, exists}``。
     """
-    matches = list(session_dir.glob(f"{tool_use_id}.txt")) + list(session_dir.glob(f"{tool_use_id}_*.txt"))
-    for exec_dir in session_dir.glob("exec_*"):
-        if exec_dir.is_dir():
-            matches.extend(exec_dir.glob(f"{tool_use_id}.txt"))
-            matches.extend(exec_dir.glob(f"{tool_use_id}_*.txt"))
-    if not matches and workspace_uuid and key:
-        try:
-            from core.ws.workspace_layout import tool_output_dir
-            cache_dir = tool_output_dir(workspace_uuid, key)
+    from pathlib import Path
+
+    from core.session.session_format import derive_tool_result_path
+
+    session_dir = Path(session_dir)
+    output_file = None
+    derived = derive_tool_result_path(session_dir, str(tool_use_id or ""), "txt")
+    if derived.is_file():
+        output_file = derived
+    if output_file is None:
+        safe_name = str(tool_use_id or "")
+        if safe_name and Path(safe_name).name == safe_name:
+            matches = (
+                list(session_dir.glob(f"{safe_name}.txt"))
+                + list(session_dir.glob(f"{safe_name}_*.txt"))
+            )
+            for exec_dir in session_dir.glob("exec_*"):
+                if exec_dir.is_dir():
+                    matches.extend(exec_dir.glob(f"{safe_name}.txt"))
+                    matches.extend(exec_dir.glob(f"{safe_name}_*.txt"))
+            if matches:
+                output_file = matches[0]
+    if output_file is None and workspace_uuid and key:
+        cache_dir = _legacy_cache_dir(workspace_uuid, key)
+        if cache_dir is not None and cache_dir.is_dir():
             matches = list(cache_dir.glob(f"{tool_use_id}.txt"))
             matches += list(cache_dir.glob(f"{tool_use_id}_*.txt"))
-        except OSError:
-            matches = []
+            if matches:
+                output_file = matches[0]
 
-    if not matches:
+    if output_file is None:
         return {"content": "", "offset": 0, "exists": False}
 
-    output_file = matches[0]
     file_size = output_file.stat().st_size
     if offset >= file_size:
         return {"content": "", "offset": file_size, "exists": True}

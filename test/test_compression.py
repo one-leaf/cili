@@ -201,6 +201,21 @@ class TestMicrocompactOrphans:
         count = repair_tool_pairs(messages)
         assert count == 0
 
+    def test_on_invalidate_callback_reports_marked_ids(self):
+        """新格式：失效标记通过回调通知调用方写 state.invalidated_ids。"""
+        messages = [
+            {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "orphan_1", "content": "x"}],
+             "_meta": {"id": "m_orphan"}},
+            {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "orphan_2", "content": "x"}],
+             "_meta": {"id": "m_orphan2", "valid": False}},
+        ]
+        seen = []
+        count = repair_tool_pairs(messages, on_invalidate=lambda m: seen.append(
+            (m.get("_meta") or {}).get("id")
+        ))
+        assert count == 1
+        assert seen == ["m_orphan"]
+
 
 class TestMicrocompactErrors:
     """旧错误结果对不再例行清理：修复只处理配对，避免改写历史、打断 prompt cache。"""

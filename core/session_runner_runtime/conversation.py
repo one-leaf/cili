@@ -118,12 +118,21 @@ class ConversationStore:
         self.messages.append({"role": role, "content": content, "_meta": meta})
 
     def invalidate_all_messages(self) -> int:
-        """标记全部消息无效（_meta.valid=False）。返回标记数。"""
+        """标记全部消息无效（_meta.valid=False）；新格式同时记入 invalidated_ids。"""
         count = 0
+        invalidated_ids: list[str] = []
         for msg in self.messages:
-            if msg.get("_meta", {}).get("valid") is not False:
-                msg.setdefault("_meta", {})["valid"] = False
+            meta = msg.get("_meta", {})
+            if meta.get("valid") is not False:
+                meta["valid"] = False
                 count += 1
+                mid = meta.get("id")
+                if isinstance(mid, str) and mid:
+                    invalidated_ids.append(mid)
+        session = self.session
+        if (invalidated_ids and session is not None
+                and getattr(session, "_new_format", False) is True):
+            session.add_invalidated_ids(invalidated_ids)
         return count
 
     # ─── 序列化 ──────────────────────────────────────────────────

@@ -159,16 +159,26 @@ def test_compaction_view_contains_summary_and_tail(tmp_path):
 
 
 def test_compaction_view_survives_reload(tmp_path):
-    """压缩后的视图在重载后保持一致（摘要与失效标记都已落盘）。"""
+    """压缩后的视图在重载后保持一致（摘要行 + checkpoint 落盘）。"""
     store = _session(tmp_path, "compact2")
     _seed(store)
-    for msg in store.messages[:4]:
-        msg.setdefault("_meta", {})["valid"] = False
-    store.insert_message(
-        0, "user", [{"type": "text", "text": "[Previous conversation summary]\n\n摘要"}],
-        meta={"summary": True, "persist_history": True},
+    store.save(force=True)
+    ids = [m["_meta"]["id"] for m in store.messages]
+    compaction = {"layer": 2}
+    store.add_message(
+        "user", [{"type": "text", "text": "[Previous conversation summary]\n\n摘要"}],
+        meta={"summary": True, "persist_history": True, "compaction": compaction},
+    )
+    summary = store.messages[-1]
+    kept = [store.messages[4], store.messages[5]]
+    store.add_checkpoint(
+        reason="compaction", summary_id=summary["_meta"]["id"],
+        kept_ids=[ids[4], ids[5]], compaction=compaction,
     )
     store.save(force=True)
+    # 模拟新格式压缩后的内存视图：摘要 + kept_ids
+    store.messages = [summary, *kept]
+    store.mark_dirty()
     before = _fingerprint(store.get_valid_messages())
 
     reloaded = SessionStore(store.session_id, store.sessions_dir)

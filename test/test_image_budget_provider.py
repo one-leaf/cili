@@ -10,12 +10,12 @@ from types import SimpleNamespace
 from core.runtime.providers import image_budget
 
 
-def _runner(images=None, retired=None):
+def _runner(images=None, until=None):
     runner = SimpleNamespace(
         config=SimpleNamespace(images=SimpleNamespace(**(images or {}))),
     )
-    if retired is not None:
-        runner._retired_image_carriers = retired
+    if until is not None:
+        runner._image_demoted_until = until
     return runner
 
 
@@ -103,10 +103,10 @@ def test_notice_noop_without_user_message():
 # ─── apply_budget ────────────────────────────────────────────────────
 
 
-def test_apply_budget_latches_retired_ids(monkeypatch):
-    """latch=True 时把新退役 id 写进 runner 集合，并追加提示。"""
+def test_apply_budget_latch_advances_watermark(monkeypatch):
+    """latch=True 时把新退役的最后一个载体写为水位，并追加提示。"""
     fake = SimpleNamespace(
-        removed_images=1, removed_paths=["/a.png"], newly_retired_ids={"id1"},
+        removed_images=1, removed_paths=["/a.png"], newly_retired_ids=["id1", "id2"],
     )
     captured = {}
 
@@ -115,43 +115,57 @@ def test_apply_budget_latches_retired_ids(monkeypatch):
         return fake
 
     monkeypatch.setattr(image_budget, "_apply_budget", fake_apply)
-    retired: set[str] = set()
     messages = [{"role": "user", "content": "hi"}]
-    runner = _runner(retired=retired)
+    runner = _runner()
 
     image_budget.apply_budget(runner, messages, latch=True)
 
-    assert retired == {"id1"}
+    assert runner._image_demoted_until == "id2"
     assert "[image budget]" in messages[0]["content"][-1]["text"]
     assert captured["max_images"] == 100
 
 
 def test_apply_budget_no_latch_leaves_state(monkeypatch):
     fake = SimpleNamespace(
-        removed_images=1, removed_paths=["/a.png"], newly_retired_ids={"id1"},
+        removed_images=1, removed_paths=["/a.png"], newly_retired_ids=["id1"],
     )
     monkeypatch.setattr(image_budget, "_apply_budget", lambda messages, **kw: fake)
-    retired: set[str] = set()
     messages = [{"role": "user", "content": "hi"}]
-    runner = _runner(retired=retired)
+    runner = _runner()
 
     image_budget.apply_budget(runner, messages, latch=False)
 
-    assert retired == set()
+    assert getattr(runner, "_image_demoted_until", None) is None
     assert messages[0]["content"] == "hi"
 
 
-def test_apply_budget_creates_set_when_missing(monkeypatch):
-    fake = SimpleNamespace(removed_images=0, removed_paths=[], newly_retired_ids=set())
+def test_apply_budget_passes_explicit_demoted_ids(monkeypatch):
+    fake = SimpleNamespace(removed_images=0, removed_paths=[], newly_retired_ids=[])
     seen = {}
 
     def fake_apply(messages, **kw):
-        seen["retired"] = kw["retired_ids"]
+        seen["demoted"] = kw["demoted_ids"]
         return fake
 
     monkeypatch.setattr(image_budget, "_apply_budget", fake_apply)
     runner = _runner()
-    image_budget.apply_budget(runner, [], latch=False)
-    assert isinstance(seen["retired"], set)
-    assert runner._retired_image_carriers is seen["retired"]
+    image_budget.apply_budget(runner, [], latch=False, demoted_ids={"id0"})
+    assert seen["demoted"] == {"id0"}
 
+
+def test_apply_budget_resolves_watermark_from_messages(monkeypatch):
+    fake = SimpleNamespace(removed_images=0, removed_paths=[], newly_retired_ids=[])
+    seen = {}
+
+    def fake_apply(messages, **kw):
+        seen["demoted"] = kw["demoted_ids"]
+        return fake
+
+    monkeypatch.setattr(image_budget, "_apply_budget", fake_apply)
+    messages = [{"role": "user", "content": [{
+        "type": "tool_result", "tool_use_id": "id0",
+        "content": [{"type": "image", "source": {"type": "base64", "data": "AA"}}],
+    }]}]
+    runner = _runner(until="id0")
+    image_budget.apply_budget(runner, messages, latch=False)
+    assert seen["demoted"] == {"id0"}

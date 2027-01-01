@@ -329,7 +329,7 @@ def _invalidate_compact_range(
 
 
 def _insert_summary_message(runner, summary: str) -> dict:
-    """把摘要作为普通 user 消息置顶插入，返回摘要消息。"""
+    """把摘要作为普通 user 消息置顶插入，返回摘要消息（旧格式兼容路径）。"""
     # 摘要作为 user 角色上下文置顶（不伪造 assistant，避免 thinking 块回传 400）；
     # 基线内容（system/user_blocks）由 baseline.jsonl + 请求视图注入，不再写进消息。
     runner.insert_message(
@@ -339,12 +339,69 @@ def _insert_summary_message(runner, summary: str) -> dict:
     return runner.messages[0]
 
 
+def _make_new_summary_message(summary: str) -> dict:
+    """新格式摘要消息：普通自描述行，追加在 messages.jsonl 末尾（seq 落盘时分配）。"""
+    from core.session.session import generate_short_id
+
+    return {
+        "role": "user",
+        "content": "[Previous conversation summary]\n\n" + summary,
+        "_meta": {
+            "id": generate_short_id(),
+            "created_at": now_str(),
+            "summary": True,
+            "persist_history": True,
+        },
+    }
+
+
+def _collect_new_kept_messages(
+    runner, all_messages: list[dict], valid_messages: list[dict], split_idx: int,
+) -> tuple[list[dict], list[str], int]:
+    """新格式 L2：收集压缩后仍在上下文的原消息（pinned 旧锚点在前 + 保留尾巴）。
+
+    返回 (kept_messages, kept_ids, invalidated_count)。与旧路径的游标口径一致：
+    ``valid_messages`` 是 ``all_messages`` 中满足 ``is_message_in_context`` 的子序列。
+    """
+    from core.session.session import generate_short_id
+
+    pinned_positions = {
+        pos for pos, msg in enumerate(valid_messages[:split_idx])
+        if (msg.get("_meta") or {}).get("pinned")
+    }
+    kept_msgs: list[dict] = []
+    cursor = 0
+    pinned_count = 0
+    for msg in all_messages:
+        if not isinstance(msg, dict):
+            continue
+        if not runner.is_message_in_context(msg):
+            continue
+        meta = msg.setdefault("_meta", {})
+        if not isinstance(meta.get("id"), str) or not meta.get("id"):
+            meta["id"] = generate_short_id()
+        if cursor < split_idx:
+            if cursor in pinned_positions:
+                kept_msgs.append(msg)
+                pinned_count += 1
+        else:
+            kept_msgs.append(msg)
+        cursor += 1
+    invalidated_count = max(0, split_idx - pinned_count)
+    kept_ids = [
+        str((msg.get("_meta") or {}).get("id"))
+        for msg in kept_msgs
+        if isinstance((msg.get("_meta") or {}).get("id"), str)
+    ]
+    return kept_msgs, kept_ids, invalidated_count
+
+
 def _attach_compaction_meta(
     summary_msg: dict, session, valid_messages: list[dict], split_idx: int,
     total_tokens: int, new_tokens: int, invalidated_count: int,
     reason: str, keep_user_messages: int,
-) -> None:
-    """写入摘要消息的 compaction 元数据与会话时间戳。"""
+) -> dict:
+    """写入摘要消息的 compaction 元数据并返回该元数据（供 checkpoint 共用）。"""
     compaction_meta = {
         "layer": 2,
         "before_tokens": total_tokens,
@@ -364,9 +421,11 @@ def _attach_compaction_meta(
     except Exception as exc:  # noqa: BLE001
         logger.warning("[上下文] 记录完整压缩元数据失败: %s", exc)
 
-    # 报告据此判断 last_server_usage 是否早于压缩（stale）
-    if session is not None:
+    # 旧格式兼容：报告据此判断 last_server_usage 是否早于压缩（stale）；
+    # 新格式 last_compact_at 由最新 compaction checkpoint 推导，不写 metadata。
+    if session is not None and getattr(session, "_new_format", False) is not True:
         session.metadata["last_compact_at"] = now_str()
+    return compaction_meta
 
 
 def _overhead_tokens(executor, record) -> int:
@@ -639,39 +698,82 @@ def perform_full_compact(
             if preview:
                 session.metadata["initial_preview"] = preview
 
-    invalidated_count = _invalidate_compact_range(
-        runner, all_messages, valid_messages, split_idx
-    )
-    summary_msg = _insert_summary_message(runner, summary)
-
-    runner.invalidate_message_cache()
-    if session is not None:
-        # 旧周期的 usage 锚点全部失效：压缩周期编号 +1，并清掉保留尾巴里
-        # 有效 assistant 的 context_usage（双保险，index 重建也不会复活）。
-        try:
-            session.metadata["context_usage_epoch"] = (
-                int(session.metadata.get("context_usage_epoch") or 0) + 1
-            )
-        except Exception:  # noqa: BLE001 —— 元数据异常不影响压缩结果
-            pass
-        for msg in all_messages:
-            if not isinstance(msg, dict) or msg.get("role") != "assistant":
-                continue
-            meta = msg.get("_meta")
-            if isinstance(meta, dict):
-                meta.pop("context_usage", None)
     from core.session_runner_runtime.events import clear_context_warnings
 
-    clear_context_warnings(runner)
+    is_new_format = bool(
+        session is not None and getattr(session, "_new_format", False) is True
+    )
+    if is_new_format:
+        # 新格式：先把已有待写消息行落盘，保证摘要行是 checkpoint 时刻文件最后一行
+        try:
+            session.save(force=True)
+        except Exception as exc:  # noqa: BLE001 —— 落盘失败仍继续压缩
+            logger.warning("[上下文] 压缩前落盘失败: %s", exc)
+        # 旧阶段失效 id 在本次 checkpoint 归零；压缩掉的消息不在 kept_ids 里
+        session.clear_invalidated_ids()
+        kept_msgs, kept_ids, invalidated_count = _collect_new_kept_messages(
+            runner, all_messages, valid_messages, split_idx
+        )
+        summary_msg = _make_new_summary_message(summary)
+        # 内存视图 = 摘要 → kept（与加载重建一致）；旧行保留在磁盘供 UI/审计
+        all_messages[:] = [summary_msg, *kept_msgs]
+        if hasattr(session, "_pending_seq_start"):
+            session._pending_seq_start = 0
+        try:
+            epoch = int((session.get_context_state() or {}).get("epoch") or 0)
+            session.set_context_epoch(epoch + 1)
+        except Exception:  # noqa: BLE001 —— 元数据异常不影响压缩结果
+            pass
+        runner.invalidate_message_cache()
+        # 先把旧阶段失效 id 清空再清 warning：warning 的阶段失效记入新阶段
+        clear_context_warnings(runner)
+        new_tokens = (
+            runner.count_messages_tokens(executor.build_projected_messages())
+            + _overhead_tokens(executor, record)
+        )
+        compaction_meta = _attach_compaction_meta(
+            summary_msg, session, valid_messages, split_idx,
+            total_tokens, new_tokens, invalidated_count, reason, keep_user_messages,
+        )
+        session.add_checkpoint(
+            reason="compaction",
+            summary_id=str((summary_msg.get("_meta") or {}).get("id") or ""),
+            kept_ids=kept_ids,
+            compaction=compaction_meta,
+            reset_invalidated=False,
+        )
+        session.mark_dirty()
+    else:
+        invalidated_count = _invalidate_compact_range(
+            runner, all_messages, valid_messages, split_idx
+        )
+        summary_msg = _insert_summary_message(runner, summary)
 
-    new_tokens = (
-        runner.count_messages_tokens(executor.build_projected_messages())
-        + _overhead_tokens(executor, record)
-    )
-    _attach_compaction_meta(
-        summary_msg, session, valid_messages, split_idx,
-        total_tokens, new_tokens, invalidated_count, reason, keep_user_messages,
-    )
+        runner.invalidate_message_cache()
+        if session is not None:
+            # 旧格式兼容：压缩周期编号 +1，并清掉保留尾巴里有效 assistant 的
+            # context_usage（双保险，index 重建也不会复活）。
+            try:
+                session.metadata["context_usage_epoch"] = (
+                    int(session.metadata.get("context_usage_epoch") or 0) + 1
+                )
+            except Exception:  # noqa: BLE001 —— 元数据异常不影响压缩结果
+                pass
+            for msg in all_messages:
+                if not isinstance(msg, dict) or msg.get("role") != "assistant":
+                    continue
+                meta = msg.get("_meta")
+                if isinstance(meta, dict):
+                    meta.pop("context_usage", None)
+        clear_context_warnings(runner)
+        new_tokens = (
+            runner.count_messages_tokens(executor.build_projected_messages())
+            + _overhead_tokens(executor, record)
+        )
+        _attach_compaction_meta(
+            summary_msg, session, valid_messages, split_idx,
+            total_tokens, new_tokens, invalidated_count, reason, keep_user_messages,
+        )
 
     # 压缩成功后立即 checkpoint：失效标记/摘要置顶只存在于内存，下一次
     # checkpoint save() 可能在数十分钟后（长回合）；期间崩溃重载会丢压缩状态，
@@ -704,7 +806,7 @@ def summarize_messages(
     ``instruction`` 为空时用压缩模板；handoff 传入已填充的指令（不再次 format）。
     ``pending_tool_use_id`` 非空时闭合快照里的当前 tool_use，不污染原消息。
     ``messages_snapshot`` 非空时只序列化该区间（全压缩 fork 旧区间用），
-    ``image_state`` 复用上一请求的 (turn_id, demoted_paths, retired_ids) 快照。
+    ``image_state`` 复用上一请求的 (turn_id, demoted_carriers) 快照。
     ``max_tokens`` 为摘要输出上限（None 用模型默认），由调用方按窗口余量计算。
     摘要请求思考降到最低开启档位（保留历史 thinking 块以对齐主请求缓存前缀）；
     模型配置无法构造或主请求已关闭思考时退回主客户端。
@@ -730,8 +832,7 @@ def summarize_messages(
                 resolve_results=True,
                 force_reference=False,
                 image_turn_id=state.get("turn_id"),
-                demoted_paths=state.get("demoted_paths"),
-                retired_ids=state.get("retired_ids"),
+                demoted_ids=state.get("demoted_carriers"),
                 latch_budget=False,
             )
             api_messages.append(Message(role="user", content=text))

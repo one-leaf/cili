@@ -47,17 +47,25 @@ def apply_budget(
     messages: list[dict],
     *,
     latch: bool,
+    demoted_ids: set[str] | None = None,
     retired_ids: set[str] | None = None,
 ) -> list[dict]:
-    """请求级图片预算：退役最旧的含图 tool_result（用户上传图保留）。"""
+    """请求级图片预算：退役最旧的图片载体并推进统一水位。
+
+    所有载体（含图 tool_result 整组；旧顶层图片块按块）按同一序列从旧到新
+    参与数量/字节预算；不再有 reserved 例外与独立 ``retired_image_carriers``
+    latch。``latch=True`` 时把本次新退役的最后一个载体写为水位
+    ``state.json.context.pruned_images.demoted_until`` 并追加预算提示。
+    """
     runner = as_turn_context(runner)
     limits = budget_limits(runner)
-    retired = retired_ids
-    if retired is None:
-        retired = runner.retired_image_carriers
-        if not isinstance(retired, set):
-            retired = set()
-            runner.retired_image_carriers = retired
+    demoted = set(demoted_ids or ())
+    if not demoted and retired_ids:
+        demoted = set(retired_ids)
+    if demoted_ids is None and retired_ids is None:
+        from core.media.image_budget import demoted_carrier_ids
+
+        demoted = demoted_carrier_ids(runner, messages)
     result = _apply_budget(
         messages,
         max_images=limits["max_images"],
@@ -65,10 +73,12 @@ def apply_budget(
         max_bytes=limits["max_bytes"],
         eviction_batch=limits["eviction_batch"],
         eviction_floor=limits["eviction_floor"],
-        retired_ids=retired,
+        demoted_ids=demoted,
     )
-    if latch:
-        retired.update(result.newly_retired_ids)
+    if latch and result.newly_retired_ids:
+        from core.media.image_budget import set_image_watermark
+
+        set_image_watermark(runner, result.newly_retired_ids[-1])
         if result.removed_images:
             append_budget_notice(messages, result)
     return messages

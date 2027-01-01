@@ -102,7 +102,7 @@ class TestFindSplitByUserMessages:
 
 
 class TestSafeOutputFilename:
-    """tool_use_id 净化：非法 ID 回退随机文件名，防路径穿越。"""
+    """tool_use_id 净化：非法 ID 用确定性哈希文件名，防路径穿越且可按 id 推导。"""
 
     @staticmethod
     def _safe(tool_use_id):
@@ -124,7 +124,9 @@ class TestSafeOutputFilename:
     def test_fallback_has_consistent_format(self):
         import re as _re
         name = self._safe("../evil")
-        assert _re.match(r"^[0-9a-f]{8}\.txt$", name)
+        assert _re.match(r"^t_[0-9a-f]{16}\.txt$", name)
+        assert name == self._safe("../evil")
+        assert name != self._safe("../other")
 
 
 class TestBaseSessionRunnerUnitTests:
@@ -442,12 +444,16 @@ class TestBaseSessionRunnerUnitTests:
             }]},
         ]
 
-        runner._mark_all_images_invalid()
+        count = runner._mark_all_images_invalid()
 
-        # 消息仍有效（不被整条过滤），图片被替换为文本占位符
+        # 不再改写存储消息：消息仍有效、图片块仍在；只推进水位影响请求投影
+        assert count == 1
         assert len(runner.get_valid_messages()) == 2
         subs = runner.messages[1]["content"][0]["content"]
-        assert [s["type"] for s in subs] == ["text", "text"]
+        assert [s["type"] for s in subs] == ["text", "image"]
+        projected = runner.build_projected_messages()
+        psubs = projected[1]["content"][0]["content"]
+        assert [s["type"] for s in psubs] == ["text", "text"]
 
     def test_mark_old_images_invalid_replaces_not_invalidates(self):
         """_mark_old_images_invalid 替换旧图片，保留消息有效性。"""
@@ -461,7 +467,7 @@ class TestBaseSessionRunnerUnitTests:
             ]},
             {"role": "user", "content": [{
                 "type": "tool_result", "tool_use_id": "t1", "content": [
-                    {"type": "image", "source": {"data": "A" * 200}},
+                    {"type": "image", "source": {"data": "A" * 2000}},
                 ],
             }]},
             {"role": "assistant", "content": [
@@ -469,19 +475,25 @@ class TestBaseSessionRunnerUnitTests:
             ]},
             {"role": "user", "content": [{
                 "type": "tool_result", "tool_use_id": "t2", "content": [
-                    {"type": "image", "source": {"data": "B" * 100}},
+                    {"type": "image", "source": {"data": "B" * 1000}},
                 ],
             }]},
         ]
 
-        saved = runner._mark_old_images_invalid(max_body_size=10250)  # 替换最早一条后 body < 10250
+        saved = runner._mark_old_images_invalid(max_body_size=11500)  # 降级最早载体后 body < 11500
 
         assert saved > 0  # 有节省
+        assert runner._image_demoted_until == "t1"
         assert len(runner.get_valid_messages()) == 4  # 全部消息仍有效
-        first_subs = runner.messages[1]["content"][0]["content"]
-        assert first_subs[0]["type"] == "text"  # 最早一条已替换为占位符
-        last_subs = runner.messages[3]["content"][0]["content"]
-        assert last_subs[0]["type"] == "image"  # 最近一条保留
+        # 存储消息保持原样
+        assert runner.messages[1]["content"][0]["content"][0]["type"] == "image"
+        assert runner.messages[3]["content"][0]["content"][0]["type"] == "image"
+        # 请求投影：最早一条降级为引用文本，最近一条保留图片
+        projected = runner.build_projected_messages()
+        first_subs = projected[1]["content"][0]["content"]
+        assert first_subs[0]["type"] == "text"
+        last_subs = projected[3]["content"][0]["content"]
+        assert last_subs[0]["type"] == "image"
 
 
 class TestUserLayerBlocksShell:

@@ -44,48 +44,57 @@ def test_read_image_applies_exif_orientation(tmp_path):
     assert out.size == (1, 2)
 
 
-def test_session_jsonl_sanitizes_image_blocks(tmp_path):
+def test_session_jsonl_keeps_path_image_blocks(tmp_path):
+    """新格式 jsonl 里图片唯一形态是 path 引用块（不写 base64）。"""
     store = SessionStore("sess", tmp_path / "sessions")
-    store.image_history_mode = "current_turn"
     block = {
         "type": "image",
         "id": "img_1",
-        "source": {"type": "base64", "media_type": "image/png", "data": _png_bytes()},
-        "_meta": {"turn_id": "turn_1", "path": "uploads/a.png", "media_type": "image/png"},
+        "source": {"type": "path", "path": "attachments/a.png", "media_type": "image/png"},
+        "width": 8,
+        "height": 8,
+        "_meta": {"turn_id": "turn_1"},
     }
     store.add_message("user", [block], meta={"turn_id": "turn_1"})
     store.save(force=True)
 
     jsonl = (store.session_dir / "messages.jsonl").read_text(encoding="utf-8")
-    assert '"type": "image"' not in jsonl
-    assert "image ref: uploads/a.png" in jsonl
-    index = json.loads((store.session_dir / "index.json").read_text(encoding="utf-8"))
-    assert "uploads/a.png" in json.dumps(index, ensure_ascii=False)
+    assert '"type": "path"' in jsonl
+    assert "attachments/a.png" in jsonl
+    assert '"base64"' not in jsonl
+    assert not (store.session_dir / "index.json").exists()
 
 
-def test_resolve_tool_results_filters_historical_images(tmp_path):
+def test_resolve_tool_results_backfills_path_images_and_projection_demotes_history(tmp_path):
     session_dir = tmp_path / "sessions" / "sess"
-    session_dir.mkdir(parents=True)
-    payload = {
-        "type": "multimodal",
-        "blocks": [
-            {"type": "text", "text": "shot"},
-            {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "AAAA"}},
-        ],
-    }
-    (session_dir / "t1.json").write_text(json.dumps(payload), encoding="utf-8")
+    attachments = session_dir / "attachments"
+    attachments.mkdir(parents=True)
+    raw = base64.b64decode(_png_bytes())
+    (attachments / "t1-0.png").write_bytes(raw)
+    (attachments / "t2-0.png").write_bytes(raw)
 
     messages = [
         {"role": "user", "content": [{
-            "type": "tool_result", "tool_use_id": "t1", "content": None,
-            "_meta": {"output_path": "t1.json", "turn_id": "turn_current"},
+            "type": "tool_result", "tool_use_id": "t1",
+            "content": [
+                {"type": "text", "text": "shot"},
+                {"type": "image", "source": {
+                    "type": "path", "path": "attachments/t1-0.png",
+                    "media_type": "image/png",
+                }, "width": 8, "height": 8},
+            ],
+            "_meta": {"turn_id": "turn_current"},
         }]},
         {"role": "user", "content": [{
-            "type": "tool_result", "tool_use_id": "t2", "content": None,
-            "_meta": {
-                "output_path": "t1.json", "turn_id": "turn_old",
-                "image_refs": [{"path": "sessions/sess/attachments/t2-0.png", "media_type": "image/png"}],
-            },
+            "type": "tool_result", "tool_use_id": "t2",
+            "content": [
+                {"type": "text", "text": "old"},
+                {"type": "image", "source": {
+                    "type": "path", "path": "attachments/t2-0.png",
+                    "media_type": "image/png",
+                }, "width": 8, "height": 8},
+            ],
+            "_meta": {"turn_id": "turn_old"},
         }]},
     ]
     fake = SimpleNamespace(
@@ -94,18 +103,24 @@ def test_resolve_tool_results_filters_historical_images(tmp_path):
         current_turn_id="turn_current",
         session_dir=session_dir,
         cwd=str(tmp_path),
-        _demoted_image_paths=set(),
         model=SimpleNamespace(input=["text", "image"]),
     )
     fake._get_messages_with_header = lambda: messages
     fake._invalidate_message_cache = lambda: None
 
-    resolved = TurnExecutor(fake)._resolved_messages()
+    executor = TurnExecutor(fake)
+    resolved = executor._resolved_messages()
     current_subs = resolved[0]["content"][0]["content"]
-    old_subs = resolved[1]["content"][0]["content"]
     assert [b["type"] for b in current_subs] == ["text", "image"]
-    assert [b["type"] for b in old_subs] == ["text", "text"]
-    assert "sessions/sess/attachments/t2-0.png" in old_subs[1]["text"]
+    assert base64.b64decode(current_subs[1]["source"]["data"]) == raw
+    assert current_subs[1]["_meta"]["path"] == "sessions/sess/attachments/t1-0.png"
+
+    projected = executor.build_projected_messages()
+    p_current = projected[0]["content"][0]["content"]
+    p_old = projected[1]["content"][0]["content"]
+    assert p_current[1]["type"] == "image"
+    assert [b["type"] for b in p_old] == ["text", "text"]
+    assert "sessions/sess/attachments/t2-0.png" in p_old[1]["text"]
 
 
 def test_tool_image_limit_replaces_excess_without_crashing(tmp_path):
@@ -144,17 +159,23 @@ def test_tool_image_limit_replaces_excess_without_crashing(tmp_path):
         cwd=str(tmp_path),
         sink=sink,
         config=Config(images=ImageConfig(max_images_per_tool_result=1)),
-        _retired_image_carriers=set(),
     )
 
     out = TurnExecutor(fake).execute_tool("dummy_img", {}, "t1")
 
-    refs = (out.get("_meta") or {}).get("image_refs") or []
-    assert len(refs) == 1  # 只内联 1 张，其余转引用
-    payload = json.loads((session_dir / out["_meta"]["output_path"]).read_text(encoding="utf-8"))
-    texts = [b.get("text", "") for b in payload["blocks"] if b.get("type") == "text"]
+    meta = out.get("_meta") or {}
+    assert "image_refs" not in meta
+    assert "output_path" not in meta
+    content = out["content"]
+    images = [b for b in content if b.get("type") == "image"]
+    assert len(images) == 1  # 只内联 1 张，其余转引用
+    assert images[0]["source"] == {
+        "type": "path", "path": "attachments/t1-0.png", "media_type": "image/png",
+    }
+    assert (session_dir / "attachments" / "t1-0.png").exists()
+    texts = [b.get("text", "") for b in content if b.get("type") == "text"]
     assert any("image omitted" in t for t in texts)
-    assert sum(1 for b in payload["blocks"] if b.get("type") == "image") == 1
+    assert not (session_dir / "t1.json").exists()
 
 
 def test_write_tool_image_sidecar(tmp_path):

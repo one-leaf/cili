@@ -253,13 +253,18 @@ def test_step_execution_fallback_slices_step_prompt():
 
 def test_step_execution_fallback_skips_injected_blocks():
     """步骤会话首条 user 前面会有记忆/接口注入 block：仍要识别出步骤提示词。"""
+    import secrets
+
     from core.session.session import SessionStore
     from web.session_history import _step_session_execution
     sessions_dir = get_workspace_data_dir(WS) / "sessions"
     sessions_dir.mkdir(parents=True, exist_ok=True)
-    step = SessionStore.create_new_session(
-        sessions_dir, "[工作流] 步骤", metadata={"hidden": True,
-                                              "workflow": {"workflow_id": "x", "step_id": "s1"}})
+    # 旧格式会话才把注入块下标写进 messages.jsonl 行 meta
+    step = SessionStore(f"legacy-step-{secrets.token_hex(3)}", sessions_dir)
+    step._new_format = False
+    step.name = "[工作流] 步骤"
+    step.metadata.update({"hidden": True,
+                          "workflow": {"workflow_id": "x", "step_id": "s1"}})
     step.add_message("user", [
         {"type": "text", "text": "<system-reminder>memory</system-reminder>"},
         {"type": "text", "text": "# 工作流「示例」· 第 1/2 步：收集数据\n\n## 本步要求\n做事"},

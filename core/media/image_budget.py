@@ -30,6 +30,80 @@ def _base64_len(block: dict[str, Any]) -> int:
     return len(data) if isinstance(data, str) else 0
 
 
+def _resolve_host(runner: Any) -> Any:
+    host = getattr(runner, "host", None)
+    return host if host is not None else runner
+
+
+def _resolve_session(runner: Any) -> Any:
+    session = getattr(runner, "session", None)
+    if session is None:
+        session = getattr(_resolve_host(runner), "session", None)
+    return session
+
+
+def get_image_watermark(runner: Any) -> str | None:
+    """读取图片降级水位载体 id（新格式在 state.json；无会话宿主退回内存属性）。"""
+    session = _resolve_session(runner)
+    getter = getattr(session, "get_demoted_until", None) if session is not None else None
+    if callable(getter):
+        try:
+            value = getter()
+            return str(value) if value else None
+        except Exception:  # noqa: BLE001 —— 会话替身异常时退回宿主属性
+            pass
+    host = _resolve_host(runner)
+    value = getattr(host, "_image_demoted_until", None)
+    return str(value) if value else None
+
+
+def set_image_watermark(runner: Any, carrier_id: str | None) -> None:
+    """推进/设置图片降级水位（新格式写 SessionStore state；无会话写宿主属性）。"""
+    value = carrier_id if isinstance(carrier_id, str) and carrier_id else None
+    session = _resolve_session(runner)
+    setter = getattr(session, "set_demoted_until", None) if session is not None else None
+    if callable(setter):
+        try:
+            setter(value)
+            return
+        except Exception:  # noqa: BLE001
+            pass
+    host = _resolve_host(runner)
+    host._image_demoted_until = value
+
+
+def demoted_carrier_ids(runner: Any, messages: list[dict] | None = None) -> set[str]:
+    """当前水位前缀内的降级载体 id 集合。
+
+    新格式由 SessionStore 按 messages.jsonl 原始文件序解析（含已压缩旧行）；
+    无会话宿主按 messages（或宿主消息）顺序解析，水位 id 不在序列中视为无水位。
+    """
+    session = _resolve_session(runner)
+    getter = getattr(session, "demoted_carriers", None) if session is not None else None
+    if callable(getter):
+        try:
+            resolved = set(getter())
+            if resolved:
+                return resolved
+        except Exception:  # noqa: BLE001
+            pass
+    until = get_image_watermark(runner)
+    if not until:
+        return set()
+    from core.session.session_format import image_carrier_ids
+
+    if messages is None:
+        host = _resolve_host(runner)
+        messages = getattr(host, "messages", None) or []
+    order: list[str] = []
+    for msg in messages:
+        if isinstance(msg, dict):
+            order.extend(image_carrier_ids(msg.get("content")))
+    if until not in order:
+        return set()
+    return set(order[:order.index(until) + 1])
+
+
 # ─── 请求级图片预算：含图 tool_result（carrier）成批退役 ──────────────
 
 # DeepSeek：≥15 张图时 provider 单边上限 4096px
@@ -97,10 +171,15 @@ class IndexedImage:
 
 @dataclass
 class ImageCarrier:
-    tool_use_id: str
-    parent: dict[str, Any]  # tool_result 块
+    carrier_id: str
+    parent: dict[str, Any] | None  # 含图 tool_result 块；旧顶层图片块为 None
     images: list[IndexedImage]
     byte_size: int
+    container: list[Any] | None = None  # 旧顶层图片块所在的消息 content 列表
+
+    @property
+    def tool_use_id(self) -> str:
+        return self.carrier_id
 
     @property
     def block_count(self) -> int:
@@ -111,8 +190,8 @@ class ImageCarrier:
 class ImageBudgetResult:
     """一次请求投影中的退役结果。
 
-    ``newly_retired_ids`` 只含本次新退役的载体；已 latched 的载体只做静默替换，
-    不重复计数、不重复提示。
+    ``newly_retired_ids`` 只含本次新退役的载体（从旧到新）；水位推进到其中
+    最后一个 id。已降级（水位前缀内）的载体只做静默替换，不重复计数/提示。
     """
 
     newly_retired_ids: list[str] = field(default_factory=list)
@@ -122,22 +201,38 @@ class ImageBudgetResult:
 
 def collect_image_carriers(
     messages: list[dict[str, Any]],
-) -> tuple[list[IndexedImage], list[ImageCarrier]]:
-    """收集用户上传图（reserved）与含图 tool_result（carrier，按出现顺序）。"""
-    reserved: list[IndexedImage] = []
+) -> list[ImageCarrier]:
+    """按出现顺序收集图片载体（含图 tool_result + 旧顶层图片块）。
+
+    顶层图片块（仅旧会话兼容）每块作为独立载体，id 取块 id/``_meta.id``/
+    附件路径；含图 tool_result 以 ``tool_use_id`` 整组为一个载体。
+    """
     carriers: list[ImageCarrier] = []
     for msg in messages:
         content = msg.get("content")
         if not isinstance(content, list):
             continue
-        for block in content:
+        for block_idx, block in enumerate(content):
             if not isinstance(block, dict):
                 continue
             btype = block.get("type")
             if btype == "image":
-                reserved.append(IndexedImage(
-                    index=-1, block=block, meta=_block_meta(block),
+                meta = _merged_image_meta(block)
+                cid = str(
+                    block.get("id") or meta.get("id") or meta.get("path")
+                    or meta.get("attachment_id") or ""
+                )
+                if not cid:
+                    continue
+                carriers.append(ImageCarrier(
+                    carrier_id=cid,
+                    parent=None,
+                    images=[IndexedImage(
+                        index=block_idx, block=block, meta=meta,
+                        byte_size=_base64_len(block),
+                    )],
                     byte_size=_base64_len(block),
+                    container=content,
                 ))
                 continue
             if btype != "tool_result":
@@ -155,15 +250,19 @@ def collect_image_carriers(
                     index=idx, block=sub, meta=meta, byte_size=_base64_len(sub),
                 ))
             if images:
+                cid = str(
+                    block.get("tool_use_id") or block.get("tool_call_id")
+                    or parent_meta.get("id") or block.get("id") or ""
+                )
+                if not cid:
+                    continue
                 carriers.append(ImageCarrier(
-                    tool_use_id=str(
-                        block.get("tool_use_id") or block.get("tool_call_id") or ""
-                    ),
+                    carrier_id=cid,
                     parent=block,
                     images=images,
                     byte_size=sum(img.byte_size for img in images),
                 ))
-    return reserved, carriers
+    return carriers
 
 
 def _image_long_side(meta: dict[str, Any], block: dict[str, Any]) -> int | None:
@@ -192,22 +291,46 @@ def _image_removed_block(block: dict[str, Any], meta: dict[str, Any]) -> dict[st
     return {"type": "text", "id": block.get("id", ""), "text": text}
 
 
+def _image_reference_block(
+    block: dict[str, Any], meta: dict[str, Any],
+) -> dict[str, Any]:
+    """请求副本上的降级块：统一为图片引用文本（use read 可回看）。"""
+    from .image_view import image_ref_text
+
+    return {
+        "type": "text",
+        "id": block.get("id", ""),
+        "text": image_ref_text(meta),
+    }
+
+
 def _retire_carrier(
     carrier: ImageCarrier,
     result: ImageBudgetResult,
     *,
     count: bool,
+    factory=None,
 ) -> None:
-    nested = carrier.parent.get("content")
-    if not isinstance(nested, list):
-        return
-    # 复制一份再改，避免共享会话消息里的嵌套 content 列表被就地改写
-    nested = list(nested)
-    carrier.parent["content"] = nested
-    for img in carrier.images:
-        if img.index < len(nested):
-            nested[img.index] = _image_removed_block(img.block, img.meta)
-        if count:
+    factory = factory or _image_reference_block
+    replacements = [
+        (img.index, factory(img.block, img.meta)) for img in carrier.images
+    ]
+    if carrier.parent is not None:
+        nested = carrier.parent.get("content")
+        if not isinstance(nested, list):
+            return
+        # 复制一份再改，避免共享会话消息里的嵌套 content 列表被就地改写
+        nested = list(nested)
+        carrier.parent["content"] = nested
+        for idx, repl in replacements:
+            if idx < len(nested):
+                nested[idx] = repl
+    elif carrier.container is not None:
+        for idx, repl in replacements:
+            if idx < len(carrier.container):
+                carrier.container[idx] = repl
+    if count:
+        for img in carrier.images:
             result.removed_images += 1
             path = str(img.meta.get("path") or "").strip()
             if path:
@@ -222,50 +345,43 @@ def apply_image_budget(
     max_bytes: int,
     eviction_batch: int = 4,
     eviction_floor: int = 3,
+    demoted_ids: set[str] | None = None,
     retired_ids: set[str] | None = None,
 ) -> ImageBudgetResult:
-    """按请求预算退役最旧的含图 tool_result（carrier）。
+    """按请求预算退役最旧的图片载体（所有载体同一序列，不再保留 reserved）。
 
-    - 用户上传图（reserved）计入上限与字节预算，但永不退役。
-    - 退役以 carrier 为单位，成批步进（``eviction_batch``），最新
-      ``eviction_floor`` 个载体保底。
-    - ``retired_ids`` 为已 latched 的 tool_use_id：只静默替换，不重复计数。
+    - 含图 tool_result 以 ``tool_use_id`` 整组为一个载体；旧会话顶层图片块每块
+      一个载体。全部载体按出现顺序（从旧到新）参与数量/字节预算。
+    - 已降级（``demoted_ids`` / 兼容 ``retired_ids``）的载体只做静默替换，
+      不重复计数与提示。
+    - 退役以载体为单位成批步进（``eviction_batch``），最新 ``eviction_floor``
+      个载体保底；本次新退役的载体 id 按从旧到新写入 ``newly_retired_ids``。
     """
-    reserved, carriers = collect_image_carriers(messages)
+    carriers = collect_image_carriers(messages)
     result = ImageBudgetResult()
-    latched = set(retired_ids or ())
+    latched = set(demoted_ids or ()) | set(retired_ids or ())
 
+    active: list[ImageCarrier] = []
     for carrier in carriers:
-        if carrier.tool_use_id and carrier.tool_use_id in latched:
+        if carrier.carrier_id and carrier.carrier_id in latched:
             _retire_carrier(carrier, result, count=False)
-
-    active = [
-        c for c in carriers
-        if not (c.tool_use_id and c.tool_use_id in latched)
-    ]
+        else:
+            active.append(carrier)
     if not active:
         return result
 
     # 条件上限：所有图片都可测且 ≤4096px 时用 hard_limit，否则用严格 20
     many_image_safe = True
-    for img in reserved:
-        side = _image_long_side(img.meta, img.block)
-        if side is None or side > _MANY_IMAGE_DIMENSION_LIMIT:
-            many_image_safe = False
-            break
-    if many_image_safe:
-        for carrier in active:
-            for img in carrier.images:
-                side = _image_long_side(img.meta, img.block)
-                if side is None or side > _MANY_IMAGE_DIMENSION_LIMIT:
-                    many_image_safe = False
-                    break
-            if not many_image_safe:
+    for carrier in active:
+        for img in carrier.images:
+            side = _image_long_side(img.meta, img.block)
+            if side is None or side > _MANY_IMAGE_DIMENSION_LIMIT:
+                many_image_safe = False
                 break
+        if not many_image_safe:
+            break
 
     limit = min(max_images, hard_limit) if many_image_safe else min(max_images, 20)
-    reserved_blocks = len(reserved)
-    reserved_bytes = sum(img.byte_size for img in reserved)
 
     newest = list(reversed(active))  # newest first
     total = len(newest)
@@ -277,38 +393,28 @@ def apply_image_budget(
 
     def fits(kept_count: int) -> bool:
         return (
-            reserved_blocks + prefix_blocks[kept_count] <= limit
-            and reserved_bytes + prefix_bytes[kept_count] <= max_bytes
+            prefix_blocks[kept_count] <= limit
+            and prefix_bytes[kept_count] <= max_bytes
         )
 
     if fits(total):
         return result
 
     floor = max(0, min(eviction_floor, total))
-    quantum = max(1, eviction_batch)
+    window = max(k for k in range(total + 1) if fits(k))
+    quantum = max(1, min(eviction_batch, max(1, window - floor)))
     retire = 0
-    if not fits(0):
-        # reserved 自己就超限：退役无法修复，尽量保留 floor 个最新载体
-        if reserved_bytes + prefix_bytes[floor] <= max_bytes:
-            excess = total - floor
-            retire = excess - excess % quantum
-        else:
-            retire = total
-    else:
-        window = max(k for k in range(total + 1) if fits(k))
-        quantum = max(1, min(eviction_batch, max(1, window - floor)))
-        while retire < total:
-            retire = min(retire + quantum, total)
-            if fits(total - retire):
-                break
-
+    while retire < total:
+        retire = min(retire + quantum, total)
+        if fits(total - retire):
+            break
     if retire <= 0:
         return result
 
-    for carrier in newest[total - retire:]:
+    for carrier in active[:retire]:
         _retire_carrier(carrier, result, count=True)
-        if carrier.tool_use_id:
-            result.newly_retired_ids.append(carrier.tool_use_id)
+        if carrier.carrier_id:
+            result.newly_retired_ids.append(carrier.carrier_id)
     return result
 
 
@@ -318,13 +424,17 @@ def project_images_for_request(
     *,
     force_reference: bool = False,
     demoted_paths: Iterable[str] | None = None,
+    demoted_ids: Iterable[str] | None = None,
 ) -> list[dict[str, Any]]:
-    """把请求副本中的历史图片替换为引用文本。
+    """把请求副本中的图片替换为引用文本（载体粒度统一降级）。
 
-    当前回合的图片保留 base64；``force_reference`` 时全部替换。
-    ``demoted_paths`` 用于 3MB/413 时按 path/id 降级当前回合图片。
-    单图 base64 超过服务端上限的图片无条件降级（即使仍属当前回合）。
-    请求级数量/字节预算由 :func:`apply_image_budget` 单独执行。
+    触发（任一即整载体降级：含图 tool_result 整组图片一起变引用）：
+    - ``force_reference``（摘要/交接）；
+    - 载体在水位降级集合内（``demoted_ids``，兼容旧的 ``demoted_paths`` key）；
+    - ``current_turn_id`` 非空且载体回合归属不是当前回合（历史图片）；
+    - 载体任一张图 base64 超过服务端 5MB 单图上限。
+    旧会话顶层图片块按块作为独立载体兼容参与。请求级数量/字节预算由
+    :func:`apply_image_budget` 单独执行。
 
     **调用约定（重要）**：本函数原地改写传入的 ``messages``，调用方必须传
     *可安全改写的副本*。``tool_result`` 的嵌套 ``content`` 与其中图片块由本
@@ -334,7 +444,7 @@ def project_images_for_request(
     取消息（它已逐层复制到顶部 block）。见
     ``test_project_does_not_mutate_shared_nested_content``。
     """
-    demoted = set(demoted_paths or ())
+    demoted = set(demoted_ids or ()) | set(demoted_paths or ())
     for msg in messages:
         content = msg.get("content")
         if isinstance(content, list):
@@ -344,15 +454,31 @@ def project_images_for_request(
     return messages
 
 
+def _carrier_matches_demoted(
+    demoted: set[str], carrier_id: str, block: dict[str, Any],
+    meta: dict[str, Any],
+) -> bool:
+    if not demoted:
+        return False
+    if carrier_id and carrier_id in demoted:
+        return True
+    if str(meta.get("path") or "") in demoted:
+        return True
+    bid = str(block.get("id") or "")
+    return bool(bid and bid in demoted)
+
+
 def _should_reference(
     meta: dict[str, Any],
     block: dict[str, Any],
     current_turn_id: str,
     force_reference: bool,
     demoted: set[str],
+    carrier_id: str = "",
 ) -> bool:
-    key = str(meta.get("path") or block.get("id") or "")
-    if force_reference or key in demoted:
+    if force_reference:
+        return True
+    if _carrier_matches_demoted(demoted, carrier_id, block, meta):
         return True
     # 单图 base64 超过服务端 5MB 上限：内联必然 400，无条件降级为引用。
     if _base64_len(block) > MAX_INLINE_BASE64_BYTES:
@@ -368,56 +494,82 @@ def _project_content(
     force_reference: bool,
     demoted: set[str],
 ) -> list[Any]:
-    image_index = 0
     for idx, block in enumerate(content):
         if not isinstance(block, dict):
             continue
         btype = block.get("type")
         if btype == "image":
             meta = _merged_image_meta(block)
-            if _should_reference(meta, block, current_turn_id, force_reference, demoted):
+            carrier_id = str(block.get("id") or meta.get("id") or meta.get("path") or "")
+            if _should_reference(
+                meta, block, current_turn_id, force_reference, demoted, carrier_id,
+            ):
                 content[idx] = _text_ref_block(block)
-            image_index += 1
         elif btype == "tool_result":
             parent_meta = _block_meta(block)
             nested = block.get("content")
             if not isinstance(nested, list):
                 continue
-            # 复制一份再改：调用方传进来的 dict 来自 get_valid_messages 的浅拷贝，
-            # 外层 block 是副本但嵌套 content 列表仍与 SessionStore.messages 共享。
-            # 就地改写会污染会话本体（历史图片被永久降级成引用文本），
-            # 且在下一次 save 时落盘。与 _retire_carrier 同一防护。
             nested = list(nested)
             block["content"] = nested
-            nested_image_index = 0
+            image_positions: list[tuple[int, dict[str, Any], dict[str, Any]]] = []
             for sub_idx, sub in enumerate(nested):
-                if not isinstance(sub, dict):
+                if not isinstance(sub, dict) or sub.get("type") != "image":
                     continue
-                if sub.get("type") != "image":
-                    continue
-                sub_meta = _merged_image_meta(sub, parent_meta, nested_image_index)
-                # 图片块本身也是共享对象，下面要往它的 _meta 里写路径/Turn，
-                # 先复制一层，否则照样污染会话本体。
+                sub_meta = _merged_image_meta(sub, parent_meta, len(image_positions))
                 sub = dict(sub)
                 nested[sub_idx] = sub
-                # 把 path 等元数据挂到图片块，供预算/降级使用。
+                sub_meta_map = dict(sub_meta)
                 sub["_meta"] = {
                     **(sub.get("_meta") or {}),
-                    **{k: v for k, v in sub_meta.items() if k not in ("path", "turn_id")},
+                    **{k: v for k, v in sub_meta_map.items() if k not in ("path", "turn_id")},
                 }
-                if "path" in sub_meta:
-                    sub["_meta"]["path"] = sub_meta["path"]
-                if "turn_id" in sub_meta:
-                    sub["_meta"]["turn_id"] = sub_meta["turn_id"]
-                if _should_reference(sub_meta, sub, current_turn_id, force_reference, demoted):
-                    nested[sub_idx] = _text_ref_block(sub, parent_meta, nested_image_index)
-                nested_image_index += 1
-            image_index += nested_image_index
+                if "path" in sub_meta_map:
+                    sub["_meta"]["path"] = sub_meta_map["path"]
+                if "turn_id" in sub_meta_map:
+                    sub["_meta"]["turn_id"] = sub_meta_map["turn_id"]
+                image_positions.append((sub_idx, sub, sub_meta_map))
+            if not image_positions:
+                continue
+            carrier_id = str(
+                block.get("tool_use_id") or block.get("tool_call_id")
+                or parent_meta.get("id") or block.get("id") or ""
+            )
+            demote_carrier = force_reference or _carrier_matches_demoted(
+                demoted, carrier_id, block, parent_meta,
+            )
+            if not demote_carrier:
+                if current_turn_id and str(parent_meta.get("turn_id") or "") != current_turn_id:
+                    demote_carrier = True
+            if not demote_carrier:
+                for _sub_idx, sub, sub_meta in image_positions:
+                    if _base64_len(sub) > MAX_INLINE_BASE64_BYTES:
+                        demote_carrier = True
+                        break
+            if demote_carrier:
+                for sub_idx, sub, sub_meta in image_positions:
+                    nested[sub_idx] = {
+                        "type": "text",
+                        "id": sub.get("id", ""),
+                        "text": _ref_text_from_meta(sub, sub_meta),
+                    }
     return content
 
 
+def _ref_text_from_meta(block: dict[str, Any], meta: dict[str, Any]) -> str:
+    from .image_view import image_ref_text
+
+    return image_ref_text(meta)
+
+
+def _is_path_image_block(block: dict[str, Any]) -> bool:
+    """已是会话相对 path 引用的图片块（无内联 base64），落盘时原样保留。"""
+    source = block.get("source") if isinstance(block.get("source"), dict) else {}
+    return source.get("type") == "path" and bool(source.get("path"))
+
+
 def sanitize_images_for_persistence(content: Any) -> Any:
-    """写 jsonl 前把图片块替换为引用文本；保留 block ``_meta``。"""
+    """写 jsonl 前把内联图片块替换为引用文本；保留 block ``_meta`` 与 path 图片块。"""
     if not isinstance(content, list):
         return content
     out: list[Any] = []
@@ -427,7 +579,10 @@ def sanitize_images_for_persistence(content: Any) -> Any:
             continue
         btype = block.get("type")
         if btype == "image":
-            out.append(_text_ref_block(block))
+            if _is_path_image_block(block):
+                out.append(block)
+            else:
+                out.append(_text_ref_block(block))
             continue
         if btype == "tool_result":
             parent_meta = _block_meta(block)
@@ -437,7 +592,10 @@ def sanitize_images_for_persistence(content: Any) -> Any:
                 image_index = 0
                 for sub in nested:
                     if isinstance(sub, dict) and sub.get("type") == "image":
-                        new_nested.append(_text_ref_block(sub, parent_meta, image_index))
+                        if _is_path_image_block(sub):
+                            new_nested.append(sub)
+                        else:
+                            new_nested.append(_text_ref_block(sub, parent_meta, image_index))
                         image_index += 1
                     else:
                         new_nested.append(sub)

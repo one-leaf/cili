@@ -8,8 +8,14 @@ API 的配对要求。修复不缩减上下文，不写入「关于会话」压�
 
 from __future__ import annotations
 
+from typing import Callable
 
-def repair_tool_pairs(messages: list[dict]) -> int:
+
+def repair_tool_pairs(
+    messages: list[dict],
+    *,
+    on_invalidate: Callable[[dict], None] | None = None,
+) -> int:
     """修复 tool_use / tool_result 配对（不是压缩：不缩减内容，只保证 API 合法）。
 
     扫描所有有效消息：孤立 tool_result（无对应 tool_use）、缺失结果的 tool_use
@@ -21,22 +27,32 @@ def repair_tool_pairs(messages: list[dict]) -> int:
 
     Args:
         messages: 消息列表（会被原地修改）
+        on_invalidate: 可选回调，每标记一条消息失效后以该消息调用（新格式
+            用于把消息 id 记入 state.json.context.invalidated_ids）
 
     Returns:
         标记失效的消息数
     """
-    return _enforce_tool_pairing(messages)
+    return _enforce_tool_pairing(messages, on_invalidate=on_invalidate)
 
 
-
-def _invalidate(msg: dict) -> bool:
+def _invalidate(msg: dict, on_invalidate: Callable[[dict], None] | None = None) -> bool:
     if msg.get("_meta", {}).get("valid") is False:
         return False
     msg.setdefault("_meta", {})["valid"] = False
+    if on_invalidate is not None:
+        try:
+            on_invalidate(msg)
+        except Exception:  # noqa: BLE001 —— 记录失效 id 失败不影响修复本身
+            pass
     return True
 
 
-def _enforce_tool_pairing(messages: list[dict]) -> int:
+def _enforce_tool_pairing(
+    messages: list[dict],
+    *,
+    on_invalidate: Callable[[dict], None] | None = None,
+) -> int:
     """保证 tool_use / tool_result 成对：孤立结果、缺失结果的 tool_use 整批失效。
 
     Anthropic 要求每个 tool_result 都能在前一条 assistant 消息找到 tool_use；
@@ -85,7 +101,7 @@ def _enforce_tool_pairing(messages: list[dict]) -> int:
             if not ids:
                 continue
             if ids - valid_ids:
-                if _invalidate(msg):
+                if _invalidate(msg, on_invalidate):
                     changed += 1
                 continue
             valid_results[i] = ids
@@ -100,11 +116,11 @@ def _enforce_tool_pairing(messages: list[dict]) -> int:
         for idx, ids in valid_assistant.items():
             if ids <= covered:
                 continue
-            if _invalidate(messages[idx]):
+            if _invalidate(messages[idx], on_invalidate):
                 changed += 1
             for result_idx, result_ids in valid_results.items():
                 if result_ids & ids:
-                    if _invalidate(messages[result_idx]):
+                    if _invalidate(messages[result_idx], on_invalidate):
                         changed += 1
         fixed += changed
         if not changed:

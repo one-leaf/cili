@@ -17,6 +17,21 @@ PENDING_EVENTS_KEY = "pending_system_events"
 EVENT_META_KEYS = ("loop_warning", "budget", "context_warning")
 
 
+def _mark_invalid(runner, msg: dict) -> bool:
+    """把消息标为阶段内失效；新格式同时写入 state.json.context.invalidated_ids。"""
+    meta = msg.setdefault("_meta", {})
+    was_valid = meta.get("valid") is not False
+    meta["valid"] = False
+    if was_valid:
+        session = getattr(runner, "session", None)
+        if session is not None and getattr(session, "_new_format", False) is True:
+            mid = meta.get("id")
+            addr = getattr(session, "add_invalidated_ids", None)
+            if callable(addr) and isinstance(mid, str) and mid:
+                addr([mid])
+    return was_valid
+
+
 def _store_meta(runner):
     session = getattr(runner, "session", None)
     if session is not None:
@@ -51,6 +66,9 @@ def add_system_event(runner, text: str, meta: dict | None = None) -> None:
         return
 
     if last.get("role") == "user":
+        anchor_id = (last.get("_meta") or {}).get("id")
+        if isinstance(anchor_id, str) and anchor_id:
+            meta.setdefault("after_id", anchor_id)
         runner.add_message("system", text, meta=meta)
         return
     if last.get("role") == "system":
@@ -98,6 +116,9 @@ def insert_pending_system(session, messages: list[dict]) -> None:
     if anchor is None:
         logger.warning("[events] 没有可锚定的 user 消息，丢弃待发 system")
         return
+    anchor_id = (messages[anchor].get("_meta") or {}).get("id")
+    if isinstance(anchor_id, str) and anchor_id:
+        meta.setdefault("after_id", anchor_id)
     idx = anchor + 1
     existing = messages[idx] if idx < len(messages) else None
     if (isinstance(existing, dict) and existing.get("role") == "system"
@@ -109,7 +130,10 @@ def insert_pending_system(session, messages: list[dict]) -> None:
             content.append({"type": "text", "text": texts})
         else:
             existing["content"] = f"{content}\n\n{texts}"
-        existing.setdefault("_meta", {}).update(meta)
+        existing_meta = existing.setdefault("_meta", {})
+        existing_meta.update(meta)
+        if isinstance(anchor_id, str) and anchor_id:
+            existing_meta.setdefault("after_id", anchor_id)
     else:
         session.insert_message(idx, "system", texts, meta=meta)
 
@@ -143,7 +167,7 @@ def prepare_turn_boundary(runner) -> None:
     from core.media.text_extract import message_text
 
     text = message_text(last.get("content")).strip()
-    last.setdefault("_meta", {})["valid"] = False
+    _mark_invalid(runner, last)
     store = _store_meta(runner)
     store.setdefault(PENDING_EVENTS_KEY, []).append({
         "text": text,
@@ -218,8 +242,8 @@ def clear_context_warnings(runner) -> int:
             continue
         meta = msg.get("_meta")
         if isinstance(meta, dict) and meta.get("context_warning") and meta.get("valid") is not False:
-            meta["valid"] = False
-            removed += 1
+            if _mark_invalid(runner, msg):
+                removed += 1
     metadata = getattr(session, "metadata", None) if session is not None else None
     if isinstance(metadata, dict):
         pending = metadata.get(PENDING_EVENTS_KEY)

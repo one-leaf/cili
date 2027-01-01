@@ -16,7 +16,7 @@ from datetime import datetime
 from pathlib import Path
 
 from core.fs_utils import atomic_write_json
-from core.session.session_format import INDEX_FILE
+from core.session.session_format import INDEX_FILE, is_new_format_dir
 
 logger = logging.getLogger(__name__)
 
@@ -25,6 +25,7 @@ SKIP_ENV = "CILI_SKIP_LAYOUT_MIGRATION"
 _RESERVED_SESSION_FILES = {
     "messages.jsonl", INDEX_FILE, "meta.json", "goal.json",
     "approval_audit.jsonl", "index.json.legacy",
+    "checkpoints.jsonl", "state.json", "baseline.jsonl",
 }
 
 
@@ -286,18 +287,21 @@ def _migrate_sessions(data_dir: Path) -> None:
             continue
         sid = session_dir.name
         target = cache / sid
-        for f in list(session_dir.iterdir()):
-            if f.is_file() and f.name not in _RESERVED_SESSION_FILES and f.suffix in (".txt", ".json"):
-                _move(f, target / f.name)
-        _move_dir(session_dir / "attachments", target / "attachments")
+        # 新格式会话的 state.json/attachments/tool-results 等留在会话目录
+        if not is_new_format_dir(session_dir):
+            for f in list(session_dir.iterdir()):
+                if f.is_file() and f.name not in _RESERVED_SESSION_FILES and f.suffix in (".txt", ".json"):
+                    _move(f, target / f.name)
+            _move_dir(session_dir / "attachments", target / "attachments")
         for exec_dir in list(session_dir.glob("exec_*")):
             if not exec_dir.is_dir():
                 continue
             etarget = cache / exec_dir.name.removeprefix("exec_")
-            for f in list(exec_dir.iterdir()):
-                if f.is_file() and f.name not in {INDEX_FILE} and f.suffix in (".txt", ".json"):
-                    _move(f, etarget / f.name)
-            _move_dir(exec_dir / "attachments", etarget / "attachments")
+            if not is_new_format_dir(exec_dir):
+                for f in list(exec_dir.iterdir()):
+                    if f.is_file() and f.name not in _RESERVED_SESSION_FILES and f.suffix in (".txt", ".json"):
+                        _move(f, etarget / f.name)
+                _move_dir(exec_dir / "attachments", etarget / "attachments")
         for legacy in session_dir.glob("index.json.legacy"):
             legacy.unlink(missing_ok=True)
         for goal in session_dir.glob("goal.json"):

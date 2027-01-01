@@ -134,6 +134,35 @@ class TestFallbackPath:
             {"role": "assistant", "content": "文件卡片", "_meta": {"file_card": True}},
         ]
 
+    def test_fallback_path_image_key_expands_session_relative(self, monkeypatch, tmp_path):
+        """无 runner 时 path 图片块 key 展开为工作区相对路径，与锚点 inline_images 匹配。"""
+        cfg = _config()
+        cfg.images.history_mode = "full"
+        session_dir = tmp_path / ".cili" / "sessions" / "s1"
+        expanded = (session_dir / "attachments" / "a.png").relative_to(
+            tmp_path).as_posix()
+        sm = _FakeSM([
+            {"role": "user", "content": [{
+                "type": "tool_result", "tool_use_id": "tu1", "content": [{
+                    "type": "image",
+                    "source": {"type": "path", "path": "attachments/a.png",
+                               "media_type": "image/png"},
+                }],
+            }]},
+            {"role": "assistant", "content": "ok"},
+        ], session_dir=session_dir)
+        sm.get_context_state = lambda: {"epoch": 0}
+        sm.get_server_usage = lambda: {
+            "version": 1, "epoch": 0, "total": 5000, "fingerprint": "fp",
+            "inline_images": [{"key": expanded, "turn_id": ""}],
+        }
+        _patch(monkeypatch, cfg, sm=sm, runner=None)
+        monkeypatch.setattr(routes_chat, "get_workspace_cwd", lambda *_: str(tmp_path))
+
+        data = _call()
+
+        assert data["used_tokens"] == 5000
+
     def test_report_fields(self, monkeypatch):
         cfg = _config()
         sm = _FakeSM(self._messages())
@@ -386,6 +415,90 @@ class TestUnifiedContextBudget:
         assert data["ratio"] == round((6000 + delta) / 10000, 4)
         assert data["remaining_tokens"] == 10000 - (6000 + delta)
         assert data["compact_threshold_tokens"] == 6900
+
+    def test_fallback_uses_state_server_usage_anchor(self, monkeypatch):
+        """新格式：无 runner 时用 state.context.usage 锚点（total 字段）。"""
+        from core.compression import count_messages_tokens
+
+        cfg = _config()
+        messages = [
+            {"role": "user", "content": "hi"},
+            {"role": "assistant", "content": "ok"},
+            {"role": "user", "content": "补充内容" * 20},
+        ]
+
+        class _StateSM(_FakeSM):
+            def get_server_usage(self):
+                return {
+                    "version": 1, "epoch": 0, "total": 6000,
+                    "prompt_tokens": 5000, "output_tokens": 1000,
+                    "fingerprint": "fp",
+                }
+
+            def get_context_state(self):
+                return {"epoch": 0, "invalidated_ids": []}
+
+        sm = _StateSM(messages, metadata={"created_at": "", "updated_at": ""})
+        _patch(monkeypatch, cfg, sm=sm, runner=None)
+
+        data = _call()
+
+        delta = count_messages_tokens(messages[2:])
+        assert data["used_tokens"] == 6000 + delta
+        assert data["ratio"] == round((6000 + delta) / 10000, 4)
+        assert data["last_request"]["total_tokens"] == 6000
+
+    def test_fallback_epoch_from_state_invalidates_usage(self, monkeypatch):
+        """state.context.epoch 与 usage.epoch 不一致时退回估算。"""
+        from core.compression import count_messages_tokens
+
+        cfg = _config()
+        messages = [
+            {"role": "user", "content": "hi"},
+            {"role": "assistant", "content": "ok"},
+        ]
+
+        class _StateSM(_FakeSM):
+            def get_server_usage(self):
+                return {
+                    "version": 1, "epoch": 0, "total": 6000, "fingerprint": "fp",
+                }
+
+            def get_context_state(self):
+                return {"epoch": 1, "invalidated_ids": []}
+
+        sm = _StateSM(messages, metadata={"created_at": "", "updated_at": ""})
+        _patch(monkeypatch, cfg, sm=sm, runner=None)
+
+        data = _call()
+
+        assert data["used_tokens"] == count_messages_tokens(messages)
+
+    def test_fallback_overhead_from_baseline_record(self, monkeypatch, tmp_path):
+        """无 runner 时 overhead 从 baseline.jsonl 最后有效记录重算。"""
+        from core.session import baseline
+
+        rec = baseline.make_record({
+            "system": ["S" * 40],
+            "tools": [{"name": "x", "description": "tool x", "input_schema": {}}],
+            "user_blocks": [],
+        }, {})
+        baseline.append_record(tmp_path / "baseline.jsonl", rec)
+        expected = baseline.overhead_breakdown(rec["state"])
+        cfg = _config()
+        sm = _FakeSM([{"role": "user", "content": "hi"}], session_dir=tmp_path)
+        _patch(monkeypatch, cfg, sm=sm, runner=None)
+
+        data = _call()
+
+        assert data["system_prompt_tokens"] == expected["system_prompt_tokens"]
+        assert data["tool_schema_tokens"] == expected["tool_schema_tokens"]
+        assert data["overhead_tokens"] == expected["overhead_tokens"]
+        assert data["baseline_id"] == rec["id"]
+        assert data["overhead_estimated"] is True
+        assert data["total_context_tokens"] == (
+            data["context_tokens"] + expected["overhead_tokens"]
+        )
 
     def test_epoch_mismatch_falls_back_to_estimate(self, monkeypatch):
         from core.compression import count_messages_tokens

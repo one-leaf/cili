@@ -420,11 +420,27 @@ def _ask_user_answer(block: dict, session_dir=None) -> str:
     content = block.get("content")
     text = content if isinstance(content, str) else _blocks_text(content)
     if not text and session_dir:
+        tool_use_id = str(block.get("tool_use_id") or block.get("tool_call_id") or "")
+        if tool_use_id:
+            from core.session.session_format import read_reply_json
+            reply = read_reply_json(session_dir, tool_use_id)
+            if reply is not None:
+                return str(reply.get("text") or "")
         output_path = (block.get("_meta") or {}).get("output_path")
         if output_path:
             try:
                 from pathlib import Path
                 text = (Path(session_dir) / str(output_path)).read_text(encoding="utf-8")
+            except OSError:
+                text = ""
+        if not text and tool_use_id:
+            try:
+                from core.tool_output import find_tool_result_file
+                found = find_tool_result_file(
+                    session_dir, tool_use_id, str(output_path or ""), ext="txt",
+                )
+                if found is not None:
+                    text = found.read_text(encoding="utf-8", errors="replace")
             except OSError:
                 text = ""
     return text

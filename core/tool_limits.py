@@ -22,7 +22,7 @@ READ_MAX_CHARS_PER_LINE = 2_000
 # read_tool_result：单次读取字节上限与 limit 参数上限
 READ_TOOL_RESULT_MAX_BYTES = 9_000
 READ_TOOL_RESULT_MAX_LIMIT = 20_000
-# 工具结果超过该字节数会外置为文件（runner 与 read_tool_result 的共同契约）
-LARGE_OUTPUT_EXTERNALIZE_BYTES = 10_000
+# 工具结果文本超过该字符数会外置为文件（runner 与 read_tool_result 的共同契约）
+LARGE_OUTPUT_EXTERNALIZE_CHARS = 50_000
 # pdf2markdown 结果上限（与通用结果上限一致）
 PDF2MD_RESULT_MAX_CHARS = TOOL_RESULT_MAX_CHARS

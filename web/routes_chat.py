@@ -24,7 +24,6 @@ from core.event_bus import get_event_bus
 from core.media.image_pipeline import (
     DEFAULT_MAX_BYTES,
     collect_image_keys,
-    ensure_user_image_meta,
     normalize_base64_image,
     project_images_for_request,
     save_image_payload,
@@ -38,6 +37,7 @@ from core.session.session import (
     read_meta,
     session_key,
 )
+from core.session.session_format import BASELINE_FILE
 from core.session.session_owner import is_mine, owner_label
 from core.session_runner_runtime.conversation import ConversationStore
 from core.session_runner_runtime.executor import estimate_request_body_size
@@ -268,24 +268,18 @@ def _turn_input_context(workspace_uuid: str, key: str, runner=None):
     return uploads_dir, getattr(config, "images", None)
 
 
-def _build_user_input(content: str, images: list[dict] | None,
+def _build_user_input(content: str, images: list[dict] | None = None,
                       *, uploads_dir: Path | None = None,
                       image_config=None) -> Any:
-    """文本 + 文件提及 + base64 图片 → 真实用户消息的 runner 入参。
+    """文本 + 文件提及 → 真实用户消息的 runner 入参。
 
-    附件（编辑器当前文件 / 选区 / 上传文件）不在这里拼：它们各自成一条独立的
+    图片入参不再构造顶层 image 块（见 ``_save_request_image_attachments`` 转存
+    uploads 后走独立附件消息）；附件（当前文件/选区/上传文件）同样各自成一条
     user attachment 消息，见 ``_build_attachment_messages``。
     """
     workspace_dir = uploads_dir.parent if uploads_dir is not None else None
     mention_blocks = expand_file_mentions(content, workspace_dir)
-    max_dimension = int(getattr(image_config, "max_dimension", 4096) or 4096)
-    request_target = int(
-        getattr(image_config, "request_image_max_bytes", DEFAULT_MAX_BYTES)
-        or DEFAULT_MAX_BYTES
-    )
-    raw_target = max(1, min(request_target, DEFAULT_MAX_BYTES))
-    jpeg_quality = int(getattr(image_config, "jpeg_quality", 85) or 85)
-    if not images and not mention_blocks:
+    if not mention_blocks:
         return content
     blocks: list[dict] = []
     # 正文块在前（与 core/multimodal.py 同序）：会话列表预览取第一个文本块，
@@ -293,45 +287,74 @@ def _build_user_input(content: str, images: list[dict] | None,
     if content:
         blocks.append({"type": "text", "text": content, "_valid": True})
     blocks.extend(mention_blocks)
-    for img in (images or []):
-        media_type = img.get("media_type", "image/png")
-        data = img.get("data", "")
-        # 请求体里的原始 base64 必须归一化后再发给模型：服务端按 base64 长度
-        # 与尺寸校验，原图（手机照片/高分截图）会直接触发 400。
+    return blocks
+
+
+def _save_request_image_attachments(
+    images: list[dict] | None, *,
+    uploads_dir: Path | None = None,
+    image_config=None,
+) -> list[dict]:
+    """``images`` 入参（base64）→ 归一化存 ``uploads/``，返回附件条目列表。"""
+    if not images or uploads_dir is None:
+        return []
+    import base64 as _base64
+
+    workspace_dir = uploads_dir.parent
+    max_dimension = int(getattr(image_config, "max_dimension", 4096) or 4096)
+    request_target = int(
+        getattr(image_config, "request_image_max_bytes", DEFAULT_MAX_BYTES)
+        or DEFAULT_MAX_BYTES
+    )
+    raw_target = max(1, min(request_target, DEFAULT_MAX_BYTES))
+    jpeg_quality = int(getattr(image_config, "jpeg_quality", 85) or 85)
+    items: list[dict] = []
+    for img in images or []:
+        if not isinstance(img, dict):
+            continue
+        media_type = str(img.get("media_type") or "image/png")
+        data = str(img.get("data") or "")
+        if not data:
+            continue
         payload: bytes | None = None
         width: int | None = None
         height: int | None = None
-        if data:
-            normalized = normalize_base64_image(
-                str(data), media_type,
-                max_dimension=max_dimension, max_bytes=raw_target,
-                jpeg_quality=jpeg_quality,
-            )
-            if normalized is not None:
-                data, media_type, payload, width, height = normalized
-        block: dict = {
-            "type": "image",
-            "source": {
-                "type": "base64",
-                "media_type": media_type,
-                "data": data,
-            },
-            "_valid": True,
-        }
-        if payload is not None and uploads_dir is not None:
-            saved = save_image_payload(
-                payload, media_type, uploads_dir,
-                workspace_dir=workspace_dir, prefix="paste",
-                width=width, height=height,
-            )
-            block["_meta"] = {**saved, "normalized": True}
-        ensure_user_image_meta(
-            block, cwd=workspace_dir,
+        normalized = normalize_base64_image(
+            data, media_type,
             max_dimension=max_dimension, max_bytes=raw_target,
             jpeg_quality=jpeg_quality,
         )
-        blocks.append(block)
-    return blocks
+        if normalized is not None:
+            _b64, media_type, payload, width, height = normalized
+        else:
+            try:
+                payload = _base64.b64decode(data)
+            except Exception:  # noqa: BLE001 —— 非法 base64 跳过
+                continue
+        if not payload:
+            continue
+        saved = save_image_payload(
+            payload, media_type, uploads_dir,
+            workspace_dir=workspace_dir, prefix="paste",
+            width=width, height=height,
+        )
+        items.append({
+            "path": saved["path"],
+            "media_type": media_type,
+            "source": "upload",
+        })
+    return items
+
+
+def _build_combined_attachment_messages(
+    attachments: list[dict] | None, images: list[dict] | None,
+    *, uploads_dir: Path | None = None,
+    image_config=None,
+) -> list[dict]:
+    image_items = _save_request_image_attachments(
+        images, uploads_dir=uploads_dir, image_config=image_config,
+    )
+    return _build_attachment_messages([*(attachments or []), *image_items])
 
 
 def _build_attachment_messages(attachments: list[dict] | None) -> list[dict]:
@@ -536,8 +559,12 @@ async def send_message(workspace_uuid: str, session_id: str, request: SendMessag
         uploads_dir=uploads_dir,
         image_config=image_config,
     )
-    extra_messages = _build_attachment_messages(
-        getattr(request, "attachments", None))
+    extra_messages = _build_combined_attachment_messages(
+        getattr(request, "attachments", None),
+        getattr(request, "images", None),
+        uploads_dir=uploads_dir,
+        image_config=image_config,
+    )
     client_id = getattr(request, "client_id", None)
 
     # 待答 ask_user：本次输入是「答案」，不排队（设计 §3.5：避免排队消息
@@ -830,6 +857,39 @@ async def get_runner_status(workspace_uuid: str, session_id: str):
     return build_session_status_payload(workspace_uuid, session_id)
 
 
+def _expand_context_path_images(
+    messages: list[dict], session_dir, workspace_dir: str,
+) -> None:
+    """无 runner 的上下文估算：把 path 图片块展开为与请求投影一致的路径 key。"""
+    from core.session.session_format import expand_session_rel
+
+    def expand_block(block) -> None:
+        if not isinstance(block, dict):
+            return
+        if block.get("type") == "image":
+            source = block.get("source")
+            if isinstance(source, dict) and source.get("type") == "path" and source.get("path"):
+                rel = str(source.get("path") or "")
+                expanded = expand_session_rel(
+                    session_dir, rel, workspace_dir=workspace_dir or None,
+                )
+                if expanded:
+                    meta = block.get("_meta")
+                    meta = dict(meta) if isinstance(meta, dict) else {}
+                    meta["path"] = expanded
+                    block["_meta"] = meta
+            return
+        if block.get("type") == "tool_result" and isinstance(block.get("content"), list):
+            for sub in block["content"]:
+                expand_block(sub)
+
+    for msg in messages:
+        content = msg.get("content") if isinstance(msg, dict) else None
+        if isinstance(content, list):
+            for block in content:
+                expand_block(block)
+
+
 def build_session_context_payload(workspace_uuid: str, session_id: str) -> dict:
     """上下文占用报告：服务端实际占用 + 消息体投影明细 + 三桶累计用量。
 
@@ -881,6 +941,11 @@ def build_session_context_payload(workspace_uuid: str, session_id: str) -> dict:
             workspace_uuid=workspace_uuid,
             key=session_id,
         )
+        try:
+            workspace_dir = str(get_workspace_cwd(workspace_uuid) or "")
+        except Exception:  # noqa: BLE001 —— 工作区不可解析时保留会话相对路径
+            workspace_dir = ""
+        _expand_context_path_images(messages, sm.session_dir, workspace_dir)
         if history_mode != "full":
             messages = project_images_for_request(messages, "", force_reference=True)
         inline_keys = set(collect_image_keys(messages))
@@ -910,7 +975,18 @@ def build_session_context_payload(workspace_uuid: str, session_id: str) -> dict:
         (report.get("session") or {}).get("subagent_message_count") or 0
     )
 
-    # 无 runner 或测试替身缺方法时，用上一次回合落盘的快照
+    # 无 runner 或测试替身缺方法时：从 baseline.jsonl 最后有效记录重算 overhead；
+    # 旧会话无 baseline 时兼容读历史快照 metadata.context_overhead
+    if prompt_overhead is None and sm is not None:
+        try:
+            rec = baseline.read_last_valid_record(
+                sm.session_dir / BASELINE_FILE
+            )
+            if baseline.is_valid_record(rec):
+                info = baseline.overhead_breakdown(rec["state"])
+                prompt_overhead = {**info, "baseline_id": str(rec.get("id") or "")}
+        except Exception:  # noqa: BLE001 —— 基线不可读时退回旧口径
+            prompt_overhead = None
     if prompt_overhead is None:
         raw_overhead = metadata.get("context_overhead")
         if isinstance(raw_overhead, dict):
@@ -946,13 +1022,30 @@ def build_session_context_payload(workspace_uuid: str, session_id: str) -> dict:
         overhead_tokens = (
             int(prompt_overhead["overhead_tokens"]) if prompt_overhead is not None else 0
         )
-        try:
-            epoch = int(metadata.get("context_usage_epoch") or 0)
-        except (TypeError, ValueError):
-            epoch = 0
+        epoch = None
+        get_state = getattr(sm, "get_context_state", None) if sm is not None else None
+        if callable(get_state):
+            try:
+                epoch = int((get_state() or {}).get("epoch") or 0)
+            except Exception:  # noqa: BLE001 —— 会话替身异常时退回 metadata
+                epoch = None
+        if epoch is None:
+            try:
+                epoch = int(metadata.get("context_usage_epoch") or 0)
+            except (TypeError, ValueError):
+                epoch = 0
+        server_usage = None
+        if sm is not None:
+            getter = getattr(sm, "get_server_usage", None)
+            if callable(getter):
+                try:
+                    server_usage = getter()
+                except Exception:  # noqa: BLE001 —— 会话替身异常按无锚点处理
+                    server_usage = None
         used, source = measure_context(
             messages,
             raw_messages=messages,
+            server_usage=server_usage,
             fingerprint=None,
             epoch=epoch,
             overhead=overhead_tokens,
@@ -1117,8 +1210,12 @@ async def enqueue_message(workspace_uuid: str, session_id: str, request: QueueRe
             interface="web",
             client_id=request.client_id,
             has_images=bool(request.images),
-            extra_messages=_build_attachment_messages(
-                getattr(request, "attachments", None)),
+            extra_messages=_build_combined_attachment_messages(
+                getattr(request, "attachments", None),
+                request.images,
+                uploads_dir=uploads_dir,
+                image_config=image_config,
+            ),
         ))
     except QueueError as e:
         raise HTTPException(status_code=409, detail=str(e))

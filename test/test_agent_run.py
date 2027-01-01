@@ -280,3 +280,121 @@ def test_fork_skips_tool_output_outside_session(tmp_path):
     }]
     assert _copy_referenced_tool_outputs(parent, fork, messages) == 0
     assert list(fork.iterdir()) == []
+
+
+def test_fork_new_format_copies_files_and_context_without_exec(tmp_path):
+    """新格式 fork：整文件复制消息/checkpoint/基线与附件/工具结果，继承 context 当前态，
+    重置运行态并生成新身份，不复制 exec_* 子目录；路径保持相对不改写。"""
+    from core.session.session import SessionStore
+    from core.session.session_format import read_state
+
+    config = make_dgx_config("anthropic")
+    store = SessionStore.create_new_session(tmp_path, "source")
+    with patch("core.session.session_runner.create_llm_client", return_value=MagicMock()), \
+         patch("core.session.session_runner.create_tools", return_value=[]):
+        runner = SessionRunner(
+            config, role="master", cwd=str(tmp_path),
+            workspace_uuid="test-workspace", initial_session=store,
+        )
+    store.set_model_ref("dgx/dgx")
+    runner.add_message("user", "hello")
+    runner.add_message("assistant", "world")
+    store.save(force=True)
+    first_id = store.messages[0]["_meta"]["id"]
+    runner.ensure_baseline_record()
+
+    (store.session_dir / "attachments").mkdir()
+    (store.session_dir / "attachments" / "img.png").write_bytes(b"png-bytes")
+    (store.session_dir / "tool-results").mkdir()
+    (store.session_dir / "tool-results" / "tu_1.json").write_text(
+        json.dumps({"version": 1, "tool_use_id": "tu_1", "kind": "question",
+                    "outcome": "answered", "text": "ok"}), encoding="utf-8")
+    store.set_context_epoch(3)
+    store.set_server_usage({"epoch": 3, "total_tokens": 42})
+    store.add_invalidated_ids([first_id])
+    store.set_demoted_until("tu_w")
+    store.metadata["turn_user_intent"] = {"turn_id": "t", "text": "x"}
+    store.metadata["time_context"] = {"turn_id": "t", "turn": 1}
+    store.metadata["status"] = "running"
+    store.save(force=True)
+    exec_dir = store.session_dir / "exec_deadbeef"
+    exec_dir.mkdir()
+    (exec_dir / "state.json").write_text("{}", encoding="utf-8")
+
+    result = runner.fork_session(label="branch")
+    fork_dir = runner.sessions_dir / result["session_id"]
+    assert result["mode"] == "snapshot"
+    for fname in ("messages.jsonl", "checkpoints.jsonl", "baseline.jsonl"):
+        assert (fork_dir / fname).read_bytes() == (store.session_dir / fname).read_bytes()
+    assert (fork_dir / "attachments" / "img.png").read_bytes() == b"png-bytes"
+    assert (fork_dir / "tool-results" / "tu_1.json").is_file()
+    assert not (fork_dir / "exec_deadbeef").exists()
+    assert not (fork_dir / "index.json").exists()
+
+    loaded = SessionStore.load_session(result["session_id"], runner.sessions_dir)
+    assert loaded is not None
+    assert loaded.metadata.get("forked_from") == store.session_id
+    assert loaded.metadata.get("model_ref") == "dgx/dgx"
+    ctx = loaded.get_context_state()
+    assert ctx["epoch"] == 3
+    assert ctx["usage"]["total_tokens"] == 42
+    assert ctx["invalidated_ids"] == [first_id]
+    assert loaded.get_demoted_until() == "tu_w"
+
+    raw_meta = json.loads((fork_dir / "meta.json").read_text(encoding="utf-8"))
+    raw_md = raw_meta["metadata"]
+    for runtime_key in ("turn_user_intent", "time_context", "status", "exec"):
+        assert runtime_key not in raw_md
+    state, issues = read_state(fork_dir)
+    assert issues == []
+    assert state["turn_user_intent"] == {}
+    assert state["time_context"] == {}
+    assert state["exec"] == {}
+
+
+def test_fork_legacy_session_keeps_legacy_format(tmp_path):
+    """旧格式父会话 fork 保持旧布局，不把 .json/image_refs 白名单剥掉。"""
+    from core.session.session import SessionStore
+
+    config = make_dgx_config("anthropic")
+    store = SessionStore.create_new_session(
+        tmp_path, "legacy-source", legacy_format=True,
+    )
+    with patch("core.session.session_runner.create_llm_client", return_value=MagicMock()), \
+         patch("core.session.session_runner.create_tools", return_value=[]):
+        runner = SessionRunner(
+            config, role="master", cwd=str(tmp_path),
+            workspace_uuid="test-workspace", initial_session=store,
+        )
+    (store.session_dir / "call_img1.json").write_text(
+        json.dumps({"type": "multimodal", "blocks": []}), encoding="utf-8")
+    runner.add_message("user", "看图")
+    runner.add_message("assistant", [{
+        "type": "tool_use", "id": "call_img1", "name": "read", "input": {},
+    }])
+    runner.add_message("user", [{
+        "type": "tool_result", "tool_use_id": "call_img1",
+        "content": None, "is_error": False,
+        "_meta": {
+            "output_path": "call_img1.json",
+            "image_refs": [{
+                "path": "sessions/legacy-source/attachments/call_img1-0.png",
+                "media_type": "image/png",
+            }],
+        },
+    }])
+    runner.session.save(force=True)
+
+    result = runner.fork_session(label="branch")
+    fork_dir = runner.sessions_dir / result["session_id"]
+    assert (fork_dir / "index.json").exists()
+    assert not (fork_dir / "state.json").exists()
+    assert (fork_dir / "call_img1.json").is_file()
+    loaded = SessionStore.load_session(result["session_id"], runner.sessions_dir)
+    assert loaded is not None and loaded._new_format is False
+    block = loaded.messages[-1]["content"][0]
+    assert block["_meta"]["output_path"] == "call_img1.json"
+    assert block["_meta"]["image_refs"][0]["path"].endswith("call_img1-0.png")
+    index_data = json.loads((fork_dir / "index.json").read_text(encoding="utf-8"))
+    assert any("image_refs" in body for commit in index_data.get("commits", [])
+               for body in (commit.get("blocks") or {}).values())

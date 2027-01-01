@@ -424,11 +424,14 @@ class TestRealUserText:
 
 
 class TestViewRebuild:
-    """index.json 提交视图缺失/损坏时从 messages.jsonl 重建"""
+    """旧格式 index.json 提交视图缺失/损坏时从 messages.jsonl 重建（旧会话兼容）"""
 
     def _make_session(self, tmp_path):
         sessions_dir = Path(tmp_path) / ".sessions_rebuild"
-        session = SessionStore.create_new_session(sessions_dir, "Rebuild")
+        sessions_dir.mkdir(parents=True, exist_ok=True)
+        session = SessionStore("legacy01", sessions_dir)
+        session._new_format = False
+        session.name = "Rebuild"
         session.add_message("user", "hello")
         session.add_message("assistant", [{"type": "text", "text": "hi"}])
         session.save(force=True)
@@ -437,6 +440,7 @@ class TestViewRebuild:
     def test_missing_view_rebuilt_from_jsonl(self, tmp_path):
         sessions_dir, session = self._make_session(tmp_path)
         session_dir = sessions_dir / session.session_id
+        assert (session_dir / "index.json").exists()  # 旧格式夹具确认
         (session_dir / "index.json").unlink()
 
         loaded = SessionStore.load_session(session.session_id, sessions_dir)
@@ -460,7 +464,7 @@ class TestViewRebuild:
 
 
 def test_empty_injected_blocks_not_written(tmp_path):
-    """新写入不再产生空 injected_blocks 行级 meta；旧键 real_input_block 仍保留读取。"""
+    """新格式消息级 meta 走白名单：injected_blocks/real_input_block 均不落盘。"""
     sessions_dir = tmp_path / "sessions"
     session = SessionStore.create_new_session(sessions_dir, "S")
     session.add_message(
@@ -473,7 +477,7 @@ def test_empty_injected_blocks_not_written(tmp_path):
     loaded = SessionStore.load_session(session.session_id, sessions_dir)
     meta = loaded.messages[0]["_meta"]
     assert "injected_blocks" not in meta
-    assert meta.get("real_input_block") == 0
+    assert "real_input_block" not in meta
 
 
 class TestTitleSource:

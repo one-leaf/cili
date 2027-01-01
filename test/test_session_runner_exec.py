@@ -119,6 +119,72 @@ class TestForwardsPassthrough:
         assert result["content"] == "ok"
         assert result["is_error"] is False
 
+class _TextOutputTool(_FakeTool):
+    name = "fake_text"
+
+    def __init__(self, output, meta=None):
+        super().__init__()
+        self._output = output
+        self._meta = meta
+
+    def execute(self, **kw):
+        return ToolResult(self._output, meta=self._meta)
+
+
+class TestToolResultStorage:
+    def test_small_text_inline_without_file(self, runner):
+        from core.session.session_format import derive_tool_result_path
+
+        tool = _TextOutputTool("hello")
+        runner.tools.append(tool)
+        out = runner._execute_tool("fake_text", {}, "toolu_small")
+        assert out["content"] == "hello"
+        assert "truncated" not in out["_meta"]
+        assert "output_path" not in out["_meta"]
+        assert not derive_tool_result_path(
+            runner.session.session_dir, "toolu_small", "txt",
+        ).exists()
+
+    def test_large_text_externalized_to_tool_results(self, runner):
+        from core.session.session_format import derive_tool_result_path
+
+        text = "x" * 50_001
+        tool = _TextOutputTool(text)
+        runner.tools.append(tool)
+        out = runner._execute_tool("fake_text", {}, "toolu_large")
+        assert out["content"] is None
+        meta = out["_meta"]
+        assert meta["truncated"] is True
+        assert meta["file_size"] == len(text.encode("utf-8"))
+        assert "output_path" not in meta
+        path = derive_tool_result_path(runner.session.session_dir, "toolu_large", "txt")
+        assert path.is_file()
+        assert path.read_text(encoding="utf-8") == text
+
+    def test_shell_meta_truncated_externalizes_even_if_short(self, runner):
+        from core.session.session_format import derive_tool_result_path
+
+        tool = _TextOutputTool("short shell output", meta={"truncated": True})
+        runner.tools.append(tool)
+        out = runner._execute_tool("fake_text", {}, "toolu_shell")
+        assert out["content"] is None
+        assert out["_meta"]["truncated"] is True
+        path = derive_tool_result_path(runner.session.session_dir, "toolu_shell", "txt")
+        assert path.read_text(encoding="utf-8") == "short shell output"
+
+    def test_arbitrary_tool_id_uses_deterministic_path(self, runner):
+        from core.session.session_format import derive_tool_result_path, safe_filename
+
+        tool = _TextOutputTool("x" * 50_001)
+        runner.tools.append(tool)
+        bad_id = "../bad id"
+        runner._execute_tool("fake_text", {}, bad_id)
+        path = derive_tool_result_path(runner.session.session_dir, bad_id, "txt")
+        assert path.name == f"{safe_filename(bad_id)}.txt"
+        assert path.is_file()
+        assert path.parent == runner.session.session_dir / "tool-results"
+
+
 class TestImageDemotion:
     def test_demote_all_images_in_batches_without_touching_messages(self, runner):
         images = []
@@ -140,7 +206,8 @@ class TestImageDemotion:
             added = runner.runner._demote_oldest_images(batch=8, soft_limit=0)
 
         assert added == 10
-        assert runner._demoted_image_paths == {f"img{i}.png" for i in range(10)}
+        # 水位推进到最后一个载体，落 state.json 当前态
+        assert runner.session.get_demoted_until() == "img9"
         # 降级只改请求投影，不改原消息
         assert all(m["content"][0]["type"] == "image" for m in images)
 
@@ -338,8 +405,11 @@ class TestUsageAnchor:
         record = runner.ensure_baseline_record()
         fp = self._record_fp(runner, record)
         runner.add_message("user", "旧消息")
-        runner.add_message("assistant", "答复", meta=self._usage_meta(1000, fp, epoch=0))
-        runner.session.metadata["context_usage_epoch"] = 1
+        runner.add_message("assistant", "答复")
+        runner.session.set_server_usage({
+            "version": 1, "epoch": 0, "total": 1000, "fingerprint": fp,
+        })
+        runner.session.set_context_epoch(1)
         messages = runner.build_projected_messages()
         expected = (
             count_messages_tokens(messages)
@@ -372,11 +442,60 @@ class TestUsageAnchor:
         sm = SessionStore.create_new_session(tmp_path, "锚点会话")
         usage = {"version": 1, "epoch": 0, "total": 1234, "fingerprint": "fp"}
         sm.add_message("assistant", "答复", meta={"context_usage": usage})
+        sm.set_server_usage(usage)
         sm.save()
         loaded = SessionStore.load_session(sm.session_id, tmp_path)
         assert loaded is not None
+        assert loaded.get_server_usage()["total"] == 1234
         assistant = [m for m in loaded.messages if m.get("role") == "assistant"][-1]
-        assert assistant["_meta"]["context_usage"]["total"] == 1234
+        assert "context_usage" not in (assistant.get("_meta") or {})
+
+    def test_state_anchor_matches_after_compaction_view(self, runner):
+        """新格式锚点挂在 state，投影视图最后一条 assistant 之后计 delta。"""
+        record = runner.ensure_baseline_record()
+        fp = self._record_fp(runner, record)
+        runner.add_message("user", "旧消息")
+        runner.add_message("assistant", "答复")
+        runner.session.set_server_usage({
+            "version": 1, "epoch": 0, "total": 1000,
+            "output_tokens": 0, "fingerprint": fp,
+        })
+        runner.add_message("user", "新增")
+        messages = runner.build_projected_messages()
+        delta = count_messages_tokens(messages[-1:])
+        assert runner.runner._measure_context(messages, record) == 1000 + delta
+        budget = runner.runner._context_budget(messages, record)
+        assert budget.used == 1000 + delta
+        assert budget.source == "usage"
+
+    def test_state_anchor_skips_synthetic_assistant_delta(self, runner):
+        record = runner.ensure_baseline_record()
+        fp = self._record_fp(runner, record)
+        runner.add_message("user", "旧消息")
+        runner.add_message("assistant", "答复")
+        runner.session.set_server_usage({
+            "version": 1, "epoch": 0, "total": 1000,
+            "output_tokens": 0, "fingerprint": fp,
+        })
+        runner.add_message("user", "新增")
+        runner.add_message("assistant", "错误: x", meta={"error_notice": True})
+        messages = runner.build_projected_messages()
+        delta = count_messages_tokens(messages[2:])
+        assert runner.runner._measure_context(messages, record) == 1000 + delta
+
+    def test_state_anchor_falls_back_when_no_assistant(self, runner):
+        record = runner.ensure_baseline_record()
+        fp = self._record_fp(runner, record)
+        runner.add_message("user", "只有用户")
+        runner.session.set_server_usage({
+            "version": 1, "epoch": 0, "total": 1000, "fingerprint": fp,
+        })
+        messages = runner.build_projected_messages()
+        expected = (
+            count_messages_tokens(messages)
+            + runner.runner._prompt_overhead_tokens(record)
+        )
+        assert runner.runner._measure_context(messages, record) == expected
 
 
 class TestContextPressure:
@@ -646,15 +765,16 @@ class TestContextPressure:
         # M=1000, R_out=0 → l1_line=700, l1_target=650；初始 800 触发 L1，
         # 每降 1 张减 60：首批 8 张后 320 <= 650 即停，剩 2 张不降。
         def fake_measure(messages, record=None):
-            return 800 - 60 * len(runner._demoted_image_paths)
+            return 800 - 60 * len(runner.runner._demoted_carrier_ids())
 
         with patch.object(runner.runner, "_measure_context", side_effect=fake_measure), \
              patch.object(runner.runner, "_perform_full_compact") as compact:
             runner._check_and_compress()
         compact.assert_not_called()
-        assert len(runner._demoted_image_paths) == 8
-        assert "img8.png" not in runner._demoted_image_paths
-        assert "img9.png" not in runner._demoted_image_paths
+        demoted = runner.runner._demoted_carrier_ids()
+        assert len(demoted) == 8
+        assert "img8" not in demoted
+        assert "img9" not in demoted
 
     def test_full_mode_demotion_projects_and_updates_inline_keys(self, runner):
         """full 模式：demoted 图片在投影与内联 key 集合里都算引用。"""
@@ -664,7 +784,8 @@ class TestContextPressure:
         }])
         with patch.object(runner.runner, "_image_mode", return_value="full"):
             assert "a.png" in runner.runner._collect_inline_image_keys()
-            runner._demoted_image_paths.add("a.png")
+            from core.media.image_budget import set_image_watermark
+            set_image_watermark(runner, "img_full")
             assert "a.png" not in runner.runner._collect_inline_image_keys()
             projected = runner.build_projected_messages()
         content = projected[0]["content"]

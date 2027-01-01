@@ -301,22 +301,6 @@ class TurnContext:
         return self._host._image_history_mode()
 
     @property
-    def demoted_image_paths(self) -> set:
-        return getattr(self._host, "_demoted_image_paths", None)
-
-    @demoted_image_paths.setter
-    def demoted_image_paths(self, value: set) -> None:
-        self._host._demoted_image_paths = value
-
-    @property
-    def retired_image_carriers(self) -> set:
-        return getattr(self._host, "_retired_image_carriers", None)
-
-    @retired_image_carriers.setter
-    def retired_image_carriers(self, value: set) -> None:
-        self._host._retired_image_carriers = value
-
-    @property
     def turn_image_index(self) -> dict:
         return getattr(self._host, "_turn_image_index", None)
 
@@ -325,11 +309,10 @@ class TurnContext:
         self._host._turn_image_index = value
 
     def reset_turn_image_state(self) -> None:
-        """新用户回合：清空降级路径、退役载体与内联索引。"""
-        for attr in ("_demoted_image_paths", "_retired_image_carriers", "_turn_image_index"):
-            container = getattr(self._host, attr, None)
-            if container is not None:
-                container.clear()
+        """新用户回合：清空本回合内联去重索引（图片水位跨回合保留，不重置）。"""
+        container = getattr(self._host, "_turn_image_index", None)
+        if container is not None:
+            container.clear()
 
     def demote_all_current_turn_images(self) -> int:
         return self._delegate("_demote_all_current_turn_images")()

@@ -44,23 +44,33 @@ def process_result_images(
     runner,
     result,
     *,
-    output_dir,
+    output_dir=None,
     tool_use_id: str,
+    session_dir=None,
+    is_carrier_demoted=None,
 ) -> list[dict]:
-    """就地整形工具结果里的图片块，返回本结果的 image_refs。
+    """就地整形工具结果里的图片块，返回本结果保留图片的引用列表。
 
     依次做四件事，都属于「同一次工具结果」的范围：
 
     1. **归一化**：read/PDF 渲染等可能返回原始分辨率与体积，就地改写，
        否则写进 .json 的原图会在下一轮请求里原样发给服务端（多图/大图 400）。
-    2. **重读去重**：同一内容本回合已内联且未退役 → 换成文字占位。
+    2. **重读去重**：同一内容本回合已内联且载体未降级 → 换成文字占位。
     3. **单批上限**：保留前 N 张，其余写 sidecar 后转引用。
     4. **登记索引**：把保留的图片摘要写进 ``_turn_image_index``，供下轮去重。
+
+    sidecar 固定落 ``{session_dir}/attachments/``（不再写 cache/tool_output
+    或多模态 .json）；保留图片的 ``path``/宽高挂到 ``ImageBlock`` 自身，落盘
+    由 executor 序列化为 path 图片块。
     """
     runner = as_turn_context(runner)
     settings = image_settings(runner)
     if not any(isinstance(block, ImageBlock) for block in result.blocks):
         return []
+    if session_dir is None:
+        session_dir = getattr(runner, "session_dir", None)
+        if session_dir is None:
+            session_dir = getattr(getattr(runner, "host", None), "session_dir", None)
 
     normalized: dict[int, tuple[bytes, str, int | None, int | None]] = {}
     digests: dict[int, str] = {}
@@ -80,8 +90,24 @@ def process_result_images(
     notes: list[str] = []
     image_index_map = runner.turn_image_index
 
+    def _carrier_demoted(carrier_id: str) -> bool:
+        if is_carrier_demoted is not None:
+            try:
+                return bool(is_carrier_demoted(carrier_id))
+            except Exception:  # noqa: BLE001 —— 判定失败按未降级处理
+                return False
+        session = getattr(runner, "session", None)
+        if session is None:
+            session = getattr(getattr(runner, "host", None), "session", None)
+        getter = getattr(session, "demoted_carriers", None) if session is not None else None
+        if callable(getter):
+            try:
+                return carrier_id in getter()
+            except Exception:  # noqa: BLE001
+                return False
+        return False
+
     if settings["dedupe_enabled"] and isinstance(image_index_map, dict):
-        retired = runner.retired_image_carriers or set()
         for block_idx, block in enumerate(result.blocks):
             if not isinstance(block, ImageBlock):
                 continue
@@ -89,7 +115,7 @@ def process_result_images(
             if not digest:
                 continue
             existing = image_index_map.get(digest)
-            if existing and existing not in retired:
+            if existing and not _carrier_demoted(str(existing)):
                 result.blocks[block_idx] = TextBlock(
                     text="[image already in context; identical image not re-attached]"
                 )
@@ -107,9 +133,9 @@ def process_result_images(
         block = result.blocks[block_idx]
         info = normalized.get(block_idx)
         ref = None
-        if output_dir:
+        if session_dir is not None:
             ref = write_tool_image_sidecar(
-                output_dir,
+                Path(session_dir),
                 Path(runner.cwd),
                 tool_use_id,
                 image_index,
@@ -122,6 +148,11 @@ def process_result_images(
         if image_index < limit:
             kept.add(block_idx)
             if ref:
+                block.path = str(ref["rel_path"])
+                block.mime_type = str(ref["media_type"])
+                block.width = ref.get("width")
+                block.height = ref.get("height")
+                block.data = ""
                 image_refs.append({"index": len(image_refs), **ref})
             continue
         path = ref["path"] if ref else ""

@@ -6,7 +6,13 @@ from pathlib import Path
 from unittest.mock import patch
 
 from core.session.base_session_runner import BaseSessionRunner
-from core.session.session import SessionStore, load_history_messages, read_jsonl, read_view
+from core.session.session import (
+    SessionStore,
+    load_history_messages,
+    read_jsonl,
+    read_view,
+)
+from core.session.session_format import read_checkpoints
 from core.session.session_timeline import build_timeline
 from test.support import make_dgx_config
 
@@ -16,6 +22,16 @@ def _make_session(tmp_path: Path):
     return SessionStore.create_new_session(sessions_dir, "Timeline Test")
 
 
+def _make_legacy_session(tmp_path: Path, sid: str = "legacy_tl"):
+    """旧格式（3 层 index.json）夹具：保留旧键兼容读写测试。"""
+    sessions_dir = tmp_path / "sessions"
+    sessions_dir.mkdir(parents=True, exist_ok=True)
+    sm = SessionStore(sid, sessions_dir)
+    sm._new_format = False
+    sm.name = "Legacy Timeline"
+    return sm
+
+
 def _jsonl_rows(session) -> list[dict]:
     return read_jsonl(session.session_dir / "messages.jsonl")
 
@@ -23,21 +39,23 @@ def _jsonl_rows(session) -> list[dict]:
 def test_compaction_summary_persisted_to_jsonl(tmp_path):
     sm = _make_session(tmp_path)
     sm.add_message("user", "生成日报", flush=True)
+    sm.save()
+    compaction = {
+        "layer": 2,
+        "before_tokens": 1000,
+        "after_tokens": 200,
+        "invalidated": 3,
+        "reason": "threshold",
+    }
     sm.add_message(
         "user",
         "[Previous conversation summary]\n\n压缩摘要正文",
-        meta={
-            "summary": True,
-            "persist_history": True,
-            "compaction": {
-                "layer": 2,
-                "before_tokens": 1000,
-                "after_tokens": 200,
-                "invalidated": 3,
-                "reason": "threshold",
-            },
-        },
+        meta={"summary": True, "persist_history": True, "compaction": compaction},
         flush=True,
+    )
+    summary_id = sm.messages[-1]["_meta"]["id"]
+    sm.add_checkpoint(
+        reason="compaction", summary_id=summary_id, kept_ids=[], compaction=compaction,
     )
     sm.save()
 
@@ -47,10 +65,11 @@ def test_compaction_summary_persisted_to_jsonl(tmp_path):
     assert rows[-1]["meta"]["compaction"]["layer"] == 2
     # 聊天界面历史不展示压缩消息
     assert len(load_history_messages(sm.session_dir)) == 1
-    # index.json 不保存压缩信息，只保留普通消息引用
-    commit = next(c for c in read_view(sm.session_dir)["commits"] if c.get("seq") == 1)
-    assert "summary" not in commit["msg_meta"]
-    assert "compaction" not in commit["msg_meta"]
+    # 压缩信息落 checkpoint（不写旧 index.json）
+    assert not (sm.session_dir / "index.json").exists()
+    cps = read_checkpoints(sm.session_dir)
+    assert cps[-1]["summary_id"] == summary_id
+    assert cps[-1]["compaction"]["before_tokens"] == 1000
     # 时间线可以读到（事件按时间顺序，压缩节点在用户消息之后）
     data = build_timeline(sm.session_dir)
     event = next(e for e in data["events"] if e["type"] == "compaction")
@@ -58,8 +77,8 @@ def test_compaction_summary_persisted_to_jsonl(tmp_path):
 
 
 def test_injected_and_attachment_messages_are_not_user_events(tmp_path):
-    """baseline/附件/动态 diff 不算用户输入；首条消息只取真实输入 block。"""
-    sm = _make_session(tmp_path)
+    """旧格式兼容：baseline/附件/动态 diff 不算用户输入；首条消息只取真实输入 block。"""
+    sm = _make_legacy_session(tmp_path)
     sm.add_message("user", [
         {"type": "text", "text": "<system-reminder>\n<memory>M</memory>\n</system-reminder>"},
         {"type": "text", "text": "真实问题"},
@@ -76,6 +95,24 @@ def test_injected_and_attachment_messages_are_not_user_events(tmp_path):
         meta={"dynamic_context": "diff", "dynamic_kind": "user_reminder"},
         flush=True,
     )
+    sm.save()
+
+    events = build_timeline(sm.session_dir)["events"]
+    assert [e["snippet"] for e in events if e["type"] == "user"] == ["真实问题"]
+
+
+def test_new_format_attachment_and_synthetic_not_user_events(tmp_path):
+    """新格式：附件/收尾/时间上下文消息不算用户输入（白名单内标记持久化）。"""
+    sm = _make_session(tmp_path)
+    sm.add_message("user", "真实问题", flush=True)
+    sm.add_message(
+        "user",
+        [{"type": "text", "text": "<ide_opened_file>a.py</ide_opened_file>"}],
+        meta={"attachment": {"path": "a.py"}, "separate": True},
+        flush=True,
+    )
+    sm.add_message("user", [{"type": "text", "text": "收尾提示"}], meta={"agent_wrapup": True}, flush=True)
+    sm.add_message("user", [{"type": "text", "text": "时间"}], meta={"time_context": True}, flush=True)
     sm.save()
 
     events = build_timeline(sm.session_dir)["events"]
@@ -132,28 +169,51 @@ def test_legacy_compaction_events_map_to_repair_and_l1(tmp_path):
 def test_summary_reload_does_not_duplicate(tmp_path):
     sm = _make_session(tmp_path)
     sm.add_message("user", "问题", flush=True)
+    sm.save()
+    user_id = sm.messages[0]["_meta"]["id"]
+    compaction = {"layer": 2, "before_tokens": 10, "after_tokens": 5,
+                  "invalidated": 1, "reason": "threshold"}
     sm.add_message(
         "user",
         "[Previous conversation summary]\n\n摘要",
-        meta={
-            "summary": True,
-            "persist_history": True,
-            "compaction": {"layer": 2, "before_tokens": 10, "after_tokens": 5,
-                           "invalidated": 1, "reason": "threshold"},
-        },
+        meta={"summary": True, "persist_history": True, "compaction": compaction},
         flush=True,
+    )
+    summary_id = sm.messages[-1]["_meta"]["id"]
+    sm.add_checkpoint(
+        reason="compaction", summary_id=summary_id, kept_ids=[user_id],
+        compaction=compaction,
     )
     sm.save()
 
     loaded = SessionStore.load_session(sm.session_id, sm.sessions_dir)
     assert loaded is not None
     assert len(loaded.messages) == 2
+    assert loaded.messages[0]["_meta"]["summary"] is True
     assert loaded.messages[-1]["role"] == "user"
     loaded.save()
     loaded2 = SessionStore.load_session(sm.session_id, sm.sessions_dir)
     assert loaded2 is not None
     assert len(loaded2.messages) == 2
     assert len(_jsonl_rows(loaded2)) == 2
+
+
+def test_isolated_summary_row_not_in_model_view(tmp_path):
+    """崩溃窗口：摘要行已追加、checkpoint 未写时，孤立摘要不进模型/UI 视图。"""
+    sm = _make_session(tmp_path)
+    sm.add_message("user", "问题", flush=True)
+    sm.add_message(
+        "user", "[Previous conversation summary]\n\n孤立摘要",
+        meta={"summary": True, "persist_history": True},
+        flush=True,
+    )
+    sm.save()
+
+    loaded = SessionStore.load_session(sm.session_id, sm.sessions_dir)
+    assert loaded is not None
+    assert [m["content"] for m in loaded.messages] == ["问题"]
+    assert [m["content"] for m in load_history_messages(sm.session_dir)] == ["问题"]
+    assert all(e["type"] != "compaction" for e in build_timeline(sm.session_dir)["events"])
 
 
 def test_timeline_orders_oldest_first_and_pairs_tools(tmp_path):
@@ -259,8 +319,8 @@ def test_old_summary_commit_not_persisted(tmp_path):
 
 
 def test_full_compact_persists_summary_first_and_backs_up(tmp_path):
-    """full compact：摘要追加 jsonl、commits 置顶、旧行失效、备份与初始预览。"""
-    sm = _make_session(tmp_path)
+    """旧格式兼容：full compact 摘要追加 jsonl、commits 置顶、旧行失效、备份与初始预览。"""
+    sm = _make_legacy_session(tmp_path)
     sm.add_message("user", "第一问：" + "背景" * 80, flush=True)
     sm.add_message("assistant", "答一：" + "分析" * 200, flush=True)
     sm.add_message("user", "第二问", flush=True)

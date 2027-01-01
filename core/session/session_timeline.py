@@ -15,6 +15,7 @@ from core.media.text_extract import message_text, real_user_text
 from core.security.untrusted import UNTRUSTED_DATA_BEGIN, UNTRUSTED_DATA_END
 
 from .session import MESSAGES_FILE, message_from_line, read_jsonl, read_meta
+from .session_format import is_new_format_dir, read_latest_checkpoint
 
 _SNIPPET_MAX = 200
 _SUMMARY_MAX = 8000
@@ -144,6 +145,9 @@ def build_timeline(session_dir: Path | str) -> dict[str, Any]:
     meta = read_meta(session_dir)
     metadata = meta.get("metadata") if isinstance(meta.get("metadata"), dict) else {}
     lines = read_jsonl(session_dir / MESSAGES_FILE)
+    is_new = is_new_format_dir(session_dir)
+    latest_ck = read_latest_checkpoint(session_dir) if is_new else None
+    referenced_summary_id = str((latest_ck or {}).get("summary_id") or "")
 
     events: list[dict[str, Any]] = []
     tool_index: dict[str, dict[str, Any]] = {}
@@ -161,6 +165,8 @@ def build_timeline(session_dir: Path | str) -> dict[str, Any]:
             events.append(_compaction_event(seq, ts, msg_meta, content))
             continue
         if msg_meta.get("compaction") and msg_meta.get("summary"):
+            if is_new and str(msg_meta.get("id") or "") != referenced_summary_id:
+                continue  # 新格式孤立摘要行不进时间线
             events.append(_compaction_event(seq, ts, msg_meta, content))
             continue
         if msg_meta.get("summary"):

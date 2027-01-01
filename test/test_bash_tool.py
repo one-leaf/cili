@@ -13,6 +13,7 @@ class TestBashTool:
         bash_tool = get_tool_by_name(tools, "bash")
         result = bash_tool.execute(command="echo 'test'")
         assert not result.error
+        assert not result.meta.get("truncated")
         assert "test" in result.output
 
     def test_bash_directory_listing(self, tools, test_workspace):
@@ -58,6 +59,7 @@ class TestBashTool:
         bash_tool = get_tool_by_name(tools, "bash")
         result = bash_tool.execute(command="seq 1 30000")
         assert not result.error
+        assert result.meta.get("truncated") is True
         assert "showing tail" in result.output
         assert "30000" in result.output
 

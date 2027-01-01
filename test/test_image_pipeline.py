@@ -47,10 +47,10 @@ def test_normalize_applies_exif_orientation(tmp_path, orientation, expected):
     assert out.getexif().get(0x0112) in (None, 1)
 
 
-def _image_block(turn_id: str, path: str) -> dict:
+def _image_block(turn_id: str, path: str, block_id: str | None = None) -> dict:
     return {
         "type": "image",
-        "id": f"img_{turn_id}",
+        "id": block_id or f"img_{turn_id}",
         "source": {"type": "base64", "media_type": "image/png", "data": "AAAA"},
         "_meta": {"turn_id": turn_id, "path": path, "media_type": "image/png", "width": 10, "height": 20},
     }
@@ -136,6 +136,31 @@ def test_sanitize_images_for_persistence_replaces_top_and_nested():
     assert "sessions/s/attachments/t1-0.png" in sanitized[1]["content"][1]["text"]
 
 
+def test_sanitize_images_for_persistence_keeps_path_image_blocks():
+    """新格式 path 图片块无内联 base64，落盘/重写时必须原样保留。"""
+    top = {
+        "type": "image",
+        "source": {"type": "path", "path": "attachments/top-0.png",
+                   "media_type": "image/png"},
+        "_meta": {"turn_id": "t1", "media_type": "image/png"},
+    }
+    nested_img = {
+        "type": "image",
+        "source": {"type": "path", "path": "attachments/t1-0.png",
+                   "media_type": "image/png"},
+        "_meta": {"media_type": "image/png", "width": 10, "height": 20},
+    }
+    tool_result = {
+        "type": "tool_result", "tool_use_id": "t1",
+        "content": [{"type": "text", "text": "shot"}, nested_img],
+        "_meta": {"turn_id": "t1"},
+    }
+    sanitized = sanitize_images_for_persistence([top, tool_result])
+    assert sanitized[0] == top
+    assert sanitized[1]["content"][1] == nested_img
+    assert sanitized[1]["content"][0]["text"] == "shot"
+
+
 def test_image_ref_text_without_path_is_explicit():
     text = image_ref_text({"type": "image", "_meta": {}})
     assert "unavailable" in text
@@ -162,12 +187,12 @@ def _tool_result_block(turn_id: str, tool_use_id: str, *, width: int = 100,
     }
 
 
-def test_apply_image_budget_retires_oldest_carriers_keeps_reserved():
+def test_apply_image_budget_retires_oldest_carriers_including_legacy_top_level():
     current = "turn_current"
     messages = [
         {"role": "user", "content": [
-            _image_block(current, "uploads/u1.png"),
-            _image_block(current, "uploads/u2.png"),
+            _image_block(current, "uploads/u1.png", "u1"),
+            _image_block(current, "uploads/u2.png", "u2"),
         ]},
         {"role": "user", "content": [
             _tool_result_block(current, f"c{i}") for i in range(6)
@@ -178,14 +203,13 @@ def test_apply_image_budget_retires_oldest_carriers_keeps_reserved():
         max_images=6, hard_limit=100, max_bytes=10**9,
         eviction_batch=4, eviction_floor=3,
     )
-    assert result.removed_images == 2
-    assert set(result.newly_retired_ids) == {"c0", "c1"}
+    # 所有载体（含旧会话顶层用户图片块）同一序列从旧到新：u1/u2/c0 被退役
+    assert result.removed_images == 3
+    assert result.newly_retired_ids == ["u1", "u2", "c0"]
     subs = messages[1]["content"]
     assert subs[0]["content"][0]["type"] == "text"
-    assert subs[1]["content"][0]["type"] == "text"
-    assert subs[2]["content"][0]["type"] == "image"
-    # 用户上传图（reserved）永不退役
-    assert all(block["type"] == "image" for block in messages[0]["content"])
+    assert subs[1]["content"][0]["type"] == "image"
+    assert all(block["type"] == "text" for block in messages[0]["content"])
 
 
 def test_apply_image_budget_latched_carriers_not_counted_twice():

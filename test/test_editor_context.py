@@ -108,15 +108,39 @@ class TestBuildUserInput:
         assert "论文写作" in block["text"]
         assert "skill tool" in block["text"]
 
-    def test_user_input_keeps_images_and_mentions(self):
+    def test_user_input_ignores_images_and_keeps_text(self):
         from web.routes_chat import _build_user_input
         out = _build_user_input(
             "hi",
             [{"media_type": "image/png", "data": "abc"}],
         )
-        assert any(b.get("type") == "image" for b in out)
-        assert out[0]["text"] == "hi"
-        assert not any(b.get("_meta", {}).get("attachment") for b in out)
+        assert out == "hi"
+
+    def test_request_images_become_uploads_attachment_messages(self, tmp_path):
+        import base64
+        import io
+
+        from PIL import Image
+
+        from web.routes_chat import _build_combined_attachment_messages
+
+        buf = io.BytesIO()
+        Image.new("RGB", (4, 4), (255, 0, 0)).save(buf, format="PNG")
+        data = base64.b64encode(buf.getvalue()).decode()
+        uploads = tmp_path / "uploads"
+        msgs = _build_combined_attachment_messages(
+            [], [{"media_type": "image/png", "data": data}],
+            uploads_dir=uploads,
+        )
+        assert len(msgs) == 1
+        msg = msgs[0]
+        assert msg["_meta"]["separate"] is True
+        att = msg["_meta"]["attachment"]
+        assert att["path"].startswith("uploads/")
+        assert att["media_type"] == "image/png"
+        assert (tmp_path / att["path"]).exists()
+        assert "<ide_opened_file>" in msg["content"][0]["text"]
+        assert not any(b.get("type") == "image" for b in msg["content"])
 
 
 class TestMergeQueuedTurns:

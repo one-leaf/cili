@@ -215,3 +215,67 @@ def test_not_stale_when_request_after_compact():
     })
     report = build_context_report(runner=None, session=session, config=None)
     assert report["stale"] is False
+
+
+def test_last_request_prefers_state_server_usage_total():
+    """新格式：state.context.usage 的 total 字段优先于 runner/metadata。"""
+    session = _Session(Path("."), metadata={
+        "last_server_usage": {"prompt_tokens": 1, "output_tokens": 1},
+    })
+    session.get_server_usage = lambda: {
+        "version": 1, "epoch": 0, "total": 1500,
+        "prompt_tokens": 1000, "output_tokens": 500,
+        "captured_at": "2026-12-05 10:00:00",
+    }
+    runner = _Runner({}, server_usage={
+        "prompt_tokens": 9, "output_tokens": 9, "total_tokens": 18,
+    }, session=session, model=_model())
+    report = build_context_report(runner=runner, config=None)
+    assert report["last_request"]["total_tokens"] == 1500
+    assert report["last_request"]["prompt_tokens"] == 1000
+    assert report["last_request"]["output_tokens"] == 500
+
+
+def _checkpoint(reason, timestamp, *, summary_id=None, cid="ck", gen=1):
+    from core.session.session_format import CHECKPOINT_VERSION
+
+    rec = {
+        "type": "checkpoint", "version": CHECKPOINT_VERSION, "id": cid,
+        "generation": gen, "timestamp": timestamp, "reason": reason,
+        "summary_id": summary_id, "kept_ids": [],
+    }
+    if summary_id is None:
+        rec["anchor_id"] = None
+    return rec
+
+
+def test_compacted_at_from_latest_compaction_checkpoint(tmp_path):
+    """新格式压缩时间取最新 compaction checkpoint；revert/clear 不是压缩。"""
+    from core.session.session_format import append_checkpoint
+
+    append_checkpoint(tmp_path, _checkpoint(
+        "compaction", "2026-12-05 09:30:00", summary_id="s1", cid="ck1"))
+    append_checkpoint(tmp_path, _checkpoint(
+        "revert", "2026-12-05 09:40:00", cid="ck2", gen=2))
+    session = _Session(tmp_path)
+    session.get_server_usage = lambda: {
+        "total": 100, "prompt_tokens": 80, "output_tokens": 20,
+        "captured_at": "2026-12-05 09:00:00",
+    }
+    report = build_context_report(runner=None, session=session, config=None)
+    assert report["compacted_at"] == "2026-12-05 09:30:00"
+    assert report["stale"] is True
+
+
+def test_compacted_at_checkpoint_overrides_metadata(tmp_path):
+    from core.session.session_format import append_checkpoint
+
+    append_checkpoint(tmp_path, _checkpoint(
+        "compaction", "2026-12-05 11:00:00", summary_id="s1", cid="ck1"))
+    session = _Session(tmp_path, metadata={"last_compact_at": "2026-12-05 09:30:00"})
+    session.get_server_usage = lambda: {
+        "total": 100, "captured_at": "2026-12-05 10:00:00",
+    }
+    report = build_context_report(runner=None, session=session, config=None)
+    assert report["compacted_at"] == "2026-12-05 11:00:00"
+    assert report["stale"] is True

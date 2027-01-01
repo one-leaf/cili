@@ -74,13 +74,13 @@ def validate_session_id(session_id: str) -> None:
 
 
 def require_session_dir(session_dir: Path) -> Path:
-    """会话目录存在性校验：缺 ``index.json`` 即 404，返回会话目录。
+    """会话目录存在性校验（新旧格式均认），缺失即 404，返回会话目录。
 
     7 处路由（导出/执行日志/关于页等）原本各写一遍同一个判断与文案。
     """
-    from core.session.session_format import INDEX_FILE
+    from core.session.session_format import is_session_dir
 
-    if not (session_dir / INDEX_FILE).exists():
+    if not is_session_dir(session_dir):
         raise HTTPException(status_code=404, detail="Session not found")
     return session_dir
 

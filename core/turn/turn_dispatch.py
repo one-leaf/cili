@@ -51,7 +51,7 @@ class PreparedTurn:
     """一次回合的准备结果。"""
 
     runner: SessionRunner
-    mode: Literal["run", "resume", "aborted"]
+    mode: Literal["run", "resume", "aborted", "failed"]
     user_input: Any = None                      # mode == "run" 时的入参
     pending_ask_user_id: str | None = None      # mode == "resume"/"aborted" 时的占位 tool_use_id
     answer: str | None = None                   # mode == "resume" 时注入的答案
@@ -132,6 +132,14 @@ def prepare_turn(
                 pending_ask_user_id=pending_id,
                 answer=content,
             )
+        if outcome == "failed":
+            logger.warning("[turn_dispatch] 审批结算失败，保持待答")
+            return PreparedTurn(
+                runner=runner,
+                mode="failed",
+                pending_ask_user_id=pending_id,
+                answer=content,
+            )
         # 竞态：占位符已消失，回退普通消息
         logger.info("[turn_dispatch] 审批占位符已消失，回退为普通消息")
         return PreparedTurn(runner=runner, mode="run",
@@ -150,6 +158,14 @@ def prepare_turn(
                 pending_ask_user_id=pending_id,
                 answer=content,
             )
+        if outcome == "failed":
+            logger.warning("[turn_dispatch] 工作流运行表单结算失败，保持待答")
+            return PreparedTurn(
+                runner=runner,
+                mode="failed",
+                pending_ask_user_id=pending_id,
+                answer=content,
+            )
         logger.info("[turn_dispatch] 工作流运行表单占位符已消失，回退为普通消息")
 
     if pending_id and kind == "question":
@@ -163,6 +179,14 @@ def prepare_turn(
             return PreparedTurn(
                 runner=runner,
                 mode="resume",
+                pending_ask_user_id=pending_id,
+                answer=answer,
+            )
+        if outcome == "failed":
+            logger.warning("[turn_dispatch] ask_user 结算失败，保持待答")
+            return PreparedTurn(
+                runner=runner,
+                mode="failed",
                 pending_ask_user_id=pending_id,
                 answer=answer,
             )
@@ -206,6 +230,13 @@ def execute_turn(
                 sink.on_text("\n\n[任务已终止]")
             except Exception:  # noqa: BLE001 —— 通知失败不影响终止语义
                 logger.debug("[turn_dispatch] 终止通知发送失败", exc_info=True)
+            return
+        if prepared.mode == "failed":
+            # 保存回复失败：卡片保持待答，不恢复循环、不把用户输入当普通消息
+            try:
+                sink.on_text("\n\n[提交失败：保存回复失败，请稍后重试]")
+            except Exception:  # noqa: BLE001 —— 通知失败不影响返回语义
+                logger.debug("[turn_dispatch] 失败通知发送失败", exc_info=True)
             return
         if prepared.mode == "resume":
             if on_ask_user_answered is not None and prepared.pending_ask_user_id:

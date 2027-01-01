@@ -40,8 +40,7 @@ class _Host:
         self._started_at = None
         self._budget_warn_triggered = False
         self._budget_final_triggered = False
-        self._demoted_image_paths = set()
-        self._retired_image_carriers = set()
+        self._image_demoted_until = None
         self._turn_image_index = {}
         self._stopped = False
         self.stop_check = None
@@ -206,13 +205,12 @@ class TestExplicitMutations:
 
     def test_turn_image_state_reset(self):
         host, ctx = _ctx()
-        host._demoted_image_paths.add("p")
-        host._retired_image_carriers.add("r")
+        host._image_demoted_until = "carrier_1"
         host._turn_image_index["k"] = "v"
         ctx.reset_turn_image_state()
-        assert not host._demoted_image_paths
-        assert not host._retired_image_carriers
         assert not host._turn_image_index
+        # 水位跨回合保留，不随回合重置
+        assert host._image_demoted_until == "carrier_1"
 
     def test_stop(self):
         host, ctx = _ctx()
@@ -268,3 +266,19 @@ class TestExplicitMutations:
         assert ctx.last_baseline_for_aux() is None
         assert ctx.ephemeral_baseline_record() is None
         assert ctx.baseline_for_aux() is None
+
+
+def test_invalidate_all_messages_records_state_ids(tmp_path):
+    from core.session.session import SessionStore
+    from core.session_runner_runtime.conversation import ConversationStore
+
+    sm = SessionStore.create_new_session(tmp_path, "全失效")
+    sm.add_message("user", "q")
+    sm.add_message("assistant", "a")
+    ids = [m["_meta"]["id"] for m in sm.messages]
+    store = ConversationStore(messages=sm.messages, session=sm)
+    assert store.invalidate_all_messages() == 2
+    assert all(m["_meta"]["valid"] is False for m in sm.messages)
+    assert sm.get_context_state()["invalidated_ids"] == ids
+    assert store.invalidate_all_messages() == 0
+    assert sm.get_context_state()["invalidated_ids"] == ids

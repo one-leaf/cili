@@ -272,6 +272,10 @@ MESSAGES_FILE = session_format.MESSAGES_FILE
 INDEX_FILE = session_format.INDEX_FILE
 META_FILE = session_format.META_FILE
 BASELINE_FILE = session_format.BASELINE_FILE
+CHECKPOINTS_FILE = session_format.CHECKPOINTS_FILE
+STATE_FILE = session_format.STATE_FILE
+ATTACHMENTS_DIR = session_format.ATTACHMENTS_DIR
+TOOL_RESULTS_DIR = session_format.TOOL_RESULTS_DIR
 SCHEMA_VERSION = session_format.SCHEMA_VERSION
 
 
@@ -465,9 +469,82 @@ def read_view(session_dir: Path | str) -> dict:
     return load_json_or_backup(Path(session_dir) / INDEX_FILE, {}) or {}
 
 
-def read_meta(session_dir: Path | str) -> dict:
-    """读取 meta.json 会话属性。"""
+def _read_meta_raw(session_dir: Path | str) -> dict:
+    """读取磁盘上的 meta.json 原始内容（不合并 state.json）。"""
     return load_json_or_backup(Path(session_dir) / META_FILE, {}) or {}
+
+
+def read_meta(session_dir: Path | str) -> dict:
+    """读取会话属性（兼容新旧格式的统一视图）。
+
+    新格式把静态身份放 meta.json、当前态放 state.json；这里合并 state 为旧读者
+    熟悉的 ``metadata`` / 顶层 ``preview`` / ``message_count`` 视图，不改磁盘。
+    """
+    session_dir = Path(session_dir)
+    meta = _read_meta_raw(session_dir)
+    if not isinstance(meta, dict):
+        meta = {}
+    if not session_format.is_new_format_dir(session_dir):
+        return meta
+    state_path = session_dir / session_format.STATE_FILE
+    messages_path = session_dir / session_format.MESSAGES_FILE
+    need_lines = not state_path.exists()
+    if not need_lines and messages_path.exists():
+        try:
+            need_lines = (messages_path.stat().st_mtime_ns
+                          > state_path.stat().st_mtime_ns)
+        except OSError:
+            need_lines = True
+    lines: list[dict] | None = None
+    last_line_id = ""
+    if need_lines:
+        lines = read_jsonl(messages_path) if messages_path.exists() else []
+        for line in reversed(lines):
+            if isinstance(line, dict) and line.get("id"):
+                last_line_id = str(line["id"])
+                break
+        state, issues = session_format.read_state(
+            session_dir,
+            actual_message_count=len(lines),
+            actual_last_message_id=last_line_id,
+        )
+    else:
+        state, issues = session_format.read_state(session_dir)
+        if any(code != "cache_stale" for code in issues):
+            # state.json 损坏/版本不符：回退到 messages.jsonl 重算列表缓存字段
+            lines = read_jsonl(messages_path) if messages_path.exists() else []
+            for line in reversed(lines):
+                if isinstance(line, dict) and line.get("id"):
+                    last_line_id = str(line["id"])
+                    break
+    if lines is not None and (issues or not need_lines):
+        raw_md = meta.get("metadata") if isinstance(meta.get("metadata"), dict) else {}
+        state["message_count"] = len(lines)
+        state["last_message_id"] = last_line_id
+        state_messages = [
+            message_from_line(line, None, line.get("seq"))
+            for line in lines if isinstance(line, dict)
+        ]
+        state["preview"] = preview_from_messages(
+            state_messages, fallback=str(raw_md.get("initial_preview") or ""))
+        last_created = ""
+        for line in reversed(lines):
+            if isinstance(line, dict) and line.get("created_at"):
+                last_created = str(line["created_at"])
+                break
+        state["updated_at"] = last_created or str(state.get("updated_at") or "")
+        state["agent_count"] = sum(
+            1 for p in session_dir.glob("exec_*") if p.is_dir())
+    merged = copy.deepcopy(meta)
+    if not merged.get("session_id"):
+        merged["session_id"] = state.get("session_id") or session_dir.name
+    merged["metadata"] = session_format.merge_state_into_metadata(
+        merged.get("metadata") if isinstance(merged.get("metadata"), dict) else {},
+        state,
+    )
+    merged["preview"] = state.get("preview", "")
+    merged["message_count"] = state.get("message_count", 0)
+    return merged
 
 
 def mark_session_meta(session_dir: Path | str, metadata: dict) -> bool:
@@ -478,13 +555,19 @@ def mark_session_meta(session_dir: Path | str, metadata: dict) -> bool:
     runner 下一次 checkpoint 会用内存里的 metadata 覆盖本函数写入的标记。
     """
     session_dir = Path(session_dir)
-    meta = read_meta(session_dir)
+    meta = _read_meta_raw(session_dir)
     if not meta:
         return False
     current = meta.get("metadata")
     if not isinstance(current, dict):
         current = {}
     current.update(metadata or {})
+    if session_format.is_new_format_dir(session_dir):
+        # 新格式 meta.json 只留静态键，避免把运行态写进 meta
+        current = {
+            k: v for k, v in current.items()
+            if k in session_format.STATIC_META_KEYS
+        }
     meta["metadata"] = current
     atomic_write_json(session_dir / META_FILE, meta)
     return True
@@ -573,11 +656,42 @@ def session_display_name(name: str, preview: str = "") -> str:
     return name or preview or UNNAMED_SESSION_NAME
 
 
+def _new_format_model_messages(
+    session_dir: Path | str,
+    *,
+    lines: list[dict] | None = None,
+    state: dict | None = None,
+    checkpoint: dict | None = None,
+    warnings: list[str] | None = None,
+) -> list[dict]:
+    """新格式模型视图：消息行 + 最新 checkpoint + state 失效 + 回复 JSON 叠加。"""
+    session_dir = Path(session_dir)
+    if lines is None:
+        lines = read_jsonl(session_dir / MESSAGES_FILE)
+    if state is None:
+        state, _ = session_format.read_state(session_dir)
+    if checkpoint is None:
+        checkpoint = session_format.read_latest_checkpoint(session_dir)
+    context = state.get("context") if isinstance(state.get("context"), dict) else {}
+    invalidated = context.get("invalidated_ids") if isinstance(context, dict) else []
+    messages = session_format.build_context_from_checkpoint(
+        lines, checkpoint, invalidated_ids=invalidated, warnings=warnings,
+    )
+    for msg in messages:
+        _apply_model_content_rules(msg)
+    session_format.apply_reply_overlay(messages, session_dir)
+    return messages
+
+
 def build_model_messages(session_dir: Path | str, lines: list[dict] | None = None) -> list[dict]:
-    """按 index.json 的 commits 重建模型视图消息（含 _meta、应用内容规则）。"""
+    """重建模型视图消息（新格式走 checkpoint/state；旧格式走 index.json commits）。"""
+    session_dir = Path(session_dir)
+    if session_format.is_new_format_dir(session_dir):
+        return _new_format_model_messages(session_dir, lines=lines)
+
     view = read_view(session_dir)
     if lines is None:
-        lines = read_jsonl(Path(session_dir) / MESSAGES_FILE)
+        lines = read_jsonl(session_dir / MESSAGES_FILE)
     by_seq = {line.get("seq"): line for line in lines}
     messages = []
     for commit in view.get("commits", []):
@@ -591,6 +705,7 @@ def build_model_messages(session_dir: Path | str, lines: list[dict] | None = Non
         _merge_block_meta(msg.get("content"), commit.get("blocks"))
         _apply_model_content_rules(msg)
         messages.append(msg)
+    session_format.apply_reply_overlay(messages, session_dir)
     return messages
 
 
@@ -634,21 +749,22 @@ def rebuild_view_from_jsonl(session_dir: Path | str) -> bool:
 
 
 def ensure_new_format(session_dir: Path | str) -> bool:
-    """保证 session 目录处于新 3 文件布局。
+    """保证旧会话目录处于旧 3 文件布局（新格式目录直接跳过）。
 
-    - 已是新布局（index.json 含 commits）→ False；
+    - 已是新格式（state.json/checkpoints.jsonl）→ False；
+    - 旧布局（index.json 含 commits）→ False；
     - messages.jsonl 存在但视图缺失/损坏 → 从 jsonl 重建；
     - 旧版单文件格式 → 迁移为新布局（旧 index.json 备份为 .legacy）。
-
-    返回是否执行了迁移/重建。
     """
     session_dir = Path(session_dir)
+    if session_format.is_new_format_dir(session_dir):
+        return False
     index_file = session_dir / INDEX_FILE
     if index_file.exists():
         view = load_json_or_backup(index_file, {}) or {}
         if isinstance(view, dict) and "commits" in view:
             return False
-    # 新布局但提交视图丢失（index.json 损坏被备份或缺失）：从 jsonl 重建。
+    # 旧布局但提交视图丢失（index.json 损坏被备份或缺失）：从 jsonl 重建。
     # 不能走旧格式迁移——它会用 index.json 里不存在的 messages 覆盖 jsonl。
     if (session_dir / MESSAGES_FILE).exists():
         if rebuild_view_from_jsonl(session_dir):
@@ -674,13 +790,23 @@ def is_ui_history_message(msg: dict) -> bool:
 
 
 def load_history_messages(session_dir: Path | str) -> list[dict]:
-    """聊天界面历史：所有 jsonl 行 + 从 commits 合并 _meta。
+    """聊天界面历史（不解析外部工具输出文件）。
 
+    - 新格式：读 messages.jsonl 全部行（自描述，含块级 meta），按回复 JSON 叠加；
+    - 旧格式：所有 jsonl 行 + 从 commits 合并 _meta。
     过滤规则见 ``is_ui_history_message``（压缩摘要/事件与动态上下文不显示）。
-    不解析外部工具输出文件。
     """
-    ensure_new_format(session_dir)
     session_dir = Path(session_dir)
+    if session_format.is_new_format_dir(session_dir):
+        raw_messages: list[dict] = []
+        for line in read_jsonl(session_dir / MESSAGES_FILE):
+            seq = line.get("seq")
+            msg = message_from_line(line, None, seq)
+            raw_messages.append(msg)
+        session_format.apply_reply_overlay(raw_messages, session_dir)
+        return [m for m in raw_messages if is_ui_history_message(m)]
+
+    ensure_new_format(session_dir)
     view = read_view(session_dir)
     by_seq = {c.get("seq"): c for c in view.get("commits", []) if "seq" in c}
     messages = []
@@ -693,21 +819,26 @@ def load_history_messages(session_dir: Path | str) -> list[dict]:
         if commit:
             _merge_block_meta(msg.get("content"), commit.get("blocks"))
         messages.append(msg)
+    session_format.apply_reply_overlay(messages, session_dir)
     return messages
 
 
 def load_history_meta(session_dir: Path | str) -> dict:
     """会话属性（UI/列表数据源），含迁移保障。"""
-    ensure_new_format(session_dir)
+    session_dir = Path(session_dir)
+    if not session_format.is_new_format_dir(session_dir):
+        ensure_new_format(session_dir)
     meta = read_meta(session_dir)
     name = meta.get("name", "New Session")
     preview = meta.get("preview", "")
+    metadata = meta.get("metadata", {})
     return {
-        "session_id": meta.get("session_id") or Path(session_dir).name,
+        "session_id": meta.get("session_id") or session_dir.name,
         "name": name,
         "preview": preview,
+        "message_count": meta.get("message_count", 0),
         "display_name": session_display_name(name, preview),
-        "metadata": meta.get("metadata", {}),
+        "metadata": metadata if isinstance(metadata, dict) else {},
     }
 
 
@@ -902,9 +1033,31 @@ class SessionStore:
         self._counter_lock = threading.Lock()
         # 磁盘 jsonl 已知最大 seq（load 时扫描一次；崩溃自愈防新消息序号碰撞）
         self._jsonl_max_seq: int = -1
+        # 新格式：磁盘消息行数/最后一行 id（state.json 列表缓存）
+        self._jsonl_line_count: int = 0
+        self._last_message_id: str = ""
+        # 新格式当前上下文态（state.json.context）与待写 checkpoint
+        self._context_state: dict = {
+            "epoch": 0,
+            "usage": None,
+            "invalidated_ids": [],
+            "pruned_images": {"demoted_until": None},
+        }
+        self._pending_checkpoints: list[dict] = []
+        self._checkpoint_generation: int = 0
+        # 新格式：messages.jsonl 原始文件序的图片载体 id 缓存（水位定位用）
+        self._carrier_ids: list[str] = []
         # 首个可能缺少 seq 的消息下标：稳态 flush 只从这里往后扫描，
         # 避免长会话每个工具批都 O(n) 全量遍历。
         self._pending_seq_start: int = 0
+        # 新格式判定：state/checkpoints 存在 → 新；否则有旧 index/messages → 旧；
+        # 全新目录（尚未落盘）按新格式创建。
+        if session_format.is_new_format_dir(self.session_dir):
+            self._new_format = True
+        elif (self.session_dir / INDEX_FILE).exists() or (self.session_dir / MESSAGES_FILE).exists():
+            self._new_format = False
+        else:
+            self._new_format = True
         now = now_str()
         self.metadata: dict = {
             "created_at": now,
@@ -945,9 +1098,13 @@ class SessionStore:
                 由后续 save() checkpoint 统一落盘（web_api 批量场景用 False）
         """
         message = {"role": role, "content": content}
+        anchor_pending = False
 
         if meta:
-            message["_meta"] = dict(meta)
+            copied_meta = dict(meta)
+            anchor_pending = bool(copied_meta.pop("_usage_anchor_pending", False))
+            if copied_meta:
+                message["_meta"] = copied_meta
 
         # 注入消息 id 与创建时间（已有则保留，兼容重建/重放场景）
         msg_meta = message.get("_meta") or {}
@@ -956,6 +1113,8 @@ class SessionStore:
         if "created_at" not in msg_meta:
             msg_meta["created_at"] = now_str()
         message["_meta"] = msg_meta
+        if anchor_pending and role == "assistant" and self._new_format:
+            self.set_usage_anchor_message_id(str(msg_meta.get("id") or ""))
 
         # 首个真实用户输入固化为会话预览：full compact 失效首条 user 后仍可回退
         if (role == "user" and "initial_preview" not in self.metadata
@@ -1057,9 +1216,14 @@ class SessionStore:
             self._clear_baseline_unlocked()
 
     def copy_baseline_to(self, dst_session_dir: Path) -> bool:
-        """复制 baseline.jsonl 到目标会话目录（fork snapshot；不存在则 no-op）。"""
+        """复制 baseline.jsonl 到目标会话目录（fork snapshot；不存在/空文件则 no-op）。"""
         src = self.session_dir / BASELINE_FILE
         if not src.exists():
+            return False
+        try:
+            if src.stat().st_size == 0:
+                return False
+        except OSError:
             return False
         dst = Path(dst_session_dir) / BASELINE_FILE
         dst.parent.mkdir(parents=True, exist_ok=True)
@@ -1081,6 +1245,449 @@ class SessionStore:
             meta={"compaction_event": dict(event)},
             flush=True,
         )
+
+    # ========== 新格式当前态 / checkpoint 接口 ==========
+
+    def get_context_state(self) -> dict:
+        """当前 context 态副本（epoch / usage / invalidated_ids / pruned_images）。"""
+        ctx = copy.deepcopy(self._context_state)
+        if not self._new_format:
+            # 旧格式没有 state.json：epoch 沿用 metadata 口径
+            raw_epoch = self.metadata.get("context_usage_epoch")
+            if raw_epoch is not None:
+                try:
+                    ctx["epoch"] = int(raw_epoch)
+                except (TypeError, ValueError):
+                    pass
+        return ctx
+
+    def set_context_epoch(self, epoch: int) -> None:
+        self._context_state["epoch"] = max(0, int(epoch))
+        if not self._new_format:
+            self.metadata["context_usage_epoch"] = self._context_state["epoch"]
+        self._bump_index_version()
+
+    def get_server_usage(self) -> dict | None:
+        usage = self._context_state.get("usage")
+        return copy.deepcopy(usage) if isinstance(usage, dict) else None
+
+    def set_server_usage(self, usage: dict | None) -> None:
+        self._context_state["usage"] = copy.deepcopy(usage) if isinstance(usage, dict) else None
+        self._bump_index_version()
+
+    def set_usage_anchor_message_id(self, message_id: str) -> None:
+        """记录 usage 锚点对应的 assistant 消息 id（增量估算从该消息之后开始）。"""
+        usage = self._context_state.get("usage")
+        if not isinstance(usage, dict) or not message_id:
+            return
+        if usage.get("anchor_message_id") != message_id:
+            usage["anchor_message_id"] = message_id
+            self._bump_index_version()
+
+    def get_invalidated_ids(self) -> list[str]:
+        return list(self._context_state.get("invalidated_ids") or [])
+
+    def add_invalidated_ids(self, ids: list[str]) -> list[str]:
+        current = self._context_state.setdefault("invalidated_ids", [])
+        seen = set(current)
+        added = []
+        for mid in ids or []:
+            if isinstance(mid, str) and mid and mid not in seen:
+                seen.add(mid)
+                current.append(mid)
+                added.append(mid)
+        if added:
+            self._bump_index_version()
+        return added
+
+    def clear_invalidated_ids(self) -> None:
+        if self._context_state.get("invalidated_ids"):
+            self._context_state["invalidated_ids"] = []
+            self._bump_index_version()
+
+    def get_demoted_until(self) -> str | None:
+        pruned = self._context_state.get("pruned_images")
+        if isinstance(pruned, dict):
+            value = pruned.get("demoted_until")
+            if isinstance(value, str) and value:
+                return value
+        return None
+
+    def set_demoted_until(self, carrier_id: str | None) -> None:
+        value = carrier_id if isinstance(carrier_id, str) and carrier_id else None
+        pruned = self._context_state.setdefault("pruned_images", {})
+        if pruned.get("demoted_until") != value:
+            pruned["demoted_until"] = value
+            self._bump_index_version()
+
+    def add_checkpoint(
+        self,
+        *,
+        reason: str,
+        summary_id: str | None = None,
+        kept_ids: list[str] | None = None,
+        anchor_id: str | None = None,
+        compaction: dict | None = None,
+        flush: bool = False,
+        reset_invalidated: bool = True,
+    ) -> dict:
+        """登记一条待写 checkpoint（下次持久化在消息行之后追加）。"""
+        if reason not in ("compaction", "revert", "clear"):
+            raise ValueError(f"invalid checkpoint reason: {reason!r}")
+        self._checkpoint_generation += 1
+        record: dict[str, Any] = {
+            "type": "checkpoint",
+            "version": session_format.CHECKPOINT_VERSION,
+            "id": f"ck_{secrets.token_hex(4)}",
+            "generation": self._checkpoint_generation,
+            "timestamp": now_str(),
+            "reason": reason,
+            "summary_id": summary_id,
+            "kept_ids": list(kept_ids or []),
+        }
+        if summary_id is None:
+            record["anchor_id"] = anchor_id
+        if isinstance(compaction, dict):
+            record["compaction"] = copy.deepcopy(compaction)
+        self._valid_messages_dirty()
+        self._pending_checkpoints.append(record)
+        if reset_invalidated:
+            self._context_state["invalidated_ids"] = []
+        self._bump_index_version()
+        if flush and self._new_format:
+            lock = _get_session_lock(self.session_dir)
+            with lock:
+                self._ensure_new_files_unlocked()
+                self._persist_new()
+        return record
+
+    def _valid_messages_dirty(self) -> None:
+        self._messages_dirty = True
+
+    def _ensure_new_files_unlocked(self) -> None:
+        """新格式基础文件存在（调用方必须持有会话锁）。"""
+        self.session_dir.mkdir(parents=True, exist_ok=True)
+        for name in (MESSAGES_FILE, session_format.CHECKPOINTS_FILE):
+            path = self.session_dir / name
+            if not path.exists():
+                path.touch()
+
+    def _new_state_payload(self) -> dict:
+        """由内存 metadata/context + 列表缓存构造 state.json。"""
+        preview = preview_from_messages(
+            self.messages, fallback=self.metadata.get("initial_preview", ""))
+        context = self.get_context_state()
+        state = session_format.build_state_payload(
+            self.session_id or self.session_dir.name,
+            self.metadata,
+            preview=preview,
+            message_count=self._jsonl_line_count,
+            last_message_id=self._last_message_id,
+            context=context,
+        )
+        return state
+
+    def _new_meta_payload(self) -> dict:
+        """新格式 meta.json：静态身份/属性。"""
+        return session_format.build_meta_payload(
+            self.session_id or self.session_dir.name,
+            self.name,
+            self.metadata,
+        )
+
+    def _write_new_state_unlocked(self) -> None:
+        if not self.session_dir.exists():
+            return
+        atomic_write_json(self.session_dir / STATE_FILE, self._new_state_payload())
+
+    def _write_new_meta_unlocked(self) -> None:
+        if not self.session_dir.exists():
+            return
+        atomic_write_json(self.session_dir / META_FILE, self._new_meta_payload())
+
+    def _persist_new(self) -> None:
+        """新格式持久化：messages 行 → checkpoints 行 → state.json → meta.json。"""
+        persisted_version = self._index_version
+        self._ensure_new_files_unlocked()
+        self._append_pending_messages()
+        pending_cps = list(self._pending_checkpoints)
+        self._pending_checkpoints.clear()
+        for record in pending_cps:
+            session_format.append_checkpoint(self.session_dir, record)
+        self._write_new_state_unlocked()
+        self._write_new_meta_unlocked()
+        self._persisted_version = persisted_version
+
+    def _load_new(self) -> bool:
+        """加载新格式会话目录。"""
+        session_dir = self.session_dir
+        if not session_format.is_session_dir(session_dir):
+            return False
+        if session_format.repair_jsonl_tail(session_dir / MESSAGES_FILE):
+            logger.warning("[session] 已截断 messages.jsonl 坏尾: %s", session_dir)
+        lines = read_jsonl(session_dir / MESSAGES_FILE)
+        self._carrier_ids = self._image_carrier_ids_in_lines(lines)
+        last_line_id = ""
+        for line in reversed(lines):
+            if isinstance(line, dict) and line.get("id"):
+                last_line_id = str(line["id"])
+                break
+        state, issues = session_format.read_state(
+            session_dir,
+            session_id=self.session_id,
+            actual_message_count=len(lines),
+            actual_last_message_id=last_line_id,
+        )
+        for code in issues:
+            logger.warning("[session] state.json 校验问题 %s: %s", session_dir, code)
+
+        warnings: list[str] = []
+        latest_ck = session_format.read_latest_checkpoint(session_dir)
+        messages = _new_format_model_messages(
+            session_dir, lines=lines, state=state,
+            checkpoint=latest_ck, warnings=warnings,
+        )
+        for text in warnings:
+            logger.warning("[session] %s", text)
+
+        raw_meta = _read_meta_raw(session_dir)
+        self.name = str(raw_meta.get("name") or "New Session")
+        raw_md = raw_meta.get("metadata") if isinstance(raw_meta.get("metadata"), dict) else {}
+
+        # 水位截断崩溃窗口：水位 id 不在文件中且 state.last_message_id 也已失效
+        # （截断发生在 state 写盘之后）→ 按截断处理推进到文件中最后一个载体。
+        # clear 后 last_message_id 为空（与文件一致），保留旧水位 id 不动。
+        watermark_updated = False
+        ctx = state["context"]
+        demoted = (ctx.get("pruned_images") or {}).get("demoted_until")
+        if demoted:
+            carriers = self._image_carrier_ids_in_lines(lines)
+            if demoted not in set(carriers):
+                line_ids = {
+                    str(line.get("id")) for line in lines
+                    if isinstance(line, dict) and line.get("id")
+                }
+                # cache_stale 时 read_state 已把 state.last_message_id 重算为实际值，
+                # 截断判断需要磁盘上的旧值
+                old_last = str(state.get("last_message_id") or "")
+                if "cache_stale" in issues:
+                    try:
+                        raw_state = json.loads(
+                            (session_dir / STATE_FILE).read_text(encoding="utf-8"))
+                        old_last = str((raw_state or {}).get("last_message_id") or "")
+                    except Exception:  # noqa: BLE001 —— 读不到按未截断处理
+                        pass
+                if old_last and old_last not in line_ids:
+                    new_demoted = carriers[-1] if carriers else None
+                    ctx["pruned_images"]["demoted_until"] = new_demoted
+                    watermark_updated = True
+                    logger.warning(
+                        "[session] 截断崩溃窗口：水位 %s 不在消息文件中，推进为 %s (%s)",
+                        demoted, new_demoted, session_dir,
+                    )
+
+        cache_stale = "cache_stale" in issues
+        if cache_stale:
+            # 仅重算列表缓存，保留权威当前态
+            state["message_count"] = len(lines)
+            state["last_message_id"] = last_line_id
+            state["preview"] = preview_from_messages(
+                messages, fallback=str(raw_md.get("initial_preview") or ""))
+            state["agent_count"] = int(
+                raw_md.get("agent_count", raw_md.get("subagent_count", 0)) or 0)
+            last_created = ""
+            for line in reversed(lines):
+                if isinstance(line, dict) and line.get("created_at"):
+                    last_created = str(line["created_at"])
+                    break
+            state["updated_at"] = last_created or now_str()
+
+        self.metadata = session_format.merge_state_into_metadata(raw_md, state)
+        self._context_state = copy.deepcopy(state["context"])
+        self._jsonl_max_seq = max(
+            (line.get("seq", -1) for line in lines if isinstance(line, dict)),
+            default=-1,
+        )
+        self._jsonl_line_count = len(lines)
+        self._last_message_id = last_line_id
+        self._pending_seq_start = len(messages)
+        checkpoints = session_format.read_checkpoints(session_dir)
+        self._checkpoint_generation = max(
+            (int(ck.get("generation") or 0) for ck in checkpoints), default=0)
+        self._pending_checkpoints = []
+        self.messages = messages
+        self._messages_dirty = True
+        self._persisted_version = self._index_version
+        if watermark_updated or any(code != "cache_stale" for code in issues) or cache_stale:
+            self._bump_index_version()
+        return True
+
+    @staticmethod
+    def _image_carrier_ids_in_lines(lines: list[dict]) -> list[str]:
+        """按原始文件序提取含图载体 id（tool_result 的 tool_use_id 或旧顶层图块 id）。"""
+        carriers: list[str] = []
+        for line in lines:
+            if not isinstance(line, dict):
+                continue
+            carriers.extend(session_format.image_carrier_ids(line.get("content")))
+        return carriers
+
+    def _carrier_order(self) -> list[str]:
+        """原始文件序的图片载体 id：落盘行（缓存） + 尚未落盘的新消息（追加在尾部）。"""
+        if not self._new_format:
+            order: list[str] = []
+            for msg in self.messages:
+                if isinstance(msg, dict):
+                    order.extend(session_format.image_carrier_ids(msg.get("content")))
+            return order
+        order = list(self._carrier_ids)
+        seen = set(order)
+        for msg in self.messages:
+            if not isinstance(msg, dict):
+                continue
+            meta = msg.get("_meta") or {}
+            if meta.get("seq") is not None:
+                continue
+            for cid in session_format.image_carrier_ids(msg.get("content")):
+                if cid not in seen:
+                    seen.add(cid)
+                    order.append(cid)
+        return order
+
+    def demoted_carriers(self) -> set[str]:
+        """按 ``pruned_images.demoted_until`` 水位解析被降级的载体 id 前缀集合。
+
+        水位 id 不在当前载体序列中（clear 后保留旧水位、或未落盘且已不存在）时
+        视为无水位（返回空集），避免误伤新图。
+        """
+        until = self.get_demoted_until()
+        if not until:
+            return set()
+        order = self._carrier_order()
+        try:
+            idx = order.index(until)
+        except ValueError:
+            return set()
+        return set(order[:idx + 1])
+
+    def _revert_new(self, msg_id: str) -> int:
+        """新格式 revert：物理截断文件 + 必要时写 revert checkpoint + 水位推进。"""
+        raw_lines = read_jsonl(self.session_dir / MESSAGES_FILE)
+        target_idx = None
+        for i, msg in enumerate(self.messages):
+            if (msg.get("_meta") or {}).get("id") == msg_id:
+                target_idx = i
+                break
+        target_seq = None
+        if target_idx is not None:
+            deleted_count = len(self.messages) - target_idx
+            target_seq = (self.messages[target_idx].get("_meta") or {}).get("seq")
+        else:
+            # 压缩掉的历史消息不在当前模型视图里，但 UI 全历史仍可见 → 按原始行定位
+            for line in raw_lines:
+                if isinstance(line, dict) and str(line.get("id") or "") == msg_id:
+                    seq = line.get("seq")
+                    if isinstance(seq, int) and not isinstance(seq, bool):
+                        target_seq = seq
+                    break
+            if target_seq is None:
+                raise ValueError("未找到指定的消息")
+            deleted_count = sum(
+                1 for line in raw_lines
+                if isinstance(line, dict) and isinstance(line.get("seq"), int)
+                and not isinstance(line.get("seq"), bool)
+                and line["seq"] >= target_seq
+            )
+
+        pre_carriers = self._image_carrier_ids_in_lines(raw_lines)
+        if isinstance(target_seq, int) and not isinstance(target_seq, bool):
+            keep_lines = [
+                line for line in raw_lines
+                if isinstance(line.get("seq"), int) and line["seq"] < target_seq
+            ]
+        else:
+            # 未落盘的临时消息（无 seq）：仅从内存截断
+            del self.messages[target_idx:]
+            self._messages_dirty = True
+            self._persist_new()
+            self._carrier_ids = self._image_carrier_ids_in_lines(
+                read_jsonl(self.session_dir / MESSAGES_FILE)
+            )
+            return deleted_count
+
+        write_jsonl(self.session_dir / MESSAGES_FILE, keep_lines)
+        self._carrier_ids = self._image_carrier_ids_in_lines(keep_lines)
+        self._jsonl_max_seq = max(
+            (line.get("seq", -1) for line in keep_lines if isinstance(line, dict)),
+            default=-1,
+        )
+        self._jsonl_line_count = len(keep_lines)
+        keep_last_id = ""
+        for line in reversed(keep_lines):
+            if isinstance(line, dict) and line.get("id"):
+                keep_last_id = str(line["id"])
+                break
+        self._last_message_id = keep_last_id
+
+        latest_ck = session_format.read_latest_checkpoint(self.session_dir)
+        need_revert_ckpt = False
+        if latest_ck is not None:
+            anchor = latest_ck.get("summary_id") or latest_ck.get("anchor_id")
+            if anchor is not None and anchor not in {
+                str(row.get("id")) for row in keep_lines if isinstance(row, dict)
+            }:
+                need_revert_ckpt = True
+        if need_revert_ckpt:
+            # 剩余有效消息（无摘要行、无 compaction_event、排除 invalidated）
+            invalidated = set(self._context_state.get("invalidated_ids") or [])
+            kept_ids = []
+            for line in keep_lines:
+                if not isinstance(line, dict):
+                    continue
+                lid = line.get("id")
+                if not isinstance(lid, str) or not lid:
+                    continue
+                meta = line.get("meta") if isinstance(line.get("meta"), dict) else {}
+                if meta.get("summary") or meta.get("compaction_event"):
+                    continue
+                if lid in invalidated:
+                    continue
+                kept_ids.append(lid)
+            self.add_checkpoint(
+                reason="revert",
+                summary_id=None,
+                kept_ids=kept_ids,
+                anchor_id=keep_last_id or None,
+            )
+
+        # 水位推进：仅当旧水位载体原本在文件中、被本次截断移除时推进到剩余最后一个
+        # 载体（无则 null）。旧水位已不在截断前文件里（如 clear 后保留的旧 id）保持不动，
+        # 避免把 clear 后的新图误判为已降级。
+        demoted = self.get_demoted_until()
+        if demoted and demoted in set(pre_carriers):
+            carriers = self._image_carrier_ids_in_lines(keep_lines)
+            if demoted not in set(carriers):
+                self.set_demoted_until(carriers[-1] if carriers else None)
+
+        # 重建内存消息视图（按截断后文件 + 现有/新 checkpoint）；原地替换保留
+        # SessionRunner/ConversationStore 共享的 list 引用（切片赋值，不重绑属性）
+        self._context_state["invalidated_ids"] = [
+            mid for mid in self._context_state.get("invalidated_ids", [])
+            if mid in {str(row.get("id")) for row in keep_lines if isinstance(row, dict)}
+        ] if not need_revert_ckpt else []
+        rebuilt = _new_format_model_messages(
+            self.session_dir,
+            lines=keep_lines,
+            state={"context": self._context_state},
+            checkpoint=session_format.read_latest_checkpoint(self.session_dir),
+        )
+        self.messages[:] = rebuilt
+        self._pending_seq_start = len(self.messages)
+        self._messages_dirty = True
+        self.metadata["updated_at"] = now_str()
+        self._bump_index_version()
+        self._persist_new()
+        return deleted_count
 
     def _bump_index_version(self) -> None:
         """线程安全递增 _index_version（并发 append/revert 下 `+=` 非原子，审查 P1-2）。"""
@@ -1166,6 +1773,22 @@ class SessionStore:
             if jsonl_path.exists():
                 write_jsonl(jsonl_path, [])
             self._clear_baseline_unlocked()
+            if self._new_format:
+                self._ensure_new_files_unlocked()
+                # clear checkpoint：summary null / kept [] / anchor null；epoch+1；水位保留
+                self.add_checkpoint(
+                    reason="clear", summary_id=None, kept_ids=[], anchor_id=None,
+                )
+                self._context_state["epoch"] = int(self._context_state.get("epoch") or 0) + 1
+                self._context_state["invalidated_ids"] = []
+                self._carrier_ids = []
+                self._jsonl_max_seq = -1
+                self._jsonl_line_count = 0
+                self._last_message_id = ""
+                self._pending_seq_start = 0
+                self._persist_new()
+                self._persisted_version = self._index_version
+                return
             atomic_write_json(self.session_dir / INDEX_FILE, {
                 "schema_version": SCHEMA_VERSION,
                 "next_seq": 0,
@@ -1189,12 +1812,9 @@ class SessionStore:
         self._messages_dirty = True
 
     def flush(self) -> None:
-        """追加新消息到 messages.jsonl 并 fsync，同时刷新 meta.json 的摘要字段。
+        """追加新消息到 messages.jsonl 并 fsync，同时刷新摘要字段。
 
-        与 save() 的区别：不重写 index.json（模型提交视图），UI 经
-        load_history_messages 直读 jsonl 即可看到新消息；index 视图留待下一次
-        checkpoint save() 收敛。meta.json 只有会话属性/预览/消息数/用量，体积小，
-        回合进行中也要让侧栏列表读到最新的 updated_at 与 message_count。
+        新格式写 state.json 列表缓存；旧格式仍写 meta.json（不重写 index.json）。
         """
         lock = _get_session_lock(self.session_dir)
         with lock:
@@ -1203,8 +1823,12 @@ class SessionStore:
                 self._write_meta_unlocked()
 
     def _write_meta_unlocked(self) -> None:
-        """原子重写 meta.json（调用方必须持有会话写锁）。"""
+        """原子重写会话摘要（新格式写 state.json，旧格式写 meta.json）。"""
         if not self.session_dir.exists():
+            return
+        if self._new_format:
+            self._ensure_new_files_unlocked()
+            self._write_new_state_unlocked()
             return
         atomic_write_json(self.session_dir / META_FILE, self._meta_payload())
 
@@ -1234,9 +1858,41 @@ class SessionStore:
 
         幂等：已分配 seq 的消息跳过。调用方必须持有 _get_session_lock。
         """
-        # 崩溃自愈：jsonl 可能有未 commit 的孤儿行，取其最大 seq 为基数，防新消息序号碰撞。
-        # 磁盘 index 的 next_seq 仅在 _jsonl_max_seq < 0（fresh load/clear/revert 后）时读盘兜底，
-        # 稳态纯内存，避免高频 flush 每次全读 index.json。
+        if self._new_format:
+            next_seq = self._jsonl_max_seq + 1
+            append_lines = []
+            appended_ids: list[str] = []
+            start = min(self._pending_seq_start, len(self.messages))
+            pending = self.messages[start:]
+            for msg in pending:
+                if not isinstance(msg, dict):
+                    continue
+                meta = msg.get("_meta") or {}
+                if meta.get("summary") and not meta.get("persist_history"):
+                    continue
+                seq = meta.get("seq")
+                if seq is None:
+                    seq = next_seq
+                    next_seq += 1
+                    if "_meta" not in msg:
+                        msg["_meta"] = {}
+                    msg["_meta"]["seq"] = seq
+                    if "id" not in msg["_meta"]:
+                        msg["_meta"]["id"] = generate_short_id()
+                    line = session_format.format_message_line(msg, seq)
+                    append_lines.append(line)
+                    appended_ids.append(str(line.get("id") or ""))
+            if append_lines:
+                append_jsonl(self.session_dir / MESSAGES_FILE, append_lines)
+                self._jsonl_max_seq = max(self._jsonl_max_seq, next_seq - 1)
+                self._jsonl_line_count += len(append_lines)
+                if appended_ids and appended_ids[-1]:
+                    self._last_message_id = appended_ids[-1]
+                self._carrier_ids.extend(self._image_carrier_ids_in_lines(append_lines))
+            self._pending_seq_start = start + len(pending)
+            return bool(append_lines)
+
+        # 旧格式：崩溃自愈读 index next_seq；写旧式剥离块 meta 的 jsonl 行
         if self._jsonl_max_seq < 0:
             self._refresh_jsonl_max_seq()
             disk_next_seq = (load_json_or_backup(self.session_dir / INDEX_FILE, {}) or {}).get("next_seq", 0) or 0
@@ -1246,9 +1902,6 @@ class SessionStore:
         append_lines: list[dict] = []
 
         start = min(self._pending_seq_start, len(self.messages))
-        # 快照本次扫描范围：并发 add_message 在扫描期间追加的消息要留到下次
-        # 持久化，不能被末尾的「已处理到 len(self.messages)」直接跳过
-        # （test_concurrent_save_no_loss_no_dup 的丢 1 条即此竞态）。
         pending = self.messages[start:]
         for msg in pending:
             if not isinstance(msg, dict):
@@ -1274,18 +1927,15 @@ class SessionStore:
         return bool(append_lines)
 
     def _persist(self) -> None:
-        """对账 self.messages → 三件套文件（调用方必须持有 _get_session_lock）。
+        """对账 self.messages → 磁盘文件（调用方必须持有 _get_session_lock）。
 
-        派生 commits：invalid 消息跳过（jsonl 保留）、summary 消息内嵌摘要、
-        普通消息按 seq 引用 jsonl；仅追加无 seq 的新消息到 jsonl。
-        next_seq = max(磁盘, 内存最大 seq+1) 崩溃自愈。
+        新格式：messages.jsonl → checkpoints.jsonl → state.json → meta.json；
+        旧格式：原有 index.json commits + meta.json 路径。
         """
-        # 开头捕获版本、结尾写回：并发 add_message 在持久化中途置脏的变更
-        # 不会被本次 write-back 覆盖，而是保留版本差触发下一次 save
         if not self.session_dir.exists():
-            # 会话目录已被外部删除（如 UI 删除会话）。持久化会经
-            # atomic_write_json 的 mkdir 把已删会话重建为空壳，故直接跳过；
-            # _persisted_version 不更新，下次 save 仍会进入本分支，幂等。
+            return
+        if self._new_format:
+            self._persist_new()
             return
         persisted_version = self._index_version
         self._append_pending_messages()
@@ -1346,13 +1996,12 @@ class SessionStore:
         }
 
     def load(self) -> bool:
-        """从 session 目录加载会话（新 3 文件布局；旧格式自动迁移）。
-
-        返回 True 表示成功，False 表示文件不存在。
-        """
+        """从 session 目录加载会话（新格式 checkpoint/state；旧格式兼容读取）。"""
         session_dir = self.session_dir
-        # 先保证新布局可用：index.json 缺失/损坏时由 ensure_new_format
-        # 从 messages.jsonl 重建提交视图，再做存在性判断
+        if self._new_format:
+            return self._load_new()
+
+        # 旧格式：先保证旧布局可用（index.json 缺失/损坏时重建）
         if (session_dir / INDEX_FILE).exists() or (session_dir / MESSAGES_FILE).exists():
             try:
                 ensure_new_format(session_dir)
@@ -1432,6 +2081,8 @@ class SessionStore:
         guard_or_raise("message_revert", hard=True, target=msg_id)
         lock = _get_session_lock(self.session_dir)
         with lock:
+            if self._new_format:
+                return self._revert_new(msg_id)
             target_idx = None
             for i, msg in enumerate(self.messages):
                 if msg.get("_meta", {}).get("id") == msg_id:
@@ -1491,15 +2142,15 @@ class SessionStore:
             return []
 
         sessions = []
-        # 遍历子目录（每个 session 是一个目录）
+        # 遍历子目录（每个 session 是一个目录；新格式无 index.json）
         for session_dir in sessions_dir.iterdir():
             if not session_dir.is_dir():
                 continue
-            index_file = session_dir / INDEX_FILE
-            if not index_file.exists():
+            if not session_format.is_session_dir(session_dir):
                 continue
             try:
-                ensure_new_format(session_dir)
+                if not session_format.is_new_format_dir(session_dir):
+                    ensure_new_format(session_dir)
                 meta = load_history_meta(session_dir)
                 metadata = meta.get("metadata", {})
 
@@ -1507,6 +2158,7 @@ class SessionStore:
                     "session_id": meta.get("session_id", session_dir.name),
                     "name": meta.get("name", "Unnamed"),
                     "preview": meta.get("preview", ""),
+                    "message_count": meta.get("message_count", 0),
                     **metadata,
                     # 派生值放最后，避免被 metadata 里的同名键覆盖
                     "display_name": meta.get("display_name")
@@ -1580,13 +2232,12 @@ class SessionStore:
 
     def get_usage(self) -> dict:
         """获取使用量统计（返回副本，防止调用方原地修改不触发保存）。"""
-        usage = copy.deepcopy(self.metadata.get("usage", {
-            "input_tokens": 0,
-            "output_tokens": 0,
-            "api_calls": 0,
-            "cache_read_tokens": 0,
-            "cache_creation_tokens": 0,
-        }))
+        raw_usage = self.metadata.get("usage")
+        usage = copy.deepcopy(raw_usage) if isinstance(raw_usage, dict) else {}
+        # 损坏/缺失的 state.json 回退默认 usage={}：补齐计数器，避免后续累加 KeyError
+        for key in ("input_tokens", "output_tokens", "api_calls",
+                    "cache_read_tokens", "cache_creation_tokens"):
+            usage.setdefault(key, 0)
 
         # 旧版按首尾时间戳计速的字段已废弃（累计分子 / 进程窗口分母错配），读出时剥离
         usage.pop("first_token_time", None)
@@ -1607,21 +2258,25 @@ class SessionStore:
     def create_new_session(
         sessions_dir: Path, name: str = "New Session", *,
         metadata: dict | None = None,
+        legacy_format: bool = False,
     ) -> SessionStore:
         """创建新会话（使用短 ID）。
 
         ``metadata`` 会在首次落盘前合并进 ``session.metadata``——通道归属
         标记（``core.channels.marker_metadata``）由此写入。
+        ``legacy_format=True`` 时按旧 3 文件布局创建（旧会话 fork 保持旧格式）。
         """
         session_id = generate_short_id()
         session = SessionStore(session_id, sessions_dir)
+        if legacy_format:
+            session._new_format = False
         session.name = name
         from .session_owner import owner_metadata
         merged = owner_metadata(metadata)
         if metadata:
             merged.update(metadata)
         session.metadata.update(merged)
-        # force：新会话无脏标记也需写出初始三件套文件
+        # force：新会话无脏标记也需写出初始文件
         session.save(force=True)
         return session
 

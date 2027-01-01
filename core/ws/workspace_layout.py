@@ -58,5 +58,6 @@ def todo_dir(workspace_uuid: str) -> Path:
     return workspace_runtime_dir(workspace_uuid) / "todo"
 
 
-def tool_output_dir(workspace_uuid: str, key: str) -> Path:
+def legacy_tool_output_dir(workspace_uuid: str, key: str) -> Path:
+    """旧版 cache/tool_output/{key} 目录（仅旧数据只读兜底，不再写入）。"""
     return workspace_cache_dir(workspace_uuid) / "tool_output" / _segment(key)

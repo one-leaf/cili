@@ -202,7 +202,10 @@ class TestSessionSearch:
 
         sessions_dir = tmp_path / "sessions"
         sessions_dir.mkdir()
-        session = SessionStore.create_new_session(sessions_dir, "S")
+        # 旧格式会话才会把注入块下标写进 messages.jsonl 行 meta
+        session = SessionStore("legacy01", sessions_dir)
+        session._new_format = False
+        session.name = "S"
         session.add_message("user", [
             {"type": "text", "text": "记忆 baseline：秘密A"},
             {"type": "text", "text": "<project_instructions>秘密B</project_instructions>"},

@@ -12,7 +12,6 @@ from __future__ import annotations
 import functools
 import logging
 import re
-import secrets
 import threading
 import time
 from typing import Any, Iterable
@@ -63,14 +62,7 @@ EXPIRED_TEXT = (
 )
 
 
-_SAFE_ID_RE = re.compile(r"^[a-zA-Z0-9_-]+$")
-
-
-def _safe_answer_filename(tool_use_id: str) -> str:
-    """ask_user 答案文件的净名（非法 tool_use_id 回退随机名，防路径穿越）。"""
-    if tool_use_id and _SAFE_ID_RE.match(tool_use_id):
-        return f"{tool_use_id}.txt"
-    return f"{secrets.token_hex(4)}.txt"
+OUTCOME_FAILED = "failed"
 
 
 def _block_tool_id(block: dict) -> str:
@@ -111,12 +103,31 @@ def _is_pending_placeholder(meta: dict) -> bool:
     return meta.get("completed") is False
 
 
+def _valid_reply_for(session, tool_use_id: str) -> dict | None:
+    """读取当前会话的有效回复 JSON（缺失/损坏/不符返回 None）。"""
+    if not tool_use_id:
+        return None
+    session_dir = getattr(session, "session_dir", None)
+    if not session_dir:
+        return None
+    from core.session.session_format import read_reply_json
+
+    return read_reply_json(session_dir, tool_use_id)
+
+
 def _find_pending_block(session, max_messages: int | None = None) -> dict | None:
-    """最后一个未完成的占位 tool_result 块（ask_user 或审批卡）。"""
+    """最后一个未完成的占位 tool_result 块（ask_user 或审批卡）。
+
+    占位行仍标 pending 但已有有效回复文件（例如刚写盘、内存重载）视为已结算。
+    """
     for _msg, block in _iter_tool_result_blocks(session, max_messages=max_messages):
         meta = block.get("_meta") or {}
-        if _is_pending_placeholder(meta):
-            return block
+        if not _is_pending_placeholder(meta):
+            continue
+        tid = _block_tool_id(block)
+        if tid and _valid_reply_for(session, tid) is not None:
+            continue
+        return block
     return None
 
 
@@ -340,20 +351,45 @@ def format_structured_answers(session, ask_user_tool_use_id: str, answers: list[
     return "\n".join(lines)
 
 
-def _write_answer_file(session, tool_use_id: str, text: str) -> dict[str, Any]:
-    """答案写入外部文件并返回应合并进 _meta 的字段。"""
-    output_path = _safe_answer_filename(tool_use_id)
-    try:
-        ext_file = session.session_dir / output_path
-        ext_file.write_text(text, encoding="utf-8")
-        logger.info(f"[ask-user] 已写入答案文件: {output_path}")
-    except Exception as e:  # noqa: BLE001 —— 写文件失败不阻断内存答复
-        logger.warning(f"[ask-user] 写入答案文件失败: {e}")
-        return {}
-    return {
-        "output_path": output_path,
-        "file_size": len(text.encode("utf-8")),
-    }
+def _reply_kind(meta: dict) -> str:
+    """占位块对应的回复文件 kind（question / approval / workflow_inputs）。"""
+    from core.session.session_format import REPLY_KINDS
+
+    kind = str(meta.get("kind") or "")
+    if kind in REPLY_KINDS:
+        return kind
+    if meta.get(APPROVAL_META_KEY) is not None:
+        return "approval"
+    if "workflow_inputs" in meta:
+        return "workflow_inputs"
+    return "question"
+
+
+def _write_reply_file(
+    session,
+    tool_use_id: str,
+    *,
+    kind: str,
+    outcome: str,
+    text: str,
+    settled_at: str,
+    extra_meta: dict[str, Any] | None = None,
+) -> None:
+    """原子写回复 JSON（tool-results/{safe(id)}.json）；失败向上抛异常。"""
+    session_dir = getattr(session, "session_dir", None)
+    if not session_dir:
+        raise OSError("会话目录不可用，无法写入回复文件")
+    extra = extra_meta or {}
+    permission_outcome = extra.get("permission_outcome")
+    workflow_link = extra.get("workflow_link")
+    from core.session.session_format import write_reply_json
+
+    write_reply_json(
+        session_dir, tool_use_id,
+        kind=kind, outcome=outcome, text=text, settled_at=settled_at,
+        permission_outcome=permission_outcome if isinstance(permission_outcome, str) else None,
+        workflow_link=workflow_link if isinstance(workflow_link, dict) else None,
+    )
 
 
 @_serialized
@@ -365,19 +401,43 @@ def settle_placeholder(
     outcome: str,
     extra_meta: dict[str, Any] | None = None,
 ) -> bool:
-    """把占位 tool_result 结算为最终结果并落盘（提问/审批共用）。"""
+    """把占位 tool_result 结算为最终结果（写回复 JSON + 内存叠加态）。
+
+    写盘顺序：先把占位消息行落盘（若尚未 flush，避免内存改写后落成
+    ``ask_user_completed:true`` 的行），再原子写回复 JSON 作为结算提交；
+    写失败返回 False、不改内存、保持待答。成功后就地叠加内存块与 tool_use
+    块并保存会话状态。
+    """
     block = _find_tool_result_block(session, tool_use_id)
     if block is None:
         logger.error(f"[ask-user] 未找到占位符 tool_result: tool_use_id={tool_use_id}")
         return False
 
-    block["content"] = text
+    flush = getattr(session, "flush", None)
+    if callable(flush):
+        try:
+            flush()
+        except Exception as exc:  # noqa: BLE001 —— 占位行落盘失败只告警
+            logger.warning(f"[ask-user] 刷新占位消息失败: {exc}")
+
     meta = block.setdefault("_meta", {})
+    settled_at = now_str()
+    kind = _reply_kind(meta)
+    try:
+        _write_reply_file(
+            session, tool_use_id,
+            kind=kind, outcome=outcome, text=text, settled_at=settled_at,
+            extra_meta=extra_meta,
+        )
+    except Exception as exc:  # noqa: BLE001 —— 写失败不结算、保持待答
+        logger.warning(f"[ask-user] 写入回复文件失败: {exc}")
+        return False
+
+    block["content"] = text
     meta.update({
         "ask_user_completed": True,
         "outcome": outcome,
-        "settled_at": now_str(),
-        **_write_answer_file(session, tool_use_id, text),
+        "settled_at": settled_at,
         **(extra_meta or {}),
     })
 
@@ -436,17 +496,22 @@ def _expire_pending(
     source: str,
     permission_store=None,
     audit: bool = True,
-) -> None:
-    """结算一张过期审批占位：写 expired 文本、审计与清理单槽 pending。"""
+) -> bool:
+    """结算一张过期审批占位：写 expired 回复、审计与清理单槽 pending。
+
+    回复文件写失败返回 False（保持待答，看门狗下次重试）。
+    """
     permission = pending.get("permission") or {}
     tool_use_id = pending.get("tool_use_id") or ""
     timeout = int(permission.get("timeout_seconds") or 0)
-    settle_placeholder(
+    settled = settle_placeholder(
         session, tool_use_id,
         EXPIRED_TEXT.format(window=_format_window(timeout)),
         outcome="expired",
         extra_meta={"permission_outcome": "expired"},
     )
+    if not settled:
+        return False
     if audit:
         append_permission_audit(getattr(session, "session_dir", None), "expired", {
             "source": source,
@@ -456,6 +521,7 @@ def _expire_pending(
             **audit_action_fields(permission.get("command", "")),
         })
     _clear_pending_if_match(permission_store, permission.get("decision_id", ""))
+    return True
 
 
 def _apply_permission_side_effects(
@@ -551,8 +617,8 @@ def _answer_workflow_form(session, tool_use_id: str, meta: dict,
                           workspace_uuid: str) -> str:
     """结算工作流运行表单占位：结构化 inputs 直接启动运行，否则按自由文本答复。"""
     if inputs is None:
-        settle_placeholder(session, tool_use_id, text or "", outcome="answered")
-        return "answered"
+        ok = settle_placeholder(session, tool_use_id, text or "", outcome="answered")
+        return "answered" if ok else OUTCOME_FAILED
     payload = meta.get("workflow_inputs") or {}
     workflow_id = str(payload.get("workflow_id") or "")
     if not workspace_uuid or not workflow_id:
@@ -591,9 +657,9 @@ def _answer_workflow_form(session, tool_use_id: str, meta: dict,
         "workflow_name": workflow.name,
         "session_id": state.panel_session_id,
     }}
-    settle_placeholder(session, tool_use_id, "\n".join(lines),
-                       outcome="answered", extra_meta=extra)
-    return "answered"
+    ok = settle_placeholder(session, tool_use_id, "\n".join(lines),
+                            outcome="answered", extra_meta=extra)
+    return "answered" if ok else OUTCOME_FAILED
 
 
 def apply_answer(
@@ -620,6 +686,12 @@ def apply_answer(
     if block is None:
         logger.error(f"[ask-user] 未找到占位符 tool_result: tool_use_id={tool_use_id}")
         return "not_found"
+
+    # 已有有效回复文件：拒绝重复提交（即使内存占位块尚未叠加）
+    existing_reply = _valid_reply_for(session, tool_use_id)
+    if existing_reply is not None:
+        logger.info(f"[ask-user] 已有有效回复文件，忽略重复提交: tool_use_id={tool_use_id}")
+        return "expired" if existing_reply.get("outcome") == "expired" else "not_found"
 
     meta = block.get("_meta") or {}
     if not _is_pending_placeholder(meta):
@@ -661,10 +733,10 @@ def apply_answer(
             decision = DECISION_DENY
 
         if is_expired(pending):
-            _expire_pending(
+            ok = _expire_pending(
                 session, pending, source="user", permission_store=permission_store,
             )
-            return "expired"
+            return "expired" if ok else OUTCOME_FAILED
 
         persisted, rule_id, reason, saved_rules = _apply_permission_side_effects(
             permission, decision, permission_store, permission_rules, session=session)
@@ -673,9 +745,9 @@ def apply_answer(
         _clear_pending_if_match(permission_store, permission.get("decision_id", ""))
 
         if decision == DECISION_APPROVE:
-            settle_placeholder(session, tool_use_id, APPROVE_TEXT, outcome="approved",
-                               extra_meta={"permission_outcome": "approved"})
-            return "answered"
+            ok = settle_placeholder(session, tool_use_id, APPROVE_TEXT, outcome="approved",
+                                    extra_meta={"permission_outcome": "approved"})
+            return "answered" if ok else OUTCOME_FAILED
         if decision == DECISION_REMEMBER:
             if persisted and permission.get("scope_key"):
                 remember_text = "用户已允许本会话内该类操作（含其它参数），未写入持久规则。可以继续执行。"
@@ -697,23 +769,23 @@ def apply_answer(
                     )
             else:
                 remember_text = APPROVE_TEXT + "\n\n（系统提示：该操作无法生成持久规则，仅本次会话放行。）"
-            settle_placeholder(session, tool_use_id, remember_text, outcome="remembered",
-                               extra_meta={"permission_outcome": "remembered"})
-            return "answered"
+            ok = settle_placeholder(session, tool_use_id, remember_text, outcome="remembered",
+                                    extra_meta={"permission_outcome": "remembered"})
+            return "answered" if ok else OUTCOME_FAILED
         if decision == DECISION_ABORT:
-            settle_placeholder(session, tool_use_id, ABORT_TEXT, outcome="aborted",
-                               extra_meta={"permission_outcome": "aborted"})
-            return "aborted"
-        settle_placeholder(session, tool_use_id, DENY_TEXT, outcome="denied",
-                           extra_meta={"permission_outcome": "denied"})
-        return "answered"
+            ok = settle_placeholder(session, tool_use_id, ABORT_TEXT, outcome="aborted",
+                                    extra_meta={"permission_outcome": "aborted"})
+            return "aborted" if ok else OUTCOME_FAILED
+        ok = settle_placeholder(session, tool_use_id, DENY_TEXT, outcome="denied",
+                                extra_meta={"permission_outcome": "denied"})
+        return "answered" if ok else OUTCOME_FAILED
 
     # 提问卡：结构化答案优先，否则自由文本
     answer_text = text or ""
     if answers is not None:
         answer_text = format_structured_answers(session, tool_use_id, answers)
-    settle_placeholder(session, tool_use_id, answer_text, outcome="answered")
-    return "answered"
+    ok = settle_placeholder(session, tool_use_id, answer_text, outcome="answered")
+    return "answered" if ok else OUTCOME_FAILED
 
 
 def inject_ask_user_answer(session, ask_user_tool_use_id: str, answer: str,
@@ -727,7 +799,7 @@ def inject_ask_user_answer(session, ask_user_tool_use_id: str, answer: str,
         session, ask_user_tool_use_id, text=answer,
         permission_store=permission_store, permission_rules=permission_rules,
     )
-    return outcome != "not_found"
+    return outcome not in ("not_found", "failed")
 
 
 def settle_expired_approvals(
@@ -742,6 +814,8 @@ def settle_expired_approvals(
     for _msg, block in _iter_tool_result_blocks(session):
         meta = block.get("_meta") or {}
         if not _is_pending_placeholder(meta):
+            continue
+        if _valid_reply_for(session, _block_tool_id(block)) is not None:
             continue
         permission = meta.get(APPROVAL_META_KEY)
         if meta.get("kind") != "approval" and not permission:

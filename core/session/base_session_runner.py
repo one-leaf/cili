@@ -22,7 +22,6 @@ from core.config import Config
 from core.context_budget import ContextBudget
 from core.kernel.turn_context import TurnContext
 from core.llm import LLMClient, LLMResponse, Message
-from core.media.image_pipeline import ensure_user_image_meta, read_image_budget
 from core.output_sink import OutputSink
 from core.session_runner_runtime.conversation import ConversationStore
 from core.session_runner_runtime.executor import (
@@ -75,11 +74,8 @@ class BaseSessionRunner:
 
         # 当前用户回合的图片嵌入边界；由 SessionRunner / 队列投递更新。
         self.current_turn_id: str = ""
-        # 当前回合被 3MB/413 降级为引用的图片 path/id。
-        self._demoted_image_paths: set[str] = set()
-        # 请求级图片预算状态：已退役的 tool_use_id 与本回合已内联图片摘要。
-        # 新用户回合清空（见 SessionRunner / 队列投递）。
-        self._retired_image_carriers: set[str] = set()
+        # 本回合已内联图片摘要（去重索引，每回合清空）；图片裁剪水位在会话
+        # state.json.context.pruned_images（无会话宿主用 _image_demoted_until）。
         self._turn_image_index: dict[str, str] = {}
 
         # 消息状态层：先建 context（Agent 的 _init_interactive 已在此前注入 session），
@@ -171,22 +167,10 @@ class BaseSessionRunner:
     def add_message(self, role: str, content: Any, meta: dict | None = None) -> None:
         """Add a message to internal message list (delegated to ConversationStore)."""
         if role == "user" and isinstance(content, list) and self.current_turn_id:
-            max_dimension, raw_target, jpeg_quality = read_image_budget(
-                getattr(self, "config", None)
-            )
+            # 顶层用户图片块入口已关闭（图片走 uploads 附件消息 + read 工具）；
+            # 这里只补 tool_result 的回合归属，旧会话顶层图片块兼容读取不处理。
             for block in content:
-                if not isinstance(block, dict):
-                    continue
-                if block.get("type") == "image":
-                    ensure_user_image_meta(
-                        block,
-                        cwd=self.cwd,
-                        turn_id=self.current_turn_id,
-                        max_dimension=max_dimension,
-                        max_bytes=raw_target,
-                        jpeg_quality=jpeg_quality,
-                    )
-                elif block.get("type") == "tool_result":
+                if isinstance(block, dict) and block.get("type") == "tool_result":
                     block.setdefault("_meta", {}).setdefault("turn_id", self.current_turn_id)
         self.context.add_message(role, content, meta)
 
@@ -221,7 +205,7 @@ class BaseSessionRunner:
         self.context.save_messages(metadata, session_id=getattr(self, "_session_id", ""))
 
     def invalidate_all_messages(self) -> int:
-        """Mark all messages as invalid (_meta.valid=False). Returns count."""
+        """Mark all messages as invalid; 新格式同步记账 invalidated_ids。Returns count."""
         return self.context.invalidate_all_messages()
 
     def get_valid_messages(self, strip_meta: bool = True) -> list[dict]:

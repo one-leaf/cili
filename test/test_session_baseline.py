@@ -148,6 +148,39 @@ class TestRecordSchema:
         assert parsed["id"].startswith("bl_")
 
 
+class TestAfterMessageId:
+    def test_make_and_normalize(self):
+        state = {"system": ["S"], "tools": [], "user_blocks": []}
+        rec = baseline.make_record(state, {"model": "m"}, after_message_id="m1")
+        assert rec["after_message_id"] == "m1"
+        empty = baseline.make_record(state, {"model": "m"})
+        assert empty["after_message_id"] is None
+
+        # 旧记录无该字段：保持缺失（按最新处理）；旧 after_seq 忽略
+        old = baseline.make_record(state, {"model": "m"})
+        old.pop("after_message_id")
+        old["after_seq"] = 12
+        norm = baseline.normalize_record(old)
+        assert "after_message_id" not in norm
+        assert "after_seq" not in norm
+        bad = dict(old, after_message_id=123)
+        assert baseline.normalize_record(bad)["after_message_id"] is None
+
+    def test_ensure_baseline_record_tracks_last_context_message(self, tmp_path):
+        runner, session = _make_master(tmp_path)
+        first = runner.ensure_baseline_record()
+        assert first["after_message_id"] is None
+
+        runner.add_message("user", "hello")
+        runner.add_message("assistant", "world")
+        session.save(force=True)
+        last_id = session.messages[-1]["_meta"]["id"]
+        runner._build_user_layer_blocks = lambda: [{"kind": "x", "text": "T"}]
+        second = runner.ensure_baseline_record()
+        assert second["id"] != first["id"]
+        assert second["after_message_id"] == last_id
+
+
 class TestBaselineFileIO:
     def test_append_and_read_last(self, tmp_path):
         path = tmp_path / "sessions" / "s1" / "baseline.jsonl"
@@ -369,15 +402,18 @@ class TestAuxBaselineAndOverhead:
         runner._build_system_prompt = MagicMock(side_effect=AssertionError("不应渲染"))
         assert runner.executor._prompt_overhead_tokens(rec) == expected["overhead_tokens"]
 
-    def test_snapshot_context_overhead_from_baseline(self, tmp_path):
+    def test_context_overhead_derived_from_baseline_not_metadata(self, tmp_path):
         runner, session = _make_master(tmp_path)
         rec = runner.ensure_baseline_record()
-        runner._snapshot_context_overhead()
-        info = session.metadata["context_overhead"]
         expected = baseline.overhead_breakdown(rec["state"])
-        assert info["overhead_tokens"] == expected["overhead_tokens"]
-        assert info["baseline_id"] == rec["id"]
-        assert info["model_ref"] == runner.model_ref
+        assert not hasattr(runner, "_snapshot_context_overhead")
+        assert "context_overhead" not in session.metadata
+        assert runner.executor._prompt_overhead_tokens(rec) == expected["overhead_tokens"]
+        from core.session.session_format import BASELINE_FILE
+
+        stored = baseline.read_last_valid_record(session.session_dir / BASELINE_FILE)
+        assert stored["id"] == rec["id"]
+        assert baseline.overhead_breakdown(stored["state"])["overhead_tokens"] == expected["overhead_tokens"]
 
 
 class TestSessionBindingLifecycle:

@@ -408,8 +408,6 @@ class SessionRunner(BaseSessionRunner):
         except Exception as e:
             logger.warning(f"Failed to register master with AgentMailbox: {e}")
 
-        if getattr(self, "session", None) is not None:
-            self.session.image_history_mode = self._image_history_mode()
 
     def _init_autonomous(
         self,
@@ -1213,6 +1211,19 @@ class SessionRunner(BaseSessionRunner):
         except Exception:  # noqa: BLE001 —— 读取失败按无基线处理
             return None
 
+    def _last_context_message_id(self) -> str | None:
+        """当前上下文中最后一条有效消息 id（写 baseline.after_message_id 用）。"""
+        from core.session.session import is_message_in_context
+
+        messages = getattr(self, "messages", None) or []
+        for msg in reversed(messages):
+            if not isinstance(msg, dict) or not is_message_in_context(msg):
+                continue
+            mid = (msg.get("_meta") or {}).get("id")
+            if isinstance(mid, str) and mid:
+                return mid
+        return None
+
     def ensure_baseline_record(self, *, persist: bool = True) -> dict:
         """采集当前状态并与最后有效基线比较；变化/无记录才追加快照（幂等）。
 
@@ -1228,7 +1239,9 @@ class SessionRunner(BaseSessionRunner):
         if baseline.is_valid_record(last) and not baseline.record_changed(last, state, request):
             self._last_baseline_record = last
             return last
-        record = baseline.make_record(state, request)
+        record = baseline.make_record(
+            state, request, after_message_id=self._last_context_message_id(),
+        )
         session = getattr(self, "session", None)
         if session is None:
             self._last_baseline_record = record
@@ -1311,27 +1324,6 @@ class SessionRunner(BaseSessionRunner):
         self._sync_workflow_tool()
         self.restore_active_from_baseline()
 
-    def _snapshot_context_overhead(self) -> None:
-        """记录从最后基线记录派生的 overhead（含 baseline_id），供重启后 /context 读取。"""
-        if getattr(self, "session", None) is None:
-            return
-        try:
-            record = self.last_baseline_for_aux()
-            if not baseline.is_valid_record(record):
-                return
-            info = baseline.overhead_breakdown(record["state"])
-            self.session.metadata["context_overhead"] = {
-                **info,
-                "baseline_id": str(record.get("id") or ""),
-                "model_ref": self.model_ref or "",
-                "updated_at": now_str(),
-            }
-        except Exception:
-            logger.debug(
-                f"[SessionRunner:{self.role}] 记录 context_overhead 失败",
-                exc_info=True,
-            )
-
     def reload_config(self) -> None:
         """Reload config from disk and recreate LLM client."""
         from core.config import load_config
@@ -1393,8 +1385,6 @@ class SessionRunner(BaseSessionRunner):
             return self._run_interactive(*args, **kwargs)
         self.current_turn_id = generate_short_id()
         self._wrapup_triggered = False
-        self._demoted_image_paths.clear()
-        self._retired_image_carriers.clear()
         self._turn_image_index.clear()
         try:
             return self.loop.run_autonomous()
@@ -1426,8 +1416,6 @@ class SessionRunner(BaseSessionRunner):
         # 新用户回合：上一回合图片转引用，当前回合图片重新嵌入。
         self.current_turn_id = generate_short_id()
         clear_turn_user_intent(self.session)  # 新回合才清；resume 同一回合需保留
-        self._demoted_image_paths.clear()
-        self._retired_image_carriers.clear()
         self._turn_image_index.clear()
         self._streaming = streaming
         self.sink = layer_sink(self.default_sink, sink)
@@ -1470,11 +1458,10 @@ class SessionRunner(BaseSessionRunner):
             self.loop.run_interactive()
         finally:
             self._running = False
-            # 回合末 checkpoint：补写 context_overhead（turn/end 之后才有终值）与
-            # 用量，再落盘。正常路径 loop 内已存过一次，这里不是幂等 no-op——
-            # _sync_to_session 会置脏，save() 因此必然重写一次 index.json/meta.json。
+            # 回合末 checkpoint：补写用量/列表缓存再落盘（context_overhead 由
+            # baseline.jsonl 重算，不写 metadata/state）。正常路径 loop 内已存过
+            # 一次，这里不是幂等 no-op——_sync_to_session 会置脏，save() 必然落盘。
             if getattr(self, "session", None) is not None:
-                self._snapshot_context_overhead()
                 self._sync_to_session()
                 self.session.save()
             # 落盘之后再通知，接入端重拉时才能拿到完整状态
@@ -1494,11 +1481,12 @@ class SessionRunner(BaseSessionRunner):
             return {"status": "error", "message": "fork is only available for master sessions"}
         existing = [s.get("name", "") for s in SessionStore.list_sessions(self.sessions_dir)]
         name = default_branch_name(self.session.name, label, existing)
+        parent_new_format = getattr(self.session, "_new_format", False) is True
         store = SessionStore.create_new_session(
             self.sessions_dir, name,
             metadata={"forked_from": self.current_session_id or self._session_id},
+            legacy_format=not parent_new_format,
         )
-        store.image_history_mode = self._image_history_mode()
         # todo 按 session_id 存文件；fork 出新 session 时同步复制，分支后待办不丢
         try:
             from core.todo_store import copy_todos
@@ -1512,49 +1500,7 @@ class SessionRunner(BaseSessionRunner):
         parent_ref = self._session_model_ref()
         if parent_ref:
             store.set_model_ref(parent_ref)
-        # 工具图片 sidecar 在 session 目录；fork 必须复制，否则引用失效。
-        src_attachments = self.session_dir / "attachments"
-        if src_attachments.is_dir():
-            shutil.copytree(
-                src_attachments,
-                store.session_dir / "attachments",
-                dirs_exist_ok=True,
-            )
         snapshot = self.get_valid_messages(strip_meta=False)
-        # 工具输出/图片附件已迁到 cache；fork 复制到自己的 cache，并重写 image_refs。
-        try:
-            from core.ws.workspace_layout import tool_output_dir
-            src_key = str(getattr(self, "_session_id", "") or self.current_session_id or "")
-            src_cache = tool_output_dir(self.workspace_uuid, src_key)
-            dst_cache = tool_output_dir(self.workspace_uuid, store.session_id)
-            if src_cache.is_dir():
-                shutil.copytree(src_cache, dst_cache, dirs_exist_ok=True)
-                try:
-                    from pathlib import Path as _Path
-                    cwd = _Path(self.cwd).resolve()
-                    src_prefixes = {str(src_cache), src_cache.resolve().relative_to(cwd).as_posix()}
-                    dst_prefix = dst_cache.resolve().relative_to(cwd).as_posix()
-                except Exception:
-                    src_prefixes = {str(src_cache)}
-                    dst_prefix = str(dst_cache)
-                for msg in snapshot:
-                    content = msg.get("content")
-                    if not isinstance(content, list):
-                        continue
-                    for block in content:
-                        if not isinstance(block, dict):
-                            continue
-                        refs = (block.get("_meta") or {}).get("image_refs") or []
-                        for ref in refs:
-                            if isinstance(ref, dict) and ref.get("path"):
-                                value = str(ref["path"])
-                                for prefix in src_prefixes:
-                                    if prefix and value.startswith(prefix):
-                                        value = dst_prefix + value[len(prefix):]
-                                        break
-                                ref["path"] = value
-        except Exception as e:  # noqa: BLE001 —— 复制失败不阻断 fork
-            logger.warning(f"[fork] 复制 cache 输出失败: {e}")
         max_tokens = int(getattr(getattr(self.config, "system", None), "fork_max_tokens", 100000))
         try:
             token_estimate = self._count_messages_tokens(snapshot)
@@ -1563,37 +1509,134 @@ class SessionRunner(BaseSessionRunner):
 
         next_text = (next_steps or "").strip()
         mode = "snapshot"
-        if not next_text:
-            # Empty next task: copy the session, do not summarize and do not auto-run.
-            for msg in snapshot:
-                store.add_message(
-                    msg.get("role", "user"),
-                    msg.get("content", ""),
-                    meta={k: v for k, v in (msg.get("_meta") or {}).items() if k != "seq"},
-                )
-        elif token_estimate > max_tokens:
+        use_file_snapshot = parent_new_format and not (next_text and token_estimate > max_tokens)
+
+        if parent_new_format and next_text and token_estimate > max_tokens:
             doc = self.executor.summarize_for_handoff(next_text, "fork context too large", "")
             if not doc or doc.startswith(("（摘要生成失败", "(摘要生成失败")):
                 return {"status": "error", "message": "fork summary generation failed"}
             store.add_message("user", doc, meta={"fork": True, "handoff": True})
             mode = "handoff"
             token_estimate = 0
+            store.save(force=True)
+        elif use_file_snapshot:
+            # 先把内存中未落盘的消息/状态写入源会话，再整文件复制
+            try:
+                self.session.save(force=True)
+            except Exception as e:  # noqa: BLE001 —— 落盘失败仍按当前磁盘快照 fork
+                logger.warning("[fork] 保存父会话失败: %s", e)
+            # 新格式直接复制会话文件（路径相对 session_dir，无需改写）：
+            # messages/checkpoints/baseline + attachments/tool-results（含回复 JSON）。
+            from core.session import session_format as _sf
+
+            src = self.session_dir
+            dst = store.session_dir
+            for fname in (
+                _sf.MESSAGES_FILE, _sf.CHECKPOINTS_FILE, _sf.BASELINE_FILE,
+            ):
+                src_file = src / fname
+                if src_file.is_file():
+                    shutil.copy2(src_file, dst / fname)
+            for dirname in (_sf.ATTACHMENTS_DIR, _sf.TOOL_RESULTS_DIR):
+                src_dir = src / dirname
+                if src_dir.is_dir():
+                    shutil.copytree(src_dir, dst / dirname, dirs_exist_ok=True)
+            # 兼容：新会话里若仍引用旧式根目录外部工具输出（输出文件/回复 txt），一并复制
+            copied_legacy = _copy_referenced_tool_outputs(src, dst, snapshot)
+            if copied_legacy:
+                logger.info("[fork] 复制旧式工具输出文件 %d 个", copied_legacy)
+            loaded_store = SessionStore.load_session(store.session_id, self.sessions_dir)
+            if loaded_store is not None:
+                store = loaded_store
+            # 复制当前 context 态（epoch/invalidated/水位/usage 锚点）；运行态/列表缓存重置
+            parent_ctx = self.session.get_context_state()
+            copied_ctx = {
+                "epoch": int(parent_ctx.get("epoch") or 0),
+                "usage": copy.deepcopy(parent_ctx.get("usage")),
+                "invalidated_ids": list(parent_ctx.get("invalidated_ids") or []),
+                "pruned_images": copy.deepcopy(
+                    parent_ctx.get("pruned_images") or {"demoted_until": None}
+                ),
+            }
+            store._context_state = copied_ctx
+            if parent_ref:
+                store.metadata["model_ref"] = parent_ref
+            else:
+                store.metadata.pop("model_ref", None)
+            # 新会话列表缓存按复制后的消息重新计算
+            store.metadata["updated_at"] = now_str()
+            store._bump_index_version()
+            store.save(force=True)
         else:
-            for msg in snapshot:
-                store.add_message(
-                    msg.get("role", "user"),
-                    msg.get("content", ""),
-                    meta={k: v for k, v in (msg.get("_meta") or {}).items() if k != "seq"},
+            # 旧格式父会话：保持快照逐条复制兼容路径（image_refs/cache 输出重写）
+            src_attachments = self.session_dir / "attachments"
+            if src_attachments.is_dir():
+                shutil.copytree(
+                    src_attachments,
+                    store.session_dir / "attachments",
+                    dirs_exist_ok=True,
                 )
-        if mode == "snapshot":
-            # 统一基线随快照复制：子 runner 构造时按基线恢复激活的延迟工具
-            self.session.copy_baseline_to(store.session_dir)
-            # 外部工具输出（多模态 json / 大文本）随快照复制，避免 fork 读成占位
-            copied_outputs = _copy_referenced_tool_outputs(
-                self.session_dir, store.session_dir, snapshot)
-            if copied_outputs:
-                logger.info("[fork] 复制工具输出文件 %d 个", copied_outputs)
-        store.save(force=True)
+            try:
+                from core.ws.workspace_layout import legacy_tool_output_dir
+                src_key = str(getattr(self, "_session_id", "") or self.current_session_id or "")
+                src_cache = legacy_tool_output_dir(self.workspace_uuid, src_key)
+                dst_cache = legacy_tool_output_dir(self.workspace_uuid, store.session_id)
+                if src_cache.is_dir():
+                    shutil.copytree(src_cache, dst_cache, dirs_exist_ok=True)
+                    try:
+                        from pathlib import Path as _Path
+                        cwd = _Path(self.cwd).resolve()
+                        src_prefixes = {str(src_cache), src_cache.resolve().relative_to(cwd).as_posix()}
+                        dst_prefix = dst_cache.resolve().relative_to(cwd).as_posix()
+                    except Exception:
+                        src_prefixes = {str(src_cache)}
+                        dst_prefix = str(dst_cache)
+                    for msg in snapshot:
+                        content = msg.get("content")
+                        if not isinstance(content, list):
+                            continue
+                        for block in content:
+                            if not isinstance(block, dict):
+                                continue
+                            refs = (block.get("_meta") or {}).get("image_refs") or []
+                            for ref in refs:
+                                if isinstance(ref, dict) and ref.get("path"):
+                                    value = str(ref["path"])
+                                    for prefix in src_prefixes:
+                                        if prefix and value.startswith(prefix):
+                                            value = dst_prefix + value[len(prefix):]
+                                            break
+                                    ref["path"] = value
+            except Exception as e:  # noqa: BLE001 —— 复制失败不阻断 fork
+                logger.warning(f"[fork] 复制 cache 输出失败: {e}")
+            if not next_text:
+                for msg in snapshot:
+                    store.add_message(
+                        msg.get("role", "user"),
+                        msg.get("content", ""),
+                        meta={k: v for k, v in (msg.get("_meta") or {}).items() if k != "seq"},
+                    )
+            elif token_estimate > max_tokens:
+                doc = self.executor.summarize_for_handoff(next_text, "fork context too large", "")
+                if not doc or doc.startswith(("（摘要生成失败", "(摘要生成失败")):
+                    return {"status": "error", "message": "fork summary generation failed"}
+                store.add_message("user", doc, meta={"fork": True, "handoff": True})
+                mode = "handoff"
+                token_estimate = 0
+            else:
+                for msg in snapshot:
+                    store.add_message(
+                        msg.get("role", "user"),
+                        msg.get("content", ""),
+                        meta={k: v for k, v in (msg.get("_meta") or {}).items() if k != "seq"},
+                    )
+            if mode == "snapshot":
+                self.session.copy_baseline_to(store.session_dir)
+                copied_outputs = _copy_referenced_tool_outputs(
+                    self.session_dir, store.session_dir, snapshot)
+                if copied_outputs:
+                    logger.info("[fork] 复制工具输出文件 %d 个", copied_outputs)
+            store.save(force=True)
 
         clone = SessionRunner(
             self.config,
@@ -1945,13 +1988,10 @@ class SessionRunner(BaseSessionRunner):
             store.reset()
         self.messages = session_store.messages
         self._usage = session_store.get_usage()
-        session_store.image_history_mode = self._image_history_mode()
         self.current_turn_id = ""
         # 上一次请求的服务端实际值属于旧会话，清掉后由新会话 metadata / 下一次请求重建
         self._last_server_usage = None
         self._last_request_prefix = None
-        self._demoted_image_paths.clear()
-        self._retired_image_carriers.clear()
         self._turn_image_index.clear()
         self._ensure_current_turn_id()
         for tool in self.tools:

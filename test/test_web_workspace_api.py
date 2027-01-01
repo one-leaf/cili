@@ -446,10 +446,60 @@ class TestSessionDeleteNoGhost:
 
 
 class TestSessionExportImport:
-    """会话导出 / 导入：JSON 往返，导入生成新会话且保留消息顺序。"""
+    """会话导出 / 导入：zip 归档往返、脱敏副本、路径穿越拒绝、旧 JSON 兼容。"""
+
+    @staticmethod
+    def _make_request(body: bytes, content_type: str):
+        from starlette.requests import Request
+
+        async def receive():
+            return {"type": "http.request", "body": body, "more_body": False}
+
+        scope = {
+            "type": "http",
+            "method": "POST",
+            "path": "/",
+            "headers": [(b"content-type", content_type.encode("latin-1"))],
+        }
+        return Request(scope, receive)
+
+    @classmethod
+    def _multipart_request(cls, filename: str, data: bytes):
+        boundary = "----cili-test-boundary"
+        head = (
+            f"--{boundary}\r\n"
+            f'Content-Disposition: form-data; name="file"; filename="{filename}"\r\n'
+            "Content-Type: application/octet-stream\r\n\r\n"
+        ).encode("utf-8")
+        tail = f"\r\n--{boundary}--\r\n".encode("utf-8")
+        return cls._make_request(
+            head + data + tail,
+            f"multipart/form-data; boundary={boundary}",
+        )
+
+    @staticmethod
+    def _zip_bytes(files: dict[str, bytes]) -> bytes:
+        import io
+        import zipfile
+
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+            for name, data in files.items():
+                zf.writestr(name, data)
+        return buf.getvalue()
+
+    @staticmethod
+    def _zip_names(response) -> set[str]:
+        import io
+        import zipfile
+
+        with zipfile.ZipFile(io.BytesIO(response.body)) as zf:
+            return set(zf.namelist())
 
     def test_export_import_roundtrip(self, test_workspace):
+        """zip 导出含逻辑文件/附件/工具结果/子代理目录；导入生成新身份的可用会话。"""
         import asyncio
+        import json as json_mod
 
         from core.config import get_workspace_data_dir
         from core.session.session import SessionStore
@@ -460,23 +510,164 @@ class TestSessionExportImport:
         store = SessionStore.create_new_session(sessions_dir, "导出会话")
         store.add_message("user", "你好", flush=True)
         store.add_message("assistant", "你也好", flush=True)
-        # system 事件是模型侧上下文：导出应跳过，否则导入端拒绝 role=system
         store.add_message("system", "循环警告", meta={"loop_warning": True}, flush=True)
-        store.save()
+        store.save(force=True)
+        (store.session_dir / "attachments").mkdir(exist_ok=True)
+        (store.session_dir / "attachments" / "a.png").write_bytes(b"png-bytes")
+        (store.session_dir / "tool-results").mkdir(exist_ok=True)
+        (store.session_dir / "tool-results" / "call_1.txt").write_text("大输出", encoding="utf-8")
+        exec_dir = store.session_dir / "exec_abc12345"
+        exec_dir.mkdir()
+        (exec_dir / "meta.json").write_text(json_mod.dumps({
+            "session_id": "exec_abc12345", "name": "sub",
+            "metadata": {"exec_id": "exec_abc12345", "task": "子任务",
+                         "parent_session_id": store.session_id},
+        }, ensure_ascii=False), encoding="utf-8")
+        (exec_dir / "state.json").write_text(json_mod.dumps({
+            "version": 1, "session_id": "exec_abc12345",
+        }), encoding="utf-8")
+        (exec_dir / "messages.jsonl").write_text("", encoding="utf-8")
+        (exec_dir / "attachments").mkdir()
+        (exec_dir / "attachments" / "sub.png").write_bytes(b"sub-png")
 
         exported = asyncio.run(export_session("test-workspace", store.session_id, ws_dir=ws_dir))
-        assert exported["format"] == "cili-session"
-        assert exported["name"] == "导出会话"
-        assert [m["role"] for m in exported["messages"]] == ["user", "assistant", "system"]
+        assert exported.media_type == "application/zip"
+        assert "attachment" in exported.headers["content-disposition"]
+        names = self._zip_names(exported)
+        assert {"messages.jsonl", "meta.json", "state.json", "checkpoints.jsonl"} <= names
+        assert "attachments/a.png" in names
+        assert "tool-results/call_1.txt" in names
+        assert "exec_abc12345/meta.json" in names
+        assert "exec_abc12345/state.json" in names
+        assert "exec_abc12345/messages.jsonl" in names
+        assert "exec_abc12345/attachments/sub.png" in names
 
-        imported = asyncio.run(import_session("test-workspace", exported, ws_dir=ws_dir))
+        imported = asyncio.run(import_session(
+            "test-workspace",
+            self._multipart_request("导出会话.zip", exported.body),
+            ws_dir=ws_dir,
+        ))
         assert imported["session_id"] != store.session_id
         assert imported["name"] == "导出会话"
         loaded = SessionStore.load_session(imported["session_id"], sessions_dir)
         assert loaded is not None
+        assert loaded.name == "导出会话"
         assert [m["role"] for m in loaded.messages] == ["user", "assistant", "system"]
+        new_dir = loaded.session_dir
+        assert (new_dir / "attachments" / "a.png").read_bytes() == b"png-bytes"
+        assert (new_dir / "tool-results" / "call_1.txt").read_text(encoding="utf-8") == "大输出"
+        assert (new_dir / "exec_abc12345" / "attachments" / "sub.png").is_file()
+        new_state = json_mod.loads((new_dir / "state.json").read_text(encoding="utf-8"))
+        assert new_state["session_id"] == imported["session_id"]
+        new_meta = json_mod.loads((new_dir / "meta.json").read_text(encoding="utf-8"))
+        assert new_meta["session_id"] == imported["session_id"]
+        assert new_meta["metadata"]["channel"] == "web"
+        assert new_meta["metadata"]["owner_node_id"]
+
+    def test_export_redacts_workflow_secrets_in_zip_copy(self, test_workspace, monkeypatch):
+        """导出 zip 内的敏感值副本脱敏，源会话文件不被修改。"""
+        import asyncio
+
+        from core.config import get_workspace_data_dir
+        from core.session.session import SessionStore
+        from core.workflows.model import SECRET_MASK
+        from web import routes_session_admin as routes_workspace
+        from web.routes_session_admin import export_session
+
+        ws_dir = get_workspace_data_dir("test-workspace")
+        sessions_dir = ws_dir / "sessions"
+        store = SessionStore.create_new_session(
+            sessions_dir, "敏感会话",
+            metadata={"workflow": {"workflow_id": "wf1"}},
+        )
+        store.add_message("user", "口令是 S3CRET-VALUE", flush=True)
+        store.save(force=True)
+        monkeypatch.setattr(
+            routes_workspace, "_workflow_secret_values",
+            lambda ws, wf: ["S3CRET-VALUE"] if wf == "wf1" else [],
+        )
+
+        exported = asyncio.run(export_session("test-workspace", store.session_id, ws_dir=ws_dir))
+        import io
+        import zipfile
+
+        with zipfile.ZipFile(io.BytesIO(exported.body)) as zf:
+            messages = zf.read("messages.jsonl").decode("utf-8")
+        assert "S3CRET-VALUE" not in messages
+        assert SECRET_MASK in messages
+        # 源文件未被改动
+        raw = (store.session_dir / "messages.jsonl").read_text(encoding="utf-8")
+        assert "S3CRET-VALUE" in raw
 
     def test_import_rejects_bad_payload(self, test_workspace):
+        """旧 JSON 兼容入口仍校验 role/content。"""
+        import asyncio
+
+        from fastapi import HTTPException
+
+        from core.config import get_workspace_data_dir
+        from web.routes_session_admin import import_session
+
+        ws_dir = get_workspace_data_dir("test-workspace")
+        body = json.dumps({"messages": [{"role": "tool", "content": "x"}]}).encode("utf-8")
+        with pytest.raises(HTTPException) as exc_info:
+            asyncio.run(import_session(
+                "test-workspace",
+                self._make_request(body, "application/json"),
+                ws_dir=ws_dir,
+            ))
+        assert exc_info.value.status_code == 400
+
+    def test_import_legacy_json_route_still_works(self, test_workspace):
+        import asyncio
+
+        from core.config import get_workspace_data_dir
+        from core.session.session import SessionStore
+        from web.routes_session_admin import import_session
+
+        ws_dir = get_workspace_data_dir("test-workspace")
+        sessions_dir = ws_dir / "sessions"
+        payload = {
+            "name": "旧 JSON 会话",
+            "messages": [
+                {"role": "user", "content": "问"},
+                {"role": "assistant", "content": "答"},
+            ],
+        }
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        imported = asyncio.run(import_session(
+            "test-workspace",
+            self._make_request(body, "application/json"),
+            ws_dir=ws_dir,
+        ))
+        loaded = SessionStore.load_session(imported["session_id"], sessions_dir)
+        assert loaded is not None
+        assert loaded.name == "旧 JSON 会话"
+        assert [m["content"] for m in loaded.messages] == ["问", "答"]
+
+    def test_import_zip_rejects_path_traversal(self, test_workspace):
+        import asyncio
+
+        from fastapi import HTTPException
+
+        from core.config import get_workspace_data_dir
+        from web.routes_session_admin import import_session
+
+        ws_dir = get_workspace_data_dir("test-workspace")
+        bad = self._zip_bytes({
+            "messages.jsonl": b"",
+            "../evil.txt": b"evil",
+        })
+        with pytest.raises(HTTPException) as exc_info:
+            asyncio.run(import_session(
+                "test-workspace",
+                self._multipart_request("bad.zip", bad),
+                ws_dir=ws_dir,
+            ))
+        assert exc_info.value.status_code == 400
+        assert not (ws_dir / "evil.txt").exists()
+
+    def test_import_zip_rejects_unknown_dir_and_missing_files(self, test_workspace):
         import asyncio
 
         from fastapi import HTTPException
@@ -488,9 +679,225 @@ class TestSessionExportImport:
         with pytest.raises(HTTPException) as exc_info:
             asyncio.run(import_session(
                 "test-workspace",
-                {"messages": [{"role": "tool", "content": "x"}]},
-                ws_dir=ws_dir))
+                self._multipart_request("bad.zip", self._zip_bytes({
+                    "messages.jsonl": b"", "evil/x.txt": b"x",
+                })),
+                ws_dir=ws_dir,
+            ))
         assert exc_info.value.status_code == 400
+        with pytest.raises(HTTPException) as exc_info:
+            asyncio.run(import_session(
+                "test-workspace",
+                self._multipart_request("bad.zip", self._zip_bytes({
+                    "attachments/a.png": b"x",
+                })),
+                ws_dir=ws_dir,
+            ))
+        assert exc_info.value.status_code == 400
+
+    def test_import_zip_rebuilds_identity(self, test_workspace):
+        """归档里的旧 session_id 不生效：meta/state 重建为新会话身份。"""
+        import asyncio
+
+        from core.config import get_workspace_data_dir
+        from core.session.session import SessionStore
+        from web.routes_session_admin import import_session
+
+        ws_dir = get_workspace_data_dir("test-workspace")
+        sessions_dir = ws_dir / "sessions"
+        old_id = "deadbeef"
+        meta = {
+            "session_id": old_id,
+            "name": "归档会话",
+            "format_version": 1,
+            "metadata": {
+                "created_at": "2026-01-01 00:00:00",
+                "owner_node_id": "other-node",
+                "channel": "qq",
+            },
+        }
+        state = {
+            "version": 1,
+            "session_id": old_id,
+            "updated_at": "2026-01-01 00:00:00",
+            "preview": "hi",
+            "message_count": 1,
+            "last_message_id": "m1",
+            "agent_count": 0,
+            "usage": {},
+            "context": {"epoch": 0, "usage": None, "invalidated_ids": [],
+                        "pruned_images": {"demoted_until": None}},
+            "turn_user_intent": {},
+            "time_context": {},
+            "model_ref": "",
+            "exec": {},
+        }
+        line = json.dumps({
+            "seq": 0, "id": "m1", "role": "user", "content": "hi",
+            "created_at": "2026-01-01 00:00:00",
+        }, ensure_ascii=False)
+        archive = self._zip_bytes({
+            "meta.json": json.dumps(meta, ensure_ascii=False).encode("utf-8"),
+            "state.json": json.dumps(state, ensure_ascii=False).encode("utf-8"),
+            "messages.jsonl": (line + "\n").encode("utf-8"),
+            "checkpoints.jsonl": b"",
+            "baseline.jsonl": b"",
+        })
+        imported = asyncio.run(import_session(
+            "test-workspace",
+            self._multipart_request("归档.zip", archive),
+            ws_dir=ws_dir,
+        ))
+        assert imported["session_id"] != old_id
+        loaded = SessionStore.load_session(imported["session_id"], sessions_dir)
+        assert loaded is not None
+        assert [m["content"] for m in loaded.messages] == ["hi"]
+        meta_after = json.loads((loaded.session_dir / "meta.json").read_text(encoding="utf-8"))
+        state_after = json.loads((loaded.session_dir / "state.json").read_text(encoding="utf-8"))
+        assert meta_after["session_id"] == imported["session_id"]
+        assert meta_after["metadata"]["channel"] == "web"
+        assert meta_after["metadata"]["owner_node_id"] != "other-node"
+        assert state_after["session_id"] == imported["session_id"]
+        assert state_after["last_message_id"] == "m1"
+
+    def test_import_legacy_zip_rewrites_image_refs_to_new_session(self, test_workspace):
+        """旧格式 zip 导入：image_refs 旧 cache/会话路径重写为新会话附件路径。"""
+        import asyncio
+
+        from core.config import get_workspace_data_dir
+        from core.session.session import SessionStore
+        from web.routes_session_admin import import_session
+
+        ws_dir = get_workspace_data_dir("test-workspace")
+        sessions_dir = ws_dir / "sessions"
+        old_id = "oldlegacy"
+        meta = {"session_id": old_id, "name": "旧格式归档",
+                "metadata": {"created_at": "2026-01-01 00:00:00"}}
+        old_index = {
+            "session_id": old_id,
+            "next_seq": 2,
+            "commits": [
+                {"seq": 0, "msg_meta": {"id": "m0"}, "blocks": {}},
+                {"seq": 1, "msg_meta": {"id": "m1"}, "blocks": {
+                    "toolu_old": {
+                        "tool_name": "read", "output_path": "toolu_old.json",
+                        "image_refs": [{
+                            "path": f".cili/cache/tool_output/{old_id}/attachments/"
+                                    "toolu_old-0.png",
+                            "media_type": "image/png",
+                        }],
+                    },
+                }},
+            ],
+        }
+        exec_index = {
+            "session_id": "exec_abc12345",
+            "next_seq": 1,
+            "commits": [{
+                "seq": 0, "msg_meta": {"id": "e0"}, "blocks": {
+                    "toolu_exec": {
+                        "tool_name": "read",
+                        "image_refs": [{
+                            "path": ".cili/cache/tool_output/exec_abc12345/"
+                                    "attachments/toolu_exec-0.png",
+                            "media_type": "image/png",
+                        }],
+                    },
+                },
+            }],
+        }
+        lines = "\n".join([
+            json.dumps({"seq": 0, "id": "m0", "role": "user", "content": "看",
+                        "created_at": "2026-01-01 00:00:00"}, ensure_ascii=False),
+            json.dumps({"seq": 1, "id": "m1", "role": "user", "content": [{
+                "type": "tool_result", "tool_use_id": "toolu_old", "content": None,
+            }], "created_at": "2026-01-01 00:00:01"}, ensure_ascii=False),
+        ]) + "\n"
+        archive = self._zip_bytes({
+            "meta.json": json.dumps(meta, ensure_ascii=False).encode("utf-8"),
+            "index.json": json.dumps(old_index, ensure_ascii=False).encode("utf-8"),
+            "messages.jsonl": lines.encode("utf-8"),
+            "attachments/toolu_old-0.png": b"old-png",
+            "exec_abc12345/index.json": json.dumps(
+                exec_index, ensure_ascii=False).encode("utf-8"),
+            "exec_abc12345/attachments/toolu_exec-0.png": b"exec-png",
+        })
+        imported = asyncio.run(import_session(
+            "test-workspace",
+            self._multipart_request("旧格式.zip", archive),
+            ws_dir=ws_dir,
+        ))
+        new_id = imported["session_id"]
+        new_dir = sessions_dir / new_id
+        workspace_root = ws_dir.parent
+        expected_root = (new_dir / "attachments" / "toolu_old-0.png").relative_to(
+            workspace_root).as_posix()
+        expected_exec = (
+            new_dir / "exec_abc12345" / "attachments" / "toolu_exec-0.png"
+        ).relative_to(workspace_root).as_posix()
+
+        index_after = json.loads((new_dir / "index.json").read_text(encoding="utf-8"))
+        root_ref = index_after["commits"][1]["blocks"]["toolu_old"]["image_refs"][0]
+        assert root_ref["path"] == expected_root
+        assert (workspace_root / root_ref["path"]).is_file()
+        exec_after = json.loads(
+            (new_dir / "exec_abc12345" / "index.json").read_text(encoding="utf-8"))
+        exec_ref = exec_after["commits"][0]["blocks"]["toolu_exec"]["image_refs"][0]
+        assert exec_ref["path"] == expected_exec
+        assert (workspace_root / exec_ref["path"]).is_file()
+        loaded = SessionStore.load_session(new_id, sessions_dir)
+        assert loaded is not None and loaded._new_format is False
+        loaded_ref = loaded.messages[-1]["content"][0]["_meta"]["image_refs"][0]
+        assert loaded_ref["path"] == expected_root
+
+    def test_import_malformed_multipart_returns_400(self, test_workspace):
+        import asyncio
+
+        from fastapi import HTTPException
+
+        from core.config import get_workspace_data_dir
+        from web.routes_session_admin import import_session
+
+        ws_dir = get_workspace_data_dir("test-workspace")
+        req = self._make_request(b"not-a-form", "multipart/form-data")
+        with pytest.raises(HTTPException) as exc_info:
+            asyncio.run(import_session("test-workspace", req, ws_dir=ws_dir))
+        assert exc_info.value.status_code == 400
+
+    def test_export_redacts_non_utf8_text_files(self, test_workspace, monkeypatch):
+        import asyncio
+        import io
+        import zipfile
+
+        from core.config import get_workspace_data_dir
+        from core.session.session import SessionStore
+        from core.workflows.model import SECRET_MASK
+        from web import routes_session_admin as routes_workspace
+        from web.routes_session_admin import export_session
+
+        ws_dir = get_workspace_data_dir("test-workspace")
+        sessions_dir = ws_dir / "sessions"
+        store = SessionStore.create_new_session(
+            sessions_dir, "编码会话",
+            metadata={"workflow": {"workflow_id": "wf1"}},
+        )
+        store.add_message("user", "hi", flush=True)
+        store.save(force=True)
+        (store.session_dir / "gbk.txt").write_bytes("口令 S3CRET-VALUE".encode("gbk"))
+        (store.session_dir / "utf16.txt").write_bytes(
+            "口令 S3CRET-VALUE".encode("utf-16"))
+        monkeypatch.setattr(
+            routes_workspace, "_workflow_secret_values",
+            lambda ws, wf: ["S3CRET-VALUE"] if wf == "wf1" else [],
+        )
+        exported = asyncio.run(export_session(
+            "test-workspace", store.session_id, ws_dir=ws_dir))
+        with zipfile.ZipFile(io.BytesIO(exported.body)) as zf:
+            gbk_text = zf.read("gbk.txt").decode("utf-8")
+            utf16_text = zf.read("utf16.txt").decode("utf-8")
+        for text in (gbk_text, utf16_text):
+            assert SECRET_MASK in text
+            assert "S3CRET-VALUE" not in text
 
 
 class TestGetSessionTodos:

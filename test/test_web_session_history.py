@@ -37,9 +37,9 @@ def _messages(output_path: str = "", content=None,
 
 def _write_cache_output(path: Path, tool_use_id: str) -> Path:
     """把工具输出写进新布局（cache/tool_output/{session}/）。"""
-    from core.ws.workspace_layout import tool_output_dir
+    from core.ws.workspace_layout import legacy_tool_output_dir
 
-    out_dir = tool_output_dir("test", SID)
+    out_dir = legacy_tool_output_dir("test", SID)
     out_dir.mkdir(parents=True, exist_ok=True)
     target = out_dir / f"{tool_use_id}.json"
     target.write_text(json.dumps({
@@ -133,6 +133,84 @@ def test_live_runner_view_filters_and_sanitizes():
     # 深拷贝：回填不会改到 live 消息
     view[2]["content"][0]["_meta"]["injected"] = True
     assert "injected" not in source[4]["content"][0]["_meta"]
+
+
+def test_live_new_format_merges_disk_full_history(tmp_path):
+    """新格式内存 messages 是压缩后的模型视图：UI 以磁盘全量为底并合并未落盘尾部。"""
+    from core.session.session import SessionStore
+    from web.session_history import _ui_history_from_runner
+
+    sessions_dir = tmp_path / ".cili" / "sessions"
+    store = SessionStore.create_new_session(sessions_dir, "live-merge")
+    store.add_message("user", "m1")
+    store.add_message("assistant", "m2")
+    store.save(force=True)
+    id1 = store.messages[0]["_meta"]["id"]
+    id2 = store.messages[1]["_meta"]["id"]
+
+    # 模拟 L2 压缩后内存只剩最后一条 + 一条尚未落盘的新消息
+    kept = dict(store.messages[-1])
+    kept["content"] = "m2-live"
+    pending = {"role": "user", "content": "m3-pending", "_meta": {"id": "m3"}}
+    store.messages = [kept, pending]
+
+    view = _ui_history_from_runner(SimpleNamespace(session=store))
+
+    assert [m["content"] for m in view] == ["m1", "m2-live", "m3-pending"]
+    assert [m["_meta"]["id"] for m in view] == [id1, id2, "m3"]
+    # 深拷贝隔离：修改视图不改内存对象
+    view[1]["content"] = "changed"
+    assert kept["content"] == "m2-live"
+
+
+def test_full_content_truncated_images_reads_external_text(tmp_path):
+    """执行详情 full_content=True：含图截断结果也要拼回外置完整文本 + 图片块。"""
+    from web.session_history import _resolve_tool_results_for_session
+
+    session_dir = _session_dir(tmp_path)
+    tool_dir = session_dir / "tool-results"
+    tool_dir.mkdir()
+    full_text = "完整文本" * 2000
+    (tool_dir / "tu_img.txt").write_text(full_text, encoding="utf-8")
+    messages = [{
+        "role": "user",
+        "content": [{
+            "type": "tool_result", "tool_use_id": "tu_img",
+            "content": [{
+                "type": "image",
+                "source": {"type": "path", "path": "attachments/a.png",
+                           "media_type": "image/png"},
+            }],
+            "_meta": {"tool_name": "read", "truncated": True,
+                      "file_size": len(full_text)},
+        }],
+    }]
+
+    _resolve_tool_results_for_session(messages, session_dir, full_content=True)
+
+    content = messages[0]["content"][0]["content"]
+    assert isinstance(content, list)
+    assert content[0] == {"type": "text", "text": full_text}
+    assert content[1]["type"] == "image"
+    assert content[1]["source"]["path"] == "attachments/a.png"
+    assert "已截断显示" not in content[0]["text"]
+    # 非 full_content 仍走截断提示
+    messages2 = [{
+        "role": "user",
+        "content": [{
+            "type": "tool_result", "tool_use_id": "tu_img",
+            "content": [{
+                "type": "image",
+                "source": {"type": "path", "path": "attachments/a.png"},
+            }],
+            "_meta": {"tool_name": "read", "truncated": True,
+                      "file_size": len(full_text)},
+        }],
+    }]
+    _resolve_tool_results_for_session(messages2, session_dir, full_content=False)
+    text = messages2[0]["content"][0]["content"][0]["text"]
+    assert "已截断显示" in text
+    assert len(text) < len(full_text)
 
 
 def test_multimodal_result_text_plain_json_passthrough():
@@ -230,3 +308,213 @@ def test_get_session_disk_view_has_no_inline_base64(tmp_path, monkeypatch):
     payload = json.dumps(result["messages"], ensure_ascii=False)
     assert "DDDD" not in payload
     assert result["messages"][0]["content"][0]["_meta"]["path"] == "uploads/a.jpg"
+
+
+# ─── 新格式：tool-results 按 id 推导 / path 图片块 / 回复 JSON 叠加 ───
+
+
+def test_new_format_external_text_resolves_by_tool_id(tmp_path):
+    """新格式 content=None 的纯文本结果按 tool_use_id 推导 tool-results/{id}.txt。"""
+    session_dir = _session_dir(tmp_path)
+    (session_dir / "tool-results").mkdir(parents=True)
+    (session_dir / "tool-results" / "call_new_1.txt").write_text("完整输出内容", encoding="utf-8")
+    messages = _messages(output_path="", content=None, tool_use_id="call_new_1")
+
+    _resolve_tool_results_for_session(messages, session_dir, "test")
+
+    block = messages[1]["content"][0]
+    assert block["content"] == "完整输出内容"
+    assert "output_path" not in block["_meta"]
+
+
+def test_new_format_truncated_result_guide_uses_tool_results_path(tmp_path):
+    """新格式截断结果：指南里的文件路径应指向 tool-results/ 内相对路径。"""
+    session_dir = _session_dir(tmp_path)
+    (session_dir / "tool-results").mkdir(parents=True)
+    text = "HEAD-" + "x" * 30_000 + "-TAIL"
+    path = session_dir / "tool-results" / "call_trunc_1.txt"
+    path.write_text(text, encoding="utf-8")
+    messages = _messages(output_path="", content=None, tool_use_id="call_trunc_1")
+    messages[1]["content"][0]["_meta"].update({
+        "truncated": True, "file_size": len(text),
+    })
+
+    _resolve_tool_results_for_session(messages, session_dir, "test")
+
+    content = messages[1]["content"][0]["content"]
+    assert "tokens truncated" in content
+    assert "tool-results/call_trunc_1.txt" in content
+    assert "完整输出保存在文件: 。" not in content
+
+
+def test_new_format_arbitrary_tool_id_derives_safe_filename(tmp_path):
+    session_dir = _session_dir(tmp_path)
+    from core.session.session_format import safe_filename
+
+    tool_id = "call:with:colon"
+    (session_dir / "tool-results").mkdir(parents=True)
+    (session_dir / "tool-results" / f"{safe_filename(tool_id)}.txt").write_text(
+        "任意 id 输出", encoding="utf-8")
+    messages = _messages(output_path="", content=None, tool_use_id=tool_id)
+
+    _resolve_tool_results_for_session(messages, session_dir, "test")
+
+    assert messages[1]["content"][0]["content"] == "任意 id 输出"
+
+
+def test_new_format_path_image_block_expands_and_derives_image_refs(tmp_path):
+    """新 path 图片块按 session_dir 展开为工作区相对路径，并派生 UI image_refs。"""
+    from core.media.image_pipeline import build_history_view
+    from web.session_history import session_path_resolver
+
+    workspace = tmp_path / "ws"
+    session_dir = workspace / ".cili" / "sessions" / "s1"
+    session_dir.mkdir(parents=True)
+    messages = [{"role": "user", "content": [{
+        "type": "tool_result", "tool_use_id": "t1",
+        "content": [
+            {"type": "text", "text": "[Image: x]"},
+            {"type": "image", "source": {
+                "type": "path", "path": "attachments/t1-0.png",
+                "media_type": "image/png",
+            }, "width": 8, "height": 8},
+        ],
+        "_meta": {"tool_name": "read"},
+    }]}]
+
+    view = build_history_view(
+        messages, path_resolver=session_path_resolver(session_dir, workspace))
+    _resolve_tool_results_for_session(view, session_dir, "test")
+
+    block = view[0]["content"][0]
+    expected = ".cili/sessions/s1/attachments/t1-0.png"
+    img = block["content"][1]
+    assert img["type"] == "image"
+    assert img["_meta"]["path"] == expected
+    assert img["source"]["type"] == "path" and "data" not in img["source"]
+    assert block["_meta"]["image_refs"] == [{
+        "path": expected, "media_type": "image/png",
+    }]
+    assert "base64" not in json.dumps(view, ensure_ascii=False)
+
+
+def test_old_meta_path_not_expanded_as_session_relative(tmp_path):
+    """旧格式 _meta.path 是工作区相对路径，不能被 path_resolver 二次展开。"""
+    from core.media.image_pipeline import build_history_view
+    from web.session_history import session_path_resolver
+
+    workspace = tmp_path / "ws"
+    session_dir = workspace / ".cili" / "sessions" / "s1"
+    session_dir.mkdir(parents=True)
+    messages = [{"role": "user", "content": [{
+        "type": "image",
+        "source": {"type": "base64", "media_type": "image/png", "data": "AAAA"},
+        "_meta": {"path": "uploads/a.png", "media_type": "image/png"},
+    }]}]
+
+    view = build_history_view(
+        messages, path_resolver=session_path_resolver(session_dir, workspace))
+
+    img = view[0]["content"][0]
+    assert img["_meta"]["path"] == "uploads/a.png"
+    assert "AAAA" not in json.dumps(view, ensure_ascii=False)
+
+
+def test_live_runner_view_expands_new_path_images(tmp_path):
+    from web.session_history import _ui_history_from_runner
+
+    workspace = tmp_path / "ws"
+    session_dir = workspace / ".cili" / "sessions" / "s1"
+    session_dir.mkdir(parents=True)
+    source = [
+        {"role": "user", "content": "你好", "_meta": {"id": "m1"}},
+        {"role": "user", "content": [{
+            "type": "tool_result", "tool_use_id": "t1",
+            "content": [{
+                "type": "image",
+                "source": {"type": "path", "path": "attachments/t1-0.png",
+                           "media_type": "image/png"},
+            }],
+            "_meta": {"tool_name": "read"},
+        }], "_meta": {"id": "m2"}},
+    ]
+    runner = SimpleNamespace(
+        session=SimpleNamespace(messages=source, session_dir=session_dir))
+
+    view = _ui_history_from_runner(runner, workspace_dir=workspace)
+
+    img = view[1]["content"][0]["content"][0]
+    assert img["_meta"]["path"] == ".cili/sessions/s1/attachments/t1-0.png"
+    # 深拷贝：live 消息不被改写
+    assert "path" not in source[1]["content"][0]["content"][0].get("_meta", {})
+
+
+def test_resolve_applies_reply_json_overlay(tmp_path):
+    """直接拿未叠加的占位消息渲染时，也读回复 JSON 回填答案与 answered 标记。"""
+    from core.session.session_format import write_reply_json
+
+    session_dir = _session_dir(tmp_path)
+    messages = [
+        {"role": "assistant", "content": [{
+            "type": "tool_use", "id": "ask_1", "name": "ask_user",
+            "input": {"questions": [{"question": "q"}]},
+        }]},
+        {"role": "user", "content": [{
+            "type": "tool_result", "tool_use_id": "ask_1", "content": None,
+            "_meta": {"ask_user_completed": False, "tool_name": "ask_user"},
+        }]},
+    ]
+    write_reply_json(session_dir, "ask_1", kind="question", outcome="answered",
+                     text="答案文本")
+
+    _resolve_tool_results_for_session(messages, session_dir, "test")
+
+    block = messages[1]["content"][0]
+    assert block["content"] == "答案文本"
+    assert block["_meta"]["ask_user_completed"] is True
+    assert block["_meta"]["outcome"] == "answered"
+    assert messages[0]["content"][0]["_meta"]["answered"] is True
+    assert messages[0]["content"][0]["_meta"]["answered_outcome"] == "answered"
+
+
+def test_get_session_new_format_expands_path_images(tmp_path, monkeypatch):
+    """get_session 磁盘视图：新格式 path 图片展开、派生 image_refs、不下发 base64。"""
+    import asyncio
+
+    from core.session.session import SessionStore
+    from web import routes_session_admin as routes_workspace
+
+    workspace = tmp_path / "ws"
+    ws_dir = workspace / ".cili"
+    sessions_dir = ws_dir / "sessions"
+    store = SessionStore.create_new_session(sessions_dir, "新格式会话")
+    store.add_message("user", "看图", flush=True)
+    store.add_message("assistant", [{
+        "type": "tool_use", "id": "t1", "name": "read",
+        "input": {"file_path": "x.png"},
+    }], flush=True)
+    store.add_message("user", [{
+        "type": "tool_result", "tool_use_id": "t1",
+        "content": [
+            {"type": "text", "text": "[Image: x.png (image/png)]"},
+            {"type": "image", "source": {
+                "type": "path", "path": "attachments/t1-0.png",
+                "media_type": "image/png",
+            }, "width": 8, "height": 8},
+        ],
+        "_meta": {"tool_name": "read"},
+    }], flush=True)
+    store.save(force=True)
+    (store.session_dir / "attachments").mkdir(exist_ok=True)
+    (store.session_dir / "attachments" / "t1-0.png").write_bytes(b"png")
+    monkeypatch.setattr(routes_workspace, "registry", SimpleNamespace(get=lambda key: None))
+
+    result = asyncio.run(
+        routes_workspace.get_session("ws-uuid", store.session_id, None, 0, ws_dir=ws_dir)
+    )
+
+    block = result["messages"][2]["content"][0]
+    expected = f".cili/sessions/{store.session_id}/attachments/t1-0.png"
+    assert block["content"][1]["_meta"]["path"] == expected
+    assert block["_meta"]["image_refs"][0]["path"] == expected
+    assert "base64" not in json.dumps(result["messages"], ensure_ascii=False)

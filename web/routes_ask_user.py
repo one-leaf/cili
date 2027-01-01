@@ -136,6 +136,11 @@ async def answer_ask_user(workspace_uuid: str, session_id: str, request: AnswerA
                 status_code=409,
                 detail={"code": "expired", "message": "该审批已超时，已按拒绝处理"},
             )
+        if outcome == "failed":
+            raise HTTPException(
+                status_code=500,
+                detail={"code": "settle_failed", "message": "保存回复失败，请重试"},
+            )
 
         # 复用 core 的回合执行（resume / aborted 分流 + 异常落盘）；resume 若真正
         # 完成（没有新的待答卡片）由 execute_turn 负责跑收尾钩子。

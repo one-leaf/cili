@@ -15,10 +15,11 @@ from core.runtime.providers import tool_result_images as tool_output
 from core.tools.result import ToolResult
 
 
-def _runner(tmp_path, **images_cfg):
+def _runner(tmp_path, *, with_session_dir=True, **images_cfg):
     return SimpleNamespace(
         config=SimpleNamespace(images=SimpleNamespace(**images_cfg)),
         cwd=str(tmp_path),
+        session_dir=str(tmp_path) if with_session_dir else None,
     )
 
 
@@ -87,8 +88,13 @@ def test_kept_images_produce_refs(tmp_path):
         runner, result, output_dir=tmp_path, tool_use_id="t1",
     )
     assert len(refs) == 1
-    assert "path" in refs[0]
     assert refs[0]["index"] == 0
+    assert refs[0]["rel_path"] == "attachments/t1-0.png"
+    assert (tmp_path / "attachments" / "t1-0.png").exists()
+    image = result.blocks[1]
+    assert isinstance(image, ImageBlock)
+    assert image.path == "attachments/t1-0.png"
+    assert image.data == ""
 
 
 def test_per_result_limit_omits_extras(tmp_path):
@@ -134,13 +140,12 @@ def test_retired_carrier_allows_reattach(tmp_path):
     tool_output.process_result_images(
         runner, first, output_dir=tmp_path, tool_use_id="t1",
     )
-    # 模拟预算把 t1 退役
-    runner._retired_image_carriers = {"t1"}
-
+    # 模拟水位把 t1 降级（执行器传 is_carrier_demoted 回调）
     second = ToolResult("b")
     second.blocks.append(_image_block(png))
     refs = tool_output.process_result_images(
         runner, second, output_dir=tmp_path, tool_use_id="t2",
+        is_carrier_demoted=lambda cid: cid == "t1",
     )
     assert len(refs) == 1
 
@@ -158,14 +163,14 @@ def test_dedupe_disabled_keeps_both(tmp_path):
         assert len(refs) == 1
 
 
-def test_no_output_dir_skips_sidecar(tmp_path):
-    runner = _runner(tmp_path)
+def test_no_session_dir_skips_sidecar(tmp_path):
+    runner = _runner(tmp_path, with_session_dir=False)
     result = ToolResult("ok")
     result.blocks.append(_image_block(_png_bytes()))
     refs = tool_output.process_result_images(
         runner, result, output_dir=None, tool_use_id="t1",
     )
-    assert refs == []   # 没有目录就没有 ref
+    assert refs == []   # 没有会话目录就不写 sidecar，也没有 ref
     assert any(isinstance(b, ImageBlock) for b in result.blocks)
 
 

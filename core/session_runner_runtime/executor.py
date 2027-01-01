@@ -19,6 +19,7 @@ import os
 import re
 import threading
 import time
+from pathlib import Path
 from typing import Any
 
 from core.compression import (
@@ -34,6 +35,7 @@ from core.context_budget import (
     approx_messages_tokens,
     compute_budget,
     find_usage_anchor,
+    match_server_usage,
     measure_context,
 )
 from core.kernel import RequestSpec
@@ -47,11 +49,15 @@ from core.llm import (
     classify_llm_error,
 )
 from core.llm.types import ImageBlock
+from core.media.image_budget import (
+    collect_image_carriers,
+    demoted_carrier_ids,
+    set_image_watermark,
+)
 from core.media.image_pipeline import (
     collect_current_turn_image_keys,
     collect_image_keys,
     collect_inline_image_entries,
-    image_ref_text,
     project_images_for_request,
 )
 from core.media.text_extract import real_user_text
@@ -64,9 +70,9 @@ from core.runtime.providers import (
 )
 from core.session import baseline
 from core.session.session import INTERNAL_META_FIELDS as INTERNAL_META
-from core.session.session import USER_TEXT_SKIP_META, generate_short_id
+from core.session.session import USER_TEXT_SKIP_META
 from core.time_utils import now_str
-from core.tool_limits import LARGE_OUTPUT_EXTERNALIZE_BYTES
+from core.tool_limits import LARGE_OUTPUT_EXTERNALIZE_CHARS
 from core.tools.base import Tool
 from core.tools.permission import META_KEY as PERMISSION_META_KEY
 from core.tools.result import Await, ToolResult
@@ -108,7 +114,7 @@ SUBAGENT_WRAPUP_RATIO = 0.90
 COMPACT_KEEP_MAX_TOKENS = 32000
 # L1 图片压缩应急降级请求体阈值：仅 full 模式生效（current_turn 由请求级图片预算负责）
 MAX_REQUEST_BODY_EMERGENCY_BYTES = 10_000_000
-_LARGE_OUTPUT_THRESHOLD = LARGE_OUTPUT_EXTERNALIZE_BYTES
+_LARGE_OUTPUT_THRESHOLD = LARGE_OUTPUT_EXTERNALIZE_CHARS
 
 
 class ContextBlockedError(RuntimeError):
@@ -288,6 +294,17 @@ class TurnExecutor:
             return {}
         return prefix
 
+    def _demoted_carrier_ids(self) -> set[str]:
+        """当前水位前缀内被降级的图片载体 id 集合。"""
+        return demoted_carrier_ids(self.runner)
+
+    def _set_image_watermark(self, carrier_id: str | None) -> None:
+        """推进图片降级水位（新格式落 state.json.context.pruned_images）。"""
+        set_image_watermark(self.runner, carrier_id)
+
+    def _is_carrier_demoted(self, carrier_id: str) -> bool:
+        return bool(carrier_id) and carrier_id in self._demoted_carrier_ids()
+
     def _summary_image_state(self) -> dict:
         """摘要 fork 用的图片状态：同回合用实时状态，跨回合用上一请求快照。"""
         last_prefix = self._current_last_prefix()
@@ -297,8 +314,7 @@ class TurnExecutor:
             return state
         return {
             "turn_id": live_turn,
-            "demoted_paths": set(self.ctx.demoted_image_paths or set()),
-            "retired_ids": set(self.ctx.retired_image_carriers or set()),
+            "demoted_carriers": set(self._demoted_carrier_ids()),
         }
 
     def _resolved_messages(self) -> list[dict]:
@@ -319,33 +335,41 @@ class TurnExecutor:
     def _project_images(
         self, messages: list[dict], *, force_reference: bool = False,
         latch_budget: bool = False,
+        demoted_ids: set[str] | None = None,
     ) -> list[dict]:
         """图片投影 + 请求级预算（不剥 meta），与 _messages_to_api 同口径。"""
         mode = self._image_mode()
-        demoted = self.ctx.demoted_image_paths or set()
+        demoted = (
+            set(demoted_ids) if demoted_ids is not None
+            else self._demoted_carrier_ids()
+        )
         if mode == "current_turn" or force_reference or demoted:
             turn_id = self._effective_turn_id() if mode == "current_turn" else ""
             messages = project_images_for_request(
                 messages,
                 turn_id,
                 force_reference=force_reference,
-                demoted_paths=demoted,
+                demoted_ids=demoted,
             )
         if not force_reference:
-            messages = self._apply_image_budget(messages, latch=latch_budget)
+            messages = self._apply_image_budget(
+                messages, latch=latch_budget, demoted_ids=demoted,
+            )
         return messages
 
     def _project_resolved_messages(
         self, messages: list[dict], *, force_reference: bool = False,
         latch_budget: bool = True,
+        demoted_ids: set[str] | None = None,
     ) -> list[dict]:
         """对已解析消息做图片投影、请求预算与 meta 剥离（不含磁盘读取）。
 
         ``latch_budget=False`` 用于 UI/估算等只读路径：预算照常计算，
-        但不把新退役的载体写入 runner 状态。
+        但不把新退役的载体写入 runner 状态/水位。
         """
         messages = self._project_images(
             messages, force_reference=force_reference, latch_budget=latch_budget,
+            demoted_ids=demoted_ids,
         )
         return self._strip_meta_from_messages(messages)
 
@@ -354,40 +378,56 @@ class TurnExecutor:
         messages: list[dict],
         *,
         latch: bool,
+        demoted_ids: set[str] | None = None,
         retired_ids: set[str] | None = None,
     ) -> list[dict]:
         """请求级图片预算（委托 image_budget 提供者）。"""
         return image_budget.apply_budget(
-            self.runner, messages, latch=latch, retired_ids=retired_ids,
+            self.runner, messages, latch=latch,
+            demoted_ids=demoted_ids, retired_ids=retired_ids,
         )
 
     def _collect_current_turn_image_keys(self, messages: list[dict]) -> list[str]:
         """收集投影消息中属于当前回合、仍为图片的稳定 key，按出现顺序。"""
         return collect_current_turn_image_keys(messages, self._effective_turn_id())
 
+    def _inline_carrier_info(self) -> list[tuple[str, int, int]]:
+        """当前请求投影后仍内联的图片载体 [(carrier_id, 图片数, 字节数)]，旧→新。"""
+        resolved = copy.deepcopy(self._resolved_messages())
+        projected = self._project_images(
+            resolved, force_reference=False, latch_budget=False,
+        )
+        return [
+            (c.carrier_id, c.block_count, c.byte_size)
+            for c in collect_image_carriers(projected)
+            if c.carrier_id
+        ]
+
     def _demote_current_turn_images(self, max_body_size: int) -> int:
-        """把当前回合最旧图片降级为引用，直到请求体小于上限或全部降级。"""
+        """把当前回合最旧图片载体整体降级为引用，直到请求体小于上限或全部降级。"""
         if self._image_mode() != "current_turn":
             return 0
-        # 解析一次（含外部工具结果 IO），循环内只重复廉价的投影/估算
-        resolved = self._resolved_messages()
-        candidates = self._collect_current_turn_image_keys(resolved)
-        if not candidates:
+        entries = self._inline_carrier_info()
+        if not entries:
             return 0
-        demoted = self.ctx.demoted_image_paths
-        if demoted is None:
-            # 宿主（测试/极简运行器）未初始化该集合：经契约写回，后续调用得以共享
-            demoted = set()
-            self.ctx.demoted_image_paths = demoted
+        if max_body_size <= 0:
+            # 413 兜底：一次推进到最后一个内联载体
+            self._set_image_watermark(entries[-1][0])
+            return sum(c for _, c, _ in entries)
+        projected = self._project_resolved_messages(
+            self._resolved_messages(), latch_budget=False,
+        )
+        if self._estimate_request_body_size(projected) <= max_body_size:
+            return 0
         added = 0
-        for key in candidates:
-            if max_body_size > 0 and self._estimate_request_body_size(
-                self._project_resolved_messages(resolved, latch_budget=False)
-            ) <= max_body_size:
+        for cid, count, _size in entries:
+            self._set_image_watermark(cid)
+            added += count
+            projected = self._project_resolved_messages(
+                self._resolved_messages(), latch_budget=False,
+            )
+            if self._estimate_request_body_size(projected) <= max_body_size:
                 break
-            if key not in demoted:
-                demoted.add(key)
-                added += 1
         return added
 
     def _demote_all_current_turn_images(self) -> int:
@@ -408,10 +448,11 @@ class TurnExecutor:
         self, batch: int = 8, soft_limit: int | None = None,
         *, target: int | None = None, record: dict | None = None,
     ) -> int:
-        """按最早顺序把图片转引用，每批 ``batch`` 张，直到降到目标线或没有图片。
+        """按最早顺序把图片载体整组转引用（每批 ``batch`` 个载体），直到降到目标线。
 
         ``soft_limit`` 缺省取当前预算的 L1 线、``target`` 取 L1 滞回目标线；
         显式传 ``soft_limit`` 而不传 ``target`` 时以 ``soft_limit`` 为目标。
+        返回降级的图片张数。
         """
         if soft_limit is None:
             budget = self._context_budget(self.build_projected_messages(), record)
@@ -420,22 +461,17 @@ class TurnExecutor:
                 target = budget.l1_target
         elif target is None:
             target = soft_limit
-        demoted = self.ctx.demoted_image_paths
-        if not isinstance(demoted, set):
-            demoted = set()
-            self.ctx.demoted_image_paths = demoted
-
-        # 只解析/深拷贝一次；后续批次只是往 demoted 集合里加 key。
-        keys = [
-            key for key in self._collect_inline_image_keys()
-            if key and key not in demoted
-        ]
         added = 0
-        while keys:
-            for key in keys[:batch]:
-                demoted.add(key)
-                added += 1
-            del keys[:batch]
+        batch = max(1, int(batch or 1))
+        for _ in range(1000):
+            entries = self._inline_carrier_info()
+            if not entries:
+                break
+            chunk = entries[:batch]
+            if not chunk:
+                break
+            self._set_image_watermark(chunk[-1][0])
+            added += sum(c for _, c, _ in chunk)
             messages = self.build_projected_messages()
             if self._measure_context(messages, record) <= target:
                 break
@@ -445,15 +481,12 @@ class TurnExecutor:
 
     @staticmethod
     def _safe_output_filename(tool_use_id: str) -> str:
-        """Generate a safe output filename for a tool_use_id.
-
-        非法 ID（含路径分隔符/`..` 等）回退随机文件名，防止路径穿越。
-        """
+        """按 tool_use_id 生成确定性安全输出文件名（共用 safe_filename）。"""
         if not tool_use_id:
             return ""
-        if _SAFE_ID_PATTERN.match(tool_use_id):
-            return f"{tool_use_id}.txt"
-        return f"{generate_short_id()}.txt"
+        from core.session.session_format import safe_filename
+
+        return f"{safe_filename(tool_use_id)}.txt"
 
     def _get_tool_by_name(self, name: str) -> Tool | None:
         """Find tool by name."""
@@ -552,12 +585,12 @@ class TurnExecutor:
 
     def _prepare_tool_output(self, name: str, tool: Tool, tool_use_id: str):
         """准备输出文件与流式回调，返回 (output_filename, output_dir)。"""
-        # Setup output file path
-        # 净化 tool_use_id：不合法（含路径分隔符/`..` 等）则回退随机文件名，
-        # 防止恶意 ID 造成路径穿越；消息体里的 tool_use_id 保持原样以匹配 API。
+        # 净化 tool_use_id：不合法（含路径分隔符/`..` 等）用确定性哈希文件名，
+        # 防止路径穿越且仍可按 id 推导；消息体里的 tool_use_id 保持原样。
         output_filename = self._safe_output_filename(tool_use_id)
         output_file_path = ""
-        output_dir = self._tool_output_dir() if self.runner.session_dir else None
+        session_dir = self.ctx.session_dir or getattr(self.runner, "session_dir", None)
+        output_dir = self._tool_output_dir() if session_dir else None
         if output_dir and output_filename and not _tool_flag(tool, "placeholder_output"):
             output_file_path = str(output_dir / output_filename)
             # 仅流式工具（bash/pwsh）需要实例属性实时写 + 前端轮询文件；
@@ -647,87 +680,138 @@ class TurnExecutor:
             self.emit_tool_result(name, result.output, result.error, tool_use_id)
 
         # 图片归一化 / 重读去重 / 单批上限 / sidecar（委托 tool_result_images 提供者）
+        session_dir = self.ctx.session_dir or getattr(self.runner, "session_dir", None)
         return tool_result_images.process_result_images(
             self.runner, result, output_dir=output_dir, tool_use_id=tool_use_id,
+            session_dir=session_dir, is_carrier_demoted=self._is_carrier_demoted,
         )
+
+    @staticmethod
+    def _storage_image_block(block: ImageBlock) -> dict:
+        """ImageBlock → 持久化 path 图片块（无路径时退回 base64，仅无会话目录兜底）。"""
+        if block.path:
+            src: dict[str, Any] = {
+                "type": "path",
+                "path": block.path,
+                "media_type": block.mime_type,
+            }
+            out: dict[str, Any] = {"type": "image", "source": src}
+            if isinstance(block.width, int) and block.width > 0:
+                out["width"] = block.width
+            if isinstance(block.height, int) and block.height > 0:
+                out["height"] = block.height
+            return out
+        return {
+            "type": "image",
+            "source": {
+                "type": "base64",
+                "media_type": block.mime_type,
+                "data": block.data,
+            },
+        }
+
+    def _write_external_text(self, output_dir, output_filename: str, text: str) -> Path | None:
+        """把工具文本写入 ``tool-results/{safe}.txt``（已有非空文件则保留流式全文）。"""
+        if not output_dir or not output_filename:
+            return None
+        save_path = Path(output_dir) / output_filename
+        try:
+            output_dir.mkdir(parents=True, exist_ok=True)
+            if save_path.exists() and save_path.stat().st_size > 0:
+                return save_path
+            save_path.write_text(text, encoding="utf-8")
+            return save_path
+        except Exception as exc:  # noqa: BLE001 —— 外置写失败不影响工具结果
+            logger.warning("[工具输出] 写入外置文本失败: %s", exc)
+            return None
 
     def _build_tool_result_dict(
         self, name: str, tool: Tool, result: ToolResult, tool_use_id: str,
-        output_dir, output_filename: str, elapsed: float, image_refs,
+        output_dir, output_filename: str, elapsed: float, image_refs=None,
     ) -> dict:
-        """保存必需的外部输出并组装结果 dict（含 meta 与清理）。"""
-        # Build _meta with internal fields
-        file_size = len(result.output.encode('utf-8', errors='replace'))
-        truncated = file_size > _LARGE_OUTPUT_THRESHOLD
+        """组装 tool_result dict（含保存必需的外部文本与清理）。
 
-        is_multimodal = any(isinstance(block, ImageBlock) for block in result.blocks)
+        新格式：纯文本超 50,000 字符（或 shell 自截断 ``meta.truncated``）写
+        ``tool-results/{safe}.txt``，``content=None`` + ``_meta{truncated,file_size}``；
+        含图结果 content 为 text 块 + path 图片块（不写 output_path/image_refs），
+        文本部分超 50,000 字符时文本落 ``.txt``、content 只留 path 图片块 +
+        ``_meta{truncated:true}``。不写多模态 ``.json``。
+        """
+        text = result.output
+        result_meta = dict(result.meta or {})
+        has_images = any(isinstance(block, ImageBlock) for block in result.blocks)
+        text_truncated = len(text) > _LARGE_OUTPUT_THRESHOLD
 
-        # Only save external file when needed (streaming already saved, skip)
-        needs_external_file = truncated or is_multimodal
-        if (needs_external_file
-                and not _tool_flag(tool, "streams_output")
-                and not _tool_flag(tool, "placeholder_output")):
-            # 显式路径调用 save_output_to_file，避免并行时实例属性互覆
-            save_path = str(output_dir / output_filename) if output_dir else None
-            if save_path:
-                saved_path = tool.save_output_to_file(result, output_file=save_path)
-                # Update filename if changed to .json (multimodal)
-                if saved_path:
-                    output_filename = os.path.basename(saved_path)
-
-        meta = {
+        meta: dict[str, Any] = {
             "tool_name": name,
             # 前端结果卡显示耗时；历史重载后仍可用
             "duration_ms": int(elapsed * 1000),
         }
-        if needs_external_file:
-            meta["output_path"] = output_filename
-            meta["file_size"] = file_size
-            meta["truncated"] = truncated
-        # Add any extra meta from tool result
-        if result.meta:
-            meta.update(result.meta)
+
+        wrote_external = False
+        if has_images:
+            if text_truncated:
+                if self._write_external_text(output_dir, output_filename, text) is not None:
+                    wrote_external = True
+                meta["truncated"] = True
+            content_blocks: list[dict] = []
+            for block in result.blocks:
+                if isinstance(block, ImageBlock):
+                    content_blocks.append(self._storage_image_block(block))
+                elif isinstance(block, TextBlock):
+                    if text_truncated:
+                        continue
+                    content_blocks.append({"type": "text", "text": block.text})
+                elif hasattr(block, "to_dict"):
+                    content_blocks.append(block.to_dict())
+            inline_content: Any = content_blocks
+            needs_external_file = text_truncated
+        else:
+            truncated = text_truncated or bool(result_meta.get("truncated"))
+            if truncated:
+                save_path = self._write_external_text(output_dir, output_filename, text)
+                if save_path is not None:
+                    wrote_external = True
+                try:
+                    file_size = (
+                        save_path.stat().st_size if save_path is not None else
+                        len(text.encode("utf-8", errors="replace"))
+                    )
+                except OSError:
+                    file_size = len(text.encode("utf-8", errors="replace"))
+                meta["truncated"] = True
+                meta["file_size"] = file_size
+                inline_content = None
+                needs_external_file = True
+            else:
+                inline_content = text
+                needs_external_file = False
+
+        # 透传工具自有 meta（路径/尺寸等由本函数统一接管，不信任工具写入）
+        for key, value in result_meta.items():
+            if key in ("output_path", "image_refs", "file_size", "truncated"):
+                continue
+            meta[key] = value
         # 子代理/工作流结果由运行记录提供真实耗时；工具调用耗时不能覆盖卡片时长
-        if "exec_id" in meta and "duration_ms" not in (result.meta or {}):
+        if "exec_id" in meta and "duration_ms" not in result_meta:
             meta.pop("duration_ms", None)
 
-        # Build result dict (Anthropic format)
-        # 内联 content 仅适用于纯文本结果：多模态结果（含图片）必须留空，
-        # 由 _resolve_tool_results 从 .json 读回完整块列表 —— 否则带文本的图文结果
-        # 会因 content 非空被跳过，图片静默丢失
-        inline_content = result.output if not truncated and not is_multimodal else None
-        result_dict = {
+        result_dict: dict[str, Any] = {
             "type": "tool_result",
             "tool_use_id": tool_use_id,
             "content": inline_content,
             "is_error": result.error,
         }
-        result_dict.setdefault("_meta", {})["turn_id"] = self.ctx.current_turn_id
-        if image_refs:
-            result_dict["_meta"]["image_refs"] = image_refs
+        result_dict["_meta"] = {"turn_id": self.ctx.current_turn_id, **meta}
 
         # 占位工具（ask_user/审批）待答标记：专用键，落盘协议不变。
-        # 读取侧（approval_cards）在重启后靠它判定卡片是否待答，所以
-        # 内存里改用 conclusion 后，这里仍照写。
         if result.conclusion is not None:
-            result_dict.setdefault("_meta", {})["ask_user_completed"] = False
-            # 结论随 _meta 出派发层：循环读它判控制流；INTERNAL_META_FIELDS
-            # 保证它不会被下发给模型
+            result_dict["_meta"]["ask_user_completed"] = False
             result_dict["_meta"]["conclusion"] = result.conclusion
 
-        # Add _meta if it has content
-        if meta:
-            if "_meta" not in result_dict:
-                result_dict["_meta"] = {}
-            result_dict["_meta"].update(meta)
-
-        # Clean up orphaned external file: streaming tools (bash/pwsh) always
-        # create a .txt file for frontend polling, but when content is inlined
-        # (not truncated, not multimodal) the file becomes unnecessary.
-        # _resolve_tool_results skips blocks with inline content, so it never
-        # needs this file. Delete it now to avoid orphaned files on disk.
-        if not needs_external_file and output_dir and output_filename:
-            orphan_path = output_dir / output_filename
+        # 清理不再外置的流式空文件（bash/pwsh 实时流会先建文件）
+        if not needs_external_file and not wrote_external and output_dir and output_filename:
+            orphan_path = Path(output_dir) / output_filename
             try:
                 if orphan_path.exists():
                     orphan_path.unlink()
@@ -737,140 +821,262 @@ class TurnExecutor:
         return result_dict
 
     def _tool_output_dir(self):
-        """工具输出目录：优先 cache/tool_output/{session|exec}，旧工作区回退 session_dir。"""
-        session_dir = self.ctx.session_dir
-        workspace_uuid = self.ctx.workspace_uuid or ""
-        key = self.ctx.session_id
-        if workspace_uuid and key:
-            from core.ws.workspace_layout import tool_output_dir
-            path = tool_output_dir(workspace_uuid, key)
-            path.mkdir(parents=True, exist_ok=True)
-            return path
-        return session_dir
+        """工具输出目录：``{session_dir}/tool-results``（新写入统一位置）。"""
+        session_dir = self.ctx.session_dir or getattr(self.runner, "session_dir", None)
+        if not session_dir:
+            return None
+        path = Path(session_dir) / "tool-results"
+        path.mkdir(parents=True, exist_ok=True)
+        return path
+
+    def _workspace_dir(self) -> str:
+        return str(
+            getattr(self.runner, "cwd", "") or getattr(self.ctx, "cwd", "") or ""
+        )
+
+    def _resolve_nested_images(
+        self, nested: list, parent_meta: dict, session_dir, workspace_dir: str,
+    ) -> list:
+        """把嵌套 content 里的 path 图片块回填为 base64 图片块（只改副本）。"""
+        from core.session.session_format import (
+            expand_session_rel,
+            resolve_inside_session,
+        )
+
+        out: list = []
+        for sub in nested:
+            if not isinstance(sub, dict) or sub.get("type") != "image":
+                out.append(sub)
+                continue
+            source = sub.get("source") if isinstance(sub.get("source"), dict) else {}
+            rel = ""
+            if source.get("type") == "path" and source.get("path"):
+                rel = str(source.get("path") or "")
+            elif sub.get("path"):
+                rel = str(sub.get("path") or "")
+            if not rel or not session_dir:
+                out.append(sub)
+                continue
+            resolved = resolve_inside_session(session_dir, rel)
+            if resolved is None or not resolved.is_file():
+                out.append({"type": "text", "text": f"[image unavailable: {rel}]"})
+                continue
+            try:
+                raw = resolved.read_bytes()
+            except OSError:
+                out.append({"type": "text", "text": f"[image unavailable: {rel}]"})
+                continue
+            import base64
+
+            mime = str(
+                source.get("media_type") or sub.get("media_type")
+                or (sub.get("_meta") or {}).get("media_type") or "image/png"
+            )
+            expanded = expand_session_rel(
+                session_dir, rel, workspace_dir=workspace_dir or None,
+            )
+            width = sub.get("width") if isinstance(sub.get("width"), int) else None
+            height = sub.get("height") if isinstance(sub.get("height"), int) else None
+            runtime_meta: dict[str, Any] = {
+                "path": expanded or rel,
+                "media_type": mime,
+            }
+            if isinstance(width, int) and width > 0:
+                runtime_meta["width"] = width
+            if isinstance(height, int) and height > 0:
+                runtime_meta["height"] = height
+            if isinstance(parent_meta.get("turn_id"), str) and parent_meta.get("turn_id"):
+                runtime_meta["turn_id"] = parent_meta["turn_id"]
+            runtime: dict[str, Any] = {
+                "type": "image",
+                "source": {
+                    "type": "base64",
+                    "media_type": mime,
+                    "data": base64.b64encode(raw).decode("ascii"),
+                },
+                "_meta": runtime_meta,
+            }
+            if isinstance(width, int) and width > 0:
+                runtime["width"] = width
+            if isinstance(height, int) and height > 0:
+                runtime["height"] = height
+            out.append(runtime)
+        return out
+
+    def _format_truncated_result_text(
+        self, file_path, file_content: str, block_meta: dict, tool_use_id: str,
+    ) -> str:
+        shown, offset = truncate_middle_with_offset(file_content, 8000)
+        if not offset:
+            return shown
+        file_size = block_meta.get("file_size")
+        if not isinstance(file_size, int) or file_size <= 0:
+            try:
+                file_size = file_path.stat().st_size
+            except OSError:
+                file_size = len(file_content.encode("utf-8", errors="replace"))
+        try:
+            abs_path = str(Path(file_path).resolve())
+        except OSError:
+            abs_path = str(file_path)
+        guide = (
+            f"\n\n---\n"
+            f"[提示] 工具输出过长（{int(file_size):,} 字节 / {len(file_content):,} 字符），已截断显示。"
+            f'如需查看完整内容，请调用 read_tool_result('
+            f'tool_use_id="{tool_use_id}", offset={offset}) '
+            f"继续分段读取；完整输出也保存在文件: {abs_path}。"
+        )
+        return shown + guide
 
     def _resolve_tool_results(self, messages: list[dict]) -> list[dict]:
-        """Read tool output from external files before sending to LLM.
+        """读取外置工具输出/回复文件并回填图片字节（只改传入副本的块）。
 
-        Session only stores metadata. This method reads actual content
-        from {session_dir}/{tool_use_id}.txt or .json files.
-
-        支持两种格式：
-        - .txt: 纯文本
-        - .json: 多模态内容（包含图片和文本块）
-
-        Uses new _meta format: _meta.output_path, etc.
-        Backward compatible with old _output_path format.
+        新格式：
+        - 纯文本外置按 ``tool_use_id`` 推导 ``tool-results/{safe}.txt``；
+        - 含图结果 content 列表里的 path 图片块从 ``{session_dir}/attachments`` 回填
+          base64（附展开后的 path/turn_id 供投影与降级判定）；文本超限的含图结果
+          懒读 ``tool-results/{safe}.txt`` 前部截断文本；
+        - 旧 ``output_path``（含 ``.json`` 多模态）与根目录/``exec_*``/cache 兜底。
         """
+        session_dir = getattr(self.runner, "session_dir", None) or self.ctx.session_dir
+        workspace_dir = self._workspace_dir()
+        workspace_uuid = str(getattr(self.ctx, "workspace_uuid", "") or "")
+        key = str(getattr(self.ctx, "session_id", "") or "")
+        from core.tool_output import find_tool_output_file, find_tool_result_file
+
         for msg in messages:
             if msg.get("role") != "user":
                 continue
             content = msg.get("content", "")
             if not isinstance(content, list):
                 continue
-            for block in content:
-                if block.get("type") != "tool_result":
+            for idx, block in enumerate(content):
+                if not isinstance(block, dict) or block.get("type") != "tool_result":
                     continue
-                # Skip if already has content (e.g., error message)
-                if block.get("content"):
-                    continue
+                block_meta = block.get("_meta") if isinstance(block.get("_meta"), dict) else {}
+                output_path = str(block_meta.get("output_path") or "")
+                tool_use_id = str(
+                    block.get("tool_use_id") or block.get("tool_call_id") or ""
+                )
+                current_content = block.get("content")
 
-                # 从 block 级别的 _meta 读取内部元数据
-                block_meta = block.get("_meta", {})
-                output_path = block_meta.get("output_path", "")
-                file_size = block_meta.get("file_size", 0)
-                truncated = block_meta.get("truncated", False)
+                # 已结算占位卡（ask_user / 审批 / 工作流表单）：回复 JSON 的 text 为准。
+                # 占位行未叠加（内存行或直接构造）时也按 id 读回复文件；旧行内结算
+                # 字段 / output_path txt / .json 走下方兼容分支。
+                if session_dir and tool_use_id and (
+                    not current_content
+                    or block_meta.get("ask_user_completed") is False
+                ):
+                    from core.session.session_format import read_reply_json
 
-                # Read from external file
-                if not output_path or not self.runner.session_dir:
-                    block["content"] = "[工具输出文件路径缺失]"
-                    continue
+                    reply = read_reply_json(session_dir, tool_use_id)
+                    if reply is not None:
+                        block["content"] = reply["text"]
+                        continue
 
-                session_root = self.runner.session_dir.resolve()
-                file_path = (self.runner.session_dir / output_path).resolve()
-                # 防御纵深：output_path 来自会话文件 _meta，篡改可能穿越 session 目录 → 拒绝。
-                # 正常路径创建时已被 _safe_output_filename 消毒，此处与 routes_workspace 的
-                # W10 校验对齐，双保险。
-                if not file_path.is_relative_to(session_root):
-                    block["content"] = "[工具输出路径校验失败]"
-                    continue
-                if not file_path.exists():
-                    # M3 兼容：新路径在 cache/tool_output/{session|exec}/。
-                    from core.tool_output import find_tool_output_file
-                    key = str(
-                        self.ctx.session_id
+                if isinstance(current_content, list):
+                    nested = self._resolve_nested_images(
+                        list(current_content), block_meta, session_dir, workspace_dir,
                     )
-                    found = find_tool_output_file(
-                        self.runner.session_dir,
-                        output_path,
-                        workspace_uuid=self.ctx.workspace_uuid or "",
-                        key=key,
+                    if block_meta.get("truncated") and session_dir:
+                        has_text = any(
+                            isinstance(sub, dict) and sub.get("type") == "text"
+                            for sub in nested
+                        )
+                        if not has_text:
+                            file_path = find_tool_result_file(
+                                session_dir, tool_use_id, output_path, ext="txt",
+                                workspace_uuid=workspace_uuid, key=key,
+                            )
+                            if file_path is not None:
+                                try:
+                                    file_content = file_path.read_text(
+                                        encoding="utf-8", errors="replace",
+                                    )
+                                except OSError:
+                                    file_content = ""
+                                if file_content:
+                                    nested = [{
+                                        "type": "text",
+                                        "text": self._format_truncated_result_text(
+                                            file_path, file_content,
+                                            block_meta, tool_use_id,
+                                        ),
+                                    }] + [
+                                        sub for sub in nested
+                                        if not (isinstance(sub, dict) and sub.get("type") == "text")
+                                    ]
+                    block["content"] = nested
+                    continue
+                if current_content:
+                    continue
+
+                if not session_dir:
+                    block["content"] = (
+                        "[工具正在执行中...]" if output_path else "[工具输出文件路径缺失]"
                     )
-                    if found is None:
+                    continue
+
+                if output_path.lower().endswith(".json"):
+                    file_path = find_tool_output_file(
+                        session_dir, output_path,
+                        workspace_uuid=workspace_uuid, key=key,
+                    )
+                    if file_path is None:
+                        file_path = find_tool_result_file(
+                            session_dir, tool_use_id, output_path, ext="json",
+                            workspace_uuid=workspace_uuid, key=key,
+                        )
+                    if file_path is None:
                         block["content"] = "[工具正在执行中...]"
                         continue
-                    file_path = found
-
-                try:
-                    # 检查是否是 json 文件（多模态内容）
-                    if str(file_path).endswith(".json"):
-                        import json as json_module
-                        with open(file_path, "r", encoding="utf-8") as f:
-                            data = json_module.load(f)
-
-                        if data.get("type") == "multimodal":
+                    try:
+                        data = json.loads(file_path.read_text(encoding="utf-8"))
+                        if isinstance(data, dict) and data.get("type") == "multimodal":
                             from core.llm.types import block_from_dict
-                            refs = block_meta.get("image_refs") or []
-                            content_blocks = []
-                            image_index = 0
+
+                            raw_blocks: list = []
                             for block_data in data.get("blocks", []):
                                 try:
                                     parsed = block_from_dict(block_data)
-                                    bd = parsed.to_dict() if hasattr(parsed, "to_dict") else parsed
+                                    raw_blocks.append(
+                                        parsed.to_dict() if hasattr(parsed, "to_dict") else parsed
+                                    )
                                 except Exception:
                                     continue
-                                if isinstance(bd, dict) and bd.get("type") == "image":
-                                    ref = refs[image_index] if isinstance(refs, list) and image_index < len(refs) else {}
-                                    if self._image_mode() == "current_turn" and (
-                                        str(block_meta.get("turn_id") or "") != self._effective_turn_id()
-                                    ):
-                                        bd = {"type": "text", "text": image_ref_text(bd, block_meta, image_index)}
-                                    elif isinstance(ref, dict):
-                                        bd.setdefault("_meta", {}).update(ref)
-                                    image_index += 1
-                                content_blocks.append(bd)
-                            block["content"] = content_blocks
+                            block["content"] = self._resolve_nested_images(
+                                raw_blocks, block_meta, session_dir, workspace_dir,
+                            )
                         else:
                             block["content"] = "[工具输出格式错误]"
-                    else:
-                        # 纯文本文件
-                        file_content = file_path.read_text(encoding='utf-8', errors='replace')
-
-                        # Empty file = tool still running
-                        if not file_content:
-                            block["content"] = "[工具正在执行中...]"
-                            continue
-
-                        # Truncate + guide：只有真的截断才提示，offset 用实际头部字符数。
-                        if truncated:
-                            shown, offset = truncate_middle_with_offset(file_content, 8000)
-                            if offset:
-                                guide = (
-                                    f"\n\n---\n"
-                                    f"[提示] 工具输出过长（{file_size:,} 字节 / {len(file_content):,} 字符），已截断显示。"
-                                    f'如需查看完整内容，请调用 read_tool_result('
-                                    f'tool_use_id="{block.get("tool_use_id", "")}", offset={offset}) '
-                                    f"继续分段读取；完整输出也保存在文件: {file_path}。"
-                                )
-                                block["content"] = shown + guide
-                            else:
-                                # 外置只是因为超过 10KB，实际内容仍能完整展示。
-                                block["content"] = shown
-                        else:
-                            block["content"] = truncate_result(file_content, Tool.MAX_TOOL_RESULT_SIZE_CHARS)
-
-                except Exception as e:
-                    block["content"] = f"[读取工具输出失败: {e}]"
+                    except Exception as e:  # noqa: BLE001
+                        block["content"] = f"[读取工具输出失败: {e}]"
                     continue
+
+                file_path = find_tool_result_file(
+                    session_dir, tool_use_id, output_path, ext="txt",
+                    workspace_uuid=workspace_uuid, key=key,
+                )
+                if file_path is None:
+                    block["content"] = (
+                        "[工具正在执行中...]" if output_path else "[工具输出文件路径缺失]"
+                    )
+                    continue
+                try:
+                    file_content = file_path.read_text(encoding="utf-8", errors="replace")
+                    if not file_content:
+                        block["content"] = "[工具正在执行中...]"
+                        continue
+                    if block_meta.get("truncated"):
+                        block["content"] = self._format_truncated_result_text(
+                            file_path, file_content, block_meta, tool_use_id,
+                        )
+                    else:
+                        block["content"] = truncate_result(
+                            file_content, Tool.MAX_TOOL_RESULT_SIZE_CHARS,
+                        )
+                except Exception as e:  # noqa: BLE001
+                    block["content"] = f"[读取工具输出失败: {e}]"
 
         return messages
 
@@ -997,8 +1203,15 @@ class TurnExecutor:
             return 0
 
     def _context_epoch(self) -> int:
-        """当前压缩周期编号（meta.json 持有；L2 成功后 +1）。"""
+        """当前压缩周期编号（新格式 state.json.context.epoch；旧格式 metadata）。"""
         session = self.ctx.session
+        if session is not None and getattr(session, "_new_format", False) is True:
+            getter = getattr(session, "get_context_state", None)
+            if callable(getter):
+                try:
+                    return int((getter() or {}).get("epoch") or 0)
+                except Exception:  # noqa: BLE001 —— 会话替身异常时回退 0
+                    pass
         metadata = getattr(session, "metadata", None) if session is not None else None
         if isinstance(metadata, dict):
             try:
@@ -1006,6 +1219,30 @@ class TurnExecutor:
             except (TypeError, ValueError):
                 return 0
         return 0
+
+    def _state_server_usage(self) -> dict | None:
+        """新格式会话的 state.json.context.usage 锚点（旧格式/无会话返回 None）。"""
+        session = self.ctx.session
+        if session is None or getattr(session, "_new_format", False) is not True:
+            return None
+        getter = getattr(session, "get_server_usage", None)
+        if not callable(getter):
+            return None
+        try:
+            usage = getter()
+        except Exception:  # noqa: BLE001 —— 读取异常按无锚点处理
+            return None
+        return usage if isinstance(usage, dict) else None
+
+    def _record_invalidated_message(self, msg: dict) -> None:
+        """新格式阶段内失效写入 state.json.context.invalidated_ids。"""
+        session = self.ctx.session
+        if session is None or getattr(session, "_new_format", False) is not True:
+            return
+        mid = (msg.get("_meta") or {}).get("id")
+        addr = getattr(session, "add_invalidated_ids", None)
+        if callable(addr) and isinstance(mid, str) and mid:
+            addr([mid])
 
     def _measure_fingerprint(self, rec: dict | None) -> str:
         """计量时的请求前缀指纹（与写入 usage 时的 _prefix_fingerprint 同口径）。
@@ -1041,17 +1278,32 @@ class TurnExecutor:
         client = getattr(self.runner, "client", None)
         model_name = str(getattr(client, "model_name", "") or "")
         base_url = str(getattr(client, "base_url", "") or "")
+        server_usage = self._state_server_usage()
         inline_keys: set[str] | None = None
         try:
-            anchor = find_usage_anchor(
-                raw_messages if raw_messages is not None else messages,
+            anchor_usage = None
+            matched = match_server_usage(
+                server_usage,
                 fingerprint=fingerprint,
                 epoch=epoch,
                 model=model_name,
                 base_url=base_url,
                 allow_relaxed=True,
             )
-            if anchor is not None and anchor[1].get("inline_images"):
+            if matched is not None:
+                anchor_usage = matched
+            else:
+                anchor = find_usage_anchor(
+                    raw_messages if raw_messages is not None else messages,
+                    fingerprint=fingerprint,
+                    epoch=epoch,
+                    model=model_name,
+                    base_url=base_url,
+                    allow_relaxed=True,
+                )
+                if anchor is not None:
+                    anchor_usage = anchor[1]
+            if anchor_usage is not None and anchor_usage.get("inline_images"):
                 inline_keys = set(self._collect_inline_image_keys())
         except Exception:  # noqa: BLE001 —— 取不到当前内联集合时退回规则判断
             inline_keys = None
@@ -1059,10 +1311,11 @@ class TurnExecutor:
             used, source = measure_context(
                 messages,
                 raw_messages=raw_messages,
+                server_usage=server_usage,
                 fingerprint=fingerprint,
                 epoch=epoch,
                 overhead=int(overhead or 0),
-                demoted_paths=self.ctx.demoted_image_paths or set(),
+                demoted_paths=set(),
                 image_mode=self._image_mode(),
                 current_turn_id=self._effective_turn_id(),
                 inline_keys=inline_keys,
@@ -1309,7 +1562,9 @@ class TurnExecutor:
         修复只保证消息序列满足 API 的配对要求，不缩减上下文、不记入压缩时间线；
         悬挂 tool_use 的占位仍由 ``_prepare_messages_for_llm(pad_dangling=True)`` 补。
         """
-        invalidated = message_repair.repair_tool_pairs(self.runner.messages)
+        invalidated = message_repair.repair_tool_pairs(
+            self.runner.messages, on_invalidate=self._record_invalidated_message,
+        )
         if invalidated > 0:
             logger.info(f"[消息修复] 标记 {invalidated} 条消息无效")
             self.ctx.invalidate_message_cache()
@@ -1603,89 +1858,38 @@ class TurnExecutor:
             self._compact_failures += 1
 
     def _mark_old_images_invalid(self, max_body_size: int = 3_000_000) -> int:
-        """Replace old tool_result images with text placeholders until body < max_body_size.
+        """请求体应急：按载体从旧到新推进水位，直到估算请求体低于上限。
 
-        Replaces images in order from oldest to newest, recalculating body size
-        after each replacement. Stops when body size is under the limit or all
-        images have been replaced.
-
-        Replaces images in place (instead of invalidating whole messages) so the
-        tool_use/tool_result pairing with the preceding assistant message stays
-        intact — invalidating only the user message would leave the assistant's
-        tool_use dangling and the API would reject the next request with 400.
-        Returns the number of image bytes removed.
+        只改请求副本与水位（``state.json.context.pruned_images``），不再改写
+        存储消息；返回节省的估算字节数。
         """
-        saved = 0
-
-        # Collect all image references with their positions (oldest first)
-        image_refs: list[tuple[int, int, int, int]] = []  # (msg_idx, block_idx, sub_idx, data_len)
-
-        for i, msg in enumerate(self.runner.messages):
-            # Check validity
-            meta = msg.get("_meta", {})
-            if meta.get("valid") is False:
-                continue
-            content = msg.get("content", "")
-            if not isinstance(content, list):
-                continue
-
-            for block_idx, block in enumerate(content):
-                if not isinstance(block, dict) or block.get("type") != "tool_result":
-                    continue
-                rc = block.get("content", "")
-                if not isinstance(rc, list):
-                    continue
-                for sub_idx, sub in enumerate(rc):
-                    if isinstance(sub, dict) and sub.get("type") == "image":
-                        data_len = len(sub.get("source", {}).get("data", ""))
-                        image_refs.append((i, block_idx, sub_idx, data_len))
-
-        if not image_refs:
+        entries = self._inline_carrier_info()
+        if not entries:
             return 0
-
-        # Replace images from oldest to newest until body < max_body_size
-        placeholder_bytes = len("[image removed to reduce request size]".encode('utf-8'))
-
-        # 初始体积只算一次；每替换一张图按已知字节数递减（估算函数本身是线性的）
-        body_size = self._estimate_request_body_size(self.ctx.get_messages_with_header())
-
-        for msg_idx, block_idx, sub_idx, data_len in image_refs:
-            if body_size <= max_body_size:
-                break  # Done
-
-            # Replace this image
-            rc = self.runner.messages[msg_idx]["content"][block_idx]["content"]
-            rc[sub_idx] = {"type": "text", "text": "[image removed to reduce request size]"}
-            # Net savings = image data - placeholder text
-            saved += data_len - placeholder_bytes
-            body_size -= max(0, data_len - placeholder_bytes)
-
-        return saved
+        projected = self._project_resolved_messages(
+            self._resolved_messages(), latch_budget=False,
+        )
+        initial = self._estimate_request_body_size(projected)
+        if initial <= max_body_size:
+            return 0
+        body = initial
+        for cid, _count, _size in entries:
+            if body <= max_body_size:
+                break
+            self._set_image_watermark(cid)
+            projected = self._project_resolved_messages(
+                self._resolved_messages(), latch_budget=False,
+            )
+            body = self._estimate_request_body_size(projected)
+        return max(0, initial - body)
 
     def _mark_all_images_invalid(self) -> int:
-        """Replace all tool_result images with text placeholders for 413 retry.
-
-        Replaces images in place (instead of invalidating whole messages):
-        invalidating a user message here would leave the preceding assistant
-        tool_use dangling, and the API would reject the next request with 400.
-        Returns the number of images replaced.
-        """
-        replaced = 0
-        for msg in self.runner.messages:
-            content = msg.get("content", "")
-            if not isinstance(content, list):
-                continue
-            for block in content:
-                if not isinstance(block, dict) or block.get("type") != "tool_result":
-                    continue
-                rc = block.get("content", "")
-                if not isinstance(rc, list):
-                    continue
-                for sub_idx, sub in enumerate(rc):
-                    if isinstance(sub, dict) and sub.get("type") == "image":
-                        rc[sub_idx] = {"type": "text", "text": "[image removed to reduce request size]"}
-                        replaced += 1
-        return replaced
+        """413 去图重试：水位推进到最后一个内联载体，返回降级的图片张数。"""
+        entries = self._inline_carrier_info()
+        if not entries:
+            return 0
+        self._set_image_watermark(entries[-1][0])
+        return sum(c for _, c, _ in entries)
 
     # ========== Token 计数 & 请求体大小 ==========
 
@@ -1725,7 +1929,11 @@ class TurnExecutor:
     def _image_omitted_text(block: dict) -> str:
         """非多模态模型的图片降级文本；能取到路径时带上，便于模型/用户定位文件。"""
         meta = block.get("_meta")
-        path = str(meta.get("path") or "") if isinstance(meta, dict) else ""
+        source = block.get("source") if isinstance(block.get("source"), dict) else {}
+        path = str(
+            (meta.get("path") if isinstance(meta, dict) else "")
+            or source.get("path") or block.get("path") or ""
+        )
         if path:
             return f"[image not sent: model has no image input; file: {path}]"
         return "[image not sent: model has no image input]"
@@ -1826,8 +2034,7 @@ class TurnExecutor:
         resolve_results: bool = True,
         force_reference: bool = False,
         image_turn_id: str | None = None,
-        demoted_paths: set[str] | None = None,
-        retired_ids: set[str] | None = None,
+        demoted_ids: set[str] | None = None,
         latch_budget: bool = True,
         inline_images_out: list[dict] | None = None,
     ) -> list[Message]:
@@ -1836,11 +2043,11 @@ class TurnExecutor:
             messages = self._resolve_tool_results(messages)
         # 图片投影/预算依赖 _meta（turn_id/path），必须在剥离内部元数据之前执行
         demoted = (
-            demoted_paths if demoted_paths is not None
-            else (self.ctx.demoted_image_paths or set())
+            set(demoted_ids) if demoted_ids is not None
+            else self._demoted_carrier_ids()
         )
         if self._image_mode() == "current_turn" or force_reference or demoted:
-            # full 模式不按 turn 投影，只应用 demoted/超大图；current_turn 才按回合
+            # full 模式不按 turn 投影，只应用水位/超大图；current_turn 才按回合
             turn_id = (
                 image_turn_id if image_turn_id is not None
                 else self._effective_turn_id()
@@ -1849,11 +2056,11 @@ class TurnExecutor:
                 messages,
                 turn_id,
                 force_reference=force_reference,
-                demoted_paths=demoted,
+                demoted_ids=demoted,
             )
         if not force_reference:
             messages = self._apply_image_budget(
-                messages, latch=latch_budget, retired_ids=retired_ids,
+                messages, latch=latch_budget, demoted_ids=demoted,
             )
         if "image" not in (self.runner.model.input or []):
             # 先降级再剥 meta：降级文本要读 _meta.path
@@ -1980,7 +2187,9 @@ class TurnExecutor:
 
         必须捕获而不是事后重算：回合结束路由会把接口重置为 None，接口专属工具与
         system 的 interface_caps 段会变，重算出来的字节与上一次请求不同会静默 miss。
-        usage 锚点写入 ``response.context_usage``，由 loop 随 assistant 消息 meta 落盘。
+        新格式：usage 锚点写 ``state.json.context.usage``（仅有效返回覆盖，不写消息
+        meta）；旧格式/无会话：保留 ``response.context_usage`` 与
+        ``last_server_usage`` 兼容写入。
         """
         try:
             client = self.runner.client
@@ -1996,12 +2205,7 @@ class TurnExecutor:
                 "cache_write": int(getattr(usage, "cache_write_tokens", 0) or 0) if usage else 0,
                 "image_state": {
                     "turn_id": self._effective_turn_id(),
-                    "demoted_paths": set(
-                        self.ctx.demoted_image_paths or set()
-                    ),
-                    "retired_ids": set(
-                        self.ctx.retired_image_carriers or set()
-                    ),
+                    "demoted_carriers": set(self._demoted_carrier_ids()),
                 },
             }
             if usage:
@@ -2013,12 +2217,18 @@ class TurnExecutor:
                                 stop_reason=raw_stop if isinstance(raw_stop, str) else "")
                 output_tokens = int(usage.output_tokens or 0)
                 total = prompt_tokens + output_tokens
+                session = self.ctx.session
+                new_format = bool(
+                    session is not None
+                    and getattr(session, "_new_format", False) is True
+                )
                 if total > 0 and raw_stop != "stopped":
                     try:
                         overhead_tokens = int(self._prompt_overhead_tokens(rec) or 0)
                     except TypeError:
                         # 测试中替换成零参数 callable 的 _prompt_overhead_tokens
                         overhead_tokens = 0
+                    captured_at = now_str()
                     context_usage = {
                         "version": CONTEXT_USAGE_VERSION,
                         "epoch": self._context_epoch(),
@@ -2036,29 +2246,34 @@ class TurnExecutor:
                         ),
                         "overhead_tokens": overhead_tokens,
                         "inline_images": list(inline_images or []),
-                        "captured_at": now_str(),
+                        "captured_at": captured_at,
                     }
-                    try:
-                        response.context_usage = context_usage
-                    except Exception:  # noqa: BLE001 —— 测试替身可能不支持赋值
-                        pass
-                # 最后一次主回合请求的服务端实际值（/context 与 runtime_status 共用）。
-                # 摘要/handoff 请求不经过这里，不会覆盖主会话的展示口径。
-                server_usage = {
-                    "prompt_tokens": prompt_tokens,
-                    "output_tokens": output_tokens,
-                    "total_tokens": total,
-                    "input_tokens": int(usage.input_tokens or 0),
-                    "cache_read_tokens": int(usage.cache_read_tokens or 0),
-                    "cache_write_tokens": int(usage.cache_write_tokens or 0),
-                    "model": response.model or str(getattr(client, "model_name", "") or ""),
-                    "protocol": protocol,
-                    "captured_at": now_str(),
-                }
-                self.ctx.last_server_usage = server_usage
-                session = self.ctx.session
-                if session is not None:
-                    session.metadata["last_server_usage"] = dict(server_usage)
+                    if new_format:
+                        session.set_server_usage(context_usage)
+                        try:
+                            response._usage_anchor_pending = True
+                        except Exception:  # noqa: BLE001 —— 测试替身可能不支持赋值
+                            pass
+                    else:
+                        try:
+                            response.context_usage = context_usage
+                        except Exception:  # noqa: BLE001 —— 测试替身可能不支持赋值
+                            pass
+                        # 旧格式/无会话：兼容保留 last_server_usage 展示口径
+                        server_usage = {
+                            "prompt_tokens": prompt_tokens,
+                            "output_tokens": output_tokens,
+                            "total_tokens": total,
+                            "input_tokens": int(usage.input_tokens or 0),
+                            "cache_read_tokens": int(usage.cache_read_tokens or 0),
+                            "cache_write_tokens": int(usage.cache_write_tokens or 0),
+                            "model": response.model or str(getattr(client, "model_name", "") or ""),
+                            "protocol": protocol,
+                            "captured_at": captured_at,
+                        }
+                        self.ctx.last_server_usage = server_usage
+                        if session is not None:
+                            session.metadata["last_server_usage"] = dict(server_usage)
         except Exception:  # noqa: BLE001 —— 捕获失败不影响主流程
             logger.debug("[suggest] 捕获请求前缀失败", exc_info=True)
 

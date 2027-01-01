@@ -37,8 +37,17 @@ def _subtract(total: dict[str, int], part: dict[str, int]) -> dict[str, int]:
 
 
 def _last_request(runner, session) -> dict | None:
-    """服务端实际用量：runner 内存优先，其次会话 metadata（重启后）。"""
-    raw = getattr(runner, "_last_server_usage", None) if runner is not None else None
+    """服务端实际用量：新格式 state.context.usage 优先，旧格式回退 runner/metadata。"""
+    raw = None
+    if session is not None:
+        getter = getattr(session, "get_server_usage", None)
+        if callable(getter):
+            try:
+                raw = getter()
+            except Exception:  # noqa: BLE001 —— 会话替身异常时走旧口径
+                raw = None
+    if not isinstance(raw, dict) and runner is not None:
+        raw = getattr(runner, "_last_server_usage", None)
     if not isinstance(raw, dict) and session is not None:
         metadata = getattr(session, "metadata", None)
         if isinstance(metadata, dict):
@@ -47,10 +56,15 @@ def _last_request(runner, session) -> dict | None:
         return None
     prompt = int(raw.get("prompt_tokens") or 0)
     output = int(raw.get("output_tokens") or 0)
+    total = raw.get("total")
+    if not isinstance(total, int) or isinstance(total, bool) or total <= 0:
+        total = raw.get("total_tokens")
+    if not isinstance(total, int) or isinstance(total, bool) or total <= 0:
+        total = prompt + output
     return {
         "prompt_tokens": prompt,
         "output_tokens": output,
-        "total_tokens": int(raw.get("total_tokens") or (prompt + output)),
+        "total_tokens": int(total),
         "input_tokens": int(raw.get("input_tokens") or 0),
         "cache_read_tokens": int(raw.get("cache_read_tokens") or 0),
         "cache_write_tokens": int(raw.get("cache_write_tokens") or 0),
@@ -58,6 +72,23 @@ def _last_request(runner, session) -> dict | None:
         "protocol": str(raw.get("protocol") or ""),
         "captured_at": str(raw.get("captured_at") or ""),
     }
+
+
+def _last_compaction_at(session, metadata: dict) -> str:
+    """最近一次 L2 压缩时间：新格式取最新 compaction checkpoint，旧格式 metadata。"""
+    session_dir = getattr(session, "session_dir", None) if session is not None else None
+    if session_dir is not None:
+        try:
+            from core.session.session_format import read_checkpoints
+
+            for ck in reversed(read_checkpoints(session_dir)):
+                if ck.get("reason") == "compaction":
+                    stamp = str(ck.get("timestamp") or "")
+                    if stamp:
+                        return stamp
+        except Exception:  # noqa: BLE001 —— 读取失败退回旧口径
+            pass
+    return str(metadata.get("last_compact_at") or "")
 
 
 def _usage_report(runner, session) -> dict:
@@ -196,7 +227,7 @@ def build_context_report(runner=None, session=None, config=None) -> dict:
     main_message_count = len(messages)
     subagent_message_count = _subagent_message_count(getattr(session, "session_dir", None))
 
-    compacted_at = str(metadata.get("last_compact_at") or "")
+    compacted_at = _last_compaction_at(session, metadata)
     captured_at = last_request["captured_at"] if last_request is not None else ""
     return {
         "last_request": last_request,

@@ -23,7 +23,7 @@ def _make_handler(messages: list[dict], mode: str = "current_turn") -> TurnExecu
         current_turn_id="turn_current",
         cwd=".",
         session_dir=None,
-        _demoted_image_paths=set(),
+        _image_demoted_until=None,
         model=SimpleNamespace(input=["text", "image"]),
     )
     fake._get_messages_with_header = lambda: messages
@@ -68,12 +68,14 @@ def test_tool_result_images_follow_parent_turn():
     assert [b["type"] for b in subs] == ["text", "text"]
 
 
-def test_demote_current_turn_images_marks_paths():
+def test_demote_current_turn_images_advances_watermark():
+    from core.media.image_budget import get_image_watermark
+
     messages = [{"role": "user", "content": [_image("turn_current", "uploads/current.png")]}]
     handler = _make_handler(messages)
     demoted = handler._demote_current_turn_images(max_body_size=1)
     assert demoted >= 1
-    assert "uploads/current.png" in handler.runner._demoted_image_paths
+    assert get_image_watermark(handler.runner) == "img_turn_current"
     projected = handler.build_projected_messages()
     assert projected[0]["content"][0]["type"] == "text"
 

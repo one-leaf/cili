@@ -11,7 +11,6 @@ import hashlib
 import io
 import logging
 import mimetypes
-import re
 import secrets
 import time
 from pathlib import Path
@@ -367,14 +366,25 @@ def write_tool_image_sidecar(
         return None
     mime = mime or "image/png"
 
+    from core.session.session_format import expand_session_rel, safe_filename
+
     digest = hashlib.sha256(payload).hexdigest()
     suffix = _ext_for_mime(mime)
-    safe_id = re.sub(r"[^A-Za-z0-9_-]", "_", tool_use_id or "") or secrets.token_hex(6)
+    safe_id = safe_filename(tool_use_id)
     attachments = session_dir / "attachments"
     attachments.mkdir(parents=True, exist_ok=True)
     path = attachments / f"{safe_id}-{image_index}{suffix}"
     path.write_bytes(payload)
-    return _image_ref_meta(path, workspace_dir, mime, digest, width, height)
+    rel_path = f"attachments/{path.name}"
+    expanded = expand_session_rel(session_dir, rel_path, workspace_dir=workspace_dir)
+    return {
+        "rel_path": rel_path,
+        "path": expanded or rel_path,
+        "media_type": mime,
+        "width": width,
+        "height": height,
+        "attachment_id": f"sha256:{digest}",
+    }
 
 
 def ensure_user_image_meta(

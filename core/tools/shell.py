@@ -628,10 +628,13 @@ class ShellMixin:
             elif proc.returncode != 0:
                 output = f"[exit code: {proc.returncode}]\n{output}"
 
+            result_meta: dict = {"exit_code": proc.returncode, "timed_out": timed_out}
+            if truncated:
+                result_meta["truncated"] = True
             return ToolResult(
                 output,
                 error=(timed_out or proc.returncode != 0),
-                meta={"exit_code": proc.returncode, "timed_out": timed_out},
+                meta=result_meta,
             )
         except Exception as e:
             if proc:

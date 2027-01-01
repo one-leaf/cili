@@ -87,10 +87,14 @@ def is_valid_record(record: Any) -> bool:
 
 
 def normalize_record(record: dict) -> dict:
-    """把（可能是测试替身合成的）记录归一化为标准形态。"""
+    """把（可能是测试替身合成的）记录归一化为标准形态。
+
+    ``after_message_id`` 可选：存在时保留（非字符串/空串归一为 None）；
+    旧记录无该字段保持缺失（按最新处理）；旧 ``after_seq`` 忽略。
+    """
     state = normalize_state(record.get("state"))
     req = record.get("request") if isinstance(record.get("request"), dict) else {}
-    return {
+    rec = {
         "type": record.get("type") or BASELINE_TYPE,
         "version": record.get("version") or BASELINE_VERSION,
         "id": str(record.get("id") or ""),
@@ -98,6 +102,10 @@ def normalize_record(record: dict) -> dict:
         "request": normalize_request(req),
         "state": state,
     }
+    if "after_message_id" in record:
+        value = record.get("after_message_id")
+        rec["after_message_id"] = value if isinstance(value, str) and value else None
+    return rec
 
 
 def normalize_request(request: Any) -> dict:
@@ -126,8 +134,9 @@ def state_fingerprint(state: Any) -> str:
 
 
 def make_record(state: Any, request: Any, *, id: str | None = None,
-                timestamp: str | None = None) -> dict:
-    """生成一条完整 baseline 记录。"""
+                timestamp: str | None = None,
+                after_message_id: str | None = None) -> dict:
+    """生成一条完整 baseline 记录（含对齐字段 after_message_id）。"""
     return {
         "type": BASELINE_TYPE,
         "version": BASELINE_VERSION,
@@ -135,6 +144,9 @@ def make_record(state: Any, request: Any, *, id: str | None = None,
         "timestamp": timestamp or now_str(),
         "request": normalize_request(request),
         "state": normalize_state(state),
+        "after_message_id": (
+            after_message_id if isinstance(after_message_id, str) and after_message_id else None
+        ),
     }
 
 

@@ -211,6 +211,35 @@ class TestApplyAnswer:
         assert audit.exists()
         assert '"event": "expired"' in audit.read_text(encoding="utf-8")
 
+    def test_write_failure_keeps_pending_after_side_effects_and_allows_retry(self, tmp_path):
+        """写回复 JSON 失败：权限副作用/审计已生效，卡片保持待答；修复后重试成功。"""
+        session, store, permission = self._setup(tmp_path)
+        blocker = tmp_path / "tool-results"
+        blocker.write_text("not a directory", encoding="utf-8")
+
+        outcome = apply_answer(session, "call_approval_001", decision=DECISION_APPROVE,
+                               permission_store=store)
+        assert outcome == "failed"
+        assert store.is_approved(permission["decision_id"])
+        block = session.messages[1]["content"][0]
+        assert block["_meta"]["ask_user_completed"] is False
+        assert "outcome" not in block["_meta"]
+        assert find_pending_approval(session) is not None
+        audit = tmp_path / "approval_audit.jsonl"
+        assert audit.exists()
+        assert '"event": "decided"' in audit.read_text(encoding="utf-8")
+
+        blocker.unlink()
+        assert apply_answer(session, "call_approval_001", decision=DECISION_APPROVE,
+                            permission_store=store) == "answered"
+        from core.session.session_format import read_reply_json
+        reply = read_reply_json(tmp_path, "call_approval_001")
+        assert reply["kind"] == "approval"
+        assert reply["outcome"] == "approved"
+        assert reply["permission_outcome"] == "approved"
+        assert apply_answer(session, "call_approval_001", decision=DECISION_APPROVE,
+                            permission_store=store) == "not_found"
+
     def test_repeat_submit_is_ignored(self, tmp_path):
         session, store, _ = self._setup(tmp_path)
         assert apply_answer(session, "call_approval_001", decision=DECISION_DENY,
@@ -221,7 +250,7 @@ class TestApplyAnswer:
     def test_approve_and_remember_approve_targets_including_inside_workspace(self, tmp_path):
         """批准卡同时放行携带的路径目标：区内危险路径也按目标 decision_id 放行。"""
         for decision in (DECISION_APPROVE, DECISION_REMEMBER):
-            session, store, permission = self._setup(tmp_path)
+            session, store, permission = self._setup(tmp_path / decision)
             block = session.messages[1]["content"][0]
             block["_meta"][APPROVAL_META_KEY]["targets"] = [{
                 "op": "delete", "raw": ".cili/runtime/web-tasks/x/storage.json",
@@ -330,6 +359,81 @@ class TestPrepareTurn:
         assert prepared.mode == "run"
         assert prepared.user_input == "换个方式做"
         assert session.messages[1]["content"][0]["_meta"].get("outcome") is None
+
+
+class TestFailedSettlement:
+    @staticmethod
+    def _question_messages():
+        return [
+            {"role": "assistant", "content": [{
+                "type": "tool_use", "id": "call_q", "name": "ask_user",
+                "input": {"questions": [{
+                    "question": "颜色？", "header": "颜色",
+                    "options": [{"label": "红", "description": ""}],
+                }]},
+            }]},
+            {"role": "user", "content": [{
+                "type": "tool_result", "tool_use_id": "call_q",
+                "content": "等待", "is_error": False,
+                "_meta": {"ask_user_completed": False, "tool_name": "ask_user"},
+            }]},
+        ]
+
+    def _fail_write(self, monkeypatch):
+        from core.approval import approval_cards
+
+        def _raise(*_args, **_kwargs):
+            raise OSError("disk full")
+
+        monkeypatch.setattr(approval_cards, "_write_reply_file", _raise)
+
+    def test_failed_outcome_keeps_pending_and_not_treated_as_message(self, tmp_path, monkeypatch):
+        from core.approval.approval_cards import inject_ask_user_answer
+        from core.output_sink import OutputSink
+        from core.turn.turn_dispatch import execute_turn, prepare_turn
+
+        self._fail_write(monkeypatch)
+        messages = self._question_messages()
+        session = FakeSession(messages, tmp_path)
+        assert inject_ask_user_answer(session, "call_q", "红") is False
+        runner = SimpleNamespace(
+            session=session, permission_store=PermissionStore(),
+            permission_rules=None,
+        )
+        prepared = prepare_turn(runner, content="红")
+        assert prepared.mode == "failed"
+        assert len(session.messages) == 2
+        block = session.messages[1]["content"][0]
+        assert block["content"] == "等待"
+        assert block["_meta"]["ask_user_completed"] is False
+        calls: list[str] = []
+        runner.run = lambda **_: calls.append("run")
+        runner.resume_after_ask_user = lambda **_: calls.append("resume")
+        texts: list[str] = []
+        execute_turn(
+            prepared, OutputSink(on_text=texts.append),
+            after_turn_hooks=False,
+        )
+        assert calls == []
+        assert texts and "提交失败" in texts[0]
+
+    def test_approval_failed_outcome_stays_pending(self, tmp_path, monkeypatch):
+        from core.turn.turn_dispatch import prepare_turn
+
+        self._fail_write(monkeypatch)
+        messages, permission = _approval_messages(deadline_ts=time.time() + 3600)
+        session = FakeSession(messages, tmp_path)
+        runner = SimpleNamespace(
+            session=session, permission_store=PermissionStore(),
+            permission_rules=None,
+        )
+        runner.permission_store.set_pending(permission)
+        prepared = prepare_turn(runner, content=APPROVE_LABEL)
+        assert prepared.mode == "failed"
+        block = session.messages[1]["content"][0]
+        assert block["content"] == "等待用户确认"
+        assert block["_meta"].get("outcome") is None
+        assert block["_meta"]["ask_user_completed"] is False
 
 
 # ─── 看门狗 ────────────────────────────────────────────────────────────

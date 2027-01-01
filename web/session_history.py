@@ -15,6 +15,7 @@ from core.media.image_pipeline import ui_image_content
 from core.session.session import (
     SessionStore,
     is_ui_history_message,
+    load_history_messages,
 )
 from core.workflows.model import SECRET_MASK
 
@@ -148,14 +149,71 @@ def _multimodal_result_text(file_content: str) -> str | None:
     if image_count:
         return f"[{image_count} 张图片]"
     return None
-def _ui_history_from_runner(runner) -> list[dict] | None:
+def session_path_resolver(session_dir: Path | str, workspace_dir=None):
+    """会话相对路径展开器：``source.path`` → 工作区相对路径（或绝对路径）。"""
+    from core.session.session_format import expand_session_rel
+
+    base = Path(session_dir)
+    ws = str(workspace_dir) if workspace_dir else None
+
+    def resolve(rel: str) -> str:
+        return expand_session_rel(base, rel, workspace_dir=ws) or str(rel)
+
+    return resolve
+
+
+def _attach_image_refs(block: dict) -> None:
+    """新格式 tool_result：从 content 图片块派生 UI 用 ``_meta.image_refs``。
+
+    只是下发视图的派生字段，不落盘；旧会话已有 image_refs 时保持原值。
+    """
+    content = block.get("content")
+    if not isinstance(content, list):
+        return
+    block_meta = block.get("_meta") if isinstance(block.get("_meta"), dict) else {}
+    if block_meta.get("image_refs"):
+        return
+    refs: list[dict] = []
+    for sub in content:
+        if not isinstance(sub, dict) or sub.get("type") != "image":
+            continue
+        sub_meta = sub.get("_meta") if isinstance(sub.get("_meta"), dict) else {}
+        source = sub.get("source") if isinstance(sub.get("source"), dict) else {}
+        path = str(sub_meta.get("path") or source.get("path") or sub.get("path") or "")
+        if not path:
+            continue
+        ref: dict = {"path": path}
+        media = str(sub_meta.get("media_type") or source.get("media_type") or "")
+        if media:
+            ref["media_type"] = media
+        refs.append(ref)
+    if refs:
+        if not isinstance(block.get("_meta"), dict):
+            block_meta = {}
+            block["_meta"] = block_meta
+        block_meta["image_refs"] = refs
+
+
+def _truncate_inline_content(block: dict, *, full_content: bool) -> None:
+    """内联内容按 UI 显示上限截断（列表只截文本块），并派生图片列表。"""
+    inline = block.get("content")
+    if full_content or not isinstance(inline, list):
+        return
+    for sub in inline:
+        if isinstance(sub, dict) and sub.get("type") == "text":
+            text = sub.get("text")
+            if isinstance(text, str) and len(text) > _UI_TOOL_RESULT_MAX_CHARS:
+                sub["text"] = truncate_result(text, _UI_TOOL_RESULT_MAX_CHARS)
+
+
+def _ui_history_from_runner(runner, *, workspace_dir=None) -> list[dict] | None:
     """运行中会话的内存消息 → UI 历史视图；无 runner 返回 None。
 
     切到正在运行的会话时直接对接内存状态，不再等 checkpoint 把 commits
     写进 index.json（回合中工具批只 flush jsonl，块级 _meta 会滞后）。
     过滤规则与 ``load_history_messages`` 对齐：摘要 / 压缩事件 / 动态上下文 /
     收尾消息不进聊天界面；图片一律转路径视图，不把 base64 发给前端
-    （与磁盘视图同口径）。
+    （与磁盘视图同口径），新格式会话相对 ``source.path`` 展开为工作区相对路径。
 
     深拷贝：回填工具结果会就地改写 content，绝不能落到 live 消息上。
     """
@@ -164,26 +222,75 @@ def _ui_history_from_runner(runner) -> list[dict] | None:
     if not isinstance(messages, list) or not messages:
         # 空列表视同不可用：会话加载失败时磁盘历史更可信
         return None
+    session_dir = getattr(session, "session_dir", None) or getattr(runner, "session_dir", None)
+    resolver = session_path_resolver(session_dir, workspace_dir) if session_dir else None
+    source_messages: list[dict]
+    if getattr(session, "_new_format", False) is True and session_dir:
+        # 新格式内存 messages 是压缩后的模型视图，压缩前的历史只在 messages.jsonl；
+        # 以磁盘全量历史为底，再用内存版本按 id 覆盖（含未落盘尾部）。
+        try:
+            disk = load_history_messages(session_dir)
+        except Exception:  # noqa: BLE001 —— 磁盘不可读时退回内存视图
+            logger.warning("[session] 读取磁盘历史失败: %s", session_dir, exc_info=True)
+            disk = []
+        if disk:
+            merged: list[dict] = [copy.deepcopy(m) for m in disk]
+            index_by_id: dict[str, int] = {}
+            for idx, msg in enumerate(merged):
+                meta = msg.get("_meta")
+                mid = str(meta.get("id") or "") if isinstance(meta, dict) else ""
+                if mid:
+                    index_by_id[mid] = idx
+            for msg in messages:
+                if not isinstance(msg, dict) or not is_ui_history_message(msg):
+                    continue
+                meta = msg.get("_meta")
+                mid = str(meta.get("id") or "") if isinstance(meta, dict) else ""
+                if mid and mid in index_by_id:
+                    merged[index_by_id[mid]] = copy.deepcopy(msg)
+                else:
+                    merged.append(copy.deepcopy(msg))
+                    if mid:
+                        index_by_id[mid] = len(merged) - 1
+            source_messages = merged
+        else:
+            source_messages = [
+                m for m in messages
+                if isinstance(m, dict) and is_ui_history_message(m)
+            ]
+    else:
+        source_messages = [
+            m for m in messages
+            if isinstance(m, dict) and is_ui_history_message(m)
+        ]
     view: list[dict] = []
-    for msg in list(messages):
-        if not isinstance(msg, dict) or not is_ui_history_message(msg):
-            continue
+    for msg in source_messages:
         copied = copy.deepcopy(msg)
-        copied["content"] = ui_image_content(copied.get("content"))
+        copied["content"] = ui_image_content(copied.get("content"), path_resolver=resolver)
         view.append(copied)
     return view
+
+
 def _resolve_tool_results_for_session(messages: list[dict], session_dir: Path,
                                       workspace_uuid: str = "",
                                       full_content: bool = False) -> None:
     """从外部文件按需读取工具结果内容，注入到消息中。
 
-    用于前端渲染历史会话。Session 中只存元信息，内容保存在外部文件。
-    此函数从文件读取内容并注入到消息中，供前端渲染。
-    同时给已回答的 ask_user tool_use 块添加 _meta.answered 标记。
+    用于前端渲染历史会话。新格式按 ``tool_use_id`` 推导
+    ``tool-results/{safe}.txt`` 与回复 JSON；旧格式 ``output_path`` / 会话根 /
+    ``exec_*`` / legacy cache 兼容兜底。同时给已回答的 ask_user tool_use 块添加
+    ``_meta.answered`` 标记；带图 content 块派生 ``_meta.image_refs`` 供前端显示。
 
-    ``full_content=True`` 不做显示截断（导出/导入要求完整内容）。
+    ``full_content=True`` 不做显示截断（执行详情要求完整内容）。
     """
-    from core.tool_output import find_tool_output_file
+    from core.session.session_format import apply_reply_overlay
+    from core.tool_output import find_tool_output_file, find_tool_result_file
+
+    session_dir = Path(session_dir)
+    try:
+        apply_reply_overlay(messages, session_dir)
+    except Exception:  # noqa: BLE001 —— 回复叠加失败不阻断历史显示
+        logger.warning("[session] 回复文件叠加失败: %s", session_dir, exc_info=True)
 
     # 第一遍：收集已回答的 ask_user tool_use_id
     answered_ask_user_ids = set()
@@ -222,40 +329,69 @@ def _resolve_tool_results_for_session(messages: list[dict], session_dir: Path,
                     continue
 
                 # 从 block 级别的 _meta 读取内部元数据
-                block_meta = block.get("_meta", {})
-                output_path = block_meta.get("output_path", "")
+                block_meta = block.get("_meta") if isinstance(block.get("_meta"), dict) else {}
+                output_path = str(block_meta.get("output_path") or "")
                 truncated = block_meta.get("truncated", False)
+                tool_use_id = str(
+                    block.get("tool_use_id") or block.get("tool_call_id") or ""
+                )
 
-                # 已有内容（如错误信息）跳过；例外：已回答的 ask_user
-                # （jsonl 保留占位、答案在外部文件，必须读文件恢复）
+                # 已有内容（如错误信息）跳过；例外：旧会话已回答的 ask_user
+                # （jsonl 保留占位、答案在外部文件，必须读文件恢复）。
+                # 新格式结算卡已由回复 JSON 叠加进 content，不再有 output_path。
                 answered = block_meta.get("ask_user_completed") is True and bool(output_path)
-                if block.get("content") and not answered:
-                    # 内联内容同样按显示上限截断：历史里堆积的大结果不该整段进 DOM
+                reply_done = block_meta.get("ask_user_completed") is True and not output_path
+                if (block.get("content") or reply_done) and not answered:
                     inline = block["content"]
                     if not full_content and isinstance(inline, str) \
                             and len(inline) > _UI_TOOL_RESULT_MAX_CHARS:
                         block["content"] = truncate_result(
                             inline, _UI_TOOL_RESULT_MAX_CHARS)
+                    elif isinstance(inline, list):
+                        _truncate_inline_content(block, full_content=full_content)
+                        has_inline_text = any(
+                            isinstance(sub, dict) and sub.get("type") == "text"
+                            and sub.get("text") for sub in inline
+                        )
+                        if truncated and (full_content or not has_inline_text):
+                            file_path = find_tool_result_file(
+                                session_dir, tool_use_id, output_path, ext="txt",
+                                workspace_uuid=workspace_uuid, key=session_dir.name,
+                            )
+                            if file_path is not None:
+                                try:
+                                    file_content = file_path.read_text(
+                                        encoding="utf-8", errors="replace")
+                                except OSError:
+                                    file_content = ""
+                                if file_content:
+                                    if full_content:
+                                        images = [
+                                            sub for sub in inline
+                                            if isinstance(sub, dict)
+                                            and sub.get("type") == "image"
+                                        ]
+                                        if images:
+                                            block["content"] = [
+                                                {"type": "text", "text": file_content},
+                                                *images,
+                                            ]
+                                        else:
+                                            block["content"] = file_content
+                                    else:
+                                        block["content"] = _prepend_truncated_guide(
+                                            inline, file_content, block_meta, file_path,
+                                            session_dir, output_path,
+                                        )
+                    _attach_image_refs(block)
                     continue
                 file_size = block_meta.get("file_size", 0)
 
                 # 从外部文件读取。commits 只在 checkpoint 重写：回合进行中
                 # （或进程异常退出）刷新页面时，新结果的 output_path 还不在
-                # 提交视图里。工具输出按 {tool_use_id}.txt/.json 命名，按约定兜底。
-                if not output_path:
-                    tool_use_id = block.get("tool_use_id") or block.get("tool_call_id") or ""
-                    for name in (f"{tool_use_id}.json", f"{tool_use_id}.txt"):
-                        found_path = find_tool_output_file(
-                            session_dir, name,
-                            workspace_uuid=workspace_uuid, key=session_dir.name,
-                        )
-                        if found_path is not None:
-                            output_path, file_path = name, found_path
-                            break
-                    else:
-                        block["content"] = "[工具输出文件路径缺失]"
-                        continue
-                else:
+                # 提交视图里。新格式按 tool_use_id 推导 tool-results/{safe}.txt；
+                # 旧格式按 {tool_use_id}.json/.txt 命名兜底。
+                if output_path:
                     file_path = (session_dir / output_path).resolve()
                     # W10: output_path 来自会话文件 _meta，篡改可能穿越 session 目录 → 拒绝
                     if not file_path.is_relative_to(session_dir.resolve()):
@@ -272,7 +408,7 @@ def _resolve_tool_results_for_session(messages: list[dict], session_dir: Path,
                                 found = True
                                 break
                         if not found:
-                            # 新布局：输出文件在 cache/tool_output/{session}/ 下
+                            # 新布局：输出文件在 tool-results/ 或 cache/tool_output/{session}/ 下
                             found_path = find_tool_output_file(
                                 session_dir, output_path,
                                 workspace_uuid=workspace_uuid, key=session_dir.name,
@@ -281,6 +417,24 @@ def _resolve_tool_results_for_session(messages: list[dict], session_dir: Path,
                                 block["content"] = f"[工具输出文件不存在: {output_path}]"
                                 continue
                             file_path = found_path
+                else:
+                    file_path = find_tool_result_file(
+                        session_dir, tool_use_id, "", ext="txt",
+                        workspace_uuid=workspace_uuid, key=session_dir.name,
+                    )
+                    if file_path is None and tool_use_id \
+                            and Path(tool_use_id).name == tool_use_id:
+                        for name in (f"{tool_use_id}.json", f"{tool_use_id}.txt"):
+                            found_path = find_tool_output_file(
+                                session_dir, name,
+                                workspace_uuid=workspace_uuid, key=session_dir.name,
+                            )
+                            if found_path is not None:
+                                output_path, file_path = name, found_path
+                                break
+                    if file_path is None:
+                        block["content"] = "[工具输出文件路径缺失]"
+                        continue
 
                 try:
                     file_content = file_path.read_text(encoding='utf-8', errors='replace')
@@ -300,6 +454,14 @@ def _resolve_tool_results_for_session(messages: list[dict], session_dir: Path,
                     block["content"] = file_content
                     continue
 
+                display_path = output_path
+                if not display_path:
+                    try:
+                        display_path = file_path.resolve().relative_to(
+                            session_dir.resolve()).as_posix()
+                    except ValueError:
+                        display_path = str(file_path)
+
                 # 截断显示（前端不需要完整内容）
                 if truncated:
                     truncated_content = truncate_middle(file_content,
@@ -309,7 +471,7 @@ def _resolve_tool_results_for_session(messages: list[dict], session_dir: Path,
                     guide = (
                         f"\n\n---\n"
                         f"[提示] 工具输出过长（{file_size:,} 字符），已截断显示。\n"
-                        f"完整输出保存在文件: {output_path}。"
+                        f"完整输出保存在文件: {display_path}。"
                     )
                     block["content"] = truncated_content + guide
                 else:
@@ -317,4 +479,28 @@ def _resolve_tool_results_for_session(messages: list[dict], session_dir: Path,
                     # read_tool_result；下拉 50 条 × 100K 曾经是卡顿主因之一）
                     block["content"] = truncate_result(
                         file_content, _UI_TOOL_RESULT_MAX_CHARS)
+
+
+def _prepend_truncated_guide(inline: list, file_content: str,
+                             block_meta: dict, file_path: Path,
+                             session_dir: Path, output_path: str) -> list:
+    """含图外置文本的截断展示：把截断文本 + 提示放到图片块前面。"""
+    file_size = block_meta.get("file_size", 0)
+    if not file_size:
+        file_size = len(file_content)
+    display_path = output_path
+    if not display_path:
+        try:
+            display_path = file_path.resolve().relative_to(session_dir.resolve()).as_posix()
+        except ValueError:
+            display_path = str(file_path)
+    text = truncate_middle(file_content, _UI_TOOL_RESULT_TRUNCATED_TOKENS)
+    text += (
+        f"\n\n---\n"
+        f"[提示] 工具输出过长（{file_size:,} 字符），已截断显示。\n"
+        f"完整输出保存在文件: {display_path}。"
+    )
+    images = [sub for sub in inline
+              if isinstance(sub, dict) and sub.get("type") == "image"]
+    return [{"type": "text", "text": text}, *images]
 

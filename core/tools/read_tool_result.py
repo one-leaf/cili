@@ -1,7 +1,5 @@
 """Tool for reading compacted tool results from external storage."""
 
-import re
-
 from core.tool_limits import READ_TOOL_RESULT_MAX_BYTES, READ_TOOL_RESULT_MAX_LIMIT
 from core.tools.base import Tool
 from core.tools.result import ToolResult
@@ -41,11 +39,8 @@ class ReadToolResultTool(Tool):
         "required": ["tool_use_id"],
     }
 
-    # 只允许安全字符，防止路径遍历
-    _SAFE_ID_PATTERN = re.compile(r"^[a-zA-Z0-9_-]+$")
-
-    # 单次输出字节预算：低于 runner 的 10,000 字节外置阈值，避免取回的内容
-    # 再次被截断落盘（否则 offset/limit 分页就失去意义）
+    # 单次输出字节预算：远低于 50,000 字符外置阈值，避免取回的内容再次被
+    # 截断落盘（否则 offset/limit 分页就失去意义）
     MAX_OUTPUT_BYTES = READ_TOOL_RESULT_MAX_BYTES
     DEFAULT_LIMIT = 4_000
     MAX_LIMIT = READ_TOOL_RESULT_MAX_LIMIT
@@ -66,12 +61,30 @@ class ReadToolResultTool(Tool):
                 hi = mid - 1
         return text[:lo], True
 
+    def _locate_text(self, session_dir, tool_use_id: str):
+        """按 id 推导定位结果文本；旧 txt 路径与回复 JSON 兼容兜底。"""
+        from core.session.session_format import read_reply_json, safe_filename
+        from core.tool_output import find_tool_result_file
+
+        file_path = find_tool_result_file(
+            session_dir,
+            tool_use_id,
+            ext="txt",
+            workspace_uuid=getattr(self, "workspace_uuid", ""),
+            key=str(getattr(self.session, "session_id", "") or ""),
+        )
+        if file_path is not None:
+            return file_path.read_text(encoding="utf-8", errors="replace"), file_path.name
+        reply = read_reply_json(session_dir, tool_use_id)
+        if reply is not None:
+            return str(reply.get("text") or ""), f"{safe_filename(tool_use_id)}.json"
+        return None
+
     def execute(self, tool_use_id: str, offset: int = 0, limit: int = DEFAULT_LIMIT,
                 **kwargs) -> ToolResult:
-        # 校验 tool_use_id，防止路径遍历
-        if not self._SAFE_ID_PATTERN.match(tool_use_id):
-            return ToolResult(f"Error: invalid tool_use_id format: {tool_use_id}", error=True)
-
+        if not isinstance(tool_use_id, str) or not tool_use_id.strip():
+            return ToolResult("Error: invalid tool_use_id", error=True)
+        tool_use_id = tool_use_id.strip()
         if not self.session:
             return ToolResult("Error: session manager not available", error=True)
 
@@ -87,35 +100,12 @@ class ReadToolResultTool(Tool):
         limit = min(limit, self.MAX_LIMIT)
 
         session_dir = self.session.session_dir
-
-        filename = f"{tool_use_id}.txt"
-        file_path = session_dir / filename
-
-        if not file_path.exists():
-            # Try agent execution directories
-            for exec_dir in session_dir.glob("exec_*"):
-                candidate = exec_dir / filename
-                if candidate.exists():
-                    file_path = candidate
-                    break
-            else:
-                # M3 兼容：新路径在 cache/tool_output/{session|exec}/。
-                from core.tool_output import find_tool_output_file
-                found = find_tool_output_file(
-                    session_dir,
-                    filename,
-                    workspace_uuid=getattr(self, "workspace_uuid", ""),
-                    key=str(getattr(self.session, "session_id", "") or ""),
-                )
-                if found is None:
-                    return ToolResult(f"Tool result file not found: {filename}", error=True)
-                file_path = found
-
-        try:
-            content = file_path.read_text(encoding="utf-8", errors="replace")
-        except Exception as e:
-            return ToolResult(f"Error reading file: {e}", error=True)
-
+        located = self._locate_text(session_dir, tool_use_id)
+        if located is None:
+            return ToolResult(
+                f"Tool result file not found: {tool_use_id}", error=True,
+            )
+        content, filename = located
         if not content:
             return ToolResult("(empty output)")
 

@@ -302,10 +302,11 @@ def test_summarize_uses_snapshot_path(monkeypatch):
     out = compaction.summarize_messages(
         runner, executor,
         messages_snapshot=[{"role": "user", "content": "x"}],
-        image_state={"turn_id": "t1", "demoted_paths": set(), "retired_ids": set()},
+        image_state={"turn_id": "t1", "demoted_carriers": set()},
     )
     assert out == _VALID_SUMMARY
     assert seen["kw"]["image_turn_id"] == "t1"
+    assert seen["kw"]["demoted_ids"] == set()
     assert seen["kw"]["latch_budget"] is False
 
 

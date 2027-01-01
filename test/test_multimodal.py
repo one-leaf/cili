@@ -24,26 +24,31 @@ def _voice():
                         filename="v.ogg", transcript="你好")
 
 
-def test_pure_image_message_keeps_image_block(tmp_path):
-    blocks = build_user_input("", [_image(tmp_path)], _runner())
-    assert isinstance(blocks, list)
-    assert blocks and blocks[0]["type"] == "image"
+def test_pure_image_returns_empty_text_and_attachment_message(tmp_path):
+    items = [_image(tmp_path)]
+    assert build_user_input("", items, _runner()) == ""
+    msgs = build_attachment_messages(items)
+    assert len(msgs) == 1
+    assert msgs[0]["content"][0]["text"] == "<ide_opened_file>a.png</ide_opened_file>"
 
 
-def test_image_plus_voice_keeps_both(tmp_path):
-    blocks = build_user_input("", [_image(tmp_path), _voice()], _runner())
-    assert isinstance(blocks, list)
-    assert any(b["type"] == "image" for b in blocks)
-    assert blocks[0]["type"] == "text"
-    assert "你好" in blocks[0]["text"]
+def test_image_plus_voice_keeps_voice_text_and_image_attachment(tmp_path):
+    items = [_image(tmp_path), _voice()]
+    result = build_user_input("", items, _runner())
+    assert isinstance(result, str)
+    assert "你好" in result
+    msgs = build_attachment_messages(items)
+    assert len(msgs) == 1
+    assert "<ide_opened_file>a.png</ide_opened_file>" in msgs[0]["content"][0]["text"]
 
 
-def test_text_and_image_updates_text_block(tmp_path):
-    blocks = build_user_input("看图", [_image(tmp_path)], _runner())
-    assert isinstance(blocks, list)
-    assert blocks[0]["type"] == "text"
-    assert "看图" in blocks[0]["text"]
-    assert any(b["type"] == "image" for b in blocks)
+def test_text_and_image_keeps_text_and_attachment_separate(tmp_path):
+    items = [_image(tmp_path)]
+    result = build_user_input("看图", items, _runner())
+    assert result == "看图"
+    msgs = build_attachment_messages(items)
+    assert len(msgs) == 1
+    assert "<ide_opened_file>a.png</ide_opened_file>" in msgs[0]["content"][0]["text"]
 
 
 def test_no_image_falls_back_to_text():

@@ -320,9 +320,13 @@ class TestAskUserDirectInput:
         placeholder = sm.messages[-1]["content"][0]
         assert placeholder["content"] == "你喜欢哪种语言？ Python"
         assert placeholder["_meta"]["ask_user_completed"] is True
-        # 答案文件已写盘
-        out = sm.session_dir / placeholder["_meta"]["output_path"]
-        assert out.read_text(encoding="utf-8") == "你喜欢哪种语言？ Python"
+        assert "output_path" not in placeholder["_meta"]
+        # 回复 JSON 已写盘（tool-results/{id}.json），不再写根答案 txt
+        from core.session.session_format import read_reply_json
+        reply = read_reply_json(sm.session_dir, tool_use_id)
+        assert reply["text"] == "你喜欢哪种语言？ Python"
+        assert reply["kind"] == "question"
+        assert reply["outcome"] == "answered"
         # tool_use 块已标记 answered
         assert sm.messages[1]["content"][0]["_meta"]["answered"] is True
         assert sm.saved
@@ -1148,3 +1152,78 @@ class TestAnswerWorkflowFormRoute:
         block = sm.messages[1]["content"][0]
         assert "PO-1" in block["content"] and "***" in block["content"]
         assert "S3CR3T-old" not in block["content"]
+
+
+class TestExecutionsStateExec:
+    """executions 接口从子会话 state.json.exec 读取 status/stats（新格式）。"""
+
+    def test_list_and_get_execution_reads_state_exec(self, tmp_path):
+        import asyncio
+
+        from core.session.session import SessionStore
+        from web.routes_session_admin import get_execution, list_executions
+
+        ws_dir = tmp_path / ".cili"
+        sessions_dir = ws_dir / "sessions"
+        store = SessionStore.create_new_session(sessions_dir, "主会话")
+        store.add_message("user", "你好", flush=True)
+        store.save(force=True)
+
+        exec_id = "exec_abc12345"
+        exec_dir = store.session_dir / exec_id
+        exec_dir.mkdir()
+        (exec_dir / "meta.json").write_text(json.dumps({
+            "session_id": exec_id,
+            "name": "sub",
+            "metadata": {
+                "exec_id": exec_id,
+                "task": "子任务",
+                "role": "worker",
+                "created_at": "2026-01-01 00:00:00",
+            },
+        }, ensure_ascii=False), encoding="utf-8")
+        (exec_dir / "state.json").write_text(json.dumps({
+            "version": 1,
+            "session_id": exec_id,
+            "updated_at": "2026-01-01 00:00:05",
+            "preview": "",
+            "message_count": 1,
+            "last_message_id": "m1",
+            "agent_count": 0,
+            "usage": {},
+            "context": {
+                "epoch": 0, "usage": None, "invalidated_ids": [],
+                "pruned_images": {"demoted_until": None},
+            },
+            "turn_user_intent": {},
+            "time_context": {},
+            "model_ref": "",
+            "exec": {
+                "status": "completed",
+                "phase": "finalizing",
+                "stats": {"iterations": 2, "tool_call_count": 3},
+            },
+        }, ensure_ascii=False), encoding="utf-8")
+        (exec_dir / "messages.jsonl").write_text(json.dumps({
+            "seq": 0, "id": "m1", "role": "user", "content": "子任务问题",
+            "created_at": "2026-01-01 00:00:01",
+        }, ensure_ascii=False) + "\n", encoding="utf-8")
+        (exec_dir / "checkpoints.jsonl").write_text("", encoding="utf-8")
+
+        logs = asyncio.run(
+            list_executions("ws-uuid", store.session_id, ws_dir=ws_dir)
+        )
+        assert len(logs["executions"]) == 1
+        log = logs["executions"][0]
+        assert log["exec_id"] == exec_id
+        assert log["task"] == "子任务"
+        assert log["metadata"]["status"] == "completed"
+        assert log["metadata"]["stats"]["iterations"] == 2
+        assert log["stats"]["iterations"] == 2
+
+        payload = asyncio.run(
+            get_execution("ws-uuid", store.session_id, exec_id, ws_dir=ws_dir)
+        )
+        assert payload["status"] == "completed"
+        assert payload["stats"]["tool_call_count"] == 3
+        assert [m["content"] for m in payload["messages"]] == ["子任务问题"]

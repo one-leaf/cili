@@ -47,9 +47,10 @@ _TRUNCATION_STOP_REASONS = ("length", "max_tokens")
 def _response_message_meta(response) -> dict:
     """assistant 消息 _meta：真实 LLMResponse 带思考耗时，测试替身退化为 model。"""
     builder = getattr(response, "message_meta", None)
-    if callable(builder):
-        return builder()
-    return {"model": getattr(response, "model", "")}
+    meta = builder() if callable(builder) else {"model": getattr(response, "model", "")}
+    if getattr(response, "_usage_anchor_pending", False):
+        meta = {**meta, "_usage_anchor_pending": True}
+    return meta
 
 
 def _response_text(response) -> str:

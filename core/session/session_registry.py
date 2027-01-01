@@ -22,7 +22,6 @@ from core.config import load_config
 from core.teen.teen_mode import get_teen_mode
 
 from .session import SessionStore, session_key, split_session_key
-from .session_format import INDEX_FILE
 
 if TYPE_CHECKING:  # 仅类型标注：runner 类在 session_runner，运行期导入会成环
     from .session_runner import SessionRunner
@@ -217,8 +216,10 @@ class SessionRegistry:
         """把 runner 从默认会话切到请求的 session_id（已存在则加载，否则新建）。"""
         if session_id == runner.current_session_id:
             return
+        from .session_format import is_session_dir
+
         session_dir = runner.sessions_dir / session_id
-        if (session_dir / INDEX_FILE).exists():
+        if is_session_dir(session_dir):
             runner.switch_session(session_id)
             logger.info(f"Loaded existing session: {session_id}")
             return

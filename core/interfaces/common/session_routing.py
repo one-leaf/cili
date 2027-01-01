@@ -11,7 +11,6 @@ from pathlib import Path
 
 from core.channels import get_channel, marker_metadata, session_marker
 from core.interfaces.common.state import AccountState, ChatState
-from core.session.session_format import INDEX_FILE
 from core.session.session_modes import (
     DEFAULT_SESSION_MODE,
     SESSION_MODE_DEDICATED,
@@ -41,10 +40,12 @@ def _list_sessions(workspace_uuid: str) -> list[dict]:
 
 
 def _session_exists(workspace_uuid: str, session_id: str) -> bool:
-    """绑定的会话是否仍存在（可能已被 Web 删除）。"""
+    """绑定的会话是否仍存在（可能已被 Web 删除；新旧格式均认）。"""
     if not workspace_uuid or not session_id:
         return False
-    return (_sessions_dir(workspace_uuid) / session_id / INDEX_FILE).exists()
+    from core.session.session_format import is_session_dir
+
+    return is_session_dir(_sessions_dir(workspace_uuid) / session_id)
 
 
 def newest_visible_session(workspace_uuid: str) -> str:

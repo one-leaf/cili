@@ -161,3 +161,42 @@ class TestReadToolResult:
         result = tool.execute(tool_use_id=tool_use_id, offset=10)
         assert result.is_error
         assert "3 characters" in result.output
+
+
+class TestReadToolResultNewFormat:
+    def test_reads_tool_results_dir_by_id(self, tmp_path):
+        from core.session.session_format import derive_tool_result_path
+        from core.tools.read_tool_result import ReadToolResultTool
+
+        session_dir = tmp_path / "sessions" / "abc"
+        result_path = derive_tool_result_path(session_dir, "toolu_new", "txt")
+        result_path.parent.mkdir(parents=True)
+        result_path.write_text("new format result", encoding="utf-8")
+        mock_sm = MagicMock()
+        mock_sm.session_dir = session_dir
+
+        tool = ReadToolResultTool(cwd=str(tmp_path), session=mock_sm)
+        result = tool.execute(tool_use_id="toolu_new")
+
+        assert not result.is_error
+        assert "new format result" in result.output
+
+    def test_arbitrary_id_reads_deterministic_file(self, tmp_path):
+        from core.session.session_format import derive_tool_result_path, safe_filename
+        from core.tools.read_tool_result import ReadToolResultTool
+
+        session_dir = tmp_path / "sessions" / "abc"
+        bad_id = "../../weird id"
+        result_path = derive_tool_result_path(session_dir, bad_id, "txt")
+        assert result_path.parent == session_dir / "tool-results"
+        assert result_path.name == f"{safe_filename(bad_id)}.txt"
+        result_path.parent.mkdir(parents=True)
+        result_path.write_text("deterministic content", encoding="utf-8")
+        mock_sm = MagicMock()
+        mock_sm.session_dir = session_dir
+
+        tool = ReadToolResultTool(cwd=str(tmp_path), session=mock_sm)
+        result = tool.execute(tool_use_id=bad_id)
+
+        assert not result.is_error
+        assert "deterministic content" in result.output

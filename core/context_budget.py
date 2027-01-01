@@ -109,6 +109,45 @@ def _same_endpoint(usage: dict, model: str, base_url: str) -> bool:
     return bool(u_model) and bool(u_base) and u_model == model.strip() and u_base == cur_base
 
 
+def _usage_matches(
+    usage: dict,
+    *,
+    fingerprint: str | None,
+    epoch: int,
+    model: str = "",
+    base_url: str = "",
+    allow_relaxed: bool = False,
+) -> bool:
+    """usage 锚点是否可用于当前请求（epoch/总量/指纹或同端点松弛）。"""
+    if int(usage.get("epoch") or 0) != int(epoch or 0):
+        return False
+    if int(usage.get("total") or 0) <= 0:
+        return False
+    if fingerprint is None or usage.get("fingerprint") == fingerprint:
+        return True
+    return bool(allow_relaxed and _same_endpoint(usage, model, base_url))
+
+
+def match_server_usage(
+    usage: dict | None,
+    *,
+    fingerprint: str | None,
+    epoch: int,
+    model: str = "",
+    base_url: str = "",
+    allow_relaxed: bool = False,
+) -> dict | None:
+    """校验 state.json.context.usage 锚点是否可用于当前请求；可用返回 usage。"""
+    if not isinstance(usage, dict):
+        return None
+    if not _usage_matches(
+        usage, fingerprint=fingerprint, epoch=epoch, model=model,
+        base_url=base_url, allow_relaxed=allow_relaxed,
+    ):
+        return None
+    return usage
+
+
 def find_usage_anchor(
     messages: list[dict],
     *,
@@ -118,13 +157,14 @@ def find_usage_anchor(
     base_url: str = "",
     allow_relaxed: bool = False,
 ) -> tuple[int, dict] | None:
-    """从原始消息视图尾部向前找最后一条带有效 context_usage 的 assistant 消息。
+    """旧格式兼容：从原始消息视图尾部向前找最后一条带有效 context_usage 的 assistant 消息。
 
+    新格式（state.json.context.usage）由 ``measure_context(server_usage=...)``
+    直接使用，不再写入消息行 meta。
     ``fingerprint`` 为 None 时跳过指纹校验（无 runner 的只读路径）。
     ``allow_relaxed`` 时，指纹不一致但「同模型 + 同端点」的锚点也可用（取最新
     的可用锚点；前缀变化由调用方按 overhead 差额修正）。
     """
-    target_epoch = int(epoch or 0)
     for idx in range(len(messages) - 1, -1, -1):
         msg = messages[idx]
         if not isinstance(msg, dict) or msg.get("role") != "assistant":
@@ -135,14 +175,31 @@ def find_usage_anchor(
         usage = meta.get("context_usage")
         if not isinstance(usage, dict):
             continue
-        if int(usage.get("epoch") or 0) != target_epoch:
-            continue
-        if int(usage.get("total") or 0) <= 0:
-            continue
-        if fingerprint is None or usage.get("fingerprint") == fingerprint:
+        if _usage_matches(
+            usage, fingerprint=fingerprint, epoch=epoch, model=model,
+            base_url=base_url, allow_relaxed=allow_relaxed,
+        ):
             return idx, usage
-        if allow_relaxed and _same_endpoint(usage, model, base_url):
-            return idx, usage
+    return None
+
+
+def _last_assistant_index(messages: list[dict]) -> int | None:
+    for idx in range(len(messages) - 1, -1, -1):
+        msg = messages[idx]
+        if isinstance(msg, dict) and msg.get("role") == "assistant":
+            return idx
+    return None
+
+
+def _message_index_by_id(messages: list[dict] | None, message_id: str) -> int | None:
+    if not message_id or not messages:
+        return None
+    for idx, msg in enumerate(messages):
+        if not isinstance(msg, dict):
+            continue
+        meta = msg.get("_meta")
+        if isinstance(meta, dict) and str(meta.get("id") or "") == message_id:
+            return idx
     return None
 
 
@@ -190,6 +247,7 @@ def measure_context(
     messages: list[dict],
     *,
     raw_messages: list[dict] | None = None,
+    server_usage: dict | None = None,
     fingerprint: str | None,
     epoch: int,
     overhead: int = 0,
@@ -202,21 +260,49 @@ def measure_context(
     model: str = "",
     base_url: str = "",
 ) -> tuple[int, str]:
-    """返回 (used, source)。锚点在 ``raw_messages``（保留 _meta）上定位，
-    delta 在投影后的 ``messages`` 同下标切片上估算。
+    """返回 (used, source)。
+
+    新格式优先用 ``server_usage``（state.json.context.usage 最新锚点）：锚点
+    total 已含上一请求的 prompt+output，delta 取投影消息中最后一条 assistant
+    之后的新消息；锚点不可定位/失效时退回全量估算。
+    旧格式（无 server_usage）兼容从 ``raw_messages`` 消息 meta 的
+    ``context_usage`` 定位锚点（delta 同样取其后投影切片）。
 
     同 epoch 内找不到指纹一致的锚点时，若给了 ``model`` / ``base_url``，退回
     同端点的松弛锚点：按「锚点 total - 锚点 overhead + 当前 overhead」修正前缀
     变化（需锚点记录了 ``overhead_tokens``）。"""
     counter = count or count_messages_tokens
-    anchor = find_usage_anchor(
-        raw_messages if raw_messages is not None else messages,
+    anchor: tuple[int, dict] | None = None
+    matched = match_server_usage(
+        server_usage,
         fingerprint=fingerprint,
         epoch=epoch,
         model=model,
         base_url=base_url,
         allow_relaxed=True,
     )
+    if matched is not None:
+        anchor_id = str(matched.get("anchor_message_id") or "")
+        if anchor_id:
+            # 新格式：按消息 id 精确定位锚点（投影消息已剥 _meta，需查 raw_messages）。
+            idx = _message_index_by_id(raw_messages, anchor_id)
+            if idx is None:
+                idx = _message_index_by_id(messages, anchor_id)
+            if idx is not None and len(messages) > idx:
+                anchor = (idx, matched)
+        else:
+            idx = _last_assistant_index(messages)
+            if idx is not None:
+                anchor = (idx, matched)
+    if anchor is None:
+        anchor = find_usage_anchor(
+            raw_messages if raw_messages is not None else messages,
+            fingerprint=fingerprint,
+            epoch=epoch,
+            model=model,
+            base_url=base_url,
+            allow_relaxed=True,
+        )
     if anchor is not None:
         idx, usage = anchor
         if len(messages) > idx:

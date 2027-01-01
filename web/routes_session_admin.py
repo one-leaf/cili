@@ -3,16 +3,26 @@
 from __future__ import annotations
 
 import asyncio
+import codecs
+import io
+import json
 import logging
+import re
+import shutil
+import tempfile
+import zipfile
 from pathlib import Path
+from urllib.parse import quote
 
 from fastapi import (
     APIRouter,
-    Body,
     Depends,
     HTTPException,
+    Request,
+    Response,
 )
 from pydantic import BaseModel
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from core.channels import (
     API_CREATE_CHANNEL_IDS,
@@ -44,11 +54,22 @@ from core.session.session import (
 )
 from core.session.session_control import activity_map as session_activity_map
 from core.session.session_events import publish_session_changed
-from core.session.session_format import INDEX_FILE
+from core.session.session_format import (
+    INDEX_FILE,
+    STATE_FILE,
+    STATIC_META_KEYS,
+    build_meta_payload,
+    is_new_format_dir,
+    is_session_dir,
+    read_state,
+    write_state_atomic,
+)
 from core.session.session_owner import (
+    OWNER_KEYS,
     is_mine,
     owner_fields,
     owner_label,
+    owner_metadata,
 )
 from core.teen.teen_mode import (
     deny_message,
@@ -65,10 +86,13 @@ from web.deps import (
     validate_session_id,
 )
 from web.session_history import (
+    _redact_secret_strings,
     _resolve_tool_results_for_session,
     _step_session_execution,
     _ui_history_from_runner,
+    _workflow_secret_values,
     redact_workflow_secrets,
+    session_path_resolver,
 )
 
 router = APIRouter()
@@ -148,16 +172,20 @@ def _collect_session_list(sessions_dir: Path) -> list[dict]:
     for session_dir in sessions_dir.iterdir():
         if not session_dir.is_dir():
             continue
-        index_file = session_dir / INDEX_FILE
-        if not index_file.exists():
+        if not is_session_dir(session_dir):
             continue
         meta_file = session_dir / META_FILE
+        index_file = session_dir / INDEX_FILE
         try:
             if meta_file.exists():
-                # 新格式：纯 meta 读（preview/message_count 已由 checkpoint 下沉）
+                # 新格式/旧 3 文件布局：read_meta 已合并 state.json 当前态
                 meta = read_meta(session_dir)
                 metadata = meta.get("metadata", {})
                 mtime = meta_file.stat().st_mtime
+                if is_new_format_dir(session_dir):
+                    state_file = session_dir / STATE_FILE
+                    if state_file.exists():
+                        mtime = max(mtime, state_file.stat().st_mtime)
                 preview = meta.get("preview", "")
                 message_count = meta.get("message_count", 0)
                 if "preview" not in meta or "message_count" not in meta:
@@ -201,10 +229,10 @@ def _collect_session_list(sessions_dir: Path) -> list[dict]:
                     "channel": metadata.get(MARKER_CHANNEL, ""),
                     "channel_account": metadata.get(MARKER_ACCOUNT, ""),
                     **owner_fields(metadata),
-                    "_mtime": index_file.stat().st_mtime,
+                    "_mtime": index_file.stat().st_mtime if index_file.exists() else meta_file.stat().st_mtime,
                 })
         except Exception as e:
-            logger.error(f"Failed to read session {index_file}: {e}")
+            logger.error(f"Failed to read session {session_dir}: {e}")
 
     return session_list
 @router.get("/api/workspaces/{workspace_uuid}/sessions/{session_id}")
@@ -226,8 +254,7 @@ async def get_session(
     """
     validate_session_id(session_id)
     session_dir = sessions_dir_for_data_dir(ws_dir) / session_id
-    index_file = session_dir / INDEX_FILE
-    if not index_file.exists():
+    if not is_session_dir(session_dir):
         raise HTTPException(status_code=404, detail="Session not found")
 
     try:
@@ -235,11 +262,14 @@ async def get_session(
         # 回合进行中 commits 只在 checkpoint 同步，磁盘视图会缺块级 _meta
         # （工具名/耗时/外置输出路径），切会话或刷新就显示成「路径缺失」。
         meta = load_history_meta(session_dir)
+        workspace_dir = ws_dir.parent
         runner = registry.get(session_key(workspace_uuid, session_id))
         messages = None
         if runner is not None:
             try:
-                messages = await asyncio.to_thread(_ui_history_from_runner, runner)
+                messages = await asyncio.to_thread(
+                    _ui_history_from_runner, runner, workspace_dir=workspace_dir,
+                )
             except Exception:  # noqa: BLE001 —— 快照撞上并发改写时退回磁盘视图
                 logger.exception("[session] 运行中会话消息快照失败，回退磁盘历史")
                 messages = None
@@ -247,7 +277,10 @@ async def get_session(
             messages = load_history_messages(session_dir)
             # 磁盘历史可能早于图片引用化策略：内联 base64 原样下发会让长会话
             # 变成几十 MB 的 JSON + 每回合重建时重解码。只改视图，不动文件。
-            messages = build_history_view(messages)
+            messages = build_history_view(
+                messages,
+                path_resolver=session_path_resolver(session_dir, workspace_dir),
+            )
 
         total_count = len(messages)
 
@@ -290,44 +323,471 @@ async def get_session(
     except Exception as e:
         logger.error(f"Failed to read session {session_id}: {e}")
         raise HTTPException(status_code=500, detail="Failed to read session")
-@router.get("/api/workspaces/{workspace_uuid}/sessions/{session_id}/export")
-async def export_session(workspace_uuid: str, session_id: str,
-                         ws_dir: Path = Depends(require_workspace_data_dir)):
-    """导出会话为可再次导入的 JSON（完整历史，工具结果内容内联）。"""
-    validate_session_id(session_id)
-    session_dir = sessions_dir_for_data_dir(ws_dir) / session_id
-    require_session_dir(session_dir)
-    try:
-        meta = await asyncio.to_thread(load_history_meta, session_dir)
-        messages = await asyncio.to_thread(load_history_messages, session_dir)
-        # 导出要求完整内容，不套 UI 显示截断
-        await asyncio.to_thread(
-            _resolve_tool_results_for_session, messages, session_dir, workspace_uuid, True)
-        messages = await asyncio.to_thread(
-            redact_workflow_secrets, messages, workspace_uuid,
-            meta.get("metadata") or {})
-    except Exception as e:
-        logger.error(f"Failed to export session {session_id}: {e}")
-        raise HTTPException(status_code=500, detail="导出会话失败")
-    # 工具结果已内联；去掉外部文件引用，避免导入后指向新会话目录里不存在的文件
-    for msg in messages:
-        content = msg.get("content")
-        if not isinstance(content, list):
+_ZIP_ROOT_FILES = frozenset({
+    "messages.jsonl", "checkpoints.jsonl", "state.json", "meta.json",
+    "baseline.jsonl", "index.json", "approval_audit.jsonl", "goal.json",
+})
+_ZIP_BAD_CHARS = re.compile(r'[<>:"|?*\x00-\x1f]')
+_IMPORT_MAX_ENTRIES = 5000
+_IMPORT_MAX_TOTAL_BYTES = 512 * 1024 * 1024
+
+
+def _safe_zip_member_name(name: str) -> str | None:
+    """校验 zip 成员相对路径：拒绝绝对路径/盘符/``..`` 与 Windows 非法字符。"""
+    raw = str(name or "").replace("\\", "/")
+    if not raw or raw.endswith("/"):
+        return None
+    parts = raw.split("/")
+    for part in parts:
+        if not part or part in (".", ".."):
+            return None
+        if part != part.strip() or part.endswith("."):
+            return None
+        if _ZIP_BAD_CHARS.search(part):
+            return None
+    return "/".join(parts)
+
+
+def _validate_zip_entries(zf: zipfile.ZipFile) -> list[tuple[zipfile.ZipInfo, str]]:
+    """导入前校验 zip 全部成员（白名单目录 + 体积/数量上限）。"""
+    entries: list[tuple[zipfile.ZipInfo, str]] = []
+    total = 0
+    for info in zf.infolist():
+        if info.is_dir():
             continue
-        for block in content:
-            if isinstance(block, dict) and isinstance(block.get("_meta"), dict):
-                block["_meta"].pop("output_path", None)
-    return {
-        "format": "cili-session",
-        "version": 1,
-        "name": meta.get("name", "会话"),
-        "created_at": (meta.get("metadata") or {}).get("created_at", ""),
-        "messages": messages,
-    }
-@router.post("/api/workspaces/{workspace_uuid}/sessions/import")
-async def import_session(workspace_uuid: str, payload: dict = Body(...),
-                         ws_dir: Path = Depends(require_workspace_data_dir)):
-    """从导出文件导入会话：新建会话并写回历史消息。"""
+        arc = _safe_zip_member_name(info.filename)
+        if arc is None:
+            raise HTTPException(status_code=400, detail="归档包含非法路径")
+        parts = arc.split("/")
+        top = parts[0]
+        if len(parts) == 1:
+            if top not in _ZIP_ROOT_FILES and not top.lower().endswith((".txt", ".json")):
+                raise HTTPException(status_code=400, detail=f"归档包含未知文件：{arc}")
+        elif top in ("attachments", "tool-results"):
+            pass
+        elif top.startswith("exec_") and _SAFE_ID_RE.fullmatch(top):
+            pass
+        else:
+            raise HTTPException(status_code=400, detail=f"归档包含未知目录：{top}")
+        total += max(0, int(info.file_size or 0))
+        if len(entries) >= _IMPORT_MAX_ENTRIES or total > _IMPORT_MAX_TOTAL_BYTES:
+            raise HTTPException(status_code=400, detail="归档过大")
+        entries.append((info, arc))
+    return entries
+
+
+def _extract_zip_entries(
+    zf: zipfile.ZipFile, dest: Path, entries: list[tuple[zipfile.ZipInfo, str]],
+) -> None:
+    total = 0
+    for info, arc in entries:
+        target = dest / arc
+        target.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            with zf.open(info) as src, open(target, "wb") as dst:
+                while True:
+                    chunk = src.read(1024 * 1024)
+                    if not chunk:
+                        break
+                    total += len(chunk)
+                    if total > _IMPORT_MAX_TOTAL_BYTES:
+                        raise HTTPException(status_code=400, detail="归档过大")
+                    dst.write(chunk)
+        except HTTPException:
+            raise
+        except Exception as e:  # noqa: BLE001
+            raise HTTPException(status_code=400, detail=f"解压会话归档失败：{e}")
+
+
+def _decode_text_for_redaction(raw: bytes) -> str | None:
+    """尽力解码待脱敏文本；无法确定编码返回 None（调用方跳过该文件）。"""
+    if raw.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+        try:
+            return raw.decode("utf-16")
+        except UnicodeDecodeError:
+            pass
+    if raw.startswith((codecs.BOM_UTF32_LE, codecs.BOM_UTF32_BE)):
+        try:
+            return raw.decode("utf-32")
+        except UnicodeDecodeError:
+            pass
+    try:
+        return raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        pass
+    if b"\x00" in raw and len(raw) % 2 == 0:
+        for enc in ("utf-16-le", "utf-16-be"):
+            try:
+                text = raw.decode(enc)
+            except UnicodeDecodeError:
+                continue
+            if "\x00" not in text:
+                return text
+    try:
+        return raw.decode("gb18030")
+    except UnicodeDecodeError:
+        return None
+
+
+def _redact_export_bytes(raw: bytes, arc: str, secrets: list[str]) -> bytes | None:
+    """导出副本脱敏：文本/JSON/JSONL 中的工作流敏感值替换为 ***。
+
+    文本后缀文件无法解码时返回 None（由调用方跳过，避免敏感值原样泄露）。
+    """
+    if not secrets:
+        return raw
+    suffix = Path(arc).suffix.lower()
+    if suffix not in (".json", ".jsonl", ".txt", ".md", ".log"):
+        return raw
+    text = _decode_text_for_redaction(raw)
+    if text is None:
+        return None
+    if suffix == ".jsonl":
+        out_lines: list[str] = []
+        for line in text.splitlines():
+            if not line.strip():
+                out_lines.append(line)
+                continue
+            try:
+                rec = json.loads(line)
+            except (TypeError, ValueError):
+                out_lines.append(_redact_secret_strings(line, secrets))
+                continue
+            out_lines.append(
+                json.dumps(_redact_secret_strings(rec, secrets), ensure_ascii=False)
+            )
+        return ("\n".join(out_lines) + ("\n" if out_lines else "")).encode("utf-8")
+    if suffix == ".json":
+        try:
+            rec = json.loads(text)
+        except (TypeError, ValueError):
+            return _redact_secret_strings(text, secrets).encode("utf-8")
+        return json.dumps(
+            _redact_secret_strings(rec, secrets), ensure_ascii=False, indent=2
+        ).encode("utf-8")
+    return _redact_secret_strings(text, secrets).encode("utf-8")
+
+
+def _build_session_zip(session_dir: Path, workspace_uuid: str, meta: dict) -> bytes:
+    """打包会话目录为 zip：逻辑文件 + attachments/tool-results + 递归 exec_*。
+
+    旧会话的 legacy cache 输出收拢进归档的 ``tool-results/``（附件进
+    ``attachments/``）；源目录只读不改。文本内的敏感值按工作流绑定脱敏。
+    """
+    from core.ws.workspace_layout import legacy_tool_output_dir
+
+    files: list[tuple[str, Path]] = []
+    seen: set[str] = set()
+
+    def _add(arc: str, path: Path) -> None:
+        arc = arc.replace("\\", "/")
+        if arc in seen or not path.is_file():
+            return
+        seen.add(arc)
+        files.append((arc, path))
+
+    def _add_legacy_cache(cache_key: str, prefix: str = "", alt_key: str = "") -> None:
+        keys = [cache_key]
+        if alt_key and alt_key not in keys:
+            keys.append(alt_key)
+        for key in keys:
+            try:
+                cache = legacy_tool_output_dir(workspace_uuid, key)
+            except Exception:  # noqa: BLE001 —— 工作区目录不可用时跳过旧缓存
+                continue
+            if not cache.is_dir():
+                continue
+            for p in sorted(cache.rglob("*")):
+                if not p.is_file():
+                    continue
+                rel = p.relative_to(cache).as_posix()
+                if rel.startswith("attachments/"):
+                    _add(f"{prefix}{rel}", p)
+                elif p.suffix.lower() in (".txt", ".json"):
+                    _add(f"{prefix}tool-results/{rel}", p)
+
+    for f in sorted(session_dir.iterdir()):
+        if not f.is_file():
+            continue
+        if f.name in _ZIP_ROOT_FILES or (
+            f.suffix.lower() in (".txt", ".json") and not f.name.startswith(".")
+        ):
+            _add(f.name, f)
+    for sub in ("attachments", "tool-results"):
+        d = session_dir / sub
+        if d.is_dir():
+            for p in sorted(d.rglob("*")):
+                if p.is_file():
+                    _add(f"{sub}/{p.relative_to(d).as_posix()}", p)
+    _add_legacy_cache(session_dir.name)
+    for exec_dir in sorted(session_dir.glob("exec_*")):
+        if not exec_dir.is_dir():
+            continue
+        prefix = f"{exec_dir.name}/"
+        for f in sorted(exec_dir.iterdir()):
+            if not f.is_file():
+                continue
+            if f.name in _ZIP_ROOT_FILES or (
+                f.suffix.lower() in (".txt", ".json") and not f.name.startswith(".")
+            ):
+                _add(prefix + f.name, f)
+        for sub in ("attachments", "tool-results"):
+            d = exec_dir / sub
+            if d.is_dir():
+                for p in sorted(d.rglob("*")):
+                    if p.is_file():
+                        _add(f"{prefix}{sub}/{p.relative_to(d).as_posix()}", p)
+        _add_legacy_cache(
+            exec_dir.name, prefix, exec_dir.name.removeprefix("exec_"),
+        )
+
+    metadata = meta.get("metadata") if isinstance(meta.get("metadata"), dict) else {}
+    workflow = metadata.get("workflow")
+    workflow_id = str(workflow.get("workflow_id") or "") if isinstance(workflow, dict) else ""
+    secrets = _workflow_secret_values(workspace_uuid, workflow_id) if workflow_id else []
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        for arc, path in files:
+            try:
+                raw = path.read_bytes()
+            except OSError as e:
+                logger.warning("[session] 导出读取失败 %s: %s", path, e)
+                continue
+            redacted = _redact_export_bytes(raw, arc, secrets)
+            if redacted is None:
+                logger.warning("[session] 导出跳过无法解码的文本文件: %s", arc)
+                continue
+            zf.writestr(arc, redacted)
+    return buf.getvalue()
+
+
+def _read_json_dict(path: Path) -> dict:
+    if not path.is_file():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _rewrite_legacy_image_ref_path(
+    raw_path: str, *, final_dir: Path, workspace_dir: Path | None, default_exec: str = "",
+) -> str:
+    """旧格式 image_refs 路径 → 导入后会话目录附件的工作区相对路径。"""
+    text = str(raw_path or "").replace("\\", "/")
+    parts = [p for p in text.split("/") if p]
+    if "attachments" not in parts:
+        return raw_path
+    att_idx = len(parts) - 1 - parts[::-1].index("attachments")
+    tail = parts[att_idx + 1:]
+    if not tail:
+        return raw_path
+    tail_rel = Path(*tail)
+    explicit_exec = next((
+        part for part in parts[:att_idx]
+        if part.startswith("exec_")
+        and (final_dir / part / "attachments" / tail_rel).exists()
+    ), "")
+    if explicit_exec:
+        exec_part = explicit_exec
+    elif default_exec and (final_dir / default_exec / "attachments" / tail_rel).exists():
+        exec_part = default_exec
+    elif (final_dir / "attachments" / tail_rel).exists():
+        exec_part = ""
+    else:
+        exec_part = next((
+            d.name for d in sorted(final_dir.glob("exec_*"))
+            if d.is_dir() and (d / "attachments" / tail_rel).exists()
+        ), "")
+        if not exec_part:
+            exec_part = next(
+                (part for part in parts[:att_idx] if part.startswith("exec_")), ""
+            ) or default_exec
+    if exec_part:
+        target = final_dir / exec_part / "attachments" / tail_rel
+    else:
+        target = final_dir / "attachments" / tail_rel
+    if workspace_dir is not None:
+        try:
+            return target.relative_to(workspace_dir).as_posix()
+        except ValueError:
+            pass
+    return target.as_posix()
+
+
+def _rewrite_legacy_image_refs(
+    obj: object, *, final_dir: Path, workspace_dir: Path | None,
+    default_exec: str = "",
+) -> bool:
+    """递归重写旧格式回复/索引中的 image_refs[].path，返回是否发生改动。"""
+    changed = False
+
+    def walk(node: object) -> None:
+        nonlocal changed
+        if isinstance(node, dict):
+            refs = node.get("image_refs")
+            if isinstance(refs, list):
+                for ref in refs:
+                    if isinstance(ref, dict) and isinstance(ref.get("path"), str):
+                        new_path = _rewrite_legacy_image_ref_path(
+                            ref["path"], final_dir=final_dir,
+                            workspace_dir=workspace_dir, default_exec=default_exec,
+                        )
+                        if new_path != ref["path"]:
+                            ref["path"] = new_path
+                            changed = True
+            for value in node.values():
+                walk(value)
+        elif isinstance(node, list):
+            for value in node:
+                walk(value)
+
+    walk(obj)
+    return changed
+
+
+def _rebuild_import_identity(
+    root: Path, new_id: str, upload_name: str = "",
+    *, final_dir: Path | None = None, workspace_dir: Path | None = None,
+) -> None:
+    """导入归档身份重建：新 session_id、重置 owner/channel、重建 meta/state 校验。"""
+    from core.channels import marker_metadata
+    from core.time_utils import now_str
+
+    meta_raw = _read_json_dict(root / "meta.json")
+    index_raw = _read_json_dict(root / "index.json")
+    old_session_id = str(meta_raw.get("session_id") or index_raw.get("session_id") or "")
+    new_format = (root / STATE_FILE).exists() or (root / "checkpoints.jsonl").exists()
+    name = str(meta_raw.get("name") or index_raw.get("name") or "").strip()[:100]
+    if not name:
+        stem = Path(upload_name).stem.strip()[:100] if upload_name else ""
+        name = stem or "导入的会话"
+    old_md = meta_raw.get("metadata")
+    if not isinstance(old_md, dict):
+        old_md = index_raw.get("metadata")
+        if not isinstance(old_md, dict):
+            old_md = {}
+    if new_format:
+        base_md = {k: v for k, v in old_md.items() if k in STATIC_META_KEYS}
+    else:
+        base_md = dict(old_md)
+    for key in (*OWNER_KEYS, "channel", "channel_account", "channel_chat"):
+        base_md.pop(key, None)
+    marker = marker_metadata("web")
+    base_md.update(marker)
+    base_md.update(owner_metadata(marker))
+    base_md["created_at"] = str(
+        old_md.get("created_at") or base_md.get("created_at") or now_str()
+    )
+    base_md["updated_at"] = now_str()
+
+    if new_format:
+        atomic_write_json(root / "meta.json", build_meta_payload(new_id, name, base_md))
+        state_path = root / STATE_FILE
+        if state_path.exists():
+            state_raw = _read_json_dict(state_path)
+            if state_raw:
+                state_raw["session_id"] = new_id
+                state_raw["updated_at"] = base_md["updated_at"]
+                try:
+                    write_state_atomic(root, state_raw)
+                except Exception:  # noqa: BLE001 —— 损坏 state 由加载校验回退默认
+                    logger.warning("[session] 导入 state.json 重写失败: %s", root)
+    else:
+        meta_payload: dict = {
+            "session_id": new_id,
+            "name": name,
+            "metadata": base_md,
+        }
+        for key in ("preview", "message_count"):
+            if key in meta_raw:
+                meta_payload[key] = meta_raw[key]
+        atomic_write_json(root / "meta.json", meta_payload)
+        final_root = final_dir if final_dir is not None else root
+        if index_raw:
+            refs_changed = _rewrite_legacy_image_refs(
+                index_raw, final_dir=final_root, workspace_dir=workspace_dir,
+            )
+            if "messages" in index_raw and "commits" not in index_raw:
+                index_raw["session_id"] = new_id
+                index_raw["name"] = name
+                index_raw["metadata"] = base_md
+                atomic_write_json(root / "index.json", index_raw)
+            elif "session_id" in index_raw or refs_changed:
+                if "session_id" in index_raw:
+                    index_raw["session_id"] = new_id
+                atomic_write_json(root / "index.json", index_raw)
+        for exec_dir in root.glob("exec_*"):
+            if not exec_dir.is_dir():
+                continue
+            exec_index_path = exec_dir / "index.json"
+            if not exec_index_path.is_file():
+                continue
+            exec_index = _read_json_dict(exec_index_path)
+            if exec_index and _rewrite_legacy_image_refs(
+                exec_index, final_dir=final_root, workspace_dir=workspace_dir,
+                default_exec=exec_dir.name,
+            ):
+                atomic_write_json(exec_index_path, exec_index)
+
+    if old_session_id and old_session_id != new_id:
+        for exec_dir in root.glob("exec_*"):
+            if not exec_dir.is_dir() or not (exec_dir / META_FILE).exists():
+                continue
+            e_meta = _read_json_dict(exec_dir / META_FILE)
+            e_md = e_meta.get("metadata")
+            if isinstance(e_md, dict) and e_md.get("parent_session_id") == old_session_id:
+                e_md["parent_session_id"] = new_id
+                atomic_write_json(exec_dir / META_FILE, e_meta)
+
+
+def _import_zip_bytes(
+    data: bytes, sessions_dir: Path, upload_name: str = "",
+    *, workspace_dir: Path | None = None,
+) -> SessionStore:
+    """解压导入会话归档为新 session_dir；路径穿越/身份校验失败拒绝。"""
+    from core.session.session_format import generate_short_id
+
+    try:
+        zf = zipfile.ZipFile(io.BytesIO(data))
+    except zipfile.BadZipFile:
+        raise HTTPException(status_code=400, detail="不是有效的会话 zip 归档")
+    with zf:
+        entries = _validate_zip_entries(zf)
+        names = {arc for _, arc in entries}
+        if "messages.jsonl" not in names and "index.json" not in names:
+            raise HTTPException(status_code=400, detail="归档缺少会话文件 messages.jsonl")
+        new_id = generate_short_id()
+        while (sessions_dir / new_id).exists():
+            new_id = generate_short_id()
+        sessions_dir.mkdir(parents=True, exist_ok=True)
+        tmp_dir = Path(tempfile.mkdtemp(
+            prefix=f".import-{new_id}-", dir=str(sessions_dir.parent),
+        ))
+        if workspace_dir is None and sessions_dir.name == "sessions":
+            workspace_dir = sessions_dir.parent.parent
+        try:
+            _extract_zip_entries(zf, tmp_dir, entries)
+            _rebuild_import_identity(
+                tmp_dir, new_id, upload_name,
+                final_dir=sessions_dir / new_id, workspace_dir=workspace_dir,
+            )
+            shutil.move(str(tmp_dir), str(sessions_dir / new_id))
+            tmp_dir = None
+        finally:
+            if tmp_dir is not None and tmp_dir.exists():
+                shutil.rmtree(tmp_dir, ignore_errors=True)
+    session = SessionStore.load_session(new_id, sessions_dir)
+    if session is None:
+        shutil.rmtree(sessions_dir / new_id, ignore_errors=True)
+        raise HTTPException(status_code=400, detail="会话归档无法加载")
+    return session
+
+
+def _import_legacy_json_payload(payload: dict, sessions_dir: Path) -> SessionStore:
+    """旧 JSON 导出格式（cili-session v1）导入兼容。"""
     raw_messages = payload.get("messages") if isinstance(payload, dict) else None
     if not isinstance(raw_messages, list):
         raise HTTPException(status_code=400, detail="导入文件缺少 messages")
@@ -354,23 +814,101 @@ async def import_session(workspace_uuid: str, payload: dict = Body(...),
             meta = {k: v for k, v in meta.items() if k != "seq"}
         cleaned.append((role, content, meta))
     name = str(payload.get("name") or "").strip()[:100] or "导入的会话"
-    sessions_dir = sessions_dir_for_data_dir(ws_dir)
+    session = SessionStore.create_new_session(
+        sessions_dir, name, metadata=marker_metadata("web"))
+    for role, content, meta in cleaned:
+        session.add_message(role, content, meta=meta)
+    session.save(force=True)
+    return session
 
-    def _do_import() -> SessionStore:
-        session = SessionStore.create_new_session(
-            sessions_dir, name, metadata=marker_metadata("web"))
-        for role, content, meta in cleaned:
-            session.add_message(role, content, meta=meta)
-        session.save(force=True)
-        return session
 
+@router.get("/api/workspaces/{workspace_uuid}/sessions/{session_id}/export")
+async def export_session(workspace_uuid: str, session_id: str,
+                         ws_dir: Path = Depends(require_workspace_data_dir)):
+    """导出会话为 zip 归档（逻辑文件 + attachments/tool-results + 子代理目录）。"""
+    validate_session_id(session_id)
+    session_dir = sessions_dir_for_data_dir(ws_dir) / session_id
+    require_session_dir(session_dir)
     try:
-        session = await asyncio.to_thread(_do_import)
+        meta = await asyncio.to_thread(load_history_meta, session_dir)
+        zip_bytes = await asyncio.to_thread(
+            _build_session_zip, session_dir, workspace_uuid, meta,
+        )
+    except Exception as e:
+        logger.error(f"Failed to export session {session_id}: {e}")
+        raise HTTPException(status_code=500, detail="导出会话失败")
+    display_name = "".join(
+        ch for ch in str(meta.get("name") or "会话") if ch not in '/\\:*?"<>|\r\n'
+    ).strip() or "会话"
+    filename = f"{display_name}.zip"
+    headers = {
+        "Content-Disposition": (
+            f"attachment; filename=\"session.zip\"; "
+            f"filename*=UTF-8''{quote(filename)}"
+        ),
+    }
+    return Response(content=zip_bytes, media_type="application/zip", headers=headers)
+
+
+@router.post("/api/workspaces/{workspace_uuid}/sessions/import")
+async def import_session(
+    workspace_uuid: str,
+    request: Request,
+    ws_dir: Path = Depends(require_workspace_data_dir),
+):
+    """导入会话：multipart zip 归档；旧 JSON（cili-session v1）请求体兼容。"""
+    sessions_dir = sessions_dir_for_data_dir(ws_dir)
+    content_type = (request.headers.get("content-type") or "").lower()
+    try:
+        if content_type.startswith("multipart/form-data"):
+            try:
+                form = await request.form()
+            except StarletteHTTPException:
+                raise
+            except Exception as e:  # noqa: BLE001 —— form 解析器异常（缺 boundary 等）
+                logger.warning("[session] 导入表单解析失败: %s", e)
+                raise HTTPException(status_code=400, detail="不是有效的会话导入表单")
+            upload = form.get("file")
+            if upload is None or not hasattr(upload, "read"):
+                raise HTTPException(status_code=400, detail="导入文件缺失")
+            data = await upload.read()
+            upload_name = str(getattr(upload, "filename", "") or "")
+            if data[:2] == b"PK":
+                session = await asyncio.to_thread(
+                    _import_zip_bytes, data, sessions_dir, upload_name,
+                    workspace_dir=ws_dir.parent,
+                )
+            else:
+                try:
+                    payload = json.loads(data.decode("utf-8"))
+                except (UnicodeDecodeError, ValueError):
+                    raise HTTPException(status_code=400, detail="不是有效的会话文件")
+                if not isinstance(payload, dict):
+                    raise HTTPException(status_code=400, detail="导入文件缺少 messages")
+                session = await asyncio.to_thread(
+                    _import_legacy_json_payload, payload, sessions_dir,
+                )
+        else:
+            try:
+                payload = await request.json()
+            except Exception:  # noqa: BLE001
+                raise HTTPException(status_code=400, detail="不是有效的会话文件")
+            if not isinstance(payload, dict):
+                raise HTTPException(status_code=400, detail="导入文件缺少 messages")
+            session = await asyncio.to_thread(
+                _import_legacy_json_payload, payload, sessions_dir,
+            )
+    except HTTPException:
+        raise
+    except StarletteHTTPException as e:
+        raise HTTPException(status_code=e.status_code, detail=e.detail) from e
     except Exception as e:
         logger.error(f"Failed to import session: {e}")
         raise HTTPException(status_code=500, detail="导入会话失败")
     publish_session_changed(workspace_uuid, session.session_id, "created")
     return session.to_dict()
+
+
 @router.post("/api/workspaces/{workspace_uuid}/sessions")
 async def create_session(workspace_uuid: str, request: CreateSessionRequest, ws_dir: Path = Depends(require_workspace_data_dir)):
     """Create a new session."""
@@ -441,12 +979,21 @@ async def rename_session(workspace_uuid: str, session_id: str, request: RenameSe
             publish_session_changed(workspace_uuid, session_id, "renamed")
             return {"success": True}
 
-        meta = read_meta(session_dir)
+        meta = load_json_or_backup(session_dir / META_FILE, {}) or {}
         meta["name"] = request.name
         metadata = meta.setdefault("metadata", {})
-        metadata["updated_at"] = now
         metadata["title_source"] = TITLE_SOURCE_USER
-        atomic_write_json(session_dir / META_FILE, meta)
+        if is_new_format_dir(session_dir):
+            meta["metadata"] = {
+                k: v for k, v in metadata.items() if k in STATIC_META_KEYS
+            }
+            atomic_write_json(session_dir / META_FILE, meta)
+            state, _ = read_state(session_dir)
+            state["updated_at"] = now
+            write_state_atomic(session_dir, state)
+        else:
+            metadata["updated_at"] = now
+            atomic_write_json(session_dir / META_FILE, meta)
         publish_session_changed(workspace_uuid, session_id, "renamed")
         return {"success": True}
     except Exception as e:
@@ -461,10 +1008,18 @@ def _set_session_hidden_state(
     if runner:
         runner.session.set_hidden(hidden)
         return
-    meta = read_meta(session_dir)
-    meta.setdefault("metadata", {})["hidden"] = hidden
-    meta["metadata"]["updated_at"] = now_str()
-    atomic_write_json(session_dir / META_FILE, meta)
+    meta = load_json_or_backup(session_dir / META_FILE, {}) or {}
+    metadata = meta.setdefault("metadata", {})
+    metadata["hidden"] = hidden
+    if is_new_format_dir(session_dir):
+        meta["metadata"] = {k: v for k, v in metadata.items() if k in STATIC_META_KEYS}
+        atomic_write_json(session_dir / META_FILE, meta)
+        state, _ = read_state(session_dir)
+        state["updated_at"] = now_str()
+        write_state_atomic(session_dir, state)
+    else:
+        metadata["updated_at"] = now_str()
+        atomic_write_json(session_dir / META_FILE, meta)
 @router.post("/api/workspaces/{workspace_uuid}/sessions/{session_id}/hidden")
 async def set_session_hidden(workspace_uuid: str, session_id: str, request: SetHiddenRequest, ws_dir: Path = Depends(require_workspace_data_dir)):
     """Set session hidden status.
@@ -511,8 +1066,7 @@ async def batch_session_operation(workspace_uuid: str, request: BatchSessionRequ
             results.append({"session_id": session_id, "success": False, "error": "Invalid session_id format"})
             continue
         session_dir = sessions_dir / session_id
-        index_file = session_dir / INDEX_FILE
-        if not index_file.exists():
+        if not is_session_dir(session_dir):
             results.append({"session_id": session_id, "success": False, "error": "Not found"})
             continue
         try:
@@ -590,6 +1144,10 @@ async def get_execution(workspace_uuid: str, session_id: str, exec_id: str, ws_d
         step_dir = sessions_dir / step_session_id
         if step_dir.is_dir():
             exec_dir = step_dir
+    payload["messages"] = await asyncio.to_thread(
+        build_history_view, payload["messages"],
+        path_resolver=session_path_resolver(exec_dir, ws_dir.parent),
+    )
     await asyncio.to_thread(
         _resolve_tool_results_for_session, payload["messages"], exec_dir, workspace_uuid,
         True,  # 执行记录详情：完整内容，不做 UI 显示截断

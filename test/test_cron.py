@@ -506,9 +506,11 @@ class TestSessionsAndDelivery:
         )
         receipt = delivery.deliver(job, state, result)
         assert receipt["status"] == "delivered"
+        assert receipt["session_id"] == target.session_id
         loaded = SessionStore.load_session(target.session_id, sessions_dir)
         assert loaded.messages[-1]["content"] == "hello"
-        assert loaded.messages[-1]["_meta"]["cron_delivery"]["job_id"] == job.id
+        # 新格式白名单不落盘 cron_delivery（投递事件走内存/SSE）
+        assert "cron_delivery" not in loaded.messages[-1]["_meta"]
 
     def test_deliver_to_hosted_session_shares_memory_store(self, cron_env):
         """目标会话由托管 runner 持有时，投递必须写同一 SessionStore。

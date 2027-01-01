@@ -789,8 +789,15 @@ class TestStructuredAnswers:
         assert block["_meta"]["ask_user_completed"] is True
         assert block["_meta"]["outcome"] == "answered"
         assert sm.messages[0]["content"][0]["_meta"]["answered"] is True
-        path = sm.session_dir / block["_meta"]["output_path"]
-        assert path.read_text(encoding="utf-8") == expected
+        assert "output_path" not in block["_meta"]
+        from core.session.session_format import read_reply_json
+        reply = read_reply_json(sm.session_dir, tu)
+        assert reply["version"] == 1
+        assert reply["tool_use_id"] == tu
+        assert reply["kind"] == "question"
+        assert reply["outcome"] == "answered"
+        assert reply["text"] == expected
+        assert reply["settled_at"]
 
     def test_apply_answer_single_turn_idempotent(self, tmp_path):
         from core.approval.approval_cards import apply_answer
@@ -939,8 +946,12 @@ class TestAnswerReachesModel:
                      if b.get("type") == "tool_result" and b.get("tool_use_id") == tool_use_id)
         assert block["_meta"]["ask_user_completed"] is True
         assert block["_meta"]["outcome"] == "answered"
-        answer_file = runner.session.session_dir / block["_meta"]["output_path"]
-        assert answer_file.read_text(encoding="utf-8") == "你喜欢的颜色？ 红色"
+        assert "output_path" not in block["_meta"]
+        from core.session.session_format import read_reply_json
+        reply = read_reply_json(runner.session.session_dir, tool_use_id)
+        assert reply["kind"] == "question"
+        assert reply["outcome"] == "answered"
+        assert reply["text"] == "你喜欢的颜色？ 红色"
 
     def test_multi_question_other_text_repeats_each_question(self, runner):
         """自由文本回答多个问题时，按卡片约定给每个问题都带上原文。"""
@@ -1057,8 +1068,13 @@ class TestWorkflowInputFormCard:
             "session_id": "wfres1",
         }
         assert sm.messages[0]["content"][0]["_meta"]["answered"] is True
-        answer_file = sm.session_dir / meta["output_path"]
-        assert "s3cret" not in answer_file.read_text(encoding="utf-8")
+        assert "output_path" not in meta
+        from core.session.session_format import read_reply_json
+        reply = read_reply_json(sm.session_dir, tu)
+        assert reply["kind"] == "workflow_inputs"
+        assert reply["text"] == text
+        assert reply["workflow_link"] == meta["workflow_link"]
+        assert "s3cret" not in reply["text"]
         assert classify_pending(sm) is None
 
     def test_text_answer_settles_without_starting_workflow(self, tmp_path, monkeypatch):
@@ -1171,3 +1187,121 @@ class TestWorkflowInputFormCard:
         assert "PO-1" in block["content"]
         assert "S3CR3T-old" not in block["content"]
         assert "- 密码" not in block["content"]
+
+
+# ── 回复 JSON 结算（新格式 append-only） ─────────────────────────────
+
+
+class TestReplyJsonSettlement:
+    def test_real_session_store_keeps_placeholder_row_and_overlays_on_reload(self, tmp_path):
+        """结算写回复 JSON；messages.jsonl 占位行保持 pending，重载叠加答案。"""
+        from core.approval.approval_cards import apply_answer
+        from core.session.session import MESSAGES_FILE, SessionStore, read_jsonl
+        from core.session.session_format import reply_json_path
+
+        store = SessionStore.create_new_session(tmp_path / "sessions", "S")
+        tid = "tu_real_store"
+        store.add_message("assistant", [{
+            "type": "tool_use", "id": tid, "name": "ask_user",
+            "input": {"questions": TWO_QUESTIONS},
+        }])
+        store.add_message("user", [{
+            "type": "tool_result", "tool_use_id": tid,
+            "content": "Waiting for user input...", "is_error": False,
+            "_meta": {"tool_name": "ask_user", "ask_user_completed": False,
+                      "kind": "question"},
+        }])
+        store.save(force=True)
+
+        outcome = apply_answer(store, tid, text="红色")
+        assert outcome == "answered"
+
+        # 占位行保持原样（append-only 不回写）
+        rows = read_jsonl(store.session_dir / MESSAGES_FILE)
+        row_block = rows[-1]["content"][0]
+        assert row_block["content"] == "Waiting for user input..."
+        assert row_block["_meta"]["ask_user_completed"] is False
+
+        reply_path = reply_json_path(store.session_dir, tid)
+        assert reply_path.is_file()
+        assert not (store.session_dir / f"{tid}.txt").exists()
+        block = store.messages[-1]["content"][0]
+        assert "output_path" not in block["_meta"]
+
+        loaded = SessionStore.load_session(store.session_id, tmp_path / "sessions")
+        assert loaded is not None
+        block = loaded.messages[-1]["content"][0]
+        assert block["content"] == "红色"
+        assert block["_meta"]["ask_user_completed"] is True
+        assert block["_meta"]["outcome"] == "answered"
+        assert block["_meta"]["settled_at"]
+        assert loaded.messages[-2]["content"][0]["_meta"]["answered"] is True
+
+    def test_write_failure_keeps_pending_and_allows_retry(self, tmp_path):
+        """写回复文件失败：不结算、保持待答；恢复后重试成功并拒绝重复提交。"""
+        from core.approval.approval_cards import apply_answer, classify_pending
+
+        sm, tu = _question_session(tmp_path, TWO_QUESTIONS)
+        blocker = tmp_path / "sessions" / "sess-q" / "tool-results"
+        blocker.write_text("not a directory", encoding="utf-8")
+
+        outcome = apply_answer(sm, tu, text="红色")
+        assert outcome == "failed"
+        block = sm.messages[1]["content"][0]
+        assert block["content"] == "Waiting for user input..."
+        assert block["_meta"]["ask_user_completed"] is False
+        assert "outcome" not in block["_meta"]
+        assert "answered" not in (sm.messages[0]["content"][0].get("_meta") or {})
+        assert classify_pending(sm) == ("question", tu)
+
+        blocker.unlink()
+        assert apply_answer(sm, tu, text="红色") == "answered"
+        assert classify_pending(sm) is None
+        assert apply_answer(sm, tu, text="蓝色") == "not_found"
+        assert "红色" in sm.messages[1]["content"][0]["content"]
+
+    def test_invalid_reply_json_still_pending(self, tmp_path):
+        """损坏/字段不符的回复 JSON 视为未结算（待答）。"""
+        from core.approval.approval_cards import classify_pending
+        from core.session.session_format import reply_json_path
+
+        sm, tu = _question_session(tmp_path, TWO_QUESTIONS)
+        path = reply_json_path(sm.session_dir, tu)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text('{"version": 2, "tool_use_id": "other"}', encoding="utf-8")
+        assert classify_pending(sm) == ("question", tu)
+
+    def test_executor_resolver_reads_reply_json_for_placeholder(self, tmp_path):
+        from types import SimpleNamespace
+
+        from core.config import Config
+        from core.session.session_format import write_reply_json
+        from core.session_runner_runtime.executor import TurnExecutor
+
+        session_dir = tmp_path / "sess"
+        session_dir.mkdir()
+        tid = "tu_reply"
+        write_reply_json(
+            session_dir, tid, kind="question", outcome="answered", text="来自回复 JSON",
+        )
+        messages = [
+            {"role": "assistant", "content": [{
+                "type": "tool_use", "id": tid, "name": "ask_user", "input": {},
+            }]},
+            {"role": "user", "content": [{
+                "type": "tool_result", "tool_use_id": tid,
+                "content": "Waiting for user input...", "_meta": {
+                    "tool_name": "ask_user", "ask_user_completed": False,
+                    "kind": "question",
+                },
+            }]},
+        ]
+        fake = SimpleNamespace(
+            config=Config(), messages=messages, session_dir=session_dir,
+            cwd=str(tmp_path), current_turn_id="t1",
+            model=SimpleNamespace(input=["text"]),
+        )
+        fake._get_messages_with_header = lambda: messages
+        fake._invalidate_message_cache = lambda: None
+        resolved = TurnExecutor(fake)._resolved_messages()
+        assert resolved[1]["content"][0]["content"] == "来自回复 JSON"

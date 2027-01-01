@@ -11,6 +11,7 @@ from core.context_budget import (
     find_usage_anchor,
     measure_context,
 )
+from core.session.session import SessionStore
 
 
 class TestComputeBudget:
@@ -83,6 +84,52 @@ class TestMeasureContext:
         )
         assert source == "usage"
         assert used == 5000 + count_messages_tokens(projected[2:])
+
+    def test_server_usage_anchor_message_id_positions_delta(self):
+        """新格式锚点带消息 id：后续无 usage 的 assistant 不影响增量起点。"""
+        raw = [
+            {"role": "user", "content": "q", "_meta": {"id": "m1"}},
+            {"role": "assistant", "content": "a1", "_meta": {"id": "m2"}},
+            {"role": "assistant", "content": "a2", "_meta": {"id": "m3"}},
+            {"role": "user", "content": "new", "_meta": {"id": "m4"}},
+        ]
+        projected = [
+            {"role": "user", "content": "q"},
+            {"role": "assistant", "content": "a1"},
+            {"role": "assistant", "content": "a2"},
+            {"role": "user", "content": "new"},
+        ]
+        usage = {
+            "total": 5000, "epoch": 0, "fingerprint": "fp",
+            "anchor_message_id": "m2",
+        }
+        used, source = measure_context(
+            projected, raw_messages=raw, server_usage=usage,
+            fingerprint="fp", epoch=0,
+        )
+        assert source == "usage"
+        assert used == 5000 + count_messages_tokens(projected[2:])
+
+    def test_server_usage_anchor_message_id_missing_falls_back_estimate(self):
+        """锚点消息已被 revert/压缩移除时不再拿其它 assistant 位置硬套 usage。"""
+        raw = [
+            {"role": "user", "content": "q", "_meta": {"id": "m1"}},
+            {"role": "assistant", "content": "a1", "_meta": {"id": "m2"}},
+        ]
+        projected = [
+            {"role": "user", "content": "q"},
+            {"role": "assistant", "content": "a1"},
+        ]
+        usage = {
+            "total": 5000, "epoch": 0, "fingerprint": "fp",
+            "anchor_message_id": "gone",
+        }
+        used, source = measure_context(
+            projected, raw_messages=raw, server_usage=usage,
+            fingerprint="fp", epoch=0,
+        )
+        assert source == "estimate"
+        assert used == count_messages_tokens(projected)
 
     def test_fallback_when_fingerprint_or_epoch_mismatch(self):
         raw = [
@@ -253,8 +300,9 @@ class TestMeasureContext:
 
 
 class TestCaptureUsage:
-    def test_capture_writes_context_usage_and_message_meta(self, runner):
+    def test_capture_writes_state_context_usage(self, runner):
         from core.llm.types import LLMResponse, TextBlock, UsageData
+        from core.session.session_format import read_state
         from core.session_runner_runtime.loop import _response_message_meta
 
         record = runner.ensure_baseline_record()
@@ -271,20 +319,47 @@ class TestCaptureUsage:
             tools=record["state"]["tools"],
             inline_images=[{"key": "a.png", "turn_id": "t1"}],
         )
-        cu = response.context_usage
+        cu = runner.session.get_server_usage()
         assert cu["total"] == 135
         assert cu["prompt_tokens"] == 125
         assert cu["output_tokens"] == 10
         assert cu["epoch"] == 0
         assert cu["fingerprint"] == runner.runner._measure_fingerprint(record)
         assert cu["inline_images"] == [{"key": "a.png", "turn_id": "t1"}]
-        assert response.message_meta()["context_usage"] == cu
-        assert _response_message_meta(response)["context_usage"] == cu
+        # 新格式不写 response.context_usage / assistant 消息 meta
+        assert response.context_usage is None
+        assert "context_usage" not in response.message_meta()
+        meta = _response_message_meta(response)
+        assert "context_usage" not in meta
+        assert meta["_usage_anchor_pending"] is True
+        runner.add_message("assistant", "ok", meta=meta)
+        anchor_id = runner.session.messages[-1]["_meta"]["id"]
+        assert runner.session.get_server_usage()["anchor_message_id"] == anchor_id
+        assert runner.runner.ctx.last_server_usage is None
+
+        runner.session.save(force=True)
+        state, issues = read_state(runner.session.session_dir)
+        assert issues == []
+        assert state["context"]["usage"]["total"] == 135
+        assert state["context"]["usage"]["captured_at"]
+        assert state["context"]["usage"]["anchor_message_id"] == anchor_id
 
     def test_capture_skips_zero_usage_and_stopped(self, runner):
         from core.llm.types import LLMResponse, TextBlock, UsageData
 
         record = runner.ensure_baseline_record()
+        good = LLMResponse(
+            content=[TextBlock(text="ok")],
+            usage=UsageData(input_tokens=100, output_tokens=10),
+            model="dgx",
+        )
+        runner.runner._capture_request_prefix(
+            record["state"]["system"], good, record=record,
+            tools=record["state"]["tools"],
+        )
+        first = runner.session.get_server_usage()
+        assert first["total"] == 110
+
         empty = LLMResponse(content=[TextBlock(text="")], usage=UsageData(), model="dgx")
         runner.runner._capture_request_prefix(
             record["state"]["system"], empty, record=record,
@@ -292,6 +367,7 @@ class TestCaptureUsage:
         )
         assert empty.context_usage is None
         assert "context_usage" not in empty.message_meta()
+        assert runner.session.get_server_usage() == first
 
         stopped = LLMResponse(
             content=[TextBlock(text="cut")],
@@ -303,6 +379,7 @@ class TestCaptureUsage:
             tools=record["state"]["tools"],
         )
         assert stopped.context_usage is None
+        assert runner.session.get_server_usage() == first
 
 
 class TestInlineImageEntries:
@@ -358,56 +435,117 @@ class TestWarningLifecycle:
             m["_meta"].get("valid") is False for m in warnings
         )
 
-    def test_epoch_blocks_stale_usage_after_index_rebuild(self, tmp_path):
-        from core.context_budget import find_usage_anchor
-        from core.session.session import SessionStore, rebuild_view_from_jsonl
+    def test_state_usage_epoch_mismatch_falls_back_to_estimate(self, runner):
+        from core.compression import count_messages_tokens
 
-        sm = SessionStore.create_new_session(tmp_path, "epoch")
-        sm.metadata["context_usage_epoch"] = 1
-        sm.add_message("user", "q")
-        sm.add_message("assistant", "old reply", meta={"context_usage": {
-            "version": 1, "epoch": 0, "total": 5000, "fingerprint": "fp",
-        }})
-        sm.save()
-        assert rebuild_view_from_jsonl(sm.session_dir) is True
-        loaded = SessionStore.load_session(sm.session_id, tmp_path)
-        msgs = loaded.messages
-        # jsonl 重建后 meta 仍在，但旧周期 epoch 不匹配，不能复活成锚点
-        assert any(
-            (m.get("_meta") or {}).get("context_usage") for m in msgs
+        runner.add_message("user", "旧消息")
+        runner.add_message("assistant", "答复")
+        messages = runner.build_projected_messages()
+        record = runner.ensure_baseline_record()
+        fp = runner.runner._measure_fingerprint(record)
+        runner.session.set_server_usage({
+            "version": 1, "epoch": 0, "total": 5000, "fingerprint": fp,
+        })
+        delta = count_messages_tokens(
+            messages[runner.runner._prefix_fingerprint is not None and
+                     max(i for i, m in enumerate(messages) if m.get("role") == "assistant") + 1:]
         )
-        assert find_usage_anchor(
-            msgs, fingerprint=None, epoch=int(loaded.metadata["context_usage_epoch"])
-        ) is None
-        assert find_usage_anchor(msgs, fingerprint=None, epoch=0) is not None
+        assert runner.runner._measure_context(messages, record) == 5000 + delta
 
-    def test_compaction_bumps_epoch_clears_usage_and_warning(self, runner):
+        # 压缩后 epoch +1：旧 usage 锚点因 epoch 不符失效，退回全量估算
+        runner.session.set_context_epoch(1)
+        expected = (
+            count_messages_tokens(messages)
+            + runner.runner._prompt_overhead_tokens(record)
+        )
+        assert runner.runner._measure_context(messages, record) == expected
+
+    def test_compaction_bumps_epoch_records_warning_invalidated(self, runner):
+        from core.session.session_format import read_state
         from core.session_runner_runtime.executor import TurnExecutor
 
         runner.add_message("user", "旧问题" * 20)
-        runner.add_message(
-            "assistant", "旧回答" * 20,
-            meta={"context_usage": {"version": 1, "epoch": 0, "total": 999}},
-        )
+        runner.add_message("assistant", "旧回答" * 20)
         runner.add_message("user", "[context] warn", meta={"context_warning": True})
         runner.add_message("user", "tail")
+        runner.session.set_server_usage({
+            "version": 1, "epoch": 0, "total": 999, "fingerprint": "old",
+        })
+        warn_id = runner.messages[2]["_meta"]["id"]
+        tail_id = runner.messages[3]["_meta"]["id"]
+        sdir = runner.session.session_dir
+        from core.session.session import MESSAGES_FILE, load_history_messages, read_jsonl
+        from core.session.session_format import read_checkpoints
+
+        assert read_jsonl(sdir / MESSAGES_FILE) == []
 
         with patch.object(TurnExecutor, "_prompt_overhead_tokens", lambda self, record=None: 0), \
              patch.object(runner.executor, "_summarize_messages", return_value="摘要"):
             before, after = runner.executor._perform_full_compact(
-                keep_user_messages=1, keep_tokens=0,
+                keep_user_messages=2, keep_tokens=0,
             )
 
         assert after < before
-        assert runner.session.metadata["context_usage_epoch"] == 1
+        # 新格式：内存视图 = 摘要 + kept；警告消息留在 kept 列表但被阶段失效
+        assert runner.messages[0]["_meta"]["summary"] is True
+        assert runner.messages[0]["content"].startswith("[Previous conversation summary]")
+        assert runner.messages[-1]["content"] == "tail"
+        warning_msgs = [
+            m for m in runner.messages
+            if (m.get("_meta") or {}).get("context_warning")
+        ]
+        assert warning_msgs and all(
+            m["_meta"].get("valid") is False for m in warning_msgs
+        )
+        ctx = runner.session.get_context_state()
+        assert ctx["epoch"] == 1
+        assert warn_id in ctx["invalidated_ids"]
+        # 旧 usage 锚点保留但 epoch 已过期；消息行不再写 context_usage
+        assert runner.session.get_server_usage()["epoch"] == 0
         assert all(
             "context_usage" not in ((m.get("_meta") or {}))
             for m in runner.messages
         )
-        warnings = [
-            m for m in runner.messages
-            if (m.get("_meta") or {}).get("context_warning")
+        state, issues = read_state(runner.session.session_dir)
+        assert issues == []
+        assert state["context"]["epoch"] == 1
+        assert warn_id in state["context"]["invalidated_ids"]
+        # 磁盘：旧行保留，摘要行追加在文件末尾（新 seq）
+        after_lines = read_jsonl(sdir / MESSAGES_FILE)
+        assert len(after_lines) == 5
+        assert [row["content"] for row in after_lines[:4]] == [
+            "旧问题" * 20, "旧回答" * 20, "[context] warn", "tail",
         ]
-        assert warnings and all(
-            m["_meta"].get("valid") is False for m in warnings
+        assert after_lines[2]["id"] == warn_id
+        assert after_lines[3]["id"] == tail_id
+        assert [row["seq"] for row in after_lines] == [0, 1, 2, 3, 4]
+        assert after_lines[4]["role"] == "user"
+        summary_id = after_lines[4]["id"]
+        assert after_lines[4]["meta"]["summary"] is True
+        assert after_lines[4]["content"].startswith("[Previous conversation summary]")
+        # UI 历史保留压缩前全部原始消息，摘要行不进 UI
+        hist = load_history_messages(sdir)
+        assert [m["content"] for m in hist] == [
+            "旧问题" * 20, "旧回答" * 20, "[context] warn", "tail",
+        ]
+        # checkpoint 记录 summary_id / kept_ids / compaction
+        cps = read_checkpoints(sdir)
+        assert len(cps) == 1
+        cp = cps[0]
+        assert cp["reason"] == "compaction"
+        assert cp["summary_id"] == summary_id
+        assert cp["kept_ids"] == [warn_id, tail_id]
+        assert cp["compaction"]["before_tokens"] == before
+        assert cp["compaction"]["after_tokens"] == after
+        assert cp["compaction"]["reason"] == "threshold"
+        loaded = SessionStore.load_session(
+            runner.session.session_id, runner.session.sessions_dir
         )
+        assert loaded is not None
+        contents = [m.get("content") for m in loaded.messages]
+        assert contents[0].startswith("[Previous conversation summary]")
+        assert contents[-1] == "tail"
+        assert "[context] warn" not in contents
+        # 有效投影视图与重载视图一致（失效的警告消息仍在内存但被过滤）
+        projected = [m.get("content") for m in runner.build_projected_messages()]
+        assert contents == projected
