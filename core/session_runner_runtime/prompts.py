@@ -43,6 +43,6 @@ CHECK_PROMPT = (
     "   - 未能验证或未验证的项及原因\n"
     "   - 检查过程中修复的问题\n"
     "5. 总结前回顾本次任务：若发现值得跨会话复用的**非显然知识**"
-    "（操作经验、关键决策、踩坑教训），用 `memory(action='store')` 存入"
-    "（type 选 skill 或 fact）\n"
+    "（操作经验、关键决策、踩坑教训），用 `memory(action='store', memory_type=..., ...)` 存入"
+    "（memory_type 选 skill 或 fact，必填）\n"
 )

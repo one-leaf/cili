@@ -29,10 +29,11 @@ class MemoryTool(Tool):
     prompt_guidelines = (
         "Search memory first (find → read) when the task may depend on prior facts.",
         "Store only durable facts, preferences, techniques, or references; memory older than 30 days may be stale — verify before relying on it.",
-        "When the user asks you to remember something, call memory(action='store') instead of only acknowledging.",
+        "When the user asks you to remember something, call memory(action='store', memory_type=..., ...) instead of only acknowledging; memory_type is REQUIRED for a new entry.",
     )
     description = (
-        "**When the user asks you to remember something, call action='store' — do not only acknowledge.**\n"
+        "**When the user asks you to remember something, call action='store' — do not only acknowledge.** "
+        "For a new entry, action='store' REQUIRES memory_type (fact | preference | skill | reference).\n"
         "Long-term memory tool for storing, searching and managing the workspace's "
         "cross-session memory. Four memory types: fact (project facts/decisions), "
         "preference (user preferences/communication style), skill (reusable techniques), "
@@ -49,7 +50,7 @@ class MemoryTool(Tool):
                 "enum": ["store", "find", "read", "update", "delete", "list", "stat",
                          "consolidate", "maintain", "archive", "restore"],
                 "description": (
-                    "Operation type. store: create an entry, or merge into an existing "
+                    "Operation type. store (REQUIRES memory_type): create an entry, or merge into an existing "
                     "same-name entry (only passed fields are overwritten; omitted fields "
                     "keep their old values and are listed as 'Preserved'); find: list matching "
                     "entries by keyword; read: read an entry's full body; update: replace "
@@ -63,8 +64,9 @@ class MemoryTool(Tool):
                 "type": "string",
                 "enum": list(MEMORY_TYPES),
                 "description": (
-                    "Memory type: fact, preference, skill, reference. Required for store; "
-                    "optional filter for find/list."
+                    "REQUIRED for action='store' on a new entry: fact, preference, skill, or reference "
+                    "(when updating an existing entry by name, omitted type is inferred). "
+                    "Optional filter for find/list."
                 ),
             },
             "name": {
