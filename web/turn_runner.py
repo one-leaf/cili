@@ -184,6 +184,12 @@ def _pump_queue(key: str) -> None:
         return
     if find_pending_ask_user(runner.session):
         return
+    try:
+        from core.pending.lookup import has_live_pending
+        if has_live_pending(runner):
+            return
+    except Exception:  # noqa: BLE001 —— 检查失败按旧逻辑继续
+        pass
     if not _claim_session_run(key):
         return
 

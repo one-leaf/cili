@@ -67,6 +67,8 @@ class MCPToolWrapper(Tool):
     execute 经 provider 取当前 session，因此 server 重连后 wrapper 自动使用新连接。
     """
 
+    permission_gated = True
+
     def __init__(
         self,
         provider: "MCPProvider",
@@ -152,6 +154,11 @@ class MCPToolWrapper(Tool):
         gate = self._approval_gate(kwargs)
         if gate is not None:
             return gate
+        # _approval_gate 对只读工具 / 已批准路径直接返回 None（未经过审批门），
+        # 这里统一取执行准入（已准入时幂等）
+        blocked = self._gate().enter_admission()
+        if blocked is not None:
+            return blocked
         try:
             result = self._provider.run_in_loop(
                 self._provider.execute_tool(

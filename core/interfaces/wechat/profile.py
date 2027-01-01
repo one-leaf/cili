@@ -30,6 +30,8 @@ PROFILE = InterfaceProfile(
     # iLink CDN 无公开上限，取保守值：上传为流式分块加密，峰值内存约一个分块；
     # 真超限由上传层报错兜底
     file_size_limit_mb=200,
+    pending_style="serial_text",
+    pending_push=False,
     # 与正文/进度共享每个 context_token 的约 8 条预算，留 1 条给正文
     max_files_per_turn=3,
     guidance=(

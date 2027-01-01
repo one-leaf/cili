@@ -943,6 +943,7 @@ async function deleteSession(session) {
             // 如果删除的是当前会话，清空聊天区域
             if (currentSession && currentSession.session_id === session.session_id) {
                 currentSession = null;
+                if (window.PendingCards) PendingCards.clear();
                 hideSuggestBar({ invalidate: true });
                 savePosition({ session_id: '' });
                 chatMessages.innerHTML = '<div class="empty-state">点击 + 新建会话开始</div>';
@@ -1032,6 +1033,9 @@ async function loadSession(sessionId) {
         renderQueueBar();
         renderSidebarList();
         renderMessages(session.messages || []);
+        if (window.PendingCards) {
+            PendingCards.refresh(sessionId);
+        }
 
         if (window.AgentCardStore) {
             AgentCardStore.reconcile();
@@ -1063,6 +1067,7 @@ async function createNewSession() {
         currentSession = session;
         _lastSessionModeSessionId = session.session_id;
         savePosition({ session_id: session.session_id });
+        if (window.PendingCards) PendingCards.clear();
 
         await loadSessions();
         chatMessages.innerHTML = newSessionWelcomeHtml();

@@ -551,6 +551,47 @@ async def send_message(workspace_uuid: str, session_id: str, request: SendMessag
             status_code=409, detail=PANEL_WORKFLOW_MISSING_MESSAGE,
         )
 
+    # 新流程：工具线程原地挂起的待答提问仍在运行，输入框文本作为答案直接结算到 hub，
+    # 不认领回合、不追加新消息（原调用被唤醒后继续同回合）。
+    if content:
+        from core.pending.lookup import live_pending
+        from core.turn.pending_dispatch import (
+            PendingRequestError,
+            resolve_request_via_hub,
+        )
+
+        hub = live_pending(runner)
+        head_id = hub.head_request_id() if hub is not None else None
+        head = hub.get(head_id) if (hub is not None and head_id) else None
+        if head is not None and head.kind == "question":
+            try:
+                resolved = await asyncio.to_thread(
+                    resolve_request_via_hub, hub, head_id,
+                    text=content, source="user",
+                )
+            except PendingRequestError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+            except Exception as exc:  # noqa: BLE001 —— 已结算/竞争
+                from core.pending import AlreadyHandled, HandlerFailed, PendingNotFound
+                if isinstance(exc, PendingNotFound | AlreadyHandled):
+                    raise HTTPException(
+                        status_code=409,
+                        detail={"code": "already_handled", "message": "该卡片已被其他页面处理"},
+                    ) from exc
+                if isinstance(exc, HandlerFailed):
+                    raise HTTPException(
+                        status_code=500,
+                        detail={"code": "settle_failed", "message": "保存决议失败，请重试"},
+                    ) from exc
+                raise
+            return {
+                "accepted": True,
+                "queued": False,
+                "mode": "pending_answer",
+                "request_id": head_id,
+                "outcome": resolved.outcome,
+            }
+
     # 本轮是「普通消息」还是「ask_user 的答案」——判定与注入逻辑在 core.turn.turn_dispatch
     # （接口无关，Web 与 QQ 共用）。多模态入参在这里构造好一并传入。
     uploads_dir, image_config = _turn_input_context(workspace_uuid, key, runner)
@@ -791,6 +832,27 @@ async def fork_session(
     }
 
 
+def _revert_message_exists(session, msg_id: str) -> bool:
+    """目标消息是否存在（先校验再取消待答，避免非法 msg_id 误杀正在进行的回合）。"""
+    for msg in getattr(session, "messages", None) or []:
+        if isinstance(msg, dict) and (msg.get("meta") or {}).get("id") == msg_id:
+            return True
+    session_dir = getattr(session, "session_dir", None)
+    if session_dir is not None:
+        try:
+            from core.session.session import MESSAGES_FILE, read_jsonl
+
+            path = Path(session_dir) / MESSAGES_FILE
+            if path.is_file():
+                return any(
+                    isinstance(line, dict) and str(line.get("id") or "") == msg_id
+                    for line in read_jsonl(path)
+                )
+        except Exception:  # noqa: BLE001 —— 读盘校验失败交给后续 revert 处理
+            pass
+    return False
+
+
 @router.post("/api/workspaces/{workspace_uuid}/sessions/{session_id}/revert",
              dependencies=[Depends(teen_guard("message_revert", hard=True))])
 async def revert_to_message(workspace_uuid: str, session_id: str, request: RevertRequest, ws_dir: Path = Depends(require_workspace_data_dir)):
@@ -805,11 +867,40 @@ async def revert_to_message(workspace_uuid: str, session_id: str, request: Rever
             detail=f"这是 {owner_label(meta) or '其他节点'} 的会话；请先创建副本再修改",
         )
 
+    msg_id = request.msg_id
+
+    # 挂起中的待答先校验目标、取消并唤醒，再等待回合收尾；取消后仍运行则拒绝撤销
+    if runner is not None:
+        from core.pending.lookup import has_live_pending
+
+        if has_live_pending(runner):
+            if not _revert_message_exists(runner.session, msg_id):
+                raise HTTPException(404, "未找到指定的消息")
+            coord = getattr(runner, "_active_tool_coordinator", None)
+            busy = getattr(coord, "has_executing_tools", None)
+            if callable(busy) and busy():
+                # 还有工具在执行：先拒绝，不能为了撤销把正在跑的回合停掉
+                raise HTTPException(400, "Runner 正在运行中，无法撤销")
+            from core.session.pending_lifecycle import (
+                cancel_pending_for_runner,
+                wait_runner_idle,
+            )
+
+            def _cancel_and_wait() -> None:
+                cancel_pending_for_runner(runner, source="revert")
+                stop = getattr(runner, "stop", None)
+                if callable(stop):
+                    try:
+                        stop()
+                    except Exception:  # noqa: BLE001 —— 停止失败按原运行检查处理
+                        pass
+                wait_runner_idle(runner, timeout=2.0)
+
+            await asyncio.to_thread(_cancel_and_wait)
+
     # 如果 runner 存在且正在运行，拒绝操作
     if runner and runner.is_running():
         raise HTTPException(400, "Runner 正在运行中，无法撤销")
-
-    msg_id = request.msg_id
 
     # 优先使用内存中的 runner（revert 会原地截断共享 messages 并物理截断 jsonl）
     if runner:

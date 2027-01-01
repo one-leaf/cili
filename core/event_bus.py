@@ -17,7 +17,7 @@ CONTROL_EVENT_TYPES = frozenset({
     "turn_complete", "queue_update", "user_message", "retry_clear",
     "file", "error", "session_start", "session_complete", "agent_run_settled",
     "files_changed", "inbox_changed", "session_changed", "workflow_changed",
-    "session_activity", "session_status", "session_context",
+    "session_activity", "session_status", "session_context", "pending_update",
 })
 
 # 流式增量：可以安全丢弃（前端按 offset 补拉 / 回合结束重拉）

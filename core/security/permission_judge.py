@@ -659,6 +659,7 @@ class PermissionJudge:
             audit_action_fields,
         )
         append_permission_audit(self.session_dir, event, {
+            "level": "judge",
             "decision_id": (permission or {}).get("decision_id", ""),
             "tool": (permission or {}).get("tool", ""),
             "kind": (permission or {}).get("kind", "command"),

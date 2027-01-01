@@ -479,8 +479,10 @@ class BackgroundMixin:
         else:
             argv = [_GIT_BASH_PATH, "-c", command]
 
-        # Determine output file
+        # Determine output file；on_output 必须在工具调用线程捕获（contextvar），
+        # reader 线程没有当前调用上下文，不能回头读 self.on_output。
         output_file = self.output_file
+        on_output = self.on_output
         # task 在下方构造，reader 线程可能在构造前就收尾（极快命令）。用单元素
         # 持有者 + 就绪事件：reader 一直等到持有者填充后再判断怎么收尾，避免
         # 「reader 早于 register 结束、`if holder` 为空、通知永久丢失」的竞态。
@@ -539,10 +541,13 @@ class BackgroundMixin:
                                 f_out.flush()
                             except Exception:
                                 pass
-                        if self.on_output:
+                        if on_output:
                             # 文本模式写 Windows 下 \n -> \r\n，按行内换行数补偿字节数
                             written_bytes += len(line.encode("utf-8", "replace")) + line.count("\n")
-                            self._emit_output(line, written_bytes)
+                            try:
+                                on_output(line, written_bytes)
+                            except Exception:  # noqa: BLE001 —— 输出回调失败不影响后台任务
+                                pass
                 except Exception as e:  # noqa: BLE001
                     logger.debug(f"[bg reader] reader loop ended: {e}")
                 finally:

@@ -443,8 +443,14 @@ class BaseSessionRunner:
     # ========== Lifecycle ==========
 
     def stop(self) -> None:
-        """Signal the agent to stop."""
+        """Signal the agent to stop（非阻塞；有挂起协调器 / 待答中心时唤醒等待者）。"""
         self._stopped = True
+        hook = getattr(self, "_notify_stop", None)
+        if callable(hook):
+            try:
+                hook()
+            except Exception:  # noqa: BLE001 —— 停止信号不得因清理失败而抛给调用方
+                pass
 
     def is_running(self) -> bool:
         """Check if agent is running."""

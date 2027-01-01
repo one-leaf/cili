@@ -3,7 +3,7 @@
 交互（master）与自主（worker/lite）两套循环统一为一个骨架：
 LoopPolicy 携带行为参数，PhaseMachine 管理 autonomous 的执行/检查阶段转移。
 单回合原子单位是 Runner.run_round（压缩→LLM 调用），本层只做编排：
-迭代计数、stop、预算注入、检查阶段、审批卡合成、wait_for_external、
+迭代计数、stop、预算注入、检查阶段、外部占位等待、wait_for_external、
 落盘触发、finalize。
 
 职责边界：
@@ -277,8 +277,8 @@ class Loop:
         """turn/end 的细化结论：区分「暂停等外部输入」与「正常结束」（§十三 #5）。
 
         ``status`` 沿用落盘的执行状态词表（completed / stopped / error）；
-        ``outcome`` 在此基础上多一个 ``awaiting``：回合因 ask_user / 审批挂起，
-        等 ``turn/resume`` 继续。
+        ``outcome`` 在此基础上多一个 ``awaiting``：回合因工作流运行表单等
+        legacy 占位挂起，等 ``turn/resume`` 继续。
         """
         return "awaiting" if waiting and status == "completed" else status
 
@@ -585,12 +585,21 @@ class Loop:
             return True, None
 
         if self._interactive_tool_batch(tool_calls, state):
-            # 等待外部输入（ask_user/session 占位或审批卡）——回合关闭
+            # 等待外部输入（工作流运行表单等 legacy 占位）——回合关闭
             logger.info(f"[SessionRunner:{ctx.role}] Waiting for external input (user or session)")
             ctx.sync_to_session()
             runner.session.save()
             if self._close_step(n, state, had_tools=True):
                 return True, None      # 监听器 steer：回合继续
+            return False, None
+        if getattr(runner, "_end_after_batch", False):
+            # 不可推送接口超时 / auto_resume=none：取消本批待答后结束回合，不再请求模型
+            runner._end_after_batch = False
+            logger.info(f"[SessionRunner:{ctx.role}] 待答超时结束本批")
+            ctx.pad_dangling_tool_results()
+            ctx.sync_to_session()
+            runner.session.save()
+            self._fire_step_end(n, had_tools=True)
             return False, None
         if ctx.is_stopped:
             logger.info(f"[SessionRunner:{ctx.role}] 已停止")
@@ -679,7 +688,7 @@ class Loop:
         )
 
         # 判定分派（autonomous 无询问通道：allow 重执行，ask/deny 拒绝）
-        resolve_permission_results(runner, results, tool_calls, has_channel=False)
+        resolve_permission_results(runner, results, tool_calls)
 
         tripped = False
         for result in results:
@@ -739,51 +748,61 @@ class Loop:
     _resolve_permission_results = staticmethod(resolve_permission_results)
 
     def _interactive_tool_batch(self, tool_calls: list, state: LoopTurnState) -> bool:
-        """interactive 工具批：判定分派 + 占位标注 + 批后合成 ask_user 卡。
+        """interactive 工具批：经回合级协调器执行（ask_user / 审批原地挂起）。
 
-        返回 True 表示需等待外部输入（ask_user/session 占位或审批卡）。
-
-        并发安全工具批内并行执行（execute_tool_calls），结果按输入顺序返回；
-        判定分派先行处理 pending 占位（allow 重执行 / ask 卡片 / deny 拒绝），
-        占位/单槽等顺序相关逻辑在结果循环中保持输入顺序处理。
+        返回 True 表示需等待外部输入（工作流运行表单等 legacy Await 占位）。
         """
+        from core.session_runner_runtime.tool_coordinator import (
+            TurnInteractionCoordinator,
+        )
+
         runner = self.runner
         ctx = self.ctx
         parallel = bool(getattr(runner.config, "system", None)
                         and getattr(runner.config.system, "parallel_tools", True))
         # 记录本轮工具调用数（供前端实时显示）
         ctx.save_progress(ctx.turn_iterations, phase="running", tool_calls=len(tool_calls))
-        results = execute_tool_calls(runner, tool_calls, parallel=parallel)
-
-        # 判定分派（v2 判定器）：META_KEY 占位在此被替换/降级
-        ask_permission = resolve_permission_results(
-            runner, results, tool_calls,
-            has_channel=bool(getattr(runner.role_cfg, "approval", False)),
+        # 批前 flush：含 tool_use 的 assistant 消息先落盘，阻塞等待期间刷新/重启可重建
+        try:
+            runner.session.flush()
+        except Exception:  # noqa: BLE001 —— 落盘失败不阻断执行
+            logger.debug("[loop] 批前 flush 失败", exc_info=True)
+        hub = getattr(runner, "pending_hub", None)
+        coordinator = TurnInteractionCoordinator(
+            runner, tool_calls, hub=hub, parallel=parallel,
         )
+        runner._active_tool_coordinator = coordinator
+        try:
+            results = coordinator.execute_batch()
+        finally:
+            runner._last_tool_coordinator = coordinator
+            if getattr(runner, "_active_tool_coordinator", None) is coordinator:
+                runner._active_tool_coordinator = None
+            if getattr(coordinator, "end_after_batch", False):
+                runner._end_after_batch = True
 
         for result in results:
-            # 占位判定改读结论：meta 只承担「卡片是否待答」的落盘状态，
-            # 不再兼作循环控制流信号。Await 的三种 kind 都表示「等外部输入」。
             if isinstance((result.get("meta") or {}).get("conclusion"), Await):
-                # 模型自发的 ask_user/session 占位：正常等待，不叠加审批卡
                 state.wait_for_external = True
-                state.external_already = True
-            emit_resolved_permission_result(runner, result)
             runner.add_message("user", [result])
             ctx.sync_to_session()
 
-        # 合成确认卡（放在所有工具结果之后，保持消息配对正确；本批已有模型自发的
-        # 占位时顺延不合成——模型处理完占位后重发本动作会再次进入判定）
-        if ask_permission and not state.external_already and not ctx.is_stopped:
-            ctx.handle_permission_required(ask_permission)
-            state.wait_for_external = True
-        # 迭代边界批量落盘一次：本批工具结果已入内存，一次性追加 jsonl + fsync（非逐条）。
-        # 已由 _handle_permission_required 的 save() 落盘时此处为幂等 no-op。
+        # 迭代边界批量落盘一次：本批工具结果一次性追加 jsonl + fsync。
         runner.session.flush()
+        # tool_result 已落盘，清理对应的 resolved pending 镜像（清理前崩溃可由恢复补结果）
+        ack = getattr(hub, "acknowledge_tool_uses", None)
+        if callable(ack):
+            try:
+                ack([
+                    str(getattr(tc, "id", "") or "")
+                    for tc in tool_calls
+                    if getattr(tc, "id", "")
+                ])
+            except Exception:  # noqa: BLE001 —— 清理镜像失败不影响本批
+                logger.debug("[loop] 清理 resolved pending 记录失败", exc_info=True)
 
         # 工具批的回合结论（§2.13 / §十三 #1）：这里只裁决、不直接发钩子——
         # turn/stopping 统一在 loop 层、step/end 之后发（§4.2 顺序）。
-        # 审批卡（本批合成）也在等外部输入：载荷只留 Await，Conclude 与之无关。
         if state.wait_for_external:
             conclusions = [
                 (r.get("meta") or {}).get("conclusion") for r in results

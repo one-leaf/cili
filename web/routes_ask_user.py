@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Any
 
@@ -9,6 +10,8 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
 from core.approval.approval_cards import apply_answer, classify_pending
+from core.pending import AlreadyHandled, HandlerFailed, PendingNotFound
+from core.pending.lookup import live_pending
 from core.session.session import session_key
 from core.session.session_owner import is_mine, owner_label
 from core.teen.teen_mode import get_teen_mode
@@ -29,7 +32,8 @@ logger = logging.getLogger(__name__)
 
 
 class AnswerAskUserRequest(BaseModel):
-    tool_use_id: str  # ask_user / 审批卡 / 工作流运行表单工具调用的 ID
+    tool_use_id: str | None = None  # ask_user / 审批卡 / 工作流运行表单工具调用的 ID
+    request_id: str | None = None  # 新流程待答请求 ID（带此字段且 live hub 存在时转交 hub）
     answer: str | None = None  # 旧客户端：自由文本答案
     decision: str | None = None  # 审批决策：approve | remember | deny | abort
     answers: list[dict] | None = None  # 提问卡结构化答案
@@ -57,6 +61,56 @@ async def answer_ask_user(workspace_uuid: str, session_id: str, request: AnswerA
         raise HTTPException(
             status_code=409, detail=PANEL_WORKFLOW_MISSING_MESSAGE,
         )
+
+    # 新流程 live hub：带 request_id 且对应项存在时直接结算（不 claim / 不 resume），
+    # 兼容旧客户端 / 多端同时提交。
+    request_id = getattr(request, "request_id", None)
+    if request_id:
+        hub = live_pending(runner)
+        if hub is not None and hub.has_request(request_id):
+            if request.inputs is not None or request.clear_secrets is not None:
+                raise HTTPException(400, "待答项不接受工作流运行参数")
+            from core.turn.pending_dispatch import (
+                PendingRequestError,
+                resolve_request_via_hub,
+            )
+
+            try:
+                resolved = await asyncio.to_thread(
+                    resolve_request_via_hub,
+                    hub,
+                    request_id,
+                    decision=request.decision,
+                    answers=request.answers,
+                    text=request.answer,
+                    source="user",
+                )
+            except PendingRequestError as exc:
+                raise HTTPException(400, str(exc)) from exc
+            except (PendingNotFound, AlreadyHandled) as exc:
+                raise HTTPException(
+                    status_code=409,
+                    detail={"code": "already_handled", "message": "该卡片已被其他页面处理"},
+                ) from exc
+            except HandlerFailed as exc:
+                raise HTTPException(
+                    status_code=500,
+                    detail={"code": "settle_failed", "message": "保存决议失败，请重试"},
+                ) from exc
+            if getattr(resolved, "outcome", "") == "aborted":
+                try:
+                    runner.stop()
+                except Exception:  # noqa: BLE001
+                    pass
+            return {"accepted": True, "outcome": resolved.outcome, "request_id": request_id}
+        if not request.tool_use_id:
+            raise HTTPException(
+                status_code=409,
+                detail={"code": "already_handled", "message": "该卡片已被其他页面处理"},
+            )
+
+    if not request.tool_use_id:
+        raise HTTPException(400, "缺少 tool_use_id / request_id")
 
     # 与 send_message 相同的原子认领，防止两个请求并发 resume 同一 runner
     # 双循环改写 messages；多页面同时作答时先答先得。

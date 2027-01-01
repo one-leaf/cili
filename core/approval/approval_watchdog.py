@@ -26,20 +26,26 @@ DEFAULT_INTERVAL_SECONDS = 5.0
 _PROCESS_STARTED_AT = time.time()
 
 # auto_resume 策略 → 有服务端推送通道、可自动恢复的接口集合。
-# 注意：`all` 表示「全部可推送接口」，目前只有 web；IM（QQ/微信/邮件）
-# 没有可靠的服务端推送恢复通道，不在此集合内。
-_PUSH_CAPABLE_INTERFACES = {
-    "web": frozenset({"web"}),
-    "all": frozenset({"web"}),
-}
+# 能力档案已注册的接口以 InterfaceProfile.pending_push 为准；未注册档案
+# （独立测试 / 旧调用）退回已知可推送接口集合。
+def _interface_push_capable(interface: str) -> bool:
+    from core.interface_profile import get_profile, registered_profile_names
+
+    if interface and interface in registered_profile_names():
+        profile = get_profile(interface)
+        if profile is not None:
+            return bool(profile.pending_push)
+    return interface in ("web",)
 
 
 def _can_auto_resume(permission: dict) -> bool:
     policy = str(permission.get("auto_resume") or "web")
     if policy == "none":
         return False
+    if policy not in ("web", "all"):
+        return False
     interface = str(permission.get("interface") or "")
-    return interface in _PUSH_CAPABLE_INTERFACES.get(policy, frozenset())
+    return _interface_push_capable(interface)
 
 
 def _is_stale(permission: dict) -> bool:
@@ -117,7 +123,10 @@ class ApprovalWatchdog:
                 settle_expired_approvals,
             )
 
-            settled_count = 0
+            hub_settled = self._sweep_live_hubs(
+                registry=registry, settle_only=settle_only, now=now,
+            )
+            settled_count = hub_settled
             for key, runner in list(registry.items()):
                 try:
                     pending = find_pending_approval(
@@ -157,6 +166,86 @@ class ApprovalWatchdog:
             return settled_count
         finally:
             self._sweep_lock.release()
+
+    def _sweep_live_hubs(self, *, registry, settle_only: bool = False,
+                         now: float | None = None) -> int:
+        """扫描活跃 hub 中到期的审批项：唤醒等待工具，按接口能力决定是否止住本批。"""
+        from core.pending.lookup import all_hubs
+        from core.pending.model import KIND_APPROVAL, STATE_PENDING
+
+        now_ts = time.time() if now is None else float(now)
+        settled = 0
+        for hub in all_hubs():
+            try:
+                due = [
+                    it for it in hub.list_items()
+                    if it.kind == KIND_APPROVAL
+                    and it.state == STATE_PENDING
+                    and float(it.deadline_ts or 0) > 0
+                    and float(it.deadline_ts or 0) <= now_ts
+                ]
+                if not due:
+                    continue
+                first = due[0]
+                permission = dict(first.payload if isinstance(first.payload, dict) else {})
+                if not permission.get("interface") and first.interface:
+                    permission["interface"] = first.interface
+                can_continue = (
+                    not settle_only
+                    and _can_auto_resume(permission)
+                    and not _is_stale(permission)
+                    and _teen_allows_turn()
+                )
+                if not can_continue:
+                    # 必须先置止批标记再唤醒等待者：否则工具线程可能在标记前
+                    # 返回，loop finally 错过标记并继续请求模型。
+                    self._mark_end_after_batch(registry, hub)
+                count = hub.expire_due(now=now_ts)
+                settled += int(count or 0)
+                logger.info(
+                    "[approval-watchdog] 待审批超时结算: hub=%s count=%s can_continue=%s",
+                    hub.session_key, count, can_continue,
+                )
+                if not can_continue:
+                    hub.cancel_all(outcome="cancelled", source="timeout")
+            except Exception:  # noqa: BLE001 —— 单个 hub 失败不影响其余
+                logger.exception("[approval-watchdog] hub 扫描失败: %s", hub.session_key)
+        return settled
+
+    @staticmethod
+    def _mark_end_after_batch(registry, hub) -> None:
+        """不可推送 / 不自动恢复：在超时结算唤醒工具线程前置止批判定。
+
+        只置标记不取消待答——到期项仍由 ``expire_due`` 按 expired 结算，剩余
+        待答随后由 ``cancel_all`` 取消。
+        """
+        runner = None
+        try:
+            getter = getattr(registry, "get", None)
+            if callable(getter):
+                runner = getter(hub.session_key)
+        except Exception:  # noqa: BLE001
+            runner = None
+        coord = getattr(runner, "_active_tool_coordinator", None) if runner is not None else None
+        if runner is None or coord is None:
+            return
+        marker = getattr(coord, "mark_end_after_batch", None)
+        if callable(marker):
+            try:
+                marker()
+            except Exception:  # noqa: BLE001
+                logger.exception("[approval-watchdog] 设置 end_after_batch 失败")
+        else:
+            setter = getattr(coord, "set_end_after_batch", None)
+            if callable(setter):
+                try:
+                    setter()
+                except Exception:  # noqa: BLE001
+                    logger.exception("[approval-watchdog] 设置 end_after_batch 失败")
+        try:
+            runner._end_after_batch = True
+        except Exception:  # noqa: BLE001
+            pass
 
     @staticmethod
     def _resume_async(registry, key: str, runner, permission: dict) -> None:

@@ -1,22 +1,46 @@
 """AskUserQuestion tool — Agent 主动向用户提问，收集决策信息。
 
-设计：工具返回 ``conclusion=Await(kind="ask_user")`` 的 ToolResult，循环据此挂起。
-前端检测到 ask_user 后渲染选择面板，用户提交后作为新 user message 继续循环。
-占位符与审批卡流程在 ``core/approval_cards.py``。
+工具工作线程内登记 ``kind="question"`` 待答项并阻塞等待，用户通过通用待答
+接口 / IM 回复后原调用继续，返回真实答案 ToolResult。
 """
 
 from __future__ import annotations
 
+import secrets
 from typing import Any
 
+from core.pending import (
+    KIND_QUESTION,
+    AlreadyHandled,
+    PendingInteraction,
+    PendingNotFound,
+    PendingResolution,
+)
+from core.pending.formatting import format_question_answers
 from core.tools.base import Tool
-from core.tools.result import Await, ToolResult
+from core.tools.call_context import current_tool_call
+from core.tools.result import ToolResult
+
+
+def _resolve_question_answer(item: PendingInteraction, resolution: PendingResolution) -> None:
+    questions = (
+        (item.card or {}).get("questions")
+        or (item.payload or {}).get("questions")
+        or []
+    )
+    if resolution.answers is not None:
+        text = format_question_answers(questions, answers=resolution.answers)
+    else:
+        text = format_question_answers(questions, text=resolution.text or "")
+    resolution.answer_text = text
+    item.result_text = text
 
 
 class AskUserTool(Tool):
     """主动向用户提问，支持多选和自由输入。"""
 
-    placeholder_output = True
+    placeholder_output = True  # 答案内联返回，不落外部输出文件
+    suspends_before_execution = True
 
     name = "ask_user"
     prompt_guidelines = (
@@ -85,11 +109,87 @@ class AskUserTool(Tool):
         if not questions:
             return ToolResult("Error: at least one question is required", error=True)
 
-        # 问卷式等待：前端渲染问题卡，用户提交后作为新消息进来。
-        # kind=ask_user 与审批占位（approval）区分开——两者都让回合挂起，
-        # 但一个由用户答题恢复、一个由审批决定恢复。
-        return ToolResult(
-            output="Waiting for user input...",
-            conclusion=Await(kind="ask_user"),
-        )
+        ctx = current_tool_call()
+        hub = getattr(ctx, "pending_hub", None) if ctx is not None else None
+        if hub is None or ctx is None:
+            return ToolResult(
+                output="Error: ask_user 仅支持交互式挂起流程（缺少待答上下文）",
+                error=True,
+            )
+        from core.interface_profile import pending_interaction_supported
 
+        if not pending_interaction_supported(getattr(ctx, "interface", "")):
+            return ToolResult(
+                output="Error: 当前接口不支持交互式提问（无待答通道）",
+                error=True,
+            )
+        return self._execute_suspended(hub, ctx, questions)
+
+    def _execute_suspended(self, hub, ctx, questions: list[dict]) -> ToolResult:
+        """登记待答项并原地等待；唤醒后返回真实工具结果。"""
+        request_id = f"q_{secrets.token_hex(8)}"
+        item = PendingInteraction(
+            request_id=request_id,
+            session_key=ctx.session_key,
+            turn_id=ctx.turn_id,
+            tool_use_id=ctx.tool_use_id,
+            tool_name=self.name,
+            call_index=ctx.call_index,
+            kind=KIND_QUESTION,
+            interface=ctx.interface,
+            created_at=hub.now(),
+            card={"questions": list(questions)},
+            payload={"questions": list(questions)},
+        )
+        cancel_check = getattr(ctx, "is_cancelled", None)
+        if callable(cancel_check) and cancel_check():
+            return ToolResult(
+                "Error: 用户已取消该问题（未回答）",
+                error=True,
+                meta={"outcome": "cancelled"},
+            )
+        epoch = getattr(hub, "cancel_epoch", 0)
+        hub.register(item, handler=_resolve_question_answer)
+        if (
+            getattr(hub, "cancel_epoch", 0) != epoch
+            or (callable(cancel_check) and cancel_check())
+        ):
+            # 取消发生在登记前/登记瞬间：立即自行结算，避免无人唤醒
+            try:
+                hub.cancel(request_id, outcome="cancelled", source="cancel")
+            except (AlreadyHandled, PendingNotFound):
+                pass
+        ctx.mark_waiting("等待用户回答", "等待用户回答")
+        try:
+            resolution = hub.wait(request_id)
+        finally:
+            # 被动退出（异常 / 停止）时确保不留下孤儿待答项
+            try:
+                live = hub.get(request_id)
+                if live is not None:
+                    hub.cancel(request_id, outcome="cancelled", source="cancel")
+            except Exception:  # noqa: BLE001 —— 清理失败不掩盖原结果
+                pass
+
+        outcome = getattr(resolution, "outcome", "") if resolution is not None else ""
+        if resolution is None or outcome != "answered":
+            label = {
+                "cancelled": "用户已取消该问题（未回答）",
+                "interrupted": "会话中断，该问题未回答",
+            }.get(outcome, "该问题未获回答")
+            return ToolResult(
+                output=f"Error: {label}",
+                error=True,
+                meta={"outcome": outcome or "cancelled"},
+            )
+        answer_text = resolution.answer_text
+        if answer_text is None:
+            answer_text = format_question_answers(
+                questions,
+                answers=resolution.answers,
+                text=resolution.text,
+            )
+        return ToolResult(
+            output=answer_text or "(未提供答案)",
+            meta={"outcome": "answered"},
+        )

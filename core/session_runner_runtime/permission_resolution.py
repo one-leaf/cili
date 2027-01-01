@@ -1,19 +1,27 @@
-"""审批占位解析：判定分派、结果补发与重执行。
+"""autonomous 权限占位解析：判定分派、结果补发与重执行。
 
-从 Loop 移出（与循环控制无关）：Loop 只调用 ``resolve_permission_results``。
+交互式工具走 ``PermissionRuntime`` 原地挂起；本模块只服务 worker/lite
+autonomous 角色（无询问通道：allow 重执行，ask/deny 拒绝）。
 """
 
 from __future__ import annotations
 
 import logging
 
+from core.approval.permission_decider import (
+    judge_allow_blocked_by_teen,
+    judge_failure_outcome,
+    record_judge_allow,
+    teen_denied_text,
+    teen_locked,
+    teen_unlocked,
+    verdict_of,
+)
 from core.kernel.turn_context import as_turn_context
-from core.security.judge_prompt import HARD_RULE_SLUGS
 from core.security.permission_context import build_judge_context
 from core.security.permission_judge import JudgeDecision
 from core.security.permission_state import (
     append_permission_audit,
-    approve_targets,
     audit_action_fields,
 )
 from core.tools.permission import (
@@ -29,18 +37,13 @@ logger = logging.getLogger(__name__)
 
 # ── lite 判定分派（设计 v2 §4 / §6） ──────────────────────────
 
-def resolve_permission_results(runner, results: list[dict], tool_calls: list,
-                               has_channel: bool) -> dict | None:
-    """处理工具结果中的权限占位（META_KEY），返回待合成确认卡的 permission。
+def resolve_permission_results(runner, results: list[dict], tool_calls: list) -> None:
+    """处理 autonomous 工具结果中的权限占位（META_KEY）。
 
     占位携带 ``verdict``：
     - deny：黑名单/内置保护 → 直接拒绝 + 审计；
-    - ask：跳过判定，有通道 → 确认卡；无通道 → 拒绝；
-    - ai：调用判定器（两态 allow/deny，失败/熔断可弹卡），allow 直接重执行；
-      主 agent 有用户通道时，SOFT block 由系统自动转审批卡（不经过模型发起），
-      HARD block（凭据外泄）与无通道会话仍直接拒绝。
-    同批多条 pending 逐条判定/拒绝；一旦本批已有一条需要合成人工确认卡
-    （单槽），其后的调用退回给模型稍后重试（不在等用户确认时先执行别的）。
+    - ask：无询问通道 → 拒绝；
+    - ai：调用判定器，allow 直接重执行；其余按失败/拒绝落结果。
     """
     # runner 是显式入参（可能不是 self.runner：循环内按批传入）
     ctx = as_turn_context(runner)
@@ -49,17 +52,6 @@ def resolve_permission_results(runner, results: list[dict], tool_calls: list,
     from core.teen.teen_mode import get_teen_mode
 
     teen = get_teen_mode()
-    teen_active = teen.is_enabled() and teen.approval_strict()
-    teen_unlocked = teen.is_enabled() and teen.is_unlocked()
-    ask_permission: dict | None = None
-
-    def _offer_card(permission: dict, result: dict) -> None:
-        """本批第一条需人工确认的占位合成审批卡（单槽）。"""
-        nonlocal ask_permission
-        ask_permission = permission
-        result["is_error"] = True
-        result["content"] = "该操作需要用户确认，正在询问用户..."
-        result.setdefault("meta", {})["awaiting_approval"] = True
 
     for idx, result in enumerate(results):
         meta = result.get("meta") or {}
@@ -70,30 +62,18 @@ def resolve_permission_results(runner, results: list[dict], tool_calls: list,
         permission = meta.pop(META_KEY)
         meta.pop("completed", None)
         meta.pop("ask_user_completed", None)
-        # 权限占位带的 Await(approval) 在这里已经被消费（下面按 verdict 重新裁决，
-        # 需问人的走 ask_permission → 合成审批卡）。若留在 meta，批循环会把
-        # 它当成「模型自发占位」置 external_already，反而短路掉卡片合成。
         meta.pop("conclusion", None)
-        if ask_permission is not None:
-            # 单槽：本批已有一条待用户确认，其余留到用户答复后的下一批
-            result["is_error"] = True
-            result["content"] = "该操作需要权限判定，本批仅处理一条，请稍后重试其余操作。"
-            continue
 
-        if teen_active and not teen_unlocked:
+        if teen_locked(teen):
             teen.audit("deny", action="permission",
                        target=str(permission.get("command") or permission.get("path") or "")[:200],
                        source="loop")
             teen.record_denied("permission")
             result["is_error"] = True
-            result["content"] = (
-                "青少年模式已开启：该操作需要家长授权。\n"
-                f"操作：`{permission.get('command') or permission.get('path') or permission.get('kind', '')}`\n"
-                "请等待家长开启解锁窗口后重试。"
-            )
+            result["content"] = teen_denied_text(permission)
             continue
 
-        verdict = str(permission.get("verdict") or permission.get("mode") or "ai")
+        verdict = verdict_of(permission)
         if verdict == "deny":
             result["is_error"] = True
             result["content"] = denied_rule_text(permission, permission.get("rule"))
@@ -108,15 +88,8 @@ def resolve_permission_results(runner, results: list[dict], tool_calls: list,
             continue
 
         if verdict == "ask":
-            if not has_channel:
-                result["is_error"] = True
-                result["content"] = no_channel_text(permission, permission.get("summary", ""))
-                continue
-            permission["summary"] = permission.get("summary") or ""
-            permission["risk"] = permission.get("risk") or "medium"
-            permission["reason"] = permission.get("reason") or "权限设置：人工询问"
-            permission["rule_display"] = (permission.get("rule") or {}).get("display", "")
-            _offer_card(permission, result)
+            result["is_error"] = True
+            result["content"] = no_channel_text(permission, permission.get("summary", ""))
             continue
 
         # verdict == "ai"（或旧占位未带 verdict）
@@ -142,20 +115,14 @@ def resolve_permission_results(runner, results: list[dict], tool_calls: list,
                 logger.debug("[permission] 判定用量记账失败", exc_info=True)
 
         if decision.decision == "allow":
-            if teen_unlocked and decision.risk == "high":
+            if judge_allow_blocked_by_teen(decision, teen_unlocked(teen)):
                 result["is_error"] = True
                 result["content"] = judge_deny_text(
                     permission, decision.summary,
                     f"青少年模式：高风险动作需家长逐次授权（risk={decision.risk}）",
                     decision.alternative)
                 continue
-            if store:
-                store.approve(permission.get("decision_id", ""),
-                              str(permission.get("command") or ""),
-                              kind=permission.get("kind", "command"))
-                # 会话级放行目标：重执行时路径门用目标自己的 decision_id 查批准
-                # （与用户批准卡同口径），否则静态目标会把结论抬回 ai/ask。
-                approve_targets(store, permission)
+            record_judge_allow(store, permission)
             # 原地重执行（规则/会话批准此时放行），结果替换占位
             tc = next((t for t in tool_calls if t.id == result.get("tool_use_id")), None)
             if tc is not None:
@@ -170,54 +137,27 @@ def resolve_permission_results(runner, results: list[dict], tool_calls: list,
                     # 该结果同样是未发出的占位，由批循环补发
                     nmeta["permission_resolved"] = True
                 results[idx] = new_result
-        elif decision.decision == "ask" and has_channel:
-            permission["summary"] = decision.summary
-            permission["risk"] = decision.risk
-            permission["reason"] = decision.reason
-            permission["rule_display"] = ""
-            _offer_card(permission, result)
-        elif (
-            decision.decision == "deny"
-            and decision.source == "judge"
-            and has_channel
-            and decision.category not in HARD_RULE_SLUGS
-        ):
-            # 主 agent 有用户通道： SOFT block 由系统直接合成审批卡，交由用户
-            # 拍板；不依赖模型再调 ask_user，避免模型改写/忘记/循环。
-            permission["summary"] = decision.summary or ""
-            permission["risk"] = decision.risk or "high"
-            permission["reason"] = decision.reason
-            permission["rule_display"] = ""
-            _offer_card(permission, result)
         else:
             result["is_error"] = True
             if decision.source == "failure":
                 result["content"] = judge_unavailable_text(permission, decision.error)
-                outcome = (
-                    "judge-parse-error"
-                    if getattr(decision, "error_kind", "") == "parse_error"
-                    else "judge-unavailable"
-                )
-                result.setdefault("meta", {})["outcome"] = outcome
+                result.setdefault("meta", {})["outcome"] = judge_failure_outcome(decision)
             elif decision.decision == "ask":
                 result["content"] = no_channel_text(permission, decision.summary)
             else:
                 result["content"] = judge_deny_text(permission, decision.summary,
                                                     decision.reason, "")
                 result.setdefault("meta", {})["outcome"] = "judge-blocked"
-    return ask_permission
 
 
 def emit_resolved_permission_result(runner, result: dict) -> None:
-    """权限占位解析后的补发：ask 留给审批卡，其余发最终结果。
+    """权限占位解析后的补发最终结果。
 
     executor 对权限门占位抑制了 on_tool_result（当时判定未知），否则前端会
     先收到「等待权限判定」再没有后续，deny 时看不到任何结果。
     """
     meta = result.get("meta") or {}
     if not meta.pop("permission_resolved", False):
-        return
-    if meta.get("awaiting_approval"):
         return
     content = result.get("content")
     # 与执行路径同一格式（截断 + 参数顺序），共用 executor 模块的函数

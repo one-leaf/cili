@@ -46,12 +46,14 @@ class ToolGate:
         store=None,
         rules=None,
         resolver: PermissionResolver | None = None,
+        approval_runtime=None,
     ) -> None:
         self.tool = tool
         self.cwd = os.path.abspath(cwd)
         self.store = store
         self.rules = rules
         self._resolver = resolver
+        self.approval_runtime = approval_runtime
         self._path_policy: PathPolicy | None = None
 
     # ── 依赖 ──────────────────────────────────────────────────────
@@ -88,6 +90,57 @@ class ToolGate:
             conclusion=Await(kind="approval"),
             meta={META_KEY: approval},
         )
+
+    # ── 新执行模型：准入 / 运行时出口 ─────────────────────────────
+
+    @staticmethod
+    def _current_call_ctx():
+        from core.tools.call_context import current_tool_call
+
+        return current_tool_call()
+
+    def _runtime_ctx(self):
+        """新流程（有 ToolCallContext）返回 (runtime, ctx)；旧路径返回 (None, None)。
+
+        新流程要求权限门必须绑定了 runtime，缺失时 fail-fast。
+        """
+        ctx = self._current_call_ctx()
+        if ctx is None:
+            return None, None
+        if self.approval_runtime is None:
+            raise RuntimeError("权限运行时缺失：新执行流程要求工具绑定 PermissionRuntime")
+        return self.approval_runtime, ctx
+
+    def _admit(self, admit: bool = True) -> ToolResult | None:
+        """取得本组执行准入（幂等）；已停止 / 结束批返回取消结果。"""
+        if not admit:
+            return None
+        _runtime, ctx = self._runtime_ctx()
+        if ctx is None:
+            return None
+        enter = getattr(ctx, "enter_group", None)
+        if not callable(enter):
+            return None
+        try:
+            allowed = bool(enter())
+        except Exception:  # noqa: BLE001 —— 准入异常按取消处理
+            allowed = False
+        if not allowed:
+            return ToolResult(
+                "Error: 操作已取消（未执行）", error=True, meta={"outcome": "cancelled"},
+            )
+        return None
+
+    def enter_admission(self) -> ToolResult | None:
+        """多门工具 / 免门路径显式取得本组准入（幂等）。"""
+        return self._admit(admit=True)
+
+    def _authorize(self, approval: dict, admit: bool = True) -> ToolResult | None:
+        """需要判定 / 人工确认的出口：交互式走 runtime，无上下文时返回 Await 占位。"""
+        runtime, ctx = self._runtime_ctx()
+        if ctx is None:
+            return self._approval_result(approval)
+        return runtime.authorize_after_gate(approval, ctx, admit=admit)
 
     # ── 解析 ──────────────────────────────────────────────────────
 
@@ -127,7 +180,7 @@ class ToolGate:
         return resolved, None
 
     def write_intent(
-        self, raw: str, action: str, *, resolved: str | None = None
+        self, raw: str, action: str, *, resolved: str | None = None, admit: bool = True
     ) -> tuple[str, ToolResult | None]:
         """构造一个写意图：越界检查 → 解析 → 写门，返回 ``(resolved, 门禁结果)``。
 
@@ -142,12 +195,14 @@ class ToolGate:
         if escape is not None:
             return "", escape
         target_resolved = resolved if resolved is not None else self.path_policy().resolve(raw)
-        gate = self.path([PathTarget(OP_WRITE, raw, action, resolved=target_resolved)])
+        gate = self.path(
+            [PathTarget(OP_WRITE, raw, action, resolved=target_resolved)], admit=admit,
+        )
         if gate is not None:
             return "", gate
         return target_resolved, None
 
-    def read_intent(self, raw: str) -> tuple[str, ToolResult | None]:
+    def read_intent(self, raw: str, *, admit: bool = True) -> tuple[str, ToolResult | None]:
         """构造一个读意图并解析目标：返回 ``(resolved, 门禁结果或 None)``。
 
         相对越界（``..``）与读侧裁决一并完成，顺序与 ``read`` 工具一致：
@@ -158,13 +213,13 @@ class ToolGate:
         if escape is not None:
             return "", escape
         resolved = self.path_policy().resolve(raw, expand_user=False)
-        return resolved, self.read([resolved])
+        return resolved, self.read([resolved], admit=admit)
 
-    def path(self, targets: list) -> ToolResult | None:
+    def path(self, targets: list, *, admit: bool = True) -> ToolResult | None:
         """统一写/删路径审批门。返回 None 表示放行；否则返回拒绝/占位结果。
 
         - 任一目标越界且无审批通道（store 与 rules 均为 None）→ 硬拒绝（fail-closed）
-        - 否则按序返回第一个未批准越界目标的审批占位符（pending 单槽，一次一卡），
+        - 否则按序返回第一个未批准越界目标的权限判定结果（runtime 审批 / 无上下文占位），
           占位符携带全部目标的判定证据（供 lite 判定与审计）
         - 已批准目标（会话级或命中规则）自动放行
         """
@@ -183,10 +238,10 @@ class ToolGate:
             approval = policy.permission_meta(pending, tool=self.tool)
             approval["targets"] = [policy.target_evidence(t) for t in targets]
             approval["findings"] = []
-            return self._approval_result(approval)
-        return None
+            return self._authorize(approval, admit=admit)
+        return self._admit(admit)
 
-    def read(self, paths: list[str]) -> ToolResult | None:
+    def read(self, paths: list[str], *, admit: bool = True) -> ToolResult | None:
         """统一读侧门：工作区外读取按 outside.read 裁决（allow/ai/ask/deny）。"""
         if not paths:
             return None
@@ -211,8 +266,8 @@ class ToolGate:
             approval = policy.permission_meta(pending, tool=self.tool)
             approval["targets"] = [policy.target_evidence(t) for t in targets]
             approval["findings"] = []
-            return self._approval_result(approval)
-        return None
+            return self._authorize(approval, admit=admit)
+        return self._admit(admit)
 
     def pending_meta(
         self,
@@ -258,15 +313,18 @@ class ToolGate:
             meta["script_code"] = text
         return meta
 
-    def decision_result(self, verdict, approval: dict) -> ToolResult:
+    def decision_result(self, verdict, approval: dict, *, admit: bool = True) -> ToolResult | None:
         """把一次非 allow 裁决落成工具结果。
 
-        - deny 且无审批通道 → 硬拒绝（fail-closed）
-        - 其余无审批通道 → 「需要权限但无通道」拒绝
-        - 有通道 → 审批/判定占位（Loop 在批后统一分派）
+        - 新流程（有 ToolCallContext）统一交给 PermissionRuntime 裁决；
+        - 旧路径：deny 且无审批通道 → 硬拒绝；其余无通道 → 拒绝；
+          有通道 → 审批/判定占位（Loop 在批后统一分派）
 
         调用方约定：``verdict.action == "allow"`` 时直接继续执行，不调用本方法。
         """
+        runtime, ctx = self._runtime_ctx()
+        if ctx is not None:
+            return runtime.authorize_after_gate(approval, ctx, admit=admit)
         if not self.has_channel():
             if verdict.action == "deny":
                 return ToolResult(denied_rule_text(approval, verdict.rule), error=True)
@@ -286,6 +344,7 @@ class ToolGate:
         reason: str = "未命中允许规则，需要权限判定",
         read_targets: list | None = None,
         script_analysis=None,
+        admit: bool = True,
     ) -> ToolResult | None:
         """命令执行的三态入口：``None`` 放行，否则返回拒绝或审批占位。
 
@@ -297,14 +356,14 @@ class ToolGate:
             read_targets=read_targets, script_analysis=script_analysis,
         )
         if verdict.action == "allow":
-            return None
+            return self._admit(admit)
         script_code = str(getattr(script_analysis, "code_display", "") or "")
         approval = self.pending_meta(
             command, decision_id, targets, findings,
             reason=verdict.reason or reason, mode=verdict.action, rule=verdict.rule,
             read_targets=read_targets, cwd=self.cwd, script_code=script_code,
         )
-        return self.decision_result(verdict, approval)
+        return self.decision_result(verdict, approval, admit=admit)
 
     def url_intent(
         self,
@@ -313,6 +372,7 @@ class ToolGate:
         tool_name: str = "browser",
         kind: str = "browser:navigate",
         deny_label: str = "导航被拒绝",
+        admit: bool = True,
     ) -> tuple[bool, ToolResult | None]:
         """URL 访问的三态入口：返回 ``(approved_non_public, 门禁结果)``。
 
@@ -324,16 +384,25 @@ class ToolGate:
             return False, ToolResult(f"Error: {deny_label} — {hard}", error=True)
         block_reason = check_navigate_url(url)
         if not block_reason:
+            blocked = self._admit(admit)
+            if blocked is not None:
+                return False, blocked
             return False, None
         did = permission_decision_id(url)
         verdict = self.policy().url_verdict(url, decision_id=did, tool=tool_name)
         if verdict.action == "allow":
+            blocked = self._admit(admit)
+            if blocked is not None:
+                return False, blocked
             return True, None
         approval = self.pending_meta(
             url, did, [], [],
             kind=kind, reason=block_reason, mode=verdict.action, rule=verdict.rule,
         )
-        return False, self.decision_result(verdict, approval)
+        result = self.decision_result(verdict, approval, admit=admit)
+        if result is None:
+            return True, None
+        return False, result
 
     def approval_intent(
         self,
@@ -346,6 +415,7 @@ class ToolGate:
         no_channel_text: str = "当前会话没有可用的审批通道，已拒绝。",
         dynamic_kind: str | None = None,
         scope_key: str = "",
+        admit: bool = True,
     ) -> ToolResult | None:
         """「只能本会话批准、无持久规则」类动作的三态入口（邮件发信 / MCP）。
 
@@ -354,12 +424,12 @@ class ToolGate:
         而不是尝试落盘规则（MCP 等没有规则类型）。
         """
         if not self.policy().config.enabled:
-            return None
+            return self._admit(admit)
         store = self.store
         if store is not None and store.is_approved(decision_id):
-            return None
+            return self._admit(admit)
         if scope_key and store is not None and store.is_approved(scope_key):
-            return None
+            return self._admit(admit)
         if store is None:
             return ToolResult(no_channel_text, error=True)
         approval = self.pending_meta(
@@ -371,7 +441,7 @@ class ToolGate:
             approval["dynamic_kind"] = dynamic_kind
         if scope_key:
             approval["scope_key"] = scope_key
-        return self._approval_result(approval)
+        return self._authorize(approval, admit=admit)
 
     # ── 青少年门 ──────────────────────────────────────────────────
 
@@ -435,22 +505,57 @@ class PathFence:
     两者共用 ``ToolGate``，不存在第二套判定逻辑。
     """
 
-    def __init__(self, gate: ToolGate, *, action: str = "write", read: bool = False) -> None:
+    def __init__(
+        self,
+        gate: ToolGate,
+        *,
+        action: str = "write",
+        read: bool = False,
+        defer_admission: bool = False,
+    ) -> None:
         self._gate = gate
         self._mode = "read" if read else "write"
         self._action = action
+        # 多门工具：所有前置门都通过后再由工具显式 enter_admission() 取准入
+        self._admit = not defer_admission
 
     @property
     def gate(self) -> ToolGate:
         return self._gate
 
+    @staticmethod
+    def _memo_record(mode: str, resolved: str) -> None:
+        if not resolved:
+            return
+        from core.tools.call_context import current_tool_call
+
+        ctx = current_tool_call()
+        remember = getattr(ctx, "remember_path", None)
+        if callable(remember):
+            remember(mode, resolved)
+
+    @staticmethod
+    def _memo_hit(mode: str, resolved: str) -> bool:
+        if not resolved:
+            return False
+        from core.tools.call_context import current_tool_call
+
+        ctx = current_tool_call()
+        check = getattr(ctx, "is_path_authorized", None)
+        return bool(check(mode, resolved)) if callable(check) else False
+
     def read_intent(self, raw: str) -> tuple[str, ToolResult | None]:
-        return self._gate.read_intent(raw)
+        resolved, result = self._gate.read_intent(raw, admit=self._admit)
+        if result is None:
+            self._memo_record("read", resolved)
+        return resolved, result
 
     def write_intent(
         self, raw: str, action: str, *, resolved: str | None = None
     ) -> tuple[str, ToolResult | None]:
-        target, result = self._gate.write_intent(raw, action, resolved=resolved)
+        target, result = self._gate.write_intent(
+            raw, action, resolved=resolved, admit=self._admit,
+        )
         if result is not None:
             return target, result
         # 工作流定义保护与路径权限同属「写侧规则」，在这里一次判完。
@@ -459,17 +564,39 @@ class PathFence:
         message = workflow_definition_violation(self._gate.cwd, target)
         if message:
             return target, ToolResult(message, error=True)
+        self._memo_record("write", target)
         return target, None
+
+    def enter_admission(self) -> ToolResult | None:
+        """多门工具在所有前置门通过后显式取得准入（幂等）。"""
+        return self._gate.enter_admission()
 
     def __call__(self, resolved: str) -> None:
         """fs 原语复核：放行返回 None，拦截抛 ``FenceRejected``。
 
-        读/写由调用方通过 ``read=True``/``write(...)`` 预先声明；原语只按
-        ``mode`` 复核，不再猜测意图。
+        入口已授权过的路径走调用内 memo 直接放行；仅当真实路径在授权后
+        发生变化（符号链接 / 父目录替换）时对真实路径重新过门（防 TOCTOU）。
         """
-        if self._mode == "read":
-            _, result = self._gate.read_intent(resolved)
+        mode = self._mode
+        if self._memo_hit(mode, resolved):
+            real = os.path.realpath(resolved)
+            if real == resolved or self._memo_hit(mode, real):
+                return None
+            if mode == "read":
+                _, result = self._gate.read_intent(real, admit=False)
+            else:
+                _, result = self._gate.write_intent(
+                    real, self._action, resolved=real, admit=False,
+                )
+            if result is not None:
+                raise FenceRejected(resolved, result)
+            self._memo_record(mode, real)
+            return None
+        if mode == "read":
+            _, result = self._gate.read_intent(resolved, admit=False)
         else:
-            _, result = self._gate.write_intent(resolved, self._action, resolved=resolved)
+            _, result = self._gate.write_intent(
+                resolved, self._action, resolved=resolved, admit=False,
+            )
         if result is not None:
             raise FenceRejected(resolved, result)

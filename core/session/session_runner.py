@@ -23,13 +23,6 @@ from pathlib import Path
 from typing import Callable
 
 from core.agent_stats import AgentStats
-from core.approval.approval_cards import (
-    ABORT_LABEL,
-    APPROVE_LABEL,
-    REJECT_LABEL,
-    REMEMBER_LABEL,
-)
-from core.approval.permission_settings import get_permission_config
 from core.config import Config
 from core.interface_profile import resolve_profile
 from core.kernel import Abort, Reject
@@ -38,7 +31,6 @@ from core.llm import server_web_capabilities as capabilities
 from core.output_sink import OutputSink, layer_sink
 from core.prompt.prompt_builder import USER_LAYER_GENERATORS, build_system_prompt
 from core.role_config import load_role
-from core.security.permission_state import append_permission_audit, audit_action_fields
 from core.security.runtime import build_permission_stack, build_permission_store_rules
 from core.session import baseline
 from core.session_runner_runtime import hooks_bridge
@@ -46,10 +38,10 @@ from core.session_runner_runtime.events import prepare_turn_boundary
 from core.session_runner_runtime.loop import Loop, LoopPolicy
 from core.time_utils import now_str
 from core.tools import create_tools, get_tool_by_name
+from core.tools.base import bind_turn_runtime
 from core.tools.permission import (
     META_KEY,
     build_approved_actions_section,
-    build_permission_question,
 )
 from core.tools.registry import ask_user_allowed, workflow_tool_allowed
 from core.tools.server_web import SERVER_TOOL_NAMES
@@ -271,6 +263,7 @@ class SessionRunner(BaseSessionRunner):
             config, permission_store, permission_rules, max_consecutive_failures
         )
         self._init_permission_stack(config, init_session_dir)
+        self._bind_approval_runtime()
 
         self._streaming = self.role_cfg.streaming
         # prompt section 缓存：仅保留纯渲染缓存（技能段、本回合记忆段等）
@@ -339,6 +332,8 @@ class SessionRunner(BaseSessionRunner):
             # 用于后台 session 完成后自动恢复循环。sink 为本次运行的活动 sink。
             self.default_sink = OutputSink()
             self.sink = self.default_sink
+            self._bind_pending_hub()
+            self._recover_pending_on_load()
         else:
             self.permission_store = permission_store
             self.permission_rules = permission_rules
@@ -554,6 +549,7 @@ class SessionRunner(BaseSessionRunner):
         # 能力缺失回调（上游拒绝后重算可见性，后续轮次不再下发）。
         for tool in self.tools:
             self._wire_tool_callbacks(tool)
+            self._bind_tool_runtime(tool)
 
         # 延迟池基准：角色声明的 deferred + eager MCP 工具名。_role_deferred_names
         # 不可被面板绑定改写；_base_deferred_names 每次由二者合成（_sync_workflow_tool
@@ -694,12 +690,170 @@ class SessionRunner(BaseSessionRunner):
         if callable(set_runtime_provider):
             set_runtime_provider(lambda: self)
 
+    def _bind_tool_runtime(self, tool) -> None:
+        """统一构造后绑定回合运行时。"""
+        try:
+            bind_turn_runtime(
+                tool,
+                approval_runtime=getattr(self, "approval_runtime", None),
+                interaction_runtime=getattr(self, "interaction_runtime", None),
+            )
+        except Exception:  # noqa: BLE001 —— 绑定失败不阻断建工具
+            logger.debug("[SessionRunner:%s] 绑定工具 runtime 失败", self.role, exc_info=True)
+
+    def _bind_approval_runtime(self) -> None:
+        """构造交互式执行模型的权限运行时。"""
+        if getattr(self, "_mode", "") != "interactive":
+            self.approval_runtime = None
+            return
+        from core.approval.approval_runtime import PermissionRuntime
+        from core.security.permission_context import build_judge_context
+
+        def _judge_context(permission, call_ctx):
+            tool_input = getattr(call_ctx, "tool_input", None) or {}
+            tool_calls = [{
+                "id": str(getattr(call_ctx, "tool_use_id", "") or ""),
+                "name": str(
+                    getattr(call_ctx, "tool_name", "")
+                    or permission.get("tool") or ""
+                ),
+                "input": tool_input,
+            }]
+            return build_judge_context(self, permission, tool_calls, None)
+
+        def _record_usage(usage):
+            try:
+                self.context.update_usage(
+                    input_tokens=int(usage.get("input_tokens", 0) or 0),
+                    output_tokens=int(usage.get("output_tokens", 0) or 0),
+                    api_calls=int(usage.get("api_calls", 1) or 1),
+                    cache_read_tokens=int(usage.get("cache_read_tokens", 0) or 0),
+                    cache_creation_tokens=int(usage.get("cache_creation_tokens", 0) or 0),
+                    model=str(usage.get("model", "") or ""),
+                )
+            except Exception:  # noqa: BLE001 —— 用量记账失败不影响判定
+                logger.debug("[SessionRunner:%s] 判定用量记账失败", self.role, exc_info=True)
+
+        self.approval_runtime = PermissionRuntime(
+            store=self.permission_store,
+            rules=self.permission_rules,
+            judge=self.permission_judge,
+            resolver=self.permission_policy,
+            permission_cfg=self.permission_cfg,
+            session_dir=self.session_dir,
+            session_key=getattr(self, "pending_session_key", ""),
+            interface=str(self._turn_interface or ""),
+            judge_context_factory=_judge_context,
+            record_usage=_record_usage,
+            on_stop=self.stop,
+            has_channel=bool(getattr(self.role_cfg, "approval", False)),
+        )
+
+    def _bind_pending_hub(self) -> None:
+        """按当前会话绑定会话级待答中心（pending.json 存于会话目录）。"""
+        from core.pending import PendingHub
+        from core.pending.lookup import (
+            get_hub,
+            get_hub_owner,
+            register_hub,
+            unregister_hub,
+        )
+        from core.pending.store import pending_path
+
+        old_hub = getattr(self, "pending_hub", None)
+        old_key = getattr(self, "pending_session_key", "")
+        if old_hub is not None:
+            try:
+                old_hub.cancel_all(outcome="cancelled", source="cancel")
+            except Exception:  # noqa: BLE001 —— 旧会话取消失败不阻断切换
+                logger.debug("[SessionRunner:%s] 旧待答中心取消失败", self.role, exc_info=True)
+            unregister_hub(old_key, old_hub)
+        key = f"{self.workspace_uuid}:{self.current_session_id}"
+        session_dir = getattr(self, "session_dir", None)
+        hub = PendingHub(
+            key,
+            session_id=self.current_session_id,
+            store_path=pending_path(session_dir) if session_dir else None,
+            notify=self._on_pending_snapshot,
+        )
+        self.pending_session_key = key
+        self.pending_hub = hub
+        existing = get_hub(key)
+        existing_owner = get_hub_owner(key)
+        if (
+            existing is not None
+            and existing is not old_hub
+            and existing_owner is not None
+            and existing_owner is not self
+        ):
+            # 另一个活跃 runner 持有同一会话：不覆盖其 hub，也不触发恢复
+            logger.debug(
+                "[SessionRunner:%s] 会话 %s 已有活跃 pending hub，跳过注册",
+                self.role, key,
+            )
+            return
+        register_hub(key, hub, owner=self)
+
+    def _recover_pending_on_load(self) -> None:
+        """live 加载后执行待答崩溃恢复（只读历史 / 非交互式不调用）。"""
+        if getattr(self, "_mode", "") != "interactive":
+            return
+        try:
+            from core.pending.lookup import get_hub
+            from core.session.pending_recovery import recover_session_pending
+
+            hub = getattr(self, "pending_hub", None)
+            key = getattr(self, "pending_session_key", "")
+            if hub is None:
+                return
+            current = get_hub(key) if key else None
+            if current is not None and current is not hub:
+                # 该会话由其它活跃 runner 持有，不能把 live pending 当死记录恢复
+                return
+            stats = recover_session_pending(self.session, hub)
+            if any(stats.values()):
+                logger.info(
+                    "[SessionRunner:%s] 待答恢复完成: %s (session=%s)",
+                    self.role, stats, getattr(self, "current_session_id", ""),
+                )
+        except Exception:  # noqa: BLE001 —— 恢复失败不阻断 runner 加载
+            logger.exception(
+                "[SessionRunner:%s] 待答恢复失败 (session=%s)",
+                self.role, getattr(self, "current_session_id", ""),
+            )
+
+    def _on_pending_snapshot(self, snapshot: dict) -> None:
+        """待答队列快照 → 当前输出 sink（默认 sink 转发到全局事件流）。"""
+        sink = getattr(self, "sink", None) or getattr(self, "default_sink", None)
+        cb = getattr(sink, "on_pending_update", None)
+        if callable(cb):
+            try:
+                cb(snapshot)
+            except Exception:  # noqa: BLE001 —— 推送失败不影响待答状态机
+                logger.debug("[SessionRunner:%s] 推送待答快照失败", self.role, exc_info=True)
+
+    def _notify_stop(self) -> None:
+        """stop() 的非阻塞唤醒钩子：协调器 / 待答中心取消全部等待。"""
+        coord = getattr(self, "_active_tool_coordinator", None)
+        if coord is not None:
+            try:
+                coord.request_stop()
+            except Exception:  # noqa: BLE001
+                pass
+        hub = getattr(self, "pending_hub", None)
+        if hub is not None:
+            try:
+                hub.cancel_all(outcome="cancelled", source="cancel")
+            except Exception:  # noqa: BLE001
+                pass
+
     def _bind_mcp_wrapper(self, wrapper):
         """浅拷贝 provider 共享 wrapper 并挂本 runner 的权限三件套（不改共享对象）。"""
         bound = copy.copy(wrapper)
         bound.permission_store = self.permission_store
         bound.permission_rules = self.permission_rules
         bound.permission_policy = self.permission_policy
+        bound.permission_gated = True
         return bound
 
     def _append_mcp_tool(self, tool) -> None:
@@ -711,6 +865,7 @@ class SessionRunner(BaseSessionRunner):
             tool.on_background_complete = self._handle_background_session_complete
         tool.set_interface_profile(resolve_profile(self))
         self._wire_tool_callbacks(tool)
+        self._bind_tool_runtime(tool)
 
     def _on_demand_offered_map(self) -> dict:
         out = {}
@@ -947,7 +1102,8 @@ class SessionRunner(BaseSessionRunner):
             if _interface_allows(t, self._turn_interface)
             and (t.name not in SERVER_TOOL_NAMES or capabilities.tool_visible(t.name, model))
             and (t.name != "workflow" or workflow_tool_allowed(getattr(self, "session", None)))
-            and (t.name != "ask_user" or ask_user_allowed(getattr(self, "session", None)))
+            and (t.name != "ask_user" or ask_user_allowed(
+                getattr(self, "session", None), self._turn_interface))
         ]
 
     def _activatable_deferred_names(self) -> set[str]:
@@ -1077,9 +1233,11 @@ class SessionRunner(BaseSessionRunner):
                 "is_error": True,
                 "meta": {"tool_name": name},
             }
-        if name == "ask_user" and not ask_user_allowed(getattr(self, "session", None)):
+        if name == "ask_user" and not ask_user_allowed(
+            getattr(self, "session", None), self._turn_interface
+        ):
             logger.warning(
-                f"[SessionRunner:{self.role}] cron 会话不支持 ask_user，已拒绝"
+                f"[SessionRunner:{self.role}] 当前会话/接口不支持 ask_user，已拒绝"
             )
             return {
                 "type": "tool_result",
@@ -1385,6 +1543,7 @@ class SessionRunner(BaseSessionRunner):
             self.permission_policy = _stack.resolver
             self.permission_judge = _stack.judge
             self.permission_cfg = _stack.config
+            self._bind_approval_runtime()
             old_client.close()
             self._rebuild_tools()
         except Exception as e:
@@ -1728,92 +1887,6 @@ class SessionRunner(BaseSessionRunner):
         except Exception:
             logger.warning("[fork] persist clone error failed", exc_info=True)
 
-    def _handle_permission_required(self, permission: dict) -> None:
-        """合成审批卡询问用户是否批准，随后暂停循环等待回答。
-
-        在批处理所有工具结果之后调用，保证消息配对正确：
-        [assistant tool_use...] → [tool_result...] → [assistant ask_user tool_use] → [user ask_user 占位]
-
-        卡片载荷（`meta.pending_approval`）随消息落盘：含期限、发卡接口与
-        auto_resume 快照，供看门狗超时结算/自动恢复与重启后重建。
-        """
-        permission_cfg = getattr(self, "permission_cfg", None) or get_permission_config(self.config)
-        approval_cfg = permission_cfg.approval
-        now = time.time()
-        pending_payload = dict(permission)
-        pending_payload.update({
-            "timeout_seconds": int(approval_cfg.timeout_seconds),
-            "deadline_ts": (now + approval_cfg.timeout_seconds)
-            if approval_cfg.timeout_seconds > 0 else 0,
-            "auto_resume": approval_cfg.auto_resume,
-            "interface": self._turn_interface or "",
-            "created_at": now_str(),
-        })
-        self.permission_store.set_pending(pending_payload)
-        # 审计：卡片询问（asked）——用户决定（decided）在 apply_answer 落
-        append_permission_audit(self.session.session_dir, "asked", {
-            "source": "system", "decision_id": permission.get("decision_id", ""),
-            "tool": permission.get("tool", ""), "kind": permission.get("kind", "command"),
-            **audit_action_fields(permission.get("command", "")),
-            "deadline_ts": pending_payload.get("deadline_ts", 0),
-        })
-
-        ask_id = generate_short_id()
-        options = [
-            {"label": APPROVE_LABEL, "description": "批准后本会话内执行相同操作（含委派给子代理）不再询问。"},
-        ]
-        # 运行时路径无法生成可靠前缀，不能提供“一直允许”，否则会假报成功。
-        if permission.get("dynamic_kind") != "opaque" or permission.get("scope_key"):
-            options.append({
-                "label": REMEMBER_LABEL,
-                "description": (
-                    "本会话内放行该类操作（含其它参数），不写入持久规则。"
-                    if permission.get("scope_key") else
-                    "批准并写入此工作区（按展示的规则粒度），重启后仍自动放行同类操作。"
-                ),
-            })
-        options.append({"label": REJECT_LABEL, "description": "拒绝执行该操作，Agent 可以换个方式继续。"})
-        options.append({"label": ABORT_LABEL, "description": "终止当前任务，本次回合结束，不再自动继续。"})
-        ask_input = {
-            "questions": [
-                {
-                    "question": build_permission_question(permission),
-                    "header": "权限确认",
-                    "options": options,
-                    # 展示意图：只影响前端渲染与 label → decision 的映射，不改变答案编码
-                    "intent": {
-                        "kind": "approval",
-                        "approve": APPROVE_LABEL,
-                        "always": REMEMBER_LABEL,
-                        # opaque 动作无法生成持久规则：前端据此隐藏「一直允许」
-                        "remember": permission.get("dynamic_kind") != "opaque"
-                        or bool(permission.get("scope_key")),
-                        # 有 scope_key 但无规则类型：卡片说明「本会话放行整类动作」
-                        "sessionOnly": bool(permission.get("scope_key")),
-                        "reject": REJECT_LABEL,
-                        "abort": ABORT_LABEL,
-                        # 展示元数据（前端倒计时用）；模型可见但无副作用
-                        "deadline_ts": pending_payload.get("deadline_ts", 0),
-                        "timeout_seconds": pending_payload.get("timeout_seconds", 0),
-                    },
-                }
-            ]
-        }
-        # 手动补 assistant tool_use 块，避免悬挂 tool_result（否则 API 400 或触发 _pad_dangling_tool_results）
-        self.add_message("assistant", [{"type": "tool_use", "id": ask_id, "name": "ask_user", "input": ask_input}])
-        # 走 executor 直调：绕过 SessionRunner._execute_tool 的 cron 隐藏层（系统合成审批卡不受影响）
-        result = self.executor.execute_tool("ask_user", ask_input, ask_id)
-        # 审批载荷挂在占位 tool_result 上（meta 发给 LLM 前会被剥除）：
-        # 视觉上仍是 ask_user 卡，语义上可被前端/看门狗识别为审批。
-        from core.approval.approval_cards import APPROVAL_META_KEY
-        result.setdefault("meta", {}).update({
-            "kind": "approval",
-            APPROVAL_META_KEY: pending_payload,
-        })
-        self.add_message("user", [result])
-        self._sync_to_session()
-        self.session.save()
-
     def _settle_expired_approvals(self) -> int:
         """入口扫描：把已过期的审批占位结算为「超时未响应」（只结算，不恢复）。
 
@@ -1896,7 +1969,7 @@ class SessionRunner(BaseSessionRunner):
                 self._resume_lock.release()
 
     def resume_after_ask_user(self, sink: OutputSink | None = None) -> None:
-        """Resume session loop after ask_user tool result has been injected."""
+        """恢复循环：用于历史占位会话（旧审批卡 / 工作流运行表单）结算后的继续。"""
         self._resume_loop(sink=sink, reason="ask_user")
 
     def _resume_interface(self) -> str | None:
@@ -1920,7 +1993,8 @@ class SessionRunner(BaseSessionRunner):
         """
         try:
             from core.approval.approval_cards import find_pending_ask_user
-            if find_pending_ask_user(self.session):
+            from core.pending.lookup import has_live_pending
+            if find_pending_ask_user(self.session) or has_live_pending(self):
                 logger.info("[SessionRunner] 有待答复卡片，忽略通知恢复")
                 return
         except Exception:  # noqa: BLE001
@@ -1947,7 +2021,8 @@ class SessionRunner(BaseSessionRunner):
         # 抢先恢复循环（否则模型会在卡片未答时继续执行）。
         try:
             from core.approval.approval_cards import find_pending_ask_user
-            if find_pending_ask_user(self.session):
+            from core.pending.lookup import has_live_pending
+            if find_pending_ask_user(self.session) or has_live_pending(self):
                 return
         except Exception:  # noqa: BLE001 —— 检查失败按可恢复处理（与旧行为一致）
             logger.debug("[SessionRunner] 待答占位检查失败", exc_info=True)
@@ -2004,6 +2079,13 @@ class SessionRunner(BaseSessionRunner):
         self.messages = session_store.messages
         self._usage = session_store.get_usage()
         self.current_turn_id = ""
+        self._bind_pending_hub()
+        self._recover_pending_on_load()
+        runtime = getattr(self, "approval_runtime", None)
+        if runtime is not None:
+            runtime.session_dir = self.session_dir
+            runtime.session_key = self.pending_session_key
+            runtime.interface = str(self._turn_interface or "")
         # 上一次请求的服务端实际值属于旧会话，清掉后由新会话 metadata / 下一次请求重建
         self._last_server_usage = None
         self._last_request_prefix = None
@@ -2040,11 +2122,31 @@ class SessionRunner(BaseSessionRunner):
         """
         return self.context.get_usage()
 
+    def close(self) -> None:
+        """丢弃未入池的 runner 时注销它可能占用过的 hub（不覆盖别人持有的）。"""
+        try:
+            from core.pending.lookup import unregister_hub
+
+            hub = getattr(self, "pending_hub", None)
+            if hub is not None:
+                unregister_hub(getattr(self, "pending_session_key", ""), hub)
+        except Exception:  # noqa: BLE001 —— 注销失败不阻断关闭
+            logger.debug("[SessionRunner:%s] 注销待答中心失败", self.role, exc_info=True)
+        super().close()
+
     def cleanup(self) -> None:
         """Clean up resources before exit."""
         if self._mode == "interactive":
             self._sync_to_session()
             self.session.save()
+        try:
+            from core.pending.lookup import unregister_hub
+            hub = getattr(self, "pending_hub", None)
+            if hub is not None:
+                hub.cancel_all(outcome="cancelled", source="cancel")
+            unregister_hub(getattr(self, "pending_session_key", ""), hub)
+        except Exception:  # noqa: BLE001 —— 待答清理失败不阻断清理
+            logger.debug("[SessionRunner:%s] 待答中心清理失败", self.role, exc_info=True)
         super().close()
         from core.browser.browser_service import release_browser_session
 

@@ -1,4 +1,4 @@
-"""审批卡与真实 runner 的端到端测试：合成卡片、结算、重启后识别、单槽行为。"""
+"""旧审批卡兼容与真实 runner 的端到端测试：结算、重启后识别、单槽行为。"""
 
 from __future__ import annotations
 
@@ -22,7 +22,7 @@ from test.test_approval_timeout import FakeSession, _approval_messages  # noqa: 
 
 
 def test_resolved_permission_result_emits_final_only():
-    """权限占位解析后只补发最终结果；等待审批的留给审批卡。"""
+    """autonomous 权限占位解析后补发最终结果。"""
     from types import SimpleNamespace
 
     from core.session_runner_runtime.loop import Loop
@@ -40,29 +40,22 @@ def test_resolved_permission_result_emits_final_only():
     assert calls == [("bash", "该操作被权限黑名单拒绝", True, "t1")]
     assert "permission_resolved" not in denied["meta"]
 
-    pending = {
-        "tool_use_id": "t2", "is_error": True,
-        "content": "该操作需要用户确认，正在询问用户...",
-        "meta": {
-            "tool_name": "bash", "permission_resolved": True,
-            "awaiting_approval": True,
-        },
-    }
-    Loop._emit_resolved_permission_result(runner, pending)
-    assert len(calls) == 1
-    assert "permission_resolved" not in pending["meta"]
-
 
 class TestRunnerEndToEnd:
     @staticmethod
     def _card(runner, monkeypatch, *, timeout_seconds: int = 120) -> dict:
-        """用真实 runner 合成审批卡，返回载荷。"""
-
+        """在会话中构造一张旧版审批占位卡（兼容读取/结算路径用），返回载荷。"""
+        from core.approval.approval_cards import APPROVAL_META_KEY
+        from core.approval.permission_card import (
+            build_approval_ask_input,
+            build_approval_payload,
+        )
         from core.approval.permission_settings import PermissionConfig
 
-        runner.permission_cfg = PermissionConfig.from_dict({
+        cfg = PermissionConfig.from_dict({
             "approval": {"timeout_seconds": timeout_seconds, "auto_resume": "web"}
         })
+        runner.permission_cfg = cfg
         permission = {
             "decision_id": permission_decision_id("rm -rf /tmp/e2e"),
             "command": "rm -rf /tmp/e2e",
@@ -71,7 +64,24 @@ class TestRunnerEndToEnd:
             "reason": "destructive",
         }
         runner.set_turn_interface("web")
-        runner._handle_permission_required(permission)
+        payload = build_approval_payload(permission, cfg.approval, interface="web")
+        runner.permission_store.set_pending(payload)
+        ask_id = "call_approval_legacy"
+        ask_input = build_approval_ask_input(permission, payload)
+        runner.add_message("assistant", [{
+            "type": "tool_use", "id": ask_id, "name": "ask_user", "input": ask_input,
+        }])
+        runner.add_message("user", [{
+            "type": "tool_result", "tool_use_id": ask_id,
+            "content": "等待用户确认", "is_error": True,
+            "meta": {
+                "tool_name": "ask_user", "kind": "approval",
+                "ask_user_completed": False,
+                APPROVAL_META_KEY: payload,
+            },
+        }])
+        runner._sync_to_session()
+        runner.session.save()
         pending = find_pending_approval(runner.session, max_messages=None)
         assert pending is not None
         return pending["permission"]

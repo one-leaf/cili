@@ -109,6 +109,12 @@ class StreamingController:
         self._finished = True
         self._flush(final=True)
 
+    def flush_now(self) -> None:
+        """立即下发当前缓冲（用于阻塞等待用户输入的提示，不等节流窗口）。"""
+        if self._finished:
+            return
+        self._flush(final=False)
+
     def reset(self) -> None:
         """外部要求清空（如 ``RETRY_CLEAR_SENTINEL``）：收尾当前流并从头开始。"""
         if self._finished:

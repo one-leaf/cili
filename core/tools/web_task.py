@@ -72,6 +72,8 @@ def _coerce_bool(value: Any, default: bool = False) -> bool:
 
 class WebTaskTool(Tool):
     name = "web_task"
+    # 网页任务不做权限审批门（仅青少年门），由 executor 在 execute 前取得准入
+    permission_gated = False
     prompt_snippet = (
         "网页任务（网站测试/自动化脚本）：search 找已有任务，run 按参数执行；"
         "没有合适的先 create 再写 script.py、register。"

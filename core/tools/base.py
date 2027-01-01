@@ -72,8 +72,13 @@ class Tool:
     concurrency_safe: bool = False
     # 输出流式写入外部文件，前端轮询读取（runner 不重复落盘）
     streams_output: bool = False
-    # 输出内联在 content，不落外部文件（ask_user / agent 占位）
+    # 输出内联在 content，不落外部文件（ask_user / agent 结果）
     placeholder_output: bool = False
+    # 新两阶段执行模型的工具声明：
+    # - permission_gated: 是否会调用 ToolGate（None = 由 registry 按 TOOL_SPECS.needs_permission 推导/覆盖）
+    # - suspends_before_execution: 在准入前登记并等待用户（仅 ask_user），无副作用
+    permission_gated: bool | None = None
+    suspends_before_execution: bool = False
     # 可能修改工作区文件：回合结束后广播 files_changed
     mutates_workspace: bool = False
     # 接口专属工具：只在声明该接口的回合可见（见 session_runner._interface_allows）
@@ -138,16 +143,15 @@ class Tool:
         self.permission_store = permission_store
         self.permission_rules = permission_rules
         self.permission_policy = permission_policy
-        # 工具输出文件路径：由 agent 在 execute() 前设置
-        # _run_bash() 逐行写入此文件（实时流式），前端可轮询读取
-        # save_output_to_file() 兜底确保所有工具输出都落盘
-        self.output_file: str | None = None
-        # 工具实时输出钩子（由 agent 在 execute() 前设置）：cb(chunk, written_bytes)
-        # chunk 为增量片段，written_bytes 为写入后的累计字节偏移（与 /stream 端点一致）
-        self.on_output: Callable[[str, int], None] | None = None
+        # 旧路径的工具输出属性（新路径经 contextvar ToolCallContext 隔离，见下 properties）
+        self._output_file: str | None = None
+        self._on_output: Callable[[str, int], None] | None = None
         # 同实例执行锁：并行批中同一工具实例的多次调用也串行化，
         # 防止 output_file/on_output 两个实例属性互相覆盖产生竞态。
         self._exec_lock = threading.Lock()
+        # 新流程绑定的回合运行时（构造后绑定，见 bind_turn_runtime）
+        self.approval_runtime = None
+        self.interaction_runtime = None
         # 当前回合的能力档案（由 SessionRunner.set_turn_interface 推送）
         self.interface_profile = None
         # 后台 shell 任务完成回调（由 SessionRunner 注入）：
@@ -168,11 +172,54 @@ class Tool:
             path = os.path.join(self.cwd, path)
         return os.path.realpath(path)
 
+    # ── 输出句柄：新路径按调用线程隔离，旧路径回退实例属性 ──────────
+
+    @property
+    def output_file(self) -> str | None:
+        from core.tools.call_context import current_tool_call
+
+        ctx = current_tool_call()
+        if ctx is not None and ctx.isolate_output:
+            return ctx.output_file
+        return self._output_file
+
+    @output_file.setter
+    def output_file(self, value: str | None) -> None:
+        from core.tools.call_context import current_tool_call
+
+        ctx = current_tool_call()
+        if ctx is not None and ctx.isolate_output:
+            with ctx._lock:
+                ctx.output_file = value
+            return
+        self._output_file = value
+
+    @property
+    def on_output(self) -> Callable[[str, int], None] | None:
+        from core.tools.call_context import current_tool_call
+
+        ctx = current_tool_call()
+        if ctx is not None and ctx.isolate_output:
+            return ctx.on_output
+        return self._on_output
+
+    @on_output.setter
+    def on_output(self, value: Callable[[str, int], None] | None) -> None:
+        from core.tools.call_context import current_tool_call
+
+        ctx = current_tool_call()
+        if ctx is not None and ctx.isolate_output:
+            with ctx._lock:
+                ctx.on_output = value
+            return
+        self._on_output = value
+
     def _gate(self) -> ToolGate:
-        """本工具的权限门（cwd 即工作区根；store/rules/policy 由 runner 注入）。"""
+        """本工具的权限门（cwd 即工作区根；store/rules/policy/runtime 由 runner 注入）。"""
         return ToolGate(
             tool=self.name, cwd=self.cwd, store=self.permission_store,
             rules=self.permission_rules, resolver=self.permission_policy,
+            approval_runtime=getattr(self, "approval_runtime", None),
         )
 
     def _emit_output(self, chunk: str, written_bytes: int) -> None:
@@ -192,6 +239,12 @@ class Tool:
         if saved and not explicit:
             self.output_file = saved
         return saved
+
+    def bind_turn_runtime(self, *, approval_runtime=None, interaction_runtime=None) -> "Tool":
+        """构造后绑定回合运行时（新路径）；旧路径保持 None。"""
+        self.approval_runtime = approval_runtime
+        self.interaction_runtime = interaction_runtime
+        return self
 
     def execute(self, **kwargs: Any) -> ToolResult:
         """Execute the tool with given parameters. Override in subclass."""
@@ -339,3 +392,14 @@ class Tool:
 
         return coerced
 
+
+
+def bind_turn_runtime(tool, *, approval_runtime=None, interaction_runtime=None):
+    """统一绑定入口：工具加入 runner 的所有路径都经此绑定当前 runtime。"""
+    binder = getattr(tool, "bind_turn_runtime", None)
+    if callable(binder):
+        binder(approval_runtime=approval_runtime, interaction_runtime=interaction_runtime)
+    else:
+        tool.approval_runtime = approval_runtime
+        tool.interaction_runtime = interaction_runtime
+    return tool

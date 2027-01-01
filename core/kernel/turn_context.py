@@ -395,9 +395,6 @@ class TurnContext:
     def downgrade_permission_result(self, result: dict) -> None:
         self._host._downgrade_permission_result(result)
 
-    def handle_permission_required(self, permission: dict) -> None:
-        self._host._handle_permission_required(permission)
-
     @property
     def stop_check(self) -> Any:
         return getattr(self._host, "stop_check", None)

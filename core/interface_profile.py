@@ -67,6 +67,9 @@ class InterfaceProfile:
     # 每回合可交付的文件数上限；None = 不限（如 Web 的本地下载链接）。
     # 由工具在**登记时**校验——交付层截断会让模型拿到与事实不符的回执。
     max_files_per_turn: int | None = None
+    # 待答交互能力：卡片形态（cards / serial_text / none）与是否具备服务端推送通道
+    pending_style: str = "none"
+    pending_push: bool = False
     guidance: tuple[str, ...] = ()
     extra: dict[str, Any] = field(default_factory=dict)
 
@@ -109,6 +112,18 @@ AGENT_PROFILE = InterfaceProfile(
     ),
 )
 register_profile(AGENT_PROFILE)
+
+
+def pending_interaction_supported(interface: str | None) -> bool:
+    """该接口是否支持回合内待答（待答卡 / IM 实时回帖结算）。
+
+    仅已注册且 ``pending_style == "none"`` 的接口返回 False；未声明 / 未知接口
+    不在这里拦截（旧调用无接口声明时仍按原行为）。
+    """
+    if not interface or interface not in registered_profile_names():
+        return True
+    profile = get_profile(interface)
+    return profile is None or profile.pending_style != "none"
 
 
 def resolve_profile(runner) -> InterfaceProfile | None:

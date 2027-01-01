@@ -74,6 +74,7 @@ from core.session.session import USER_TEXT_SKIP_META
 from core.time_utils import now_str
 from core.tool_limits import LARGE_OUTPUT_EXTERNALIZE_CHARS
 from core.tools.base import Tool
+from core.tools.call_context import current_tool_call
 from core.tools.permission import META_KEY as PERMISSION_META_KEY
 from core.tools.result import Await, ToolResult
 from core.tools.server_web import classify_rejected_server_tool
@@ -184,6 +185,7 @@ class TurnExecutor:
         # 本轮已广播过 tool_use 的 tool_use_id：权限判定放行后会原地重执行同一
         # 调用，不能再次 on_tool_call（否则前端重复画调用卡、IM 端重复计数）
         self._announced_tool_ids: set[str] = set()
+        self._announce_lock = threading.Lock()
         # 上下文窗口缺失/非正数告警只打一次
         self._window_warned: bool = False
         # L2 连续失败熔断（成功后或模型/端点/会话切换后清零）
@@ -541,6 +543,10 @@ class TurnExecutor:
 
         logger.debug(f"[工具调用] {name}")
 
+        call_ctx = current_tool_call()
+        if call_ctx is not None:
+            return self._execute_tool_new(name, tool, input_data, tool_use_id, call_ctx)
+
         if _tool_flag(tool, "concurrency_safe") and not _tool_flag(tool, "streams_output"):
             return self._execute_tool_impl(
                 name, tool, input_data, tool_use_id
@@ -550,19 +556,108 @@ class TurnExecutor:
                 name, tool, input_data, tool_use_id
             )
 
+    # ── 新两阶段路径（ToolCallContext 存在时） ────────────────────
+
+    def _execute_tool_new(
+        self,
+        name: str,
+        tool: Tool,
+        input_data: dict,
+        tool_use_id: str,
+        call_ctx,
+    ) -> dict:
+        """新执行模型：阶段 A 不持实例 _exec_lock；输出/文件创建移入准入后。"""
+        try:
+            if isinstance(input_data, dict) and input_data.get("_parse_error"):
+                return {
+                    "type": "tool_result",
+                    "tool_use_id": tool_use_id,
+                    "content": (
+                        f"Error: '{name}' 的参数不是合法 JSON，响应在生成参数途中被截断，"
+                        "本次调用未执行（文件未被写入或修改）。\n"
+                        "不要把截断内容当作完整内容重发；请把内容拆小后重试："
+                        "先写入开头部分，再用 edit 分批补齐剩余内容。"
+                    ),
+                    "is_error": True,
+                    "meta": {"tool_name": name},
+                }
+
+            gate_managed = bool(
+                call_ctx.permission_gated
+                and getattr(tool, "approval_runtime", None) is not None
+            )
+            if not call_ctx.suspends_before_execution and not gate_managed:
+                if not call_ctx.enter_group():
+                    return {
+                        "type": "tool_result",
+                        "tool_use_id": tool_use_id,
+                        "content": "Error: 操作已取消（未执行）",
+                        "is_error": True,
+                        "meta": {"tool_name": name},
+                    }
+                if self.ctx.is_stopped:
+                    return {
+                        "type": "tool_result",
+                        "tool_use_id": tool_use_id,
+                        "content": "Error: 操作已取消（未执行）",
+                        "is_error": True,
+                        "meta": {"tool_name": name},
+                    }
+            prepared = self._prepare_call_output(name, tool, tool_use_id, call_ctx)
+            return self._execute_tool_impl(
+                name, tool, input_data, tool_use_id, prepared=prepared
+            )
+        finally:
+            call_ctx.finish()
+
+    def _prepare_call_output(self, name: str, tool: Tool, tool_use_id: str, call_ctx):
+        """新路径输出准备：只登记 output_file/on_output 到调用上下文，不提前写盘。"""
+        output_filename = self._safe_output_filename(tool_use_id)
+        session_dir = self.ctx.session_dir or getattr(self.runner, "session_dir", None)
+        output_dir = self._tool_output_dir() if session_dir else None
+        output_file_path = ""
+        if output_dir and output_filename and not _tool_flag(tool, "placeholder_output"):
+            output_file_path = str(output_dir / output_filename)
+            if _tool_flag(tool, "streams_output"):
+                on_output = None
+                if self.runner.sink.on_tool_output:
+                    def _on_output(chunk, offset, _n=name, _id=tool_use_id):
+                        return self.runner.sink.on_tool_output(_n, chunk, offset, _id)
+
+                    on_output = _on_output
+                call_ctx.set_output(output_file_path, on_output)
+
+                def _touch_after_admission(_path=output_file_path):
+                    try:
+                        os.makedirs(os.path.dirname(_path), exist_ok=True)
+                        with open(_path, "w", encoding="utf-8"):
+                            pass
+                    except Exception:  # noqa: BLE001 —— 空文件只是前端运行信号
+                        pass
+
+                call_ctx.add_after_admission(_touch_after_admission)
+        else:
+            call_ctx.set_output(None, None)
+        return output_filename, output_dir
+
     def _execute_tool_impl(
         self,
         name: str,
         tool: Tool,
         input_data: dict,
         tool_use_id: str,
+        *,
+        prepared: tuple | None = None,
     ) -> dict:
         """工具执行主体（并发安全与否共用同一实现）。
 
         并发安全工具在其 execute 中不读写 output_file/on_output，故不设实例属性；
         非流式工具的输出落盘统一走显式路径，避免并行时实例属性互覆。
         """
-        output_filename, output_dir = self._prepare_tool_output(name, tool, tool_use_id)
+        if prepared is None:
+            output_filename, output_dir = self._prepare_tool_output(name, tool, tool_use_id)
+        else:
+            output_filename, output_dir = prepared
         result, elapsed, output_filename = self._invoke_tool(
             name, tool, input_data, tool_use_id, output_filename
         )
@@ -620,8 +715,15 @@ class TurnExecutor:
     ):
         """通知开始并执行工具，返回 (result, elapsed, output_filename)。"""
         # Notify callback（同一 tool_use 只广播一次：权限放行重执行时跳过）
-        if tool_use_id not in self._announced_tool_ids:
-            self._announced_tool_ids.add(tool_use_id)
+        lock = getattr(self, "_announce_lock", None)
+        if lock is None:
+            lock = threading.Lock()
+            self._announce_lock = lock
+        with lock:
+            first_announce = tool_use_id not in self._announced_tool_ids
+            if first_announce:
+                self._announced_tool_ids.add(tool_use_id)
+        if first_announce:
             self.runner.sink.on_tool_call(name, input_data, tool_use_id)
 
         # Execute tool
@@ -662,9 +764,9 @@ class TurnExecutor:
         status = "失败" if result.error else "完成"
         logger.debug(f"[工具结果] {name} {status} ({elapsed:.2f}s)")
 
-        # Notify callback。权限门占位不在这里发：此刻判定结果未知，循环在
-        # _resolve_permission_results 之后补发最终结果（ask 由审批卡代表）。
-        # 权限门占位：结论是 Await(approval) 且带审批 meta（awaiting 判定留给循环）
+        # Notify callback。autonomous 权限门占位不在这里发：此刻判定结果未知，
+        # 循环在 _resolve_permission_results 之后补发最终结果。
+        # 权限门占位：结论是 Await(approval) 且带审批 meta
         permission_placeholder = (
             isinstance(result.conclusion, Await)
             and result.conclusion.kind == "approval"

@@ -5,6 +5,22 @@ function _isPendingPlaceholder(meta) {
     return meta.completed === false;
 }
 
+// 新流程 ask_user 的真实 tool_result（无占位 meta）：问答已由 tool_use 位置的
+// 历史问答卡展示，不再重复渲染普通工具结果气泡。
+function _isNewFlowAskUserResult(block, callNames) {
+    if (!block || block.kind !== 'tool_result') return false;
+    const meta = block.meta || {};
+    const toolName = meta.tool_name || (callNames && callNames.get(block.tool_use_id));
+    if (toolName !== 'ask_user') return false;
+    if (_isPendingPlaceholder(meta)) return false;
+    if (meta.ask_user_completed !== undefined || meta.completed !== undefined) return false;
+    if (meta.answered) return false;
+    const text = typeof block.content === 'string' ? block.content : '';
+    if (window.ToolDisplay && typeof ToolDisplay.isPendingApproval === 'function'
+            && ToolDisplay.isPendingApproval(text, block.meta)) return false;
+    return true;
+}
+
 /** 工作流运行结果/回执上的「查看工作流对话」跳转按钮。 */
 function appendWorkflowLink(contentDiv, link) {
     if (!link || !link.session_id) return;
@@ -498,6 +514,7 @@ function renderMessages(messages) {
     // 子代理卡依附于 tool_use：预扫 tool_result 的 meta，按 tool_use_id 关联。
     // 同时记录 tool_use_id → 工具名，旧会话的 tool_result 没有 tool_name 时兜底。
     const callMeta = new Map();
+    const callResults = new Map();
     const callNames = new Map();
     const callActions = new Map();
     messages.forEach((msg) => {
@@ -511,6 +528,9 @@ function renderMessages(messages) {
             }
             if (b.kind === 'tool_result' && b.tool_use_id && b.meta) {
                 callMeta.set(b.tool_use_id, b.meta);
+            }
+            if (b.kind === 'tool_result' && b.tool_use_id) {
+                callResults.set(b.tool_use_id, b.content);
             }
         });
     });
@@ -619,6 +639,7 @@ function renderMessages(messages) {
                 // ask_user 等待中 / 工作流运行表单：跳过渲染
                 if (block.meta && _isPendingPlaceholder(block.meta)) return;
                 if (block.meta && (block.meta.kind === 'workflow_inputs' || block.meta.workflow_inputs)) return;
+                if (_isNewFlowAskUserResult(block, callNames)) return;
                 const text = typeof block.content === 'string' ? block.content : JSON.stringify(block.content, null, 2);
                 // 审批等待中的结果由审批卡代替，不渲染成失败气泡
                 if (ToolDisplay.isPendingApproval(text, block.meta)) return;
@@ -719,6 +740,9 @@ function renderMessages(messages) {
                 div.classList.add('tool');
                 const contentDiv = div.querySelector('.message-content');
                 const wfMeta = callMeta.get(block.id);
+                const resultMeta = callMeta.get(block.id);
+                const resultText = callResults.get(block.id);
+                const resultPending = !!(resultMeta && _isPendingPlaceholder(resultMeta));
                 if (block.name === 'workflow' && wfMeta
                         && (wfMeta.kind === 'workflow_inputs' || wfMeta.workflow_inputs)) {
                     if (wfMeta.ask_user_completed === true) {
@@ -726,9 +750,22 @@ function renderMessages(messages) {
                     } else {
                         renderWorkflowInputForm(contentDiv, wfMeta.workflow_inputs || {}, block.id);
                     }
+                } else if (block.name === 'ask_user'
+                           && resultMeta && !resultPending
+                           && !block.meta?.answered
+                           && !isApprovalInput(block.input)) {
+                    // 新流程：真实 tool_use + tool_result → 历史问答卡
+                    if (typeof renderAskUserQACard === 'function') {
+                        renderAskUserQACard(contentDiv, block.input, resultText);
+                    } else {
+                        ToolDisplay.renderCall(contentDiv, block.name, block.input);
+                    }
                 } else if (block.name === 'ask_user' && (!block.meta || !block.meta.answered)) {
                     // Render interactive question/approval card only if unanswered
-                    if (isApprovalInput(block.input)) {
+                    if (!resultMeta && !resultPending) {
+                        // 新流程挂起中（尚无 tool_result）：交互卡由待答队列渲染，避免重复
+                        ToolDisplay.renderCall(contentDiv, block.name, block.input);
+                    } else if (isApprovalInput(block.input)) {
                         renderApprovalCard(contentDiv, block.input, block.id);
                     } else {
                         renderAskUserQuestions(contentDiv, block.input, block.id);
@@ -829,6 +866,7 @@ function prependMessages(messages) {
     const callNames = new Map();
     const callActions = new Map();
     const callMeta = new Map();
+    const callResults = new Map();
     messages.forEach((msg) => {
         normalizeContent(msg.content).forEach((b) => {
             if (b.kind === 'tool_call' && b.id) {
@@ -839,6 +877,9 @@ function prependMessages(messages) {
             }
             if (b.kind === 'tool_result' && b.tool_use_id && b.meta) {
                 callMeta.set(b.tool_use_id, b.meta);
+            }
+            if (b.kind === 'tool_result' && b.tool_use_id) {
+                callResults.set(b.tool_use_id, b.content);
             }
         });
     });
@@ -932,6 +973,7 @@ function prependMessages(messages) {
                 }
                 if (block.meta && _isPendingPlaceholder(block.meta)) return;
                 if (block.meta && (block.meta.kind === 'workflow_inputs' || block.meta.workflow_inputs)) return;
+                if (_isNewFlowAskUserResult(block, callNames)) return;
                 const text = typeof block.content === 'string' ? block.content : JSON.stringify(block.content, null, 2);
                 if (ToolDisplay.isPendingApproval(text, block.meta)) return;
                 const div = addMessage('assistant', '', msgId, msg.meta?.created_at, null);
@@ -991,6 +1033,15 @@ function prependMessages(messages) {
                     } else {
                         renderWorkflowInputForm(contentDiv, wfMeta.workflow_inputs || {}, block.id);
                     }
+                } else if (block.name === 'ask_user'
+                           && wfMeta && !_isPendingPlaceholder(wfMeta)
+                           && !block.meta?.answered
+                           && !isApprovalInput(block.input)) {
+                    if (typeof renderAskUserQACard === 'function') {
+                        renderAskUserQACard(contentDiv, block.input, callResults.get(block.id));
+                    } else {
+                        ToolDisplay.renderCall(contentDiv, block.name, block.input);
+                    }
                 } else {
                     ToolDisplay.renderCall(contentDiv, block.name, block.input);
                 }
@@ -998,6 +1049,7 @@ function prependMessages(messages) {
             } else if (block.kind === 'tool_result') {
                 if (block.meta && _isPendingPlaceholder(block.meta)) return;
                 if (block.meta && (block.meta.kind === 'workflow_inputs' || block.meta.workflow_inputs)) return;
+                if (_isNewFlowAskUserResult(block, callNames)) return;
                 const text = typeof block.content === 'string' ? block.content : JSON.stringify(block.content, null, 2);
                 if (ToolDisplay.isPendingApproval(text, block.meta)) return;
                 const div = addMessage('assistant', '', msgId, msg.meta?.created_at, null);
@@ -1539,6 +1591,11 @@ async function sendMessage() {
             if (currentSession && currentSession.session_id === sessionId) {
                 addMessage('assistant', data.text);
             }
+        } else if (data.mode === 'pending_answer') {
+            // 输入框文本已作为挂起提问的答案提交：原工具线程继续，不追加新消息
+            userDiv.remove();
+            SessionViewRegistry.endTurn(sessionId);
+            if (window.PendingCards) PendingCards.refresh(sessionId);
         } else if (data.queued) {
             // 未拿到执行权：消息留在服务端队列，实际投递时由 user_message 事件补气泡
             userDiv.remove();

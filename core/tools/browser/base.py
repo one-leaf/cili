@@ -65,6 +65,9 @@ class BrowserActionTool(Tool):
 
     group = "browser"
     action = ""
+    # 浏览器工具不做权限审批门（导航策略由浏览器服务自身约束），
+    # 由 executor 在 execute 前统一取得执行准入
+    permission_gated = False
     search_keywords = ("浏览器", "网页", "浏览器操作", "chrome", "browser")
 
     def __init__(self, *args, **kwargs):

@@ -1,10 +1,9 @@
-"""ask_user / 审批卡占位符流程（接口无关：Web / QQ / 微信共用）。
+"""旧占位卡与工作流运行表单结算（接口无关：Web / QQ / 微信共用）。
 
-占位符由 ``AskUserTool.execute`` 返回带 ``conclusion=Await(kind="ask_user")`` 的
-ToolResult 生成；接入端渲染问题卡，用户提交后经 ``apply_answer`` 注入答案并恢复
-runner 循环。落盘的 ``meta.ask_user_completed`` 是重启后判定「卡片是否待答」的
-唯一依据。
-本模块只处理状态与文本，不放工具类。
+交互式 ask_user 与权限审批已改为工具原地挂起（``core/pending``）；本模块保留
+旧会话遗留卡片的最小兼容（``apply_answer`` 注入答案后 resume）以及尚未迁移的
+``workflow_inputs`` 运行表单占位。落盘的 ``meta.ask_user_completed`` 是重启后
+判定旧卡片是否待答的唯一依据。本模块只处理状态与文本，不放工具类。
 """
 
 from __future__ import annotations
@@ -43,6 +42,7 @@ from .approval_labels import (  # noqa: E402 —— 常量与流程分离，见�
     REJECT_LABEL,
     REMEMBER_LABEL,
 )
+from .permission_card import format_window as _format_window  # noqa: E402
 from .permission_text import mask_secrets  # noqa: E402
 
 APPROVAL_META_KEY = "pending_approval"
@@ -256,15 +256,6 @@ def is_expired(pending: dict[str, Any] | None, now: float | None = None) -> bool
     return deadline > 0 and (time.time() if now is None else now) >= deadline
 
 
-def _format_window(seconds: int) -> str:
-    if seconds and seconds % 60 == 0:
-        minutes = seconds // 60
-        return f"{minutes} 分钟"
-    if seconds and seconds > 60:
-        return f"{seconds // 60} 分 {seconds % 60} 秒"
-    return f"{int(seconds or 0)} 秒"
-
-
 _NEGATION_PHRASES = (
     "不同意", "不允许", "不可以", "不批准", "不确认", "不要", "不想",
     "不愿意", "不需要", "没有必要", "不必", "不用", "禁止", "取消",
@@ -466,15 +457,43 @@ def _clear_pending_if_match(permission_store, decision_id: str) -> None:
         permission_store.clear_pending()
 
 
+def remember_result_text(
+    permission: dict,
+    persisted: bool,
+    saved_rules: list[dict] | None,
+) -> str:
+    """remember 决议返回给模型的文本（含已保存规则提示）。"""
+    if persisted and permission.get("scope_key"):
+        return "用户已允许本会话内该类操作（含其它参数），未写入持久规则。可以继续执行。"
+    if persisted:
+        rule_info = []
+        for rule in (saved_rules or []):
+            label = mask_secrets(str(rule.get("display") or "")).strip()
+            if not label:
+                continue
+            rid = str(rule.get("id") or "").strip()
+            mtype = str((rule.get("match") or {}).get("type") or "").strip()
+            meta = "，".join(x for x in (rid, mtype) if x)
+            rule_info.append(f"{label}（{meta}）" if meta else label)
+        text = REMEMBER_TEXT
+        if rule_info:
+            text += (
+                f"\n\n（系统提示：已保存的规则：{'；'.join(rule_info)}。"
+                "只有匹配这些规则的操作会自动放行，其他操作仍需确认。）"
+            )
+        return text
+    return APPROVE_TEXT + "\n\n（系统提示：该操作无法生成持久规则，仅本次会话放行。）"
+
+
 def _audit_decision(session, permission: dict, decision: str, *, persisted: bool = False,
-                    rule_id: str = "", reason: str = "") -> None:
+                    rule_id: str = "", reason: str = "", extra: dict | None = None) -> None:
     decision_map = {
         DECISION_APPROVE: "approve",
         DECISION_REMEMBER: "persist" if persisted else "session",
         DECISION_DENY: "reject",
         DECISION_ABORT: "abort",
     }
-    append_permission_audit(getattr(session, "session_dir", None), "decided", {
+    data = {
         "source": "user",
         "decision_id": permission.get("decision_id", ""),
         "tool": permission.get("tool", ""),
@@ -486,7 +505,10 @@ def _audit_decision(session, permission: dict, decision: str, *, persisted: bool
         "persisted": persisted,
         "rule_id": rule_id,
         "reason": reason,
-    })
+    }
+    if extra:
+        data.update(extra)
+    append_permission_audit(getattr(session, "session_dir", None), "decided", data)
 
 
 def _expire_pending(
@@ -749,26 +771,7 @@ def apply_answer(
                                     extra_meta={"permission_outcome": "approved"})
             return "answered" if ok else OUTCOME_FAILED
         if decision == DECISION_REMEMBER:
-            if persisted and permission.get("scope_key"):
-                remember_text = "用户已允许本会话内该类操作（含其它参数），未写入持久规则。可以继续执行。"
-            elif persisted:
-                rule_info = []
-                for rule in (saved_rules or []):
-                    label = mask_secrets(str(rule.get("display") or "")).strip()
-                    if not label:
-                        continue
-                    rid = str(rule.get("id") or "").strip()
-                    mtype = str((rule.get("match") or {}).get("type") or "").strip()
-                    meta = "，".join(x for x in (rid, mtype) if x)
-                    rule_info.append(f"{label}（{meta}）" if meta else label)
-                remember_text = REMEMBER_TEXT
-                if rule_info:
-                    remember_text += (
-                        f"\n\n（系统提示：已保存的规则：{'；'.join(rule_info)}。"
-                        "只有匹配这些规则的操作会自动放行，其他操作仍需确认。）"
-                    )
-            else:
-                remember_text = APPROVE_TEXT + "\n\n（系统提示：该操作无法生成持久规则，仅本次会话放行。）"
+            remember_text = remember_result_text(permission, persisted, saved_rules)
             ok = settle_placeholder(session, tool_use_id, remember_text, outcome="remembered",
                                     extra_meta={"permission_outcome": "remembered"})
             return "answered" if ok else OUTCOME_FAILED

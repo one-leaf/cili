@@ -16,7 +16,7 @@ class Conclude:
 class Await:
     """工具提议结束并等待外部输入。
 
-    ``kind``：ask_user（提问卡）/ approval（审批占位）/ workflow_inputs（工作流运行表单）。
+    ``kind``：workflow_inputs（工作流运行表单）/ approval（autonomous 权限占位）。
     """
 
     kind: str
@@ -36,7 +36,7 @@ class ToolResult:
         meta: dict - optional structured metadata for UI
         conclusion: Conclude | Await | None - 工具对回合的控制建议：
             None（默认）：正常结果，回合继续
-            Await(kind)：本回合等外部输入（ask_user / approval）
+            Await(kind)：本回合等外部输入（workflow_inputs / autonomous approval）
             Conclude(reason)：本回合到此为止
 
     Old interface (backward compat):
@@ -49,8 +49,8 @@ class ToolResult:
         ToolResult(output="some text")
         ToolResult(output="error", error=True)
 
-        # 等待用户输入
-        ToolResult(output="Waiting for user input...", conclusion=Await(kind="ask_user"))
+        # 等待外部输入（工作流运行表单）
+        ToolResult(output="Waiting for workflow inputs...", conclusion=Await(kind="workflow_inputs"))
     """
 
     def __init__(

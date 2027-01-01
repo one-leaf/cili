@@ -206,7 +206,7 @@ class LatexTool(Tool):
     ) -> ToolResult:
         """Compile a LaTeX file to PDF."""
         # 入口两次裁决：输入、输出路径都定下来之后再编译。
-        fence = PathFence(self._gate())
+        fence = PathFence(self._gate(), defer_admission=True)
         tex_path, blocked = fence.read_intent(tex_file)
         if blocked is not None:
             return blocked
@@ -248,6 +248,11 @@ class LatexTool(Tool):
                 # 有 xelatex 时优先它。
                 compiler = "xelatex"
             compiler_path = self._find_compiler(compiler)
+
+        # 两个前置门都通过后、首次副作用前取得执行准入
+        blocked = fence.enter_admission()
+        if blocked is not None:
+            return blocked
 
         # Compile
         try:

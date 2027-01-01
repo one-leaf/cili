@@ -30,6 +30,8 @@ PROFILE = InterfaceProfile(
     # 事件 + 落一条 file_card 消息（见 core/default_sink.py）
     can_send_file=True,
     file_delivery="link",
+    pending_style="cards",
+    pending_push=True,
     # file_size_limit_mb 不设：交付是本地下载链接（FileResponse 流式响应），
     # 不经过富媒体上传，多大都行
     guidance=(

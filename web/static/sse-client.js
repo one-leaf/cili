@@ -255,6 +255,12 @@ function handleBusEvent(e) {
         return;
     }
 
+    // 通用待答队列快照：活动会话重建队首卡片
+    if (e.type === 'pending_update') {
+        if (window.PendingCards) PendingCards.onBusEvent(e);
+        return;
+    }
+
     // 回合已落盘：清空离屏回合容器；活动会话重拉落盘内容（含运行/队列状态）
     if (e.type === 'turn_complete') {
         SessionViewRegistry.endTurn(e.session_id);
@@ -317,6 +323,7 @@ function handleSessionChanged(e) {
             // 作废在途 loadSession：否则旧响应会把已删除会话写回 currentSession
             sessionLoadEpoch++;
             currentSession = null;
+            if (window.PendingCards) PendingCards.clear();
             hideSuggestBar({ invalidate: true });
             savePosition({ session_id: '' });
             chatMessages.innerHTML = '<div class="empty-state">点击 + 新建会话开始</div>';

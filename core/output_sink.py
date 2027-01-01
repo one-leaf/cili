@@ -44,6 +44,8 @@ class OutputSink:
     # 排队消息在安全边界合并投递给模型时调用（参数见 core.turn.turn_queue 的
     # item_ids/merged_count/content/interfaces/has_images）。未绑定时 no-op。
     on_user_message: Callable[[dict], None] = _noop
+    # 会话级待答队列快照更新（PendingHub snapshot：pending/head_request_id/total）。
+    on_pending_update: Callable[[dict], None] = _noop
 
 
 def _overlay_sink(base: OutputSink, **overrides) -> OutputSink:

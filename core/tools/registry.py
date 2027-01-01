@@ -237,14 +237,18 @@ def workflow_tool_allowed(session) -> bool:
     return not isinstance(metadata.get("workflow"), dict)
 
 
-def ask_user_allowed(session) -> bool:
-    """``ask_user`` 对当前会话是否可见：cron 会话无人应答，隐藏。
+def ask_user_allowed(session, interface: str | None = None) -> bool:
+    """``ask_user`` 对当前会话 / 接口是否可见。
 
-    与 workflow_tool_allowed 同款，按当前会话动态判断（runner 切会话不重建工具）。
+    cron 会话无人应答，隐藏；``pending_style == "none"`` 的接口（如邮件）没有
+    回合内待答通道，也隐藏。按当前会话/接口动态判断（runner 切会话不重建工具）。
     """
     from core.cron.runtime import is_cron_run
+    from core.interface_profile import pending_interaction_supported
 
-    return not is_cron_run(session)
+    if is_cron_run(session):
+        return False
+    return pending_interaction_supported(interface)
 
 
 def create_tools(
@@ -290,6 +294,9 @@ def create_tools(
         try:
             tool = factory(ctx)
             tool.agent_role = role_cfg.name
+            if getattr(tool, "permission_gated", None) is None:
+                spec = _spec(name)
+                tool.permission_gated = bool(spec[3]) if spec is not None else False
             tools.append(tool)
         except Exception:
             # 用 exception 保留堆栈：工具构造失败（如子类 __init__ 未透传 **kwargs）

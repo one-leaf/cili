@@ -530,3 +530,40 @@ function renderWorkflowFormSettled(container, meta) {
     container.appendChild(settled);
     if (started) appendWorkflowLink(container, meta.workflow_link);
 }
+
+// ── 新流程 ask_user 历史问答卡（真实 tool_use + tool_result，无合成占位） ──
+function renderAskUserQACard(container, input, answerText) {
+    const questions = (input && input.questions) || [];
+    if (!questions.length) return;
+    const card = document.createElement('div');
+    card.className = 'ask-user-card ask-user-answered';
+    const title = document.createElement('div');
+    title.className = 'ask-title';
+    title.textContent = '💬 提问与回答';
+    card.appendChild(title);
+    const answer = String(answerText || '').trim();
+    const lines = answer.split('\n').filter(Boolean);
+    questions.forEach((q, idx) => {
+        const qBlock = document.createElement('div');
+        qBlock.className = 'ask-question';
+        const qText = document.createElement('div');
+        qText.className = 'ask-question-text';
+        qText.textContent = q.question || '';
+        qBlock.appendChild(qText);
+        const aText = document.createElement('div');
+        aText.className = 'ask-answer-text';
+        aText.style.cssText = 'margin-top:6px;font-size:13px;white-space:pre-wrap;';
+        let ans = '';
+        if (questions.length > 1 && lines[idx]) {
+            const prefix = `${q.question || ''} `;
+            ans = lines[idx].startsWith(prefix) ? lines[idx].slice(prefix.length) : lines[idx];
+        } else if (questions.length === 1) {
+            const prefix = `${q.question || ''} `;
+            ans = answer.startsWith(prefix) ? answer.slice(prefix.length) : answer;
+        }
+        aText.textContent = ans || answer;
+        qBlock.appendChild(aText);
+        card.appendChild(qBlock);
+    });
+    container.appendChild(card);
+}

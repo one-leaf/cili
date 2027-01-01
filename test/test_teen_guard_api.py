@@ -227,7 +227,7 @@ class TestLoopStrict:
         loop_obj = Loop.__new__(Loop)  # 不跑 __init__
         if tool_calls is None:
             tool_calls = []
-        return loop_obj._resolve_permission_results(runner, results, tool_calls, False)
+        return loop_obj._resolve_permission_results(runner, results, tool_calls)
 
     @staticmethod
     def _fake_tool_call(tool_use_id="tu1"):
@@ -242,8 +242,7 @@ class TestLoopStrict:
         runner = _fake_runner(test_workspace, judge, rules)
         teen.enable("parent123")
         results = [_pending_result()]
-        ask = self._resolve(runner, results)
-        assert ask is None            # 不合成审批卡
+        self._resolve(runner, results)
         assert judge.called == 0      # 不调用判定器
         assert not rules.granted      # 不落盘规则
         assert results[0]["is_error"] is True

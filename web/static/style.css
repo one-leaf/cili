@@ -3388,6 +3388,28 @@ html:not([data-theme="dark"]) .message.thinking {
 }
 
 /* ── AskUser 问题卡片 ──────────────────────────────────────────────────────── */
+/* 通用待答队列（新流程）：队首卡片固定展示在输入区上方，外观与消息区旧卡一致 */
+.pending-cards-root {
+    padding: 12px 20px 8px;
+    max-height: 55vh;
+    overflow-y: auto;
+    flex-shrink: 0;
+}
+:root .pending-cards-root .ask-user-card {
+    width: 100%;
+    max-width: none;
+    margin: 0;
+    box-sizing: border-box;
+    padding: 15px 15px 15px 14px;
+    background-color: var(--assistant-message-bg);
+    border: 1px solid var(--border-card);
+    border-left: 2px solid var(--accent-reply);
+    border-radius: 8px;
+}
+.pending-superseded {
+    display: none !important;
+}
+
 .ask-user-card {
     margin: 0px 0;
     padding: 12px;

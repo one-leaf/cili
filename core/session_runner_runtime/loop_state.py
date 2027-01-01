@@ -19,7 +19,6 @@ class LoopTurnState:
 
     consecutive_failures: int = 0
     wait_for_external: bool = False
-    external_already: bool = False
     # 工具批带了 Conclude：本回合到此为止（不改等待语义，只是「不再请求」）
     conclude_turn: bool = False
     # 本批工具结果里的回合结论；loop 层据此在回合关闭时发 turn/stopping（§十三 #1）

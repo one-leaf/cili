@@ -80,6 +80,14 @@ def prepare_turn(
     注入有竞态：占位符可能已消失，此时回退为普通消息。
     """
     resolved_input = user_input if user_input is not None else content
+    # 新流程（工具线程原地挂起）的待答不写占位消息，旧占位分流不应介入
+    try:
+        from core.pending.lookup import has_live_pending
+
+        if has_live_pending(runner):
+            return PreparedTurn(runner=runner, mode="run", user_input=resolved_input)
+    except Exception:  # noqa: BLE001 —— 检查失败退回旧分流
+        pass
     permission_store = getattr(runner, "permission_store", None)
     permission_rules = getattr(runner, "permission_rules", None)
     pending_id = None
@@ -257,7 +265,9 @@ def execute_turn(
         pending = classify_pending(
             runner.session, getattr(runner, "permission_store", None)
         )
-        if after_turn_hooks and pending is None:
+        from core.pending.lookup import has_live_pending
+        live_pending = has_live_pending(runner)
+        if after_turn_hooks and pending is None and not live_pending:
             schedule_after_turn_hooks(runner)
     except Exception as e:  # noqa: BLE001 —— 任何异常都要落盘并告知接入端
         logger.error(f"master runner error: {e}")

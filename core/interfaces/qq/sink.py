@@ -37,6 +37,7 @@ from core.interfaces.qq import stream_api
 from core.interfaces.qq.runtime import QQRuntime
 from core.interfaces.qq.stream_controller import StreamingController
 from core.output_sink import OutputSink
+from core.pending.formatting import format_pending_card
 from core.session.base_session_runner import RETRY_CLEAR_SENTINEL
 from core.text_sanitize import strip_scaffolding
 
@@ -176,6 +177,7 @@ class QQSink(BaseSink):
         )
         self._buffer = ""              # 累积 transcript（唯一真相）
         self._last_tool_line: str | None = None
+        self._pending_head_id: str = ""
         self._lock = threading.Lock()
 
     # ── OutputSink 回调 ─────────────────────────────────────────────
@@ -204,10 +206,47 @@ class QQSink(BaseSink):
 
     # thinking 不推给 QQ（对齐官方插件「剥离 thinking 标签」），只走全局流。
 
+    def on_pending_update(self, snapshot: dict) -> None:
+        """待答队列快照：新流程只渲染队首卡片（首卡变化时才下发）。"""
+        self._base.on_pending_update(snapshot)
+        pending = list((snapshot or {}).get("pending") or [])
+        head_id = str((snapshot or {}).get("head_request_id") or "")
+        head = next(
+            (p for p in pending if str(p.get("request_id") or "") == head_id),
+            pending[0] if pending else None,
+        )
+        if not isinstance(head, dict) or not head.get("request_id"):
+            with self._lock:
+                self._pending_head_id = ""
+            return
+        rid = str(head.get("request_id") or "")
+        with self._lock:
+            if rid == self._pending_head_id:
+                return
+            self._pending_head_id = rid
+        total = int((snapshot or {}).get("total") or len(pending) or 1)
+        block = format_pending_card(head, index=1, total=total)
+        if not block:
+            return
+        with self._lock:
+            self._buffer += block
+            snapshot_text = self._buffer
+        self._controller.push(snapshot_text)
+        self._controller.flush_now()
+
     def on_tool_call(self, tool_name: str, tool_input: dict, tool_use_id: str) -> None:
         self._base.on_tool_call(tool_name, tool_input, tool_use_id)
 
         if tool_name == "ask_user":
+            # 新流程由 pending_update 统一渲染队首卡片，避免与多待答重复下发
+            try:
+                from core.tools.call_context import current_tool_call
+
+                ctx = current_tool_call()
+                if ctx is not None and getattr(ctx, "pending_hub", None) is not None:
+                    return
+            except Exception:  # noqa: BLE001 —— 检测失败按旧行为
+                pass
             # 交互提示折进流尾部（省 1 次被动回复配额），而不是另发一条消息
             block = render_questions(tool_input)
             if block:
@@ -215,6 +254,14 @@ class QQSink(BaseSink):
                     self._buffer += block
                     snapshot = self._buffer
                 self._controller.push(snapshot)
+                # 新流程工具会原地阻塞等答案：立即下发，不能等节流/回合结束
+                try:
+                    from core.tools.call_context import current_tool_call
+
+                    if current_tool_call() is not None:
+                        self._controller.flush_now()
+                except Exception:  # noqa: BLE001 —— 检测失败按旧行为
+                    pass
             return
 
         line = f"🔧 正在调用 {tool_name} 工具…"

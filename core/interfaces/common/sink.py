@@ -30,6 +30,9 @@ class BaseSink:
     def on_turn_complete(self) -> None:
         self._base.on_turn_complete()
 
+    def on_pending_update(self, snapshot: dict) -> None:
+        self._base.on_pending_update(snapshot)
+
     def build(self) -> OutputSink:
         """产出交给 ``runner.run(sink=...)`` 的 OutputSink。"""
         return OutputSink(
@@ -40,4 +43,5 @@ class BaseSink:
             on_session_start=self.on_session_start,
             on_session_complete=self.on_session_complete,
             on_turn_complete=self.on_turn_complete,
+            on_pending_update=self.on_pending_update,
         )

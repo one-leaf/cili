@@ -182,6 +182,16 @@ def bind_default_sink(runner: "SessionRunner", workspace_uuid: str, session_id: 
             **payload,
         })
 
+    def _default_on_pending_update(snapshot: dict) -> None:
+        payload = {
+            "type": "pending_update",
+            "workspace_uuid": workspace_uuid,
+            "session_id": session_id,
+        }
+        if isinstance(snapshot, dict):
+            payload.update(snapshot)
+        bus.publish(payload)
+
     runner.default_sink = OutputSink(
         on_text=_default_on_text,
         on_thinking=_default_on_thinking,
@@ -190,5 +200,6 @@ def bind_default_sink(runner: "SessionRunner", workspace_uuid: str, session_id: 
         on_tool_output=_on_tool_output,
         on_turn_complete=_default_on_turn_complete,
         on_user_message=_default_on_user_message,
+        on_pending_update=_default_on_pending_update,
     )
     runner.sink = runner.default_sink

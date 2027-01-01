@@ -208,6 +208,11 @@ class ShellToolBase(ShellMixin, BackgroundMixin, Tool):
         """Execute a shell command or manage background tasks."""
         effective_action = action or "run"
 
+        if effective_action != "run":
+            blocked = self._gate().enter_admission()
+            if blocked is not None:
+                return blocked
+
         bg_result = self._dispatch_background_action(effective_action, task_id, text)
         if bg_result is not None:
             return bg_result

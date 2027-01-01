@@ -4,8 +4,8 @@
 P3.5 后半。要点：
 
 - `ToolResult.conclusion` 是唯一的控制流信号；旧布尔参数 `completed` 已删除；
-- `ask_user` 给 `Await(kind="ask_user")`，权限门给 `Await(kind="approval")`
-  （两者都挂起回合，但恢复方式不同）；
+- `workflow_inputs` 与 autonomous 权限门仍用 `Await` 占位关闭本批；
+  交互式 ask_user / 审批由协调器原地挂起，不再产生 Await；
 - 结论经 `meta.conclusion` 出派发层，且**永不落盘**（不是 JSON 原生类型）。
 """
 
@@ -42,16 +42,6 @@ def test_conclude_is_distinct_from_await():
 
 
 # ─── 工具层产生正确 kinds ──────────────────────────────────────────
-
-
-def test_ask_user_produces_ask_user_kind():
-    from core.tools.ask_user import AskUserTool
-
-    result = AskUserTool().execute(questions=[{
-        "question": "继续吗", "header": "确认",
-        "options": [{"label": "是", "description": ""}],
-    }])
-    assert result.conclusion == Await(kind="ask_user")
 
 
 def test_permission_gate_produces_approval_kind(tmp_path):
@@ -130,6 +120,26 @@ class _Recorder:
         self.calls.append(payload)
 
 
+from contextlib import contextmanager
+from unittest.mock import patch
+
+
+@contextmanager
+def _fake_coordinator(results):
+    """替换回合协调器，直接返回构造好的批结果。"""
+    import core.session_runner_runtime.tool_coordinator as coord_mod
+
+    class _FakeCoordinator:
+        def __init__(self, runner, tool_calls, hub=None, parallel=True):
+            self.end_after_batch = False
+
+        def execute_batch(self):
+            return results
+
+    with patch.object(coord_mod, "TurnInteractionCoordinator", _FakeCoordinator):
+        yield
+
+
 def test_batch_only_adjudicates_and_does_not_emit():
     """批内只裁决；turn/stopping 由 loop 层在 step/end 之后统一发（§十三 #2）。"""
     from core.kernel import HookBus
@@ -158,20 +168,12 @@ def test_batch_only_adjudicates_and_does_not_emit():
     # 直接构造批结果（跳过真实工具执行）：一条 Await + 一条普通结果
     results = [
         {"type": "tool_result", "tool_use_id": "a", "is_error": False,
-         "meta": {"conclusion": Await(kind="ask_user")}},
+         "meta": {"conclusion": Await(kind="workflow_inputs")}},
         {"type": "tool_result", "tool_use_id": "b", "is_error": False, "meta": {}},
     ]
 
-    import core.session_runner_runtime.loop as loop_mod
-
-    original = loop_mod.execute_tool_calls
-    loop_mod.execute_tool_calls = lambda *a, **kw: results
-    try:
-        loop._resolve_permission_results = lambda *a, **kw: None
-        loop._emit_resolved_permission_result = lambda *a, **kw: None
+    with _fake_coordinator(results):
         waiting = loop._interactive_tool_batch([], _state())
-    finally:
-        loop_mod.execute_tool_calls = original
 
     assert waiting is True
     # 批内只裁决、不发钩子；turn/stopping 由 loop 层在 step/end 之后统一发（§十三 #2）
@@ -216,18 +218,10 @@ def test_batch_without_conclusions_does_not_emit():
     )
     loop = Loop(runner, LoopPolicy(runner))
 
-    import core.session_runner_runtime.loop as loop_mod
-
-    original = loop_mod.execute_tool_calls
-    loop_mod.execute_tool_calls = lambda *a, **kw: [
+    with _fake_coordinator([
         {"type": "tool_result", "tool_use_id": "a", "is_error": False, "meta": {}},
-    ]
-    try:
-        loop._resolve_permission_results = lambda *a, **kw: None
-        loop._emit_resolved_permission_result = lambda *a, **kw: None
+    ]):
         waiting = loop._interactive_tool_batch([], _state())
-    finally:
-        loop_mod.execute_tool_calls = original
 
     assert waiting is False
     assert recorder.calls == [], "普通工具批不应发 turn/stopping"
@@ -242,7 +236,7 @@ def _state():
 # ─── §十三 #1：Conclude 真的结束回合 ───────────────────────────────
 
 
-def _batch_loop(results):
+def _batch_loop():
     from core.kernel import HookBus
     from core.session_runner_runtime.loop import Loop, LoopPolicy
 
@@ -256,14 +250,7 @@ def _batch_loop(results):
         _stopped=False, messages=[], session=SimpleNamespace(flush=lambda: None),
         add_message=lambda *a, **kw: None, _sync_to_session=lambda: None,
     )
-    loop = Loop(runner, LoopPolicy(runner))
-    import core.session_runner_runtime.loop as loop_mod
-
-    original = loop_mod.execute_tool_calls
-    loop_mod.execute_tool_calls = lambda *a, **kw: results
-    loop._resolve_permission_results = lambda *a, **kw: None
-    loop._emit_resolved_permission_result = lambda *a, **kw: None
-    return loop, original, loop_mod
+    return Loop(runner, LoopPolicy(runner))
 
 
 def test_conclude_ends_turn():
@@ -272,12 +259,10 @@ def test_conclude_ends_turn():
 
     results = [{"type": "tool_result", "tool_use_id": "a", "is_error": False,
                 "meta": {"conclusion": Conclude("done")}}]
-    loop, original, loop_mod = _batch_loop(results)
+    loop = _batch_loop()
     state = _state()
-    try:
+    with _fake_coordinator(results):
         waiting = loop._interactive_tool_batch([], state)
-    finally:
-        loop_mod.execute_tool_calls = original
     assert waiting is False
     assert state.conclude_turn is True
 
@@ -288,12 +273,10 @@ def test_conclude_ignored_on_tool_failure():
 
     results = [{"type": "tool_result", "tool_use_id": "a", "is_error": True,
                 "meta": {"conclusion": Conclude("done")}}]
-    loop, original, loop_mod = _batch_loop(results)
+    loop = _batch_loop()
     state = _state()
-    try:
+    with _fake_coordinator(results):
         loop._interactive_tool_batch([], state)
-    finally:
-        loop_mod.execute_tool_calls = original
     assert state.conclude_turn is False
 
 
@@ -305,19 +288,17 @@ def test_await_beats_conclude():
         {"type": "tool_result", "tool_use_id": "a", "is_error": False,
          "meta": {"conclusion": Conclude("done")}},
         {"type": "tool_result", "tool_use_id": "b", "is_error": False,
-         "meta": {"conclusion": Await("ask_user")}},
+         "meta": {"conclusion": Await("workflow_inputs")}},
     ]
-    loop, original, loop_mod = _batch_loop(results)
+    loop = _batch_loop()
     state = _state()
-    try:
+    with _fake_coordinator(results):
         waiting = loop._interactive_tool_batch([], state)
-    finally:
-        loop_mod.execute_tool_calls = original
     assert waiting is True
     assert state.wait_for_external is True
     assert state.conclude_turn is False
     # 载荷只留裁决生效的那一类：Await 优先时不携带同批 Conclude
-    assert state.batch_conclusions == [Await("ask_user")]
+    assert state.batch_conclusions == [Await("workflow_inputs")]
 
 
 def test_await_survives_sibling_tool_failure():
@@ -328,17 +309,15 @@ def test_await_survives_sibling_tool_failure():
         {"type": "tool_result", "tool_use_id": "a", "is_error": True,
          "meta": {"conclusion": Conclude("done")}},
         {"type": "tool_result", "tool_use_id": "b", "is_error": False,
-         "meta": {"conclusion": Await("approval")}},
+         "meta": {"conclusion": Await("workflow_inputs")}},
     ]
-    loop, original, loop_mod = _batch_loop(results)
+    loop = _batch_loop()
     state = _state()
-    try:
+    with _fake_coordinator(results):
         waiting = loop._interactive_tool_batch([], state)
-    finally:
-        loop_mod.execute_tool_calls = original
     assert waiting is True
     assert state.conclude_turn is False
-    assert state.batch_conclusions == [Await("approval")]
+    assert state.batch_conclusions == [Await("workflow_inputs")]
 
 
 def test_conclude_with_sibling_failure_leaves_empty_payload():
@@ -350,12 +329,10 @@ def test_conclude_with_sibling_failure_leaves_empty_payload():
         {"type": "tool_result", "tool_use_id": "b", "is_error": False,
          "meta": {"conclusion": Conclude("done")}},
     ]
-    loop, original, loop_mod = _batch_loop(results)
+    loop = _batch_loop()
     state = _state()
-    try:
+    with _fake_coordinator(results):
         loop._interactive_tool_batch([], state)
-    finally:
-        loop_mod.execute_tool_calls = original
     assert state.conclude_turn is False
     assert state.batch_conclusions == []
 
@@ -435,7 +412,7 @@ def test_turn_end_fires_on_interactive_exception(runner):
 
 
 def test_turn_end_outcome_awaiting(runner):
-    """等待 ask_user 时 outcome 是 awaiting，status 仍是落盘词表内的 completed。"""
+    """等待工作流表单等 legacy Await 占位时 outcome 是 awaiting。"""
     from unittest.mock import patch
 
     from core.kernel import HookBus
@@ -447,77 +424,23 @@ def test_turn_end_outcome_awaiting(runner):
     bus.freeze()
     runner._hook_bus = bus
     tc = MagicMock()
-    tc.name = "ask_user"
+    tc.name = "workflow"
     tc.id = "tu1"
     tc.parse_arguments.return_value = {}
     resp = MagicMock()
     resp.get_tool_calls.return_value = [tc]
     resp.get_text.return_value = ""
     resp.content_as_dicts.return_value = [
-        {"type": "tool_use", "id": "tu1", "name": "ask_user", "input": {}}]
+        {"type": "tool_use", "id": "tu1", "name": "workflow", "input": {}}]
     resp.model = "m"
-    import core.session_runner_runtime.loop as lm
     with patch.object(runner.turn_context, "call_llm", return_value=resp), \
-         patch.object(lm, "execute_tool_calls", return_value=[
+         _fake_coordinator([
              {"type": "tool_result", "tool_use_id": "tu1", "is_error": False,
               "content": "waiting",
-              "meta": {"conclusion": Await("ask_user"), "ask_user_completed": False}}]):
-        runner.run("问个问题")
+              "meta": {"conclusion": Await("workflow_inputs"),
+                        "ask_user_completed": False}}]):
+        runner.run("跑个工作流")
     assert seen == [("completed", "awaiting")]
-
-
-def test_permission_placeholder_does_not_suppress_card_synthesis():
-    """回归：审批占位带的 Await(approval) 必须在解析时被消费掉。
-
-    否则批循环把它当「模型自发占位」置 external_already，合成审批卡被短路，
-    verdict=ask 的越界操作永远不会弹卡（回合静默结束）。
-    """
-    from core.session_runner_runtime.loop import Loop, LoopPolicy
-    from core.tools.permission import META_KEY
-
-    synthesized = []
-    runner = SimpleNamespace(
-        _hook_bus=None,
-        role="master",
-        _turn_iterations=1,
-        config=SimpleNamespace(system=SimpleNamespace(parallel_tools=False)),
-        # has_channel=True：verdict=ask 且有通道时必须能合成卡
-        role_cfg=SimpleNamespace(approval=True),
-        _save_progress=lambda *a, **kw: None,
-        _stopped=False,
-        messages=[],
-        session=SimpleNamespace(flush=lambda: None),
-        add_message=lambda *a, **kw: None,
-        _sync_to_session=lambda: None,
-        _handle_permission_required=lambda p: synthesized.append(p),
-    )
-    loop = Loop(runner, LoopPolicy(runner))
-
-    permission = {
-        "decision_id": "d1", "tool": "write", "kind": "path:write",
-        "command": "C:/outside/a.txt", "verdict": "ask", "reason": "越界写入",
-    }
-    results = [{
-        "type": "tool_result", "tool_use_id": "tu-1", "is_error": False,
-        "content": "placeholder",
-        "meta": {META_KEY: dict(permission), "ask_user_completed": False,
-                  "conclusion": Await(kind="approval")},
-    }]
-
-    import core.session_runner_runtime.loop as loop_mod
-
-    original = loop_mod.execute_tool_calls
-    loop_mod.execute_tool_calls = lambda *a, **kw: results
-    try:
-        loop._emit_resolved_permission_result = lambda *a, **kw: None
-        state = _state()
-        waiting = loop._interactive_tool_batch([], state)
-    finally:
-        loop_mod.execute_tool_calls = original
-
-    assert synthesized, "verdict=ask 的权限占位必须合成审批卡"
-    assert waiting is True
-    assert "conclusion" not in results[0]["meta"], "审批占位的 conclusion 应已消费"
 
 
 if __name__ == "__main__":

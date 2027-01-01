@@ -7,12 +7,16 @@ from __future__ import annotations
 
 import json
 import logging
+import threading
 from pathlib import Path
 from typing import Any
 
 from core.time_utils import now_str
 
 logger = logging.getLogger(__name__)
+
+# 多工具线程并发结算审批时串行化审计追加（行级写入原子性 + 顺序稳定）
+_AUDIT_LOCK = threading.RLock()
 
 
 _ACTION_HEAD = 300
@@ -32,18 +36,22 @@ def audit_action_fields(command: Any) -> dict[str, Any]:
     return fields
 
 
-def append_permission_audit(session_dir, event: str, data: dict[str, Any]) -> None:
-    """审计事件追加到 ``{session_dir}/approval_audit.jsonl``；失败静默。"""
+def append_permission_audit(session_dir, event: str, data: dict[str, Any]) -> bool:
+    """审计事件追加到 ``{session_dir}/approval_audit.jsonl``；返回是否写入成功。"""
     try:
         if not session_dir:
-            return
+            return False
         d = Path(session_dir)
-        d.mkdir(parents=True, exist_ok=True)
         record = {"ts": now_str(), "event": event, **data}
-        with open(d / "approval_audit.jsonl", "a", encoding="utf-8") as f:
-            f.write(json.dumps(record, ensure_ascii=False) + "\n")
+        line = json.dumps(record, ensure_ascii=False) + "\n"
+        with _AUDIT_LOCK:
+            d.mkdir(parents=True, exist_ok=True)
+            with open(d / "approval_audit.jsonl", "a", encoding="utf-8") as f:
+                f.write(line)
+        return True
     except Exception:  # noqa: BLE001
         logger.debug("[permission-audit] 写审计事件失败", exc_info=True)
+        return False
 
 
 def approve_targets(store, permission: dict[str, Any] | None) -> None:

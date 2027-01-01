@@ -1,10 +1,11 @@
-"""cron 会话代码层隐藏 ask_user：可见性、硬调拒绝、审批卡合成不受影响。"""
+"""cron / 无待答通道接口代码层隐藏 ask_user：可见性、硬调拒绝。"""
 
 from __future__ import annotations
 
+import importlib
+
 import pytest
 
-from core.approval.approval_cards import find_pending_approval
 from core.channels import marker_metadata
 from core.cron.runtime import cron_run_active
 from core.session.session import SessionStore
@@ -20,6 +21,16 @@ QUESTIONS = [{
         {"label": "B", "description": "b"},
     ],
 }]
+
+
+def _register_profiles():
+    for mod in (
+        "web.profile",
+        "core.interfaces.qq.profile",
+        "core.interfaces.wechat.profile",
+        "core.interfaces.email.profile",
+    ):
+        importlib.import_module(mod)
 
 
 def _make_runner(config, tmp_path, *, session=None):
@@ -39,10 +50,15 @@ def _names(runner):
 def test_ask_user_allowed_unit():
     from types import SimpleNamespace
 
+    _register_profiles()
     assert ask_user_allowed(SimpleNamespace(metadata=marker_metadata("cron"))) is False
     assert ask_user_allowed(SimpleNamespace(metadata={})) is True
     assert ask_user_allowed(SimpleNamespace(metadata=marker_metadata("web"))) is True
     assert ask_user_allowed(None) is True
+    assert ask_user_allowed(None, "web") is True
+    assert ask_user_allowed(None, "qq") is True
+    assert ask_user_allowed(None, "wechat") is True
+    assert ask_user_allowed(None, "email") is False
 
     token = cron_run_active.set(True)
     try:
@@ -69,15 +85,45 @@ def test_cron_session_hides_ask_user(config, tmp_path):
 
 
 def test_web_session_keeps_ask_user(config, tmp_path):
+    _register_profiles()
     runner, _ = _make_runner(config, tmp_path)
+    runner.set_turn_interface("web")
 
     assert "ask_user" in _names(runner)
     ts = get_tool_by_name(runner.tools, "tool_search")
     assert "ask_user" in {t.name for t in ts.searchable_tools}
 
     result = runner._execute_tool("ask_user", {"questions": QUESTIONS}, "tu_2")
-    assert not result.get("is_error")
-    assert result["meta"]["conclusion"].kind == "ask_user"
+    # 直接执行没有工具协调器上下文：新流程下明确报缺少待答上下文（不再返回旧占位）
+    assert result["is_error"] is True
+    assert "待答上下文" in result["content"]
+
+
+def test_email_interface_hides_ask_user(config, tmp_path):
+    """邮件没有回合内待答通道：ask_user 隐藏且硬调拒绝（不能永久挂起）。"""
+    _register_profiles()
+    runner, _ = _make_runner(config, tmp_path)
+    runner.set_turn_interface("email")
+
+    assert "ask_user" not in _names(runner)
+    ts = get_tool_by_name(runner.tools, "tool_search")
+    assert "ask_user" not in {t.name for t in ts.searchable_tools}
+
+    result = runner._execute_tool("ask_user", {"questions": QUESTIONS}, "tu_email")
+    assert result["is_error"] is True
+    assert "not available" in result["content"]
+
+    # 切回 Web 后恢复可见
+    runner.set_turn_interface("web")
+    assert "ask_user" in _names(runner)
+
+
+@pytest.mark.parametrize("channel", ["web", "qq", "wechat"])
+def test_non_cron_channels_keep_ask_user(config, tmp_path, channel):
+    _register_profiles()
+    runner, _ = _make_runner(config, tmp_path)
+    runner.set_turn_interface(channel)
+    assert "ask_user" in _names(runner)
 
 
 def test_attach_session_refreshes_ask_user_visibility(config, tmp_path):
@@ -93,43 +139,4 @@ def test_attach_session_refreshes_ask_user_visibility(config, tmp_path):
     assert "ask_user" not in _names(runner)
 
     runner.attach_session(web)
-    assert "ask_user" in _names(runner)
-
-
-def test_cron_approval_card_synthesis_still_works(config, tmp_path):
-    """系统合成审批卡走 executor.execute_tool，不受 cron 隐藏层影响。"""
-    from core.approval.permission_settings import PermissionConfig
-    from core.tools.permission import permission_decision_id
-
-    sessions_dir = tmp_path / "sessions"
-    sessions_dir.mkdir()
-    cron = SessionStore("cron-approval", sessions_dir)
-    cron.metadata.update(marker_metadata("cron"))
-    runner, _ = _make_runner(config, tmp_path, session=cron)
-
-    runner.permission_cfg = PermissionConfig.from_dict({
-        "approval": {"timeout_seconds": 120, "auto_resume": "web"}
-    })
-    runner._handle_permission_required({
-        "decision_id": permission_decision_id("rm -rf /tmp/x"),
-        "command": "rm -rf /tmp/x",
-        "tool": "bash",
-        "kind": "command",
-        "reason": "destructive",
-    })
-
-    tool_use = runner.session.messages[-2]["content"][0]
-    assert tool_use["type"] == "tool_use" and tool_use["name"] == "ask_user"
-    result = runner.session.messages[-1]["content"][0]
-    assert result["meta"]["kind"] == "approval"
-    assert find_pending_approval(runner.session, max_messages=None) is not None
-
-
-@pytest.mark.parametrize("channel", ["web", "qq", "wechat", "email"])
-def test_non_cron_channels_keep_ask_user(config, tmp_path, channel):
-    sessions_dir = tmp_path / "sessions"
-    sessions_dir.mkdir()
-    store = SessionStore(f"{channel}-test", sessions_dir)
-    store.metadata.update(marker_metadata(channel))
-    runner, _ = _make_runner(config, tmp_path, session=store)
     assert "ask_user" in _names(runner)

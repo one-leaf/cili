@@ -562,43 +562,6 @@ class TestApprovalConfig:
         assert ApprovalConfig.from_dict({"auto_resume": "bogus"}).auto_resume == "web"
 
 
-# ─── 卡片合成（真实 runner） ────────────────────────────────────────────
-
-class TestPermissionCard:
-    def test_card_carries_pending_payload(self, runner, monkeypatch):
-        from core.approval.permission_settings import PermissionConfig
-
-        runner.permission_cfg = PermissionConfig.from_dict({
-            "approval": {"timeout_seconds": 120, "auto_resume": "web"}
-        })
-        runner.set_turn_interface("web")
-        runner._handle_permission_required({
-            "decision_id": "d123",
-            "command": "rm -rf /tmp/x",
-            "tool": "bash",
-            "kind": "command",
-        })
-
-        pending = find_pending_approval(runner.session)
-        assert pending is not None
-        payload = pending["permission"]
-        assert payload["deadline_ts"] > time.time()
-        assert payload["interface"] == "web"
-        assert payload["auto_resume"] == "web"
-        assert payload["timeout_seconds"] == 120
-        block = runner.session.messages[-1]["content"][0]
-        assert block["meta"]["kind"] == "approval"
-        assert APPROVAL_META_KEY in block["meta"]
-
-        tool_use = runner.session.messages[-2]["content"][0]
-        question = tool_use["input"]["questions"][0]
-        assert question["intent"]["kind"] == "approval"
-        assert question["intent"]["abort"] == ABORT_LABEL
-        assert question["intent"]["deadline_ts"] == payload["deadline_ts"]
-        labels = [o["label"] for o in question["options"]]
-        assert ABORT_LABEL in labels
-
-
 # ─── 边界：无期限 / 旧卡片 fail-closed ────────────────────────────────
 
 class TestDeadlineEdges:

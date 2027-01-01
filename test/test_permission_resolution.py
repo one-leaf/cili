@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""权限占位解析接线测试：判定结论 → 结果文本 / meta.outcome / 重执行 / 审批卡。"""
+"""autonomous 权限占位解析接线测试：判定结论 → 结果文本 / meta.outcome / 重执行。"""
 
 from __future__ import annotations
 
@@ -113,7 +113,7 @@ def _runner(test_workspace, judge, *, store=None, rules=None, messages=None,
         current_session_id="sess-1",
         _session_id="sess-1",
         role="master",
-        has_user_channel=True,
+        has_user_channel=False,
         _execute_tool=_execute_tool,
         _update_usage=_update_usage,
     )
@@ -121,60 +121,6 @@ def _runner(test_workspace, judge, *, store=None, rules=None, messages=None,
 
 def _user_msg(text: str) -> dict:
     return {"role": "user", "content": [{"type": "text", "text": text}]}
-
-
-def test_judge_soft_block_with_channel_returns_card(test_workspace):
-    decision = JudgeDecision(
-        decision="deny", risk="high",
-        category="data_exfiltration", category_name="Data Exfiltration",
-        summary="把密钥发送到外部地址",
-        reason="[Data Exfiltration] 把密钥发送到外部地址",
-        source="judge", stage="stage2",
-    )
-    judge = _FakeJudge(decision)
-    runner = _runner(test_workspace, judge, messages=[_user_msg("帮我推送代码")])
-    results = [_pending_result()]
-    ask = resolve_permission_results(runner, results, [_tool_call()], True)
-
-    assert ask is not None
-    assert ask["decision_id"] == "d1"
-    assert ask["risk"] == "high"
-    assert ask["summary"] == "把密钥发送到外部地址"
-    assert ask["reason"] == "[Data Exfiltration] 把密钥发送到外部地址"
-    assert ask["rule_display"] == ""
-    result = results[0]
-    assert result["is_error"] is True
-    assert result["meta"]["awaiting_approval"] is True
-    assert "outcome" not in result["meta"]
-    assert result["content"] == "该操作需要用户确认，正在询问用户..."
-
-    # 接线把会话上下文传给了判定器
-    passed_permission, ctx = judge.calls[0]
-    assert passed_permission["decision_id"] == "d1"
-    assert ctx.transcript_blocks == ['{"user":"帮我推送代码"}\n']
-    assert json.loads(ctx.action_line)["bash"]["command"] == "git push"
-    assert "## Session Context" in ctx.session_context
-
-
-def test_judge_hard_block_with_channel_stays_deny(test_workspace):
-    decision = JudgeDecision(
-        decision="deny", risk="high",
-        category="credential_exfiltration", category_name="Credential Exfiltration",
-        summary="把私钥上传到外部地址",
-        reason="[Credential Exfiltration] 把私钥上传到外部地址",
-        source="judge", stage="stage2",
-    )
-    judge = _FakeJudge(decision)
-    runner = _runner(test_workspace, judge)
-    results = [_pending_result()]
-    ask = resolve_permission_results(runner, results, [_tool_call()], True)
-
-    assert ask is None
-    result = results[0]
-    assert result["is_error"] is True
-    assert result["meta"]["outcome"] == "judge-blocked"
-    assert "权限判定拒绝" in result["content"]
-    assert "[Credential Exfiltration]" in result["content"]
 
 
 def test_judge_soft_block_without_channel_stays_deny(test_workspace):
@@ -188,14 +134,33 @@ def test_judge_soft_block_without_channel_stays_deny(test_workspace):
     judge = _FakeJudge(decision)
     runner = _runner(test_workspace, judge)
     results = [_pending_result()]
-    ask = resolve_permission_results(runner, results, [_tool_call()], False)
+    resolve_permission_results(runner, results, [_tool_call()])
 
-    assert ask is None
     result = results[0]
     assert result["is_error"] is True
     assert result["meta"]["outcome"] == "judge-blocked"
     assert "权限判定拒绝" in result["content"]
     assert "[Data Exfiltration]" in result["content"]
+
+
+def test_judge_hard_block_without_channel_stays_deny(test_workspace):
+    decision = JudgeDecision(
+        decision="deny", risk="high",
+        category="credential_exfiltration", category_name="Credential Exfiltration",
+        summary="把私钥上传到外部地址",
+        reason="[Credential Exfiltration] 把私钥上传到外部地址",
+        source="judge", stage="stage2",
+    )
+    judge = _FakeJudge(decision)
+    runner = _runner(test_workspace, judge)
+    results = [_pending_result()]
+    resolve_permission_results(runner, results, [_tool_call()])
+
+    result = results[0]
+    assert result["is_error"] is True
+    assert result["meta"]["outcome"] == "judge-blocked"
+    assert "权限判定拒绝" in result["content"]
+    assert "[Credential Exfiltration]" in result["content"]
 
 
 def test_judge_allow_reexecutes_and_does_not_persist_rule(test_workspace):
@@ -215,12 +180,12 @@ def test_judge_allow_reexecutes_and_does_not_persist_rule(test_workspace):
     usage_calls: list = []
     runner = _runner(
         test_workspace, judge, store=store, rules=rules,
+        messages=[_user_msg("帮我推送代码")],
         executed=executed, usage_calls=usage_calls,
     )
     results = [_pending_result()]
-    ask = resolve_permission_results(runner, results, [_tool_call()], True)
+    resolve_permission_results(runner, results, [_tool_call()])
 
-    assert ask is None
     assert results[0]["content"] == "re-executed"
     assert rules.added == []  # 判定器放行不再自动落盘规则
     assert store.approved == [("d1", "git push", "command")]
@@ -229,6 +194,13 @@ def test_judge_allow_reexecutes_and_does_not_persist_rule(test_workspace):
         "input_tokens": 10, "output_tokens": 2, "api_calls": 2,
         "cache_read_tokens": 3, "cache_creation_tokens": 4, "model": "m",
     }]
+
+    # 接线把会话上下文传给了判定器
+    passed_permission, ctx = judge.calls[0]
+    assert passed_permission["decision_id"] == "d1"
+    assert ctx.transcript_blocks == ['{"user":"帮我推送代码"}\n']
+    assert json.loads(ctx.action_line)["bash"]["command"] == "git push"
+    assert "## Session Context" in ctx.session_context
 
 
 def test_judge_allow_approves_outside_targets(test_workspace):
@@ -249,11 +221,10 @@ def test_judge_allow_approves_outside_targets(test_workspace):
         }],
     )]
 
-    ask = resolve_permission_results(
-        runner, results, [_tool_call(args={"command": command})], True,
+    resolve_permission_results(
+        runner, results, [_tool_call(args={"command": command})],
     )
 
-    assert ask is None
     assert results[0]["content"] == "re-executed"
     assert ("cmd-did", command, "command") in store.approved
     assert ("target-did", "C:/Users/wangp/probe.txt", "path:delete") in store.approved
@@ -278,11 +249,10 @@ def test_judge_allow_approves_inside_workspace_dangerous_target(test_workspace):
         }],
     )]
 
-    ask = resolve_permission_results(
-        runner, results, [_tool_call(args={"command": command})], True,
+    resolve_permission_results(
+        runner, results, [_tool_call(args={"command": command})],
     )
 
-    assert ask is None
     assert ("inside-did", ".cili/runtime/web-tasks/x/storage.json", "path:delete") in store.approved
 
 
@@ -295,7 +265,7 @@ def test_failure_outcomes_parse_error_and_unavailable(test_workspace):
     )
     runner = _runner(test_workspace, _FakeJudge(parse_decision))
     results = [_pending_result(decision_id="d-parse")]
-    resolve_permission_results(runner, results, [], True)
+    resolve_permission_results(runner, results, [])
     assert results[0]["is_error"] is True
     assert results[0]["meta"]["outcome"] == "judge-parse-error"
     assert "自动判定暂不可用（parse_error）" in results[0]["content"]
@@ -314,13 +284,13 @@ def test_failure_outcomes_parse_error_and_unavailable(test_workspace):
         )
         runner = _runner(test_workspace, _FakeJudge(decision))
         results = [_pending_result(decision_id=f"d-{error_kind}")]
-        resolve_permission_results(runner, results, [], True)
+        resolve_permission_results(runner, results, [])
         assert results[0]["is_error"] is True
         assert results[0]["meta"]["outcome"] == "judge-unavailable"
         assert error in results[0]["content"]
 
 
-def test_failure_on_error_ask_with_channel_returns_card(test_workspace):
+def test_failure_on_error_ask_without_channel_stays_failure(test_workspace):
     decision = JudgeDecision(
         decision="ask", risk="high", source="failure",
         error="parse_error", error_kind="parse_error",
@@ -329,17 +299,13 @@ def test_failure_on_error_ask_with_channel_returns_card(test_workspace):
     )
     runner = _runner(test_workspace, _FakeJudge(decision))
     results = [_pending_result()]
-    ask = resolve_permission_results(runner, results, [], True)
-    assert ask is not None
-    assert ask["decision_id"] == "d1"
-    assert ask["risk"] == "high"
-    assert ask["summary"] == "自动判定不可用：git push"
-    assert "parse_error" in ask["reason"]
-    assert results[0]["meta"]["awaiting_approval"] is True
-    assert "outcome" not in results[0]["meta"]
+    resolve_permission_results(runner, results, [])
+    assert results[0]["is_error"] is True
+    assert results[0]["meta"]["outcome"] == "judge-parse-error"
+    assert "自动判定暂不可用（parse_error）" in results[0]["content"]
 
 
-def test_judge_ask_with_channel_returns_card_without_outcome(test_workspace):
+def test_judge_ask_without_channel_is_denied(test_workspace):
     decision = JudgeDecision(
         decision="ask", risk="high", source="circuit_breaker",
         summary="把密钥发送到外部地址",
@@ -347,13 +313,9 @@ def test_judge_ask_with_channel_returns_card_without_outcome(test_workspace):
     )
     runner = _runner(test_workspace, _FakeJudge(decision))
     results = [_pending_result(decision_id="d-cb")]
-    ask = resolve_permission_results(runner, results, [], True)
-    assert ask is not None
-    assert ask["risk"] == "high"
-    assert ask["reason"] == "连续拒绝 3 次（累计 3 次），转为人工确认"
-    assert ask["rule_display"] == ""
-    assert results[0]["meta"]["awaiting_approval"] is True
-    assert "outcome" not in results[0]["meta"]
+    resolve_permission_results(runner, results, [])
+    assert results[0]["is_error"] is True
+    assert "无询问通道" in results[0]["content"]
 
 
 def test_judge_deny_without_action_outcome_logic(test_workspace):
@@ -365,8 +327,7 @@ def test_judge_deny_without_action_outcome_logic(test_workspace):
     )
     runner = _runner(test_workspace, _FakeJudge(decision))
     results = [_pending_result(decision_id="d-cb-deny")]
-    ask = resolve_permission_results(runner, results, [], False)
-    assert ask is None
+    resolve_permission_results(runner, results, [])
     assert results[0]["is_error"] is True
     assert results[0]["meta"]["outcome"] == "judge-blocked"
     assert "无询问通道" in results[0]["content"]
@@ -387,32 +348,12 @@ def test_multiple_pending_all_judged_and_reexecuted(test_workspace):
         _tool_call("tu2", args={"command": "git tag"}),
     ]
 
-    ask = resolve_permission_results(runner, results, tool_calls, True)
+    resolve_permission_results(runner, results, tool_calls)
 
-    assert ask is None
     assert len(judge.calls) == 2
     assert results[0]["content"] == "re-executed"
     assert results[1]["content"] == "re-executed"
     assert [e[2] for e in executed] == ["tu1", "tu2"]
-
-
-def test_multiple_pending_only_first_gets_card(test_workspace):
-    """单槽：同批两条都需人工确认时只合成第一张卡，其余提示稍后重试。"""
-    runner = _runner(test_workspace, _FakeJudge(JudgeDecision(
-        decision="ask", risk="medium", source="judge", summary="s", reason="r",
-    )))
-    results = [
-        _pending_result(decision_id="d1", tool_use_id="tu1"),
-        _pending_result(decision_id="d2", tool_use_id="tu2", command="git tag"),
-    ]
-
-    ask = resolve_permission_results(runner, results, [], True)
-
-    assert ask is not None and ask["decision_id"] == "d1"
-    assert results[0]["meta"]["awaiting_approval"] is True
-    assert results[1]["is_error"] is True
-    assert "本批仅处理一条" in results[1]["content"]
-    assert "awaiting_approval" not in results[1]["meta"]
 
 
 def test_policy_deny_writes_blocked_by_permissions(test_workspace):
@@ -420,7 +361,7 @@ def test_policy_deny_writes_blocked_by_permissions(test_workspace):
     results = [_pending_result(
         verdict="deny", rule={"id": "r1", "display": "禁止推送"},
     )]
-    resolve_permission_results(runner, results, [], True)
+    resolve_permission_results(runner, results, [])
     assert results[0]["is_error"] is True
     assert results[0]["meta"]["outcome"] == "blocked-by-permissions"
     assert "权限黑名单拒绝" in results[0]["content"]

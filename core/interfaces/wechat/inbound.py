@@ -76,6 +76,10 @@ class InboundHandler:
                 await self._send_text(user_id, reply)
                 return
 
+        # 新流程挂起中的提问：入站文本作为答案唤醒原工具调用，不再新起回合
+        if text and self._try_live_pending(chat, text):
+            return
+
         media_items, failed = await self._download_media(inbound, chat)
         if failed:
             note = f"[有 {failed} 个附件未能下载]"
@@ -83,6 +87,23 @@ class InboundHandler:
         await self._run_turn(user_id, text, media_items)
 
     # ── 媒体 ────────────────────────────────────────────────────────
+
+    @staticmethod
+    def _try_live_pending(chat, text: str) -> bool:
+        """活跃 hub 有待答提问时直接用文本结算（不认领会话）。"""
+        try:
+            from core.interfaces.common.ask_user import try_resolve_live_pending
+            from core.session.session_registry import registry, session_key
+
+            ws, sid = getattr(chat, "workspace_uuid", ""), getattr(chat, "session_id", "")
+            if not ws or not sid:
+                return False
+            runner = registry.get(session_key(ws, sid))
+            if runner is None:
+                return False
+            return try_resolve_live_pending(runner, text)
+        except Exception:  # noqa: BLE001 —— 失败按普通消息处理
+            return False
 
     async def _download_media(self, inbound: InboundMessage, chat) -> tuple[list, int]:
         """下载入站媒体。返回 ``(已落盘的媒体, 失败个数)``。"""

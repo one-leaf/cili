@@ -139,12 +139,27 @@ class SessionRegistry:
 
         def _build_runner() -> "SessionRunner":
             config = load_config()
-            built = new_runner(
-                config=config, role="master", cwd=workspace_dir, workspace_uuid=workspace_uuid
+            from core.ws.workspaces import get_workspace_sessions_dir
+
+            from .session_format import is_session_dir
+
+            sessions_dir = get_workspace_sessions_dir(workspace_uuid)
+            target_dir = sessions_dir / session_id
+            existed = is_session_dir(target_dir)
+            store = (
+                SessionStore.load_session(session_id, sessions_dir) if existed else None
             )
-            requested = built.current_session_id
-            self._attach_requested_session(built, session_id)
-            new_session.append(built.current_session_id != requested)
+            if store is None:
+                store = SessionStore(session_id, sessions_dir)
+                store.name = f"Session {session_id[:8]}"
+                store.save(force=True)
+            # 直接以目标会话构造，避免先加载「最新会话」再切换：构造期的
+            # pending hub 绑定 / 崩溃恢复会误伤那个正在运行的会话。
+            built = new_runner(
+                config=config, role="master", cwd=workspace_dir,
+                workspace_uuid=workspace_uuid, initial_session=store,
+            )
+            new_session.append(store is not None and not existed)
             if on_create is not None:
                 on_create(built)
             return built
@@ -160,9 +175,12 @@ class SessionRegistry:
                         runner.close()
                     except Exception:
                         pass
-                    return self._hosted[key].runner
+                    winner = self._hosted[key].runner
+                    self._ensure_pending_hub_registered(winner)
+                    return winner
                 self._register_mailbox(runner, session_id)
                 self._hosted[key] = HostedSession(key=key, runner=runner)
+                self._ensure_pending_hub_registered(runner)
         self._emit_session_lifecycle(runner, "session/start",
                                      reason="new" if new_session[0] else "resume")
         return runner
@@ -211,6 +229,19 @@ class SessionRegistry:
             bus.emit(hook, state=runner, exec_id=getattr(runner, "_exec_id", ""), **payload)
         except Exception:  # noqa: BLE001 —— 生命周期观察点不得影响会话创建
             logger.exception("[SessionRegistry] %s 分发失败", hook)
+
+    @staticmethod
+    def _ensure_pending_hub_registered(runner: Any) -> None:
+        """并发双构造后确保胜出 runner 的 hub 已登记（败者 close 会撤销自己的）。"""
+        try:
+            from core.pending.lookup import get_hub, register_hub
+
+            hub = getattr(runner, "pending_hub", None)
+            key = str(getattr(runner, "pending_session_key", "") or "")
+            if hub is not None and key and get_hub(key) is not hub:
+                register_hub(key, hub, owner=runner)
+        except Exception:  # noqa: BLE001 —— 登记失败不阻断会话返回
+            logger.debug("[SessionRegistry] 登记 pending hub 失败", exc_info=True)
 
     def _attach_requested_session(self, runner: SessionRunner, session_id: str) -> None:
         """把 runner 从默认会话切到请求的 session_id（已存在则加载，否则新建）。"""
@@ -262,11 +293,15 @@ class SessionRegistry:
             # 再显式复核目标 key，防御未来重构重新拉开窗口。
             # 循环淘汰直至回落上限（审查 P1-3：一次只淘汰一个，突发负载后会
             # 长期超限）
+            from core.pending.lookup import has_live_pending
+
             with self._claims_lock:
                 while len(self._hosted) > self.max_runners:
                     idle_keys = [
                         k for k, h in self._hosted.items()
-                        if k not in self._claims and not h.runner.is_running()
+                        if k not in self._claims
+                        and not h.runner.is_running()
+                        and not has_live_pending(h.runner)
                     ]
                     if not idle_keys:
                         break
@@ -307,15 +342,34 @@ class SessionRegistry:
         return hosted.runner
 
     def remove_workspace(self, workspace_uuid: str) -> None:
-        """移除某工作区的全部会话（供删除/重置工作区使用）。"""
+        """移除某工作区的全部会话（供删除/重置工作区使用）。
+
+        冻结 / 删除 / 迁移前先取消并唤醒每个会话的 live pending，再摘除 runner。
+        """
+        from .pending_lifecycle import cancel_pending_for_runner, wait_runner_idle
+
         prefix = f"{workspace_uuid}:"
         with self._data_lock:
             keys = [k for k in self._hosted if k.startswith(prefix)]
         for key in keys:
+            runner = self.get(key)
+            if runner is not None:
+                cancel_pending_for_runner(runner, source="workspace")
+                stop = getattr(runner, "stop", None)
+                if callable(stop):
+                    try:
+                        stop()
+                    except Exception:  # noqa: BLE001 —— 停止失败仍继续移除
+                        pass
+                wait_runner_idle(runner, timeout=1.0)
             self.remove(key)
 
     def shutdown_all(self) -> None:
-        """停止并清理全部 runner（供各接入端进程退出时调用）。"""
+        """停止并清理全部 runner（供各接入端进程退出时调用）。
+
+        关闭协议：先对全部 runner 发停止并唤醒 pending / 协调器 → 限时等待回合线程
+        把取消结果配对落盘 → 再 cleanup（避免 cleanup 关闭资源早于等待线程收尾）。
+        """
         with self._data_lock:
             hosted_list = list(self._hosted.items())
             self._hosted.clear()
@@ -324,6 +378,16 @@ class SessionRegistry:
         for key, hosted in hosted_list:
             try:
                 hosted.runner.stop()
+            except Exception as e:
+                logger.warning(f"[SessionRegistry] 停止 master runner {key} 失败: {e}")
+        try:
+            from core.platform.thread_launcher import wait_for_threads
+
+            wait_for_threads(timeout=3.0)
+        except Exception:  # noqa: BLE001 —— 等待线程失败不阻断清理
+            logger.debug("[SessionRegistry] 等待回合线程失败", exc_info=True)
+        for key, hosted in hosted_list:
+            try:
                 hosted.runner.cleanup()
             except Exception as e:
                 logger.warning(f"[SessionRegistry] 清理 master runner {key} 失败: {e}")

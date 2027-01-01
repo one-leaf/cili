@@ -71,3 +71,71 @@ def render_questions(tool_input: dict) -> str:
         # 「问题序号: 选项」回答，inbound 侧只在单问题时才自动映射。
         lines.append("_请按 `问题序号: 选项序号` 回复（如 `1: 2`），也可直接输入其他内容。_")
     return "\n".join(lines) + "\n"
+
+
+_APPROVAL_OUTCOME = {
+    "approve": "approved",
+    "remember": "remembered",
+    "deny": "denied",
+    "abort": "aborted",
+}
+
+
+def try_resolve_live_pending(runner, content: str) -> bool:
+    """新流程（工具线程原地挂起）：把入站文本作为队首待答项答案提交。
+
+    返回 True 表示该消息已被消费（原回合继续，不再开启新回合）；
+    没有 live pending、队首不是提问 / 审批卡，或文本不是有效审批决定时返回
+    False，走原有入站回合流程（由接入端排队 / 提示）。
+    """
+    try:
+        from core.pending import (
+            KIND_APPROVAL,
+            KIND_QUESTION,
+            AlreadyHandled,
+            PendingNotFound,
+            PendingResolution,
+        )
+        from core.pending.formatting import map_choice_text
+        from core.pending.lookup import live_pending
+
+        hub = live_pending(runner)
+        if hub is None:
+            return False
+        request_id = hub.head_request_id()
+        item = hub.get(request_id) if request_id else None
+        if item is None:
+            return False
+        questions = item.to_card().questions
+        if item.kind == KIND_QUESTION:
+            mapped = map_choice_text(questions, content)
+            resolution = PendingResolution(
+                outcome="answered", text=mapped, source="user",
+            )
+        elif item.kind == KIND_APPROVAL:
+            from core.approval.approval_cards import (
+                decision_from_text,
+                is_decision_text,
+            )
+
+            mapped = map_choice_text(questions, content)
+            if not is_decision_text(mapped):
+                return False
+            decision = decision_from_text(mapped)
+            resolution = PendingResolution(
+                outcome=_APPROVAL_OUTCOME.get(decision, "denied"),
+                decision=decision,
+                source="user",
+            )
+        else:
+            return False
+        try:
+            hub.resolve(request_id, resolution, source="user")
+        except (AlreadyHandled, PendingNotFound):
+            return False
+        return True
+    except Exception:  # noqa: BLE001 —— 检查/提交失败退回普通入站流程
+        import logging
+
+        logging.getLogger(__name__).debug("[ask-user] live pending 结算失败", exc_info=True)
+        return False

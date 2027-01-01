@@ -30,6 +30,7 @@ from core.interfaces.wechat.protocol import WechatApiError, WechatAuthError
 from core.interfaces.wechat.runtime import WechatRuntime
 from core.interfaces.wechat.sanitize import sanitize_wechat_text
 from core.output_sink import OutputSink
+from core.pending.formatting import format_pending_card
 from core.session.base_session_runner import RETRY_CLEAR_SENTINEL
 from core.text_chunk import chunk_markdown
 
@@ -58,6 +59,7 @@ class WechatSink(BaseSink):
         self._tool_count = 0           # 本回合累计工具调用次数
         self._progress_sent = 0        # 已发出的进度消息条数
         self._tools_since: list[str] = []   # 上条进度之后的工具名（进度里去重展示）
+        self._pending_head_id: str = ""
         self._lock = threading.Lock()
 
     # ── OutputSink 回调 ─────────────────────────────────────────────
@@ -76,15 +78,65 @@ class WechatSink(BaseSink):
 
     # thinking 不推给微信（清洗后本就不剩什么），只走全局流；工具结果同理只转发全局流。
 
+    def on_pending_update(self, snapshot: dict) -> None:
+        """待答队列快照：队首卡片变化时立即发一条文本（微信无编辑能力）。"""
+        self._base.on_pending_update(snapshot)
+        pending = list((snapshot or {}).get("pending") or [])
+        head_id = str((snapshot or {}).get("head_request_id") or "")
+        head = next(
+            (p for p in pending if str(p.get("request_id") or "") == head_id),
+            pending[0] if pending else None,
+        )
+        if not isinstance(head, dict) or not head.get("request_id"):
+            with self._lock:
+                self._pending_head_id = ""
+            return
+        rid = str(head.get("request_id") or "")
+        with self._lock:
+            if rid == self._pending_head_id:
+                return
+            self._pending_head_id = rid
+        total = int((snapshot or {}).get("total") or len(pending) or 1)
+        block = format_pending_card(head, index=1, total=total)
+        if not block:
+            return
+        with self._lock:
+            self._buffer += block
+            pending_text = self._buffer
+            self._buffer = ""
+        self._submit(self._flush(pending_text))
+
     def on_tool_call(self, tool_name: str, tool_input: dict, tool_use_id: str) -> None:
         self._base.on_tool_call(tool_name, tool_input, tool_use_id)
 
         if tool_name == "ask_user":
+            # 新流程由 pending_update 统一渲染队首卡片，避免与多待答重复下发
+            try:
+                from core.tools.call_context import current_tool_call
+
+                ctx = current_tool_call()
+                if ctx is not None and getattr(ctx, "pending_hub", None) is not None:
+                    return
+            except Exception:  # noqa: BLE001
+                pass
             # 交互提示折进正文（微信没有「另发一条」的余地——每条都吃配额）
             block = render_questions(tool_input)
             if block:
+                immediate = False
+                try:
+                    from core.tools.call_context import current_tool_call
+
+                    immediate = current_tool_call() is not None
+                except Exception:  # noqa: BLE001
+                    pass
                 with self._lock:
                     self._buffer += block
+                    pending = self._buffer if immediate else ""
+                    if immediate:
+                        self._buffer = ""
+                if immediate:
+                    # 新流程工具原地阻塞等答案，回合不会结束：问题必须现在发出去
+                    self._submit(self._flush(pending))
             return
 
         with self._lock:

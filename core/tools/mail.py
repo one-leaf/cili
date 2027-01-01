@@ -270,6 +270,11 @@ class MailTool(Tool):
             return selected
         acc = selected
 
+        if action not in ("send", "reply", "forward"):
+            blocked = self._gate().enter_admission()
+            if blocked is not None:
+                return blocked
+
         try:
             if action == "send":
                 return self._send(acc, kwargs)
@@ -582,7 +587,7 @@ class MailTool(Tool):
     ) -> ToolResult | None:
         """返回 None 表示可直接发送；否则返回审批占位或失败结果。"""
         if recipient_exempt(acc, recipients):
-            return None
+            return self._gate().enter_admission()
         decision_id = self._decision_id(
             acc, action, recipients, subject, body, attachments, original_id,
         )

@@ -333,7 +333,7 @@ class PDF2MarkdownTool(Tool):
             return ToolResult("Error: file_path is required", error=True)
 
         # 入口两次裁决：输入、输出路径都定下来之后再开始转换。
-        fence = PathFence(self._gate())
+        fence = PathFence(self._gate(), defer_admission=True)
         abs_path, blocked = fence.read_intent(file_path)
         if blocked is not None:
             return blocked
@@ -358,6 +358,11 @@ class PDF2MarkdownTool(Tool):
             output_path = self._resolve_path(output_path)
 
         _, blocked = fence.write_intent(output_path, "output", resolved=output_path)
+        if blocked is not None:
+            return blocked
+
+        # 两个前置门都通过后、首次副作用前取得执行准入
+        blocked = fence.enter_admission()
         if blocked is not None:
             return blocked
 

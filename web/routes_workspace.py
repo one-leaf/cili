@@ -238,8 +238,11 @@ async def unregister_workspace(workspace_uuid: str):
             status_code=403,
             detail="组织托管工作区不能在本地注销，请先在设置中退出组织",
         )
-    with _sessions_lock:
-        _cleanup_runners_for_workspace(workspace_uuid)
+    def _cleanup() -> None:
+        with _sessions_lock:
+            _cleanup_runners_for_workspace(workspace_uuid)
+
+    await asyncio.to_thread(_cleanup)
     remove_workspace_entry(workspace_uuid)
     logger.info(f"Workspace config removed: {workspace_uuid} (data and files kept)")
     return {"success": True}

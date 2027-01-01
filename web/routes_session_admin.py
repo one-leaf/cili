@@ -37,6 +37,7 @@ from core.fs_utils import (
 from core.media.image_pipeline import build_history_view
 from core.media.text_extract import real_user_text
 from core.paths import sessions_dir_for_data_dir
+from core.pending.store import PENDING_FILE
 from core.session.session import (
     MESSAGES_FILE,
     META_FILE,
@@ -508,7 +509,7 @@ def _build_session_zip(session_dir: Path, workspace_uuid: str, meta: dict) -> by
                     _add(f"{prefix}tool-results/{rel}", p)
 
     for f in sorted(session_dir.iterdir()):
-        if not f.is_file():
+        if not f.is_file() or f.name == PENDING_FILE:
             continue
         if f.name in _ZIP_ROOT_FILES or (
             f.suffix.lower() in (".txt", ".json") and not f.name.startswith(".")
@@ -526,7 +527,7 @@ def _build_session_zip(session_dir: Path, workspace_uuid: str, meta: dict) -> by
             continue
         prefix = f"{exec_dir.name}/"
         for f in sorted(exec_dir.iterdir()):
-            if not f.is_file():
+            if not f.is_file() or f.name == PENDING_FILE:
                 continue
             if f.name in _ZIP_ROOT_FILES or (
                 f.suffix.lower() in (".txt", ".json") and not f.name.startswith(".")
@@ -771,6 +772,11 @@ def _import_zip_bytes(
             workspace_dir = sessions_dir.parent.parent
         try:
             _extract_zip_entries(zf, tmp_dir, entries)
+            # 导入忽略 pending.json（旧待答不可恢复，不参与导入后的运行态恢复）
+            (tmp_dir / PENDING_FILE).unlink(missing_ok=True)
+            for exec_dir in tmp_dir.glob("exec_*"):
+                if exec_dir.is_dir():
+                    (exec_dir / PENDING_FILE).unlink(missing_ok=True)
             _rebuild_import_identity(
                 tmp_dir, new_id, upload_name,
                 final_dir=sessions_dir / new_id, workspace_dir=workspace_dir,
@@ -831,6 +837,14 @@ async def export_session(workspace_uuid: str, session_id: str,
     validate_session_id(session_id)
     session_dir = sessions_dir_for_data_dir(ws_dir) / session_id
     require_session_dir(session_dir)
+    runner = registry.get(session_key(workspace_uuid, session_id))
+    if runner is not None:
+        from core.pending.lookup import has_live_pending
+
+        checker = getattr(runner, "is_running", None)
+        running = bool(checker()) if callable(checker) else False
+        if running or has_live_pending(runner):
+            raise HTTPException(status_code=409, detail="会话正在运行或等待待答，暂时无法导出")
     try:
         meta = await asyncio.to_thread(load_history_meta, session_dir)
         zip_bytes = await asyncio.to_thread(

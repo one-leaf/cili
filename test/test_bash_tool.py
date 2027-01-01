@@ -192,3 +192,46 @@ def test_killed_background_task_reports_terminated(tools):
     assert "completed" not in result.output
     assert "exit code 1" in result.output
     assert task.status == "killed"
+
+
+def test_background_reader_emits_captured_context_output_callback(tools):
+    """新执行路径下 on_output 在 ToolCallContext 中：后台 reader 线程必须沿用
+    启动时捕获的回调，不能回退读取实例属性（跨线程无 contextvar）。"""
+    import time
+
+    from core.tools import get_tool_by_name
+    from core.tools.background import BackgroundTaskManager
+    from core.tools.call_context import (
+        ToolCallContext,
+        reset_current_tool_call,
+        set_current_tool_call,
+    )
+
+    tool = get_tool_by_name(tools, "bash")
+    chunks: list[str] = []
+    orig_runtime = getattr(tool, "approval_runtime", None)
+    tool.approval_runtime = object()  # 新流程路径要求工具绑定 runtime（本用例只测输出隔离）
+    ctx = ToolCallContext(
+        tool_name="bash",
+        tool_use_id="tu-bg-stream",
+        on_output=lambda text, written: chunks.append(text),
+    )
+    saved = dict(BackgroundTaskManager._tasks)
+    token = set_current_tool_call(ctx)
+    try:
+        result = tool.execute(command="echo bg-stream-line", run_in_background=True)
+        assert not result.error
+        task_id = ""
+        for line in result.output.splitlines():
+            if line.startswith("Task ID:"):
+                task_id = line.split(":", 1)[1].strip()
+        assert task_id
+        deadline = time.time() + 10
+        while time.time() < deadline and "bg-stream-line" not in "".join(chunks):
+            time.sleep(0.05)
+        assert "bg-stream-line" in "".join(chunks)
+    finally:
+        reset_current_tool_call(token)
+        tool.approval_runtime = orig_runtime
+        BackgroundTaskManager._tasks.clear()
+        BackgroundTaskManager._tasks.update(saved)

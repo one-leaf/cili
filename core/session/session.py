@@ -1781,8 +1781,15 @@ class SessionStore:
     def clear(self) -> None:
         """清空所有消息并落盘（显式销毁，唯一重写 jsonl 的例外之一）。
 
-        agent.reset() 调用后不另存，故必须直接写盘。
+        agent.reset() 调用后不另存，故必须直接写盘。clear 前先取消并唤醒
+        该会话的 live pending，再清掉 pending.json，避免旧等待线程复活。
         """
+        try:
+            from .pending_lifecycle import cancel_pending_for_store_path
+
+            cancel_pending_for_store_path(self.session_dir)
+        except Exception:  # noqa: BLE001 —— 待答清理失败不阻断 clear
+            logger.debug("[session] 清理待答失败: %s", self.session_dir, exc_info=True)
         lock = _get_session_lock(self.session_dir)
         with lock:
             self.messages.clear()

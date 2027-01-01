@@ -188,7 +188,7 @@ Use this instead of ad-hoc COM scripts.
 
         # 入口两次裁决：先把输入、输出路径都定下来，再开始任何副作用。
         # 占位（ask）与拒绝（deny）在这里原样返回；中途出错是普通工具异常。
-        fence = PathFence(self._gate())
+        fence = PathFence(self._gate(), defer_admission=True)
         abs_path, blocked = fence.read_intent(file_path)
         if blocked is not None:
             return blocked
@@ -218,6 +218,11 @@ Use this instead of ad-hoc COM scripts.
             output_path = _default_output_path(abs_path, generated)
 
         _, blocked = fence.write_intent(output_arg or output_path, "output", resolved=output_path)
+        if blocked is not None:
+            return blocked
+
+        # 两个前置门都通过后、首次副作用前取得执行准入
+        blocked = fence.enter_admission()
         if blocked is not None:
             return blocked
 

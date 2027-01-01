@@ -9,6 +9,7 @@ from pathlib import Path
 
 from core.agent_mailbox import get_agent_mailbox
 
+from .pending_lifecycle import cancel_pending_for_runner, wait_runner_idle
 from .session import delete_session_dir, session_key
 from .session_registry import registry
 
@@ -22,6 +23,14 @@ def purge_session(
     key = session_key(workspace_uuid, session_id)
     from core.turn.turn_queue import turn_queue
 
+    runner = registry.get(key)
+    if runner is not None:
+        cancel_pending_for_runner(runner, source="delete")
+        try:
+            runner.stop()
+        except Exception:  # noqa: BLE001 —— 停止失败仍继续摘除 / 删除
+            pass
+        wait_runner_idle(runner, timeout=2.0)
     with registry.lock:
         turn_queue.remove_session(key)
         registry.remove(key)
