@@ -1,3 +1,8 @@
+/* Modified by OneLeaf for Cili Agent on 2026-12-30: added .live-scroll
+   positioning so absolutely positioned overlays anchor to the scroll container.
+   Originated from Online-Markdown-Editor (Apache-2.0):
+   https://github.com/AntlerPotato/Online-Markdown-Editor */
+
 /* ==========================================================================
    Live mode: rendered blocks, the block being edited (its Markdown source,
    styled like the rendered text), and the code and formula editors

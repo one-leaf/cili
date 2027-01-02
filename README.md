@@ -115,6 +115,8 @@
 
 本项目基于 [MIT License](LICENSE) 开源。
 
+内嵌的第三方组件及其许可声明见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+
 ---
 
 <div align="center">

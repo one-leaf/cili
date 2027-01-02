@@ -1,3 +1,8 @@
+/* Modified by OneLeaf for Cili Agent on 2026-12-30: design tokens scoped to
+   .md-live-root instead of :root.
+   Originated from Online-Markdown-Editor (Apache-2.0):
+   https://github.com/AntlerPotato/Online-Markdown-Editor */
+
 /* ==========================================================================
    Design tokens
    Light theme is the default; dark theme overrides via [data-theme="dark"].

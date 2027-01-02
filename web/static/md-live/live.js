@@ -1,3 +1,8 @@
+// Modified by OneLeaf for Cili Agent on 2026-12-30: added destroy() teardown
+// and listener/ResizeObserver cleanup.
+// Originated from Online-Markdown-Editor (Apache-2.0):
+// https://github.com/AntlerPotato/Online-Markdown-Editor
+//
 // Live mode. The document is cut into blocks with marked.lexer. Every block
 // shows its rendered HTML, cached by a hash of its source, until the caret
 // enters it; that block then shows its Markdown source, styled like the

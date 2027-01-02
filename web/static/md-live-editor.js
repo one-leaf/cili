@@ -2,6 +2,7 @@
 // 把 md-live/ 下的实时编辑内核（Online-Markdown-Editor 的 live.js/editor.js/markdown.js）
 // 挂进预览面板：点块就地编辑 Markdown，离开块重新渲染；带选区格式工具条，
 // 不带斜杠菜单、块菜单、大纲等外围 UI。
+// 工具条的 SVG 图标取自 Online-Markdown-Editor 的 index.html（Apache-2.0）。
 (function () {
     'use strict';
 

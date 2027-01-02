@@ -1,3 +1,8 @@
+// Modified by OneLeaf for Cili Agent on 2026-12-30: load locally vendored
+// highlight.js / KaTeX instead of CDN (dropped integrity attributes).
+// Originated from Online-Markdown-Editor (Apache-2.0):
+// https://github.com/AntlerPotato/Online-Markdown-Editor
+//
 // Loads highlight.js and KaTeX the first time a document needs them, so a
 // document without code or formulas never downloads either. Listeners are
 // told when one arrives, to render again with it.

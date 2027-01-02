@@ -1,3 +1,8 @@
+// Modified by OneLeaf for Cili Agent on 2026-12-30: separate marked instance,
+// MDE.mdUrlRewrite hook for links/images, exposed MDE.marked.
+// Originated from Online-Markdown-Editor (Apache-2.0):
+// https://github.com/AntlerPotato/Online-Markdown-Editor
+//
 // Markdown rendering: marked + highlight.js + KaTeX, with [TOC] support.
 // highlight.js and KaTeX are loaded the first time a document needs them
 // (see loader.js). Until they arrive, code is shown unhighlighted and
